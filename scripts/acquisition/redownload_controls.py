@@ -12,6 +12,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from scripts.acquisition import rate_limit
+
 
 class Pause(ValueError):
     """A rate/quota limit needs a recorded source resume before another attempt."""
@@ -126,7 +128,7 @@ def begin(key: str) -> None:
 
 def response_status(response: Any) -> None:
     if CURRENT.get() is not None and response.status == 429:
-        header = response.getheader("Retry-After", "") if hasattr(response, "getheader") else response.headers.get("Retry-After", "")
+        header = response.getheader("Retry-After", "") if hasattr(response, "getheader") else rate_limit.headers_of(response).get("Retry-After", "")
         delay = min(int(header), 86400) if str(header).isdigit() else 0
         raise Pause(f"publisher_rate_limit; retry_after_seconds={delay}")
 

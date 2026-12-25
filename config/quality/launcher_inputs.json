@@ -1866,6 +1866,7 @@
     "scripts/acquisition/tests/test_source_cooldown.py",
     "scripts/acquisition/tests/test_source_receipt_index.py",
     "scripts/acquisition/tests/test_source_verification_log.py",
+    "scripts/acquisition/tests/test_store_census_export.py",
     "scripts/acquisition/tests/test_stored_mirror.py",
     "scripts/acquisition/tests/test_task_keys.py",
     "scripts/acquisition/tests/test_task_ledgers.py",

@@ -23,7 +23,7 @@ from botocore.exceptions import ClientError
 
 from scripts.acquisition import capture_mode, check_baseline_run, collection_layout, manual_stale, publisher_lanes, publisher_run, s3_store, transport
 from scripts.acquisition import completion_record as record
-from scripts.acquisition.tests.test_capture_mode import Bucket, World, csv_body
+from scripts.acquisition.tests.test_capture_mode import BASE_TIME, Bucket, World, csv_body
 from scripts.acquisition.tests.test_manual_stale import plant_manifest
 from scripts.acquisition.tests.test_task_keys import ACCOUNT, ROLE, TASK_IDENTITY
 from scripts.acquisition.tests.test_task_owners import BUCKET, TASK_DATA_KEY, opener
@@ -1003,11 +1003,66 @@ def test_the_publisher_refuses_the_bootstrap_record_when_a_real_manual_outcome_i
     check(bootstrap_marker() not in host.world.bucket.objects, "the publisher's evidence check covers the manual records before the marker")
 
 
+def spoil_capture(host: Host, index: int, *, gone: bool) -> None:
+    """Remove the stored version that the manual unit INDEX points at, or change its bytes."""
+    key = next(key for key in host.world.bucket.objects if key.startswith(f"hud/usps_crosswalk/datasets/hud/capture_id=HUD_XLSX__{index}/"))
+    version, _, fields = host.world.bucket.objects.pop(key)
+    if not gone:
+        host.world.bucket.objects[key] = (version, b"corrupt workbook", fields)
+
+
+@pytest.mark.parametrize("gone", [True, False], ids=["version_gone", "bytes_changed"])
+def test_a_bootstrap_whose_manual_unit_lost_its_earlier_capture_stops_before_the_first_publisher_request(
+    host: Host, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str], gone: bool
+) -> None:
+    with_manual_units(host, count=3)
+    spoil_capture(host, 2, gone=gone)
+    before = host.world.bucket.names()
+    with pytest.raises(publisher_run.EvidenceCheckFailed, match="1 manual unit has no verified earlier capture") as caught:
+        host.run(monkeypatch)
+    check(host.world.site.asked == [], f"no publisher was asked: {host.world.site.asked}")
+    check(host.world.bucket.names() == before, "the run wrote nothing")
+    check(caught.value.failure_codes == ("check_error", "evidence_manual_unproven"), f"{caught.value.failure_codes}")
+    logged = capfd.readouterr().out
+    check("HUD_XLSX__2" in logged and "HUD_XLSX__1" not in logged and "HUD_XLSX__3" not in logged, f"the log names the one unit: {logged}")
+
+
+def test_a_monthly_run_starts_without_the_earlier_captures_of_the_manual_units(host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
+    with_manual_units(host, count=1)
+    host.run(monkeypatch, RUN_ID=BOOTSTRAP_RUN)
+    spoil_capture(host, 1, gone=True)
+    host.run(monkeypatch, RUN_ID=MONTHLY_RUN, PUBLISHER_RUN_KIND="monthly")
+    check(len(run_record_of(host, MONTHLY_RUN)["units"]["unchanged"]) == 2, "only a bootstrap run needs them")
+
+
+class Started(Exception):
+    """The run passed its checks at the start and would start its lanes."""
+
+
+def test_a_manual_unit_with_a_completion_record_needs_no_earlier_capture_at_the_start(host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
+    unit = with_manual_units(host, count=1)[0]
+    spoil_capture(host, 1, gone=True)
+    spec = json.loads((host.bundle / "capture_specs.json").read_text())["specs"][unit["snapshot_id"]]
+    key = record.record_key("raw/", manual_stale.unit_key(unit, spec), "d" * 64)
+    host.world.bucket.versions.append({"Key": key, "VersionId": "completed-version", "LastModified": BASE_TIME})
+
+    def started(*_arguments: Any) -> dict[str, Any]:
+        raise Started
+
+    monkeypatch.setattr(publisher_lanes, "execute", started)
+    with pytest.raises(Started):
+        host.run(monkeypatch)
+
+
 def test_the_publisher_refuses_the_bootstrap_record_when_a_manual_unit_has_no_verified_capture(host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
     with_manual_units(host, count=1)
-    key = next(key for key in host.world.bucket.objects if key.startswith("hud/usps_crosswalk/datasets/hud/capture_id=HUD_XLSX__1/"))
-    version, _, fields = host.world.bucket.objects[key]
-    host.world.bucket.objects[key] = (version, b"corrupt workbook", fields)
+    execute = publisher_lanes.execute
+
+    def lost_after_the_start(*arguments: Any) -> dict[str, Any]:
+        spoil_capture(host, 1, gone=False)
+        return execute(*arguments)
+
+    monkeypatch.setattr(publisher_lanes, "execute", lost_after_the_start)
     with pytest.raises(publisher_run.EvidenceCheckFailed):
         host.run(monkeypatch)
     check(len(stale_keys(host)) == 1, "the record stays for diagnosis")

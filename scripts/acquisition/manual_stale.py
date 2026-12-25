@@ -10,7 +10,8 @@ result of reading that capture back by exact version. A unit that already has a 
 Capture mode calls ``for_run`` inside the run, with the run's journaled storage, after its own units and before it stores its record. Each write is
 therefore in the run's recorded writes and counters and in its record, with its exact version, and ``evidence_problems`` checks them beside capture
 mode's own evidence check. A record of this run that already stands, for example after a lost reply, is read back by its exact version and must be the
-unit's own, or the run stops. A record just written is read back the same way.
+unit's own, or the run stops. A record just written is read back the same way. The publisher job calls ``start_problems`` before its first publisher
+request, so a last capture that is gone stops a bootstrap at its start.
 
 The unit key of a manual unit follows the capture path's rule (SHA-256 of the canonical request identity: source, handler mode, request and reviewed
 selection) and takes the file names the unit stores as its selection, because the 44 HUD units share one page URL and differ only by the workbook they
@@ -145,6 +146,11 @@ def check_identity(record: Mapping[str, Any], expected: Mapping[str, str], key: 
         raise ManualStaleError(f"{key} does not read as a stale record of the unit and run its key names")
 
 
+def completions_of(storage: Any, root: str, key: str) -> list[dict[str, Any]]:
+    """The stored completion records of a unit. One of them names the unit's capture, so the unit needs no last capture."""
+    return versions_of(storage, completion_record.unit_prefix(root, key), lambda name: completion_record.key_payload(name, root, key) is not None)
+
+
 def write_one(unit: dict[str, Any], spec: Mapping[str, Any], settings: Settings) -> Outcome:
     """Write the unit's record for this run unless a completion record names its capture or this run's record already stands.
 
@@ -156,10 +162,7 @@ def write_one(unit: dict[str, Any], spec: Mapping[str, Any], settings: Settings)
     def outcome(status: str, stored_key: str, version: str) -> Outcome:
         return Outcome(unit["snapshot_id"], key, unit["source_id"], collection, status, stored_key, version)
 
-    completions = versions_of(
-        storage, completion_record.unit_prefix(settings.root, key), lambda name: completion_record.key_payload(name, settings.root, key) is not None
-    )
-    if completions:
+    if completions := completions_of(storage, settings.root, key):
         return outcome("completed", completions[-1]["key"], completions[-1]["version_id"])
     stored_key = stale_record.stale_key(settings.root, key, settings.run_id)
     folder = settings.scratch / "manual_stale" / key[:16]
@@ -202,6 +205,28 @@ def write(units: Sequence[dict[str, Any]], specs: Mapping[str, Mapping[str, Any]
     return [write_one(unit, specs[unit["snapshot_id"]], settings) for unit in units]
 
 
+def left_to_a_person(run: capture_mode.CaptureRun, units: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The manual units among the queue units a run captures that the manual-unit handler does not serve."""
+    return [unit for unit in capture_mode.units_of(run, units) if unit["disposition"] == "approved_manual" and not capture_mode.served_by_handler(unit)]
+
+
+def start_problems(run: capture_mode.CaptureRun, scratch: Path) -> list[str]:
+    """The manual units of a run whose last capture does not read back as recorded and that no completion record covers, as problems of the evidence step's
+    sort. A run that starts with one would capture every other unit and then fail its evidence check. A bootstrap that stops here stores no run record: after
+    the capture is repaired, a new bootstrap run follows."""
+    units, specs, _ = capture_mode.load_inputs(run)
+    problems = []
+    try:
+        for unit in left_to_a_person(run, units):
+            spec = specs[unit["snapshot_id"]]
+            key = unit_key(unit, spec)
+            if not completions_of(run.storage, run.root, key) and not verified(run.storage, manual_units.pointers(spec), scratch):
+                problems.append(f"the manual unit {unit['snapshot_id']} has no verified earlier capture")
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+    return capture_mode.of_sort("manual_unproven", problems)
+
+
 def for_run(run: capture_mode.CaptureRun, units: Sequence[dict[str, Any]], specs: Mapping[str, Mapping[str, Any]]) -> list[dict[str, str]]:
     """The records of a capture run (or of one of its lanes) for every manual unit among the queue units it captures, under the run's root and identity, as
     the run record keeps them.
@@ -217,9 +242,8 @@ def for_run(run: capture_mode.CaptureRun, units: Sequence[dict[str, Any]], specs
             raise ManualStaleError(f"{unit['snapshot_id']}: the unit's source has no collection route")
         return f"{route['publisher']}/{route['collection']}"
 
-    manual = [unit for unit in capture_mode.units_of(run, units) if unit["disposition"] == "approved_manual" and not capture_mode.served_by_handler(unit)]
     settings = Settings(run.storage, run.root, run.run_id, run.code_sha256, run.bundle_sha256, run.scratch, lambda: datetime.now(UTC), collection_of)
-    return [outcome.as_record() for outcome in write(manual, specs, settings)]
+    return [outcome.as_record() for outcome in write(left_to_a_person(run, units), specs, settings)]
 
 
 def current_manifests(storage: Any, prefix: str) -> list[dict[str, str]]:

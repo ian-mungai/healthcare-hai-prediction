@@ -10,7 +10,7 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
-from scripts.acquisition.archive_review import expand_archive, is_zip_container
+from scripts.acquisition.archive_review import expand_archive, is_zip_container, refuse_page
 from scripts.acquisition.dataset_layout import dataset_id
 from scripts.acquisition.source_registry import canonical_hash
 from scripts.acquisition.transport import CaptureError, canonical_url
@@ -119,6 +119,7 @@ def mapped_storage_entries(receipt_path: Path, receipt: dict, registry: dict, ma
         leaf = leaves[chain]
         if (leaf["sha256"], leaf["byte_count"]) != (item["sha256"], item["bytes"]) or item["role"] not in {"data", "reference"}:
             raise CaptureError("Mapped member hash, length or role differs from the selected leaf.")
+        refuse_page(leaf["local_path"], "/".join(chain), item["role"])
         folder = dataset_id(item["dataset_id"]) if item["role"] == "data" else None
         kind = item.get("reference_kind", leaf["reference_kind"])
         if kind not in {None, "dictionary_candidate", "reference_candidate", "document_candidate"} or (

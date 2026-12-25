@@ -16,6 +16,7 @@ import pytest
 
 from scripts.acquisition import api_fallbacks as api
 from scripts.acquisition import capture as captures
+from scripts.acquisition import redownload_controls as controls
 from scripts.acquisition import transport
 from scripts.acquisition.source_registry import read_json
 from tests.support import check
@@ -132,6 +133,36 @@ def test_complete_capture_preserves_bytes_and_metadata(setup_capture: tuple, tmp
     captures.validate_receipt(receipt, setup_capture[2], path.parent)
 
 
+def without_headers(response: Response, *, attribute: bool) -> Response:
+    """RESPONSE with an empty ``headers`` attribute, or with none."""
+    response.headers = None
+    if not attribute:
+        del response.headers
+    return response
+
+
+@pytest.mark.parametrize("attribute", [True, False], ids=["headers_none", "no_attribute"])
+@pytest.mark.parametrize(
+    ("body", "status", "failure"),
+    [(b"id\n1\n", 200, None), (b"<p>Unavailable</p>", 200, "html_instead_of_data"), (b"id\n1\n", 206, "partial_http_response"), (b"", 429, "http_429")],
+    ids=["file", "page", "part", "limited"],
+)
+def test_a_reply_without_headers_is_read_as_a_reply_with_no_headers(
+    setup_capture: tuple, tmp_path: Path, attribute: bool, body: bytes, status: int, failure: str | None
+) -> None:
+    reply = without_headers(Response(body, status), attribute=attribute)
+    _, receipt, _ = run_capture(setup_capture, tmp_path, reply, limits=transport.Limits(attempts=1))
+    failed = receipt["quality_profile"]["checks_failed"]
+    check((receipt["snapshot_status"] == "acquired_unvalidated") == (failure is None), f"{receipt['snapshot_status']} {failed}")
+    check(failure is None or failure in failed, f"the reply is judged by its status and body: {failed}")
+
+
+def test_a_429_without_headers_pauses_a_budgeted_download_with_no_stated_delay(tmp_path: Path) -> None:
+    reply = without_headers(Response(b"", 429), attribute=True)
+    with controls.active(controls.Boundary(tmp_path, tmp_path, "unit", 10**6)), pytest.raises(controls.Pause, match="retry_after_seconds=0"):
+        transport.download("https://example.org/data.csv", tmp_path / "files", "data.csv", "csv", "data", transport.Limits(attempts=1), opener=Opener(reply))
+
+
 @pytest.mark.parametrize(
     "response,status,reason",
     [
@@ -145,7 +176,7 @@ def test_complete_capture_preserves_bytes_and_metadata(setup_capture: tuple, tmp
     ],
 )
 def test_partial_and_error_responses_are_not_complete(setup_capture: tuple, tmp_path: Path, response: Response, status: str, reason: str) -> None:
-    path, receipt, _ = run_capture(setup_capture, tmp_path, response)
+    path, receipt, _ = run_capture(setup_capture, tmp_path, response, limits=transport.Limits(attempts=1))
     check(receipt["snapshot_status"] == status, 'receipt["snapshot_status"] == status')
     check(reason in receipt["quality_profile"]["checks_failed"], 'reason in receipt["quality_profile"]["checks_failed"]')
     check(receipt["artifacts"][0]["storage_path"].startswith("audit/"), 'receipt["artifacts"][0]["storage_path"].startswith("audit/")')

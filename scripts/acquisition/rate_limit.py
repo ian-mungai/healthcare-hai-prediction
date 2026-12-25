@@ -5,6 +5,7 @@ ValueError and goes on to its next request never swallows it. The capture run tu
 (``source_cooldown``); nothing here reads a clock or storage.
 """
 
+from email.message import Message
 from typing import Any
 
 HEADER_LIMIT = 64
@@ -23,6 +24,12 @@ def from_header(value: object) -> RateLimited:
     text = value if isinstance(value, str) else ""
     keep = 0 < len(text) <= HEADER_LIMIT and text.isascii() and text.isprintable()
     return RateLimited(text if keep else None)
+
+
+def headers_of(response: Any) -> Any:
+    """The header set of a reply. A reply without a header set is read as a reply with no headers."""
+    headers = getattr(response, "headers", None)
+    return Message() if headers is None else headers
 
 
 def from_response(response: Any) -> RateLimited:

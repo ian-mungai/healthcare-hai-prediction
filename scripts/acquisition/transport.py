@@ -414,7 +414,16 @@ class HttpsRequest(urllib.request.Request):
         super().__init__(url, data=data, headers=headers or {}, method=method)
 
 
-class ReviewedRedirects(urllib.request.HTTPRedirectHandler):
+class HeaderSet(urllib.request.BaseHandler):
+    """Give a reply without a header set an empty one before urllib reads it, so a redirect without headers names no target and stays a refused reply."""
+
+    def https_response(self, request: Any, response: Any) -> Any:
+        """The same reply, which now has a header set."""
+        response.headers = rate_limit.headers_of(response)
+        return response
+
+
+class ReviewedRedirects(HeaderSet, urllib.request.HTTPRedirectHandler):
     """Restrict redirects to reviewed HTTPS destinations and redact signed metadata."""
 
     def __init__(self, allowed_hosts: set[str], source_url: str | None = None) -> None:
@@ -569,6 +578,10 @@ KNOWN_FAILURES = (
 )
 
 
+# The failures that a new attempt can repair: no reply, or a reply that was cut off.
+RETRYABLE_FAILURES = frozenset({"URLError", "TimeoutError", "ConnectionResetError", "incomplete_read", "content_length_mismatch"})
+
+
 def failure_code(error: BaseException) -> str:
     """Map a caught download exception to a fixed code, so a dynamically named subclass carries no text."""
     return next((code for kind, code in FAILURE_CODES if isinstance(error, kind)), "other")
@@ -580,7 +593,12 @@ def known_failure(code: object) -> str:
     return text if text in KNOWN_FAILURES or re.fullmatch(r"http_\d{3}", text) else "unrecognised_failure"
 
 
-def inspect_payload(path: Path, expected_format: str, role: str) -> str | None:
+def page_for_data(prefix: bytes, media: str | None) -> bool:
+    """Whether the reply to a csv or txt data request is a page: it says so in its media type, or its text starts with markup after any byte order mark."""
+    return (media or "").split(";")[0].strip().lower() == "text/html" or prefix.lstrip(b"\xef\xbb\xbf\xfe\xff\x00 \r\n\t\v\f").startswith(b"<")
+
+
+def inspect_payload(path: Path, expected_format: str, role: str, media: str | None = None) -> str | None:
     """Return a failure code for empty, malformed or unexpected payload bytes."""
     with path.open("rb") as handle:
         prefix = handle.read(8192).lstrip(b"\xef\xbb\xbf \r\n\t").lower()
@@ -588,6 +606,8 @@ def inspect_payload(path: Path, expected_format: str, role: str) -> str | None:
         return "empty_response"
     html = prefix.startswith((b"<!doctype html", b"<html", b"<head", b"<body"))
     if html and (expected_format != "html" or role in {"data", "api_page"}):
+        return "html_instead_of_data"
+    if expected_format in {"csv", "txt"} and role in {"data", "api_page"} and page_for_data(prefix, media):
         return "html_instead_of_data"
     if expected_format in {"zip", "xlsx", "docx"}:
         try:
@@ -678,9 +698,10 @@ def download(url: str, dest: Path, file_name: str, expected_format: str, role: s
             status = response.status if hasattr(response, "status") else response.code
             controls.response_status(response)
             resolved, resolved_redacted = resolve_metadata(response.geturl())
-            media = response.headers.get("Content-Type") if not resolved_redacted else response.headers.get_content_type()
-            length = response.headers.get("Content-Length")
-            retry_after = response.headers.get("Retry-After")
+            headers = rate_limit.headers_of(response)
+            media = headers.get("Content-Type") if not resolved_redacted else headers.get_content_type()
+            length = headers.get("Content-Length")
+            retry_after = headers.get("Retry-After")
             if resolved_redacted and length is not None and not length.isdigit():
                 length = None
                 failure = "invalid_content_length"
@@ -703,7 +724,7 @@ def download(url: str, dest: Path, file_name: str, expected_format: str, role: s
             if resolved_redacted and not failure and (media or "").lower() not in permitted_media:
                 failure = "unexpected_signed_response_media_type"
             disposition = Message()
-            disposition["Content-Disposition"] = "" if resolved_redacted else response.headers.get("Content-Disposition", "")
+            disposition["Content-Disposition"] = "" if resolved_redacted else headers.get("Content-Disposition", "")
             original_name = disposition.get_filename()
             if original_name is None:
                 last_segment = urllib.parse.unquote(urllib.parse.urlsplit(resolved).path.rsplit("/", 1)[-1])
@@ -726,16 +747,16 @@ def download(url: str, dest: Path, file_name: str, expected_format: str, role: s
                     handle.write(block)
                     digest.update(block)
                     count += len(block)
-            if not failure and (status == 206 or response.headers.get("Content-Range")):
+            if not failure and (status == 206 or headers.get("Content-Range")):
                 failure, partial = "partial_http_response", True
             if not failure and status != 200:
                 failure = f"http_{status}"
-            if not failure and response.headers.get("Content-Encoding", "identity").lower() != "identity":
+            if not failure and headers.get("Content-Encoding", "identity").lower() != "identity":
                 failure = "encoded_response_requires_review"
             if not failure and length is not None and (not length.isdigit() or int(length) != count):
                 failure, partial = "content_length_mismatch", True
             if not failure:
-                failure = inspect_payload(path, expected_format, role)
+                failure = inspect_payload(path, expected_format, role, media)
         except http.client.IncompleteRead as error:
             block = error.partial[: max(0, limits.max_bytes - count)]
             with path.open("ab") as handle:
@@ -779,7 +800,7 @@ def download(url: str, dest: Path, file_name: str, expected_format: str, role: s
             metadata = json.dumps({**asdict(last), "path": file_name, "content_length": length, "request_body": body}, indent=2)
             controls.writing(directory / "transport.json", len(metadata.encode()))
             handle.write(metadata)
-        retryable = status in {408, 429, 500, 502, 503, 504} or failure in {"URLError", "TimeoutError", "ConnectionResetError", "incomplete_read"}
+        retryable = status in {408, 429, 500, 502, 503, 504} or failure in RETRYABLE_FAILURES
         if not retryable or attempt == limits.attempts:
             break
         delay = min(2 ** (attempt - 1), limits.max_retry_delay)

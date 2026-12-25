@@ -1,11 +1,31 @@
 """Fail closed on mismatched resources, hosts or credentials before allowing redirects."""
 
+import io
+import json
+import sys
+import urllib.request
+import urllib.response
+from email.message import Message
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from scripts.acquisition.tests.test_capture import Opener, Response
 from tests.support import check
+
+
+class Answers(urllib.request.HTTPSHandler):
+    """Answers each request with a 302 that has the ``held`` header set, so the real opener and its own processors read the reply."""
+
+    def __init__(self, held: Any) -> None:
+        super().__init__()
+        self.held = held
+
+    def https_open(self, req: urllib.request.Request) -> Any:
+        reply: Any = urllib.response.addinfourl(io.BytesIO(), self.held, req.full_url, 302)
+        reply.msg = "Found"
+        return reply
 
 
 def test_reviewed_redirect_is_exact_and_publisher_bound(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -26,6 +46,34 @@ def test_reviewed_redirect_is_exact_and_publisher_bound(monkeypatch: pytest.Monk
     ]:
         with pytest.raises(ValueError):
             history_redirects.install_redirect(bad_source, bad_target)
+
+
+def test_a_redirect_reply_without_headers_is_listed_as_not_verified(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from scripts.acquisition import history_redirects
+
+    candidates, output = tmp_path / "candidates.json", tmp_path / "reviewed.json"
+    url = "https://example.org/dataset/example/resource/original/download/example.xlsx"
+    candidates.write_text(json.dumps({"candidates": [{"url": url, "evidence": {}}]}), encoding="utf-8")
+    build_opener = urllib.request.build_opener
+    monkeypatch.setattr(history_redirects.urllib.request, "build_opener", lambda *handlers: build_opener(*handlers, Answers(None)))
+    monkeypatch.setattr(sys, "argv", ["history_redirects", "--candidates", str(candidates), "--output", str(output)])
+    history_redirects.main()
+    found = json.loads(output.read_text(encoding="utf-8"))
+    check(found == {"candidates": [], "unresolved_redirects": [{"url": url, "status": "redirect_not_verified"}]}, f"{found}")
+
+
+def test_the_redirect_handlers_keep_the_header_set_of_a_reply() -> None:
+    from scripts.acquisition import history_redirects, transport
+
+    for handler in (history_redirects.NoRedirect(), transport.ReviewedRedirects({"example.org"})):
+        opener: Any = urllib.request.build_opener(handler)
+        check(handler in opener.process_response.get("https", []), f"{type(handler).__name__} does not read https replies")
+        sets: tuple[Any, ...] = (None, Message())
+        for held in sets:
+            reply = urllib.response.addinfourl(io.BytesIO(), held, "https://example.org/", 200)
+            answer = handler.https_response(None, reply)
+            check(answer is reply and reply.headers is not None, f"{type(handler).__name__}: {reply.headers}")
+            check(held is None or reply.headers is held, f"{type(handler).__name__} replaced an empty header set")
 
 
 class ReferenceOpener(Opener):

@@ -474,6 +474,22 @@ def test_renamed_zip_is_expanded_before_storage(setup_capture: tuple, tmp_path: 
     check((path.parent / "raw/archive.bin").read_bytes() == content, '(path.parent / "raw/archive.bin").read_bytes() == content')
 
 
+@pytest.mark.parametrize("name", ["data.csv", "data.txt"])
+def test_an_unmapped_archive_with_a_page_as_a_data_member_is_refused_before_any_write(setup_capture: tuple, tmp_path: Path, name: str) -> None:
+    source, plan, validator = setup_capture
+    plan.update(expected_format="zip", file_name="archive.zip")
+    registry = {"sources": [source]}
+    page = b"\n<script>location.reload()</script>"
+    path = capture(plan, tmp_path / "page", registry, validator, opener=Opener(Response(zip_bytes({name: page}))))
+    client = FakeS3()
+    with pytest.raises(storage.CaptureError, match=f"html_instead_of_data: {name}"):
+        storage.upload_snapshot(path, [], client, OUTPUTS, registry, validator)
+    check(not client.objects, "not client.objects")
+    path = capture(plan, tmp_path / "notes", registry, validator, opener=Opener(Response(zip_bytes({"other.csv": b"id\n1\n", "readme.txt": page}))))
+    storage.upload_snapshot(path, [], client, OUTPUTS, registry, validator)
+    check(any(key.endswith("readme.txt") for key in client.objects), "a reference member that starts with markup is stored")
+
+
 @pytest.mark.parametrize("status,content", [(206, zip_bytes({"data.csv": b"id\n1\n"})), (403, b"PK\x03\x04truncated")])
 def test_failed_zip_retains_payload_locally_and_uploads_metadata_only(setup_capture: tuple, tmp_path: Path, status: int, content: bytes) -> None:
     source, plan, validator = setup_capture

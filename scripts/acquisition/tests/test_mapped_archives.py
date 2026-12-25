@@ -26,17 +26,21 @@ from tests.support import check
 # incorrect destinations, uploaded containers and non-idempotent replay.
 @pytest.fixture
 def mapped_bundle(setup_capture: Any, tmp_path: Path) -> Any:
+    return bundle_of(setup_capture, tmp_path)
+
+
+def bundle_of(setup_capture: Any, tmp_path: Path, second: bytes = b"id,value\nexample_b,2\n", dictionary: bytes = b"Example generic data dictionary\n") -> Any:
     source, plan, validator = setup_capture
     source["file_routes"][0]["url"] = "https://example.org/archive.zip"
     plan.update(expected_format="zip", file_name="archive.zip")
     nested = io.BytesIO()
     with zipfile.ZipFile(nested, "w") as archive:
-        archive.writestr("second.csv", b"id,value\nexample_b,2\n")
+        archive.writestr("second.csv", second)
     content = io.BytesIO()
     files = {
         ("first.csv",): b"id,value\nexample_a,1\n",
-        ("inner.zip", "second.csv"): b"id,value\nexample_b,2\n",
-        ("dictionary.txt",): b"Example generic data dictionary\n",
+        ("inner.zip", "second.csv"): second,
+        ("dictionary.txt",): dictionary,
     }
     with zipfile.ZipFile(content, "w") as archive:
         archive.writestr("first.csv", files[("first.csv",)])
@@ -214,6 +218,19 @@ def test_mapping_rejection_has_no_s3_writes(mapped_bundle: Any, change: str) -> 
     with pytest.raises(ValueError):
         s3_store.upload_snapshot(path, [], client, OUTPUTS, registry, validator, archive_mapping=mapping)
     check(not client.objects, "not client.objects")
+
+
+def test_a_map_whose_data_member_is_a_page_is_refused_before_any_s3_write(setup_capture: Any, tmp_path: Path) -> None:
+    path, registry, validator, mapping, client = bundle_of(setup_capture, tmp_path, second=b"<!-- maintenance --><p>Unavailable</p>")
+    with pytest.raises(CaptureError, match="html_instead_of_data: inner.zip/second.csv"):
+        s3_store.upload_snapshot(path, [], client, OUTPUTS, registry, validator, archive_mapping=mapping)
+    check(not client.objects, "not client.objects")
+
+
+def test_a_map_keeps_a_reference_member_that_starts_with_markup(setup_capture: Any, tmp_path: Path) -> None:
+    path, registry, validator, mapping, client = bundle_of(setup_capture, tmp_path, dictionary=b"<dictionary> of the publisher\n")
+    stored = s3_store.upload_snapshot(path, [], client, OUTPUTS, registry, validator, archive_mapping=mapping)
+    check(stored["dataset_count"] == 2 and any("/references/" in key for key in client.objects), f"the reference member is stored: {sorted(client.objects)}")
 
 
 @pytest.mark.parametrize("member", ["../outside.csv", "/absolute.csv", "C:/outside.csv"])

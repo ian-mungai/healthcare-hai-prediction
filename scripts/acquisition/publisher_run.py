@@ -6,10 +6,10 @@ unresolved Git LFS pointer or differs. The launch names the run kind and the cap
 refused. Capture mode decides each unit by its completion record, so a retry of a run skips what was captured and no state travels between tasks. The queue's
 units are captured in child processes (``publisher_lanes``: sub-lanes of MMD and ACS, one process for each other source) and their records become the run's one
 record. A process that does not finish fails the job with the process named, after the job stored the run record with the status failed, which a retry of the
-run reads. At the end the job runs capture
-mode's evidence step over the run and fails when it finds a problem, which includes a unit that failed, was refused or was not attempted. A monthly run that
-fails with no run record, before its lanes start for one, stores a failed record that lists every unit as not attempted, so its retry starts. The job's
-process (``job``) logs a failure it did not write itself as its closed codes alone.
+run reads. A bootstrap first reads back the earlier captures that its manual units need and stops when one is gone. At the end the job runs capture mode's
+evidence step over the run and fails when it finds a problem, which includes a unit that failed, was refused or was not attempted. A monthly run that fails with
+no run record, before its lanes start for one, stores a failed record that lists every unit as not attempted, so its retry starts. The job's process (``job``)
+logs a failure it did not write itself as its closed codes alone.
 
 The helpers below ``main`` that save, restore and verify a state, and the one that installs plan inputs from a mirror, belong to the earlier flow, which a later
 lane removes with the mirror build.
@@ -489,6 +489,11 @@ def publish(
         manual_stale=manual_stale.for_run if env["PUBLISHER_RUN_KIND"] == "bootstrap" else None,
         recheck_units=recheck_units,
     )
+    if env["PUBLISHER_RUN_KIND"] == "bootstrap" and (lost := manual_stale.start_problems(run, workspace_of(env) / "manual_stale_start")):
+        emit(problem_summary(lost))
+        raise EvidenceCheckFailed(
+            f"{len(lost)} manual unit{'s have' if len(lost) != 1 else ' has'} no verified earlier capture, so the run did not start.", lost
+        )
     record = publisher_lanes.execute(run, env, emit, lane_runner)
     problems = capture_mode.check_run(storage, record, before) + manual_stale.evidence_problems(storage, record, workspace_of(env) / "manual_stale_evidence")
     publisher_metrics.run_record(record, env["PUBLISHER_RUN_KIND"], len(problems))

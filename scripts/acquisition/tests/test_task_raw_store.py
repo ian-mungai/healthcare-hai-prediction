@@ -274,6 +274,23 @@ def test_an_archive_whose_members_differ_from_the_review_blocks_and_stores_nothi
     check((harness.outcome(run, unit["snapshot_id"]) or {})["reason"] == "raw_store_failed" and not stored_now, "nothing was stored")
 
 
+@pytest.mark.parametrize("reviewed", [True, False], ids=["reviewed_map", "single_table"])
+def test_an_archive_whose_data_member_is_a_page_is_blocked_with_the_reason_and_the_name_of_the_member(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, reviewed: bool
+) -> None:
+    bucket = TaskS3()
+    page = b"<!-- maintenance --><html><body>Unavailable</body></html>"
+    if reviewed:
+        run, unit = reviewed_archive_run(monkeypatch, tmp_path, bucket, archive({"one.csv": STORED, "two.csv": page, "notes.txt": b"notes\n"}))
+    else:
+        run, unit = file_run(monkeypatch, tmp_path, bucket, archive({"two.csv": page}), "a.zip")
+    check(harness.execute(run)["outcomes"] == {"blocked": 1}, "a page is no table")
+    record = harness.outcome(run, unit["snapshot_id"]) or {}
+    check(record["reason"] == "html_instead_of_data", f"the reason is the page, not the store: {record}")
+    check(record["detail"] == "html_instead_of_data: two.csv", f"the record names the member: {record}")
+    check(not [key for key in bucket.objects if key.startswith("raw/")], "nothing was stored")
+
+
 KEYED = ["bls_api_v2", "census_acs_api", "census_acs_detailed", "hud_api"]
 
 

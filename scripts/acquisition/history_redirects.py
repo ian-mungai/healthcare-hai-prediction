@@ -9,7 +9,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from scripts.acquisition import transport
+from scripts.acquisition import rate_limit, transport
 from scripts.acquisition.s3_store import encoded_json, write_once
 from scripts.acquisition.source_registry import read_json
 
@@ -30,7 +30,7 @@ def install_redirect(source: str, target: str) -> None:
     transport.SIGNED_REDIRECT_ROUTES[source] = target
 
 
-class NoRedirect(urllib.request.HTTPRedirectHandler):
+class NoRedirect(transport.HeaderSet, urllib.request.HTTPRedirectHandler):
     """Leave redirect responses unopened so exact destinations can be reviewed."""
 
     def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> None:
@@ -56,7 +56,7 @@ def main() -> None:
             if response.status not in {302, 303, 307, 308}:
                 failed.append({"url": item["url"], "status": response.status})
                 continue
-            target = urllib.parse.urlsplit(response.headers.get("Location", ""))
+            target = urllib.parse.urlsplit(rate_limit.headers_of(response).get("Location", ""))
             unsigned = urllib.parse.urlunsplit(target._replace(query="", netloc=target.netloc.removesuffix(":443")))
             install_redirect(item["url"], unsigned)
             reviewed.append(

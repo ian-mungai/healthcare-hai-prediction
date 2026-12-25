@@ -15,7 +15,25 @@ from typing import Any
 
 from scripts.acquisition.capture import receipt_validator, validate_receipt
 from scripts.acquisition.source_registry import read_json
-from scripts.acquisition.transport import CaptureError
+from scripts.acquisition.transport import CaptureError, page_for_data
+
+
+class PageMember(CaptureError):
+    """A csv or txt data member of a downloaded archive is a page. The message is the reason code and the member's name."""
+
+    reason = "html_instead_of_data"
+
+    def __init__(self, member: str) -> None:
+        super().__init__(f"{self.reason}: {member}")
+
+
+def refuse_page(path: Path, member: str, role: str) -> None:
+    """Refuse the extracted file at PATH when it is a csv or txt data member and its text is a page. A member has no media type, so its first bytes decide."""
+    if role != "data" or Path(member).suffix.lower() not in {".csv", ".txt"}:
+        return
+    with path.open("rb") as handle:
+        if page_for_data(handle.read(8192), None):
+            raise PageMember(member)
 
 
 def is_zip_container(path: Path) -> bool:
@@ -177,6 +195,7 @@ def storage_entries(receipt_path: Path, receipt: dict, validator: Any, overrides
             role = "data" if member["reference_kind"] is None else "reference"
             if selection:
                 relative, role = selection["storage_path"], selection["role"]
+            refuse_page(inventory_path.parent / member["storage_path"], member["archive_member"], role)
             name = re.sub(r"[^A-Za-z0-9._-]", "_", Path(relative).name)
             if not name or not name[0].isalnum():
                 name = "member_" + name

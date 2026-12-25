@@ -20,6 +20,7 @@ from contextlib import contextmanager
 from email.message import Message
 from email.utils import format_datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -35,6 +36,7 @@ from scripts.acquisition import (
     collect_mmd_api,
     collection_layout,
     lane_plan,
+    lane_shared,
     mapped_archives,
     redownload_controls,
     s3_store,
@@ -1682,6 +1684,263 @@ def test_an_mmd_unit_is_keyed_by_its_measure_and_year_and_needs_no_plan_item() -
         mode.unit_key_of(flagged, {"mode": "file", "mmd": first["mmd"]}) != mode.unit_key_of(flagged, {"mode": "file", "mmd": second["mmd"]}),
         "a flagged file unit is an MMD unit",
     )
+
+
+UNKNOWN = ["length_unknown"]
+PAGE = b"<!-- maintenance --><html><body>Unavailable</body></html>"
+
+
+@pytest.mark.parametrize("name", ["a.csv", "a.txt"])
+@pytest.mark.parametrize(
+    ("body", "media"),
+    [
+        (PAGE, "text/csv"),
+        (b"\xef\xbb\xbf \r\n\t<script>location.reload()</script>", "text/plain"),
+        ("\ufeff\n<div>Unavailable</div>".encode("utf-16-le"), "text/plain"),
+        (b"\x0c\x0b<meta charset='utf-8'>", "application/octet-stream"),
+        (b"The service is unavailable.", "text/html"),
+        (b"The service is unavailable.", "Text/HTML; charset=UTF-8"),
+    ],
+    ids=["comment", "marked_script", "wide_div", "feed_meta", "html_media", "html_media_with_charset"],
+)
+def test_a_page_in_place_of_a_csv_or_txt_data_unit_is_refused_and_completes_nothing(tmp_path: Path, name: str, body: bytes, media: str) -> None:
+    world = World(tmp_path, [name])
+    specs = read_json(tmp_path / "capture_specs.json")["specs"]
+    next(iter(specs.values()))["expected_format"] = name.rsplit(".", 1)[-1]
+    world.write_inputs(specs)
+    url = world.units[0]["url"]
+    world.site.override[url] = Response(body, url, headers={"Content-Type": media})
+    failed = world.run()["units"]["failed"]
+    check([item["reason"] for item in failed] == ["html_instead_of_data"], f"the page is refused as a page: {failed}")
+    check(world.records() == {}, "the page has no completion record")
+    check(world.site.asked == [url], f"a page is not asked for again: {world.site.asked}")
+
+
+def test_a_reference_text_that_starts_with_markup_is_still_captured(tmp_path: Path) -> None:
+    world = World(tmp_path, ["notes.txt"])
+    specs = read_json(tmp_path / "capture_specs.json")["specs"]
+    spec = next(iter(specs.values()))
+    spec["expected_format"], spec["receipt_template"]["role"] = "txt", "methodology"
+    world.write_inputs(specs)
+    url = world.units[0]["url"]
+    world.site.override[url] = Response(b"<notes> of the publisher\n", url, headers={"Content-Type": "text/html"})
+    units = world.run()["units"]
+    check(len(units["completed"]) == 1, f"the check of the data units leaves a reference document alone: {units}")
+
+
+def test_a_unit_whose_file_differs_from_its_recorded_digest_completes_and_is_named_in_the_run_record(tmp_path: Path) -> None:
+    world = World(tmp_path, ["replaced.csv", "same.csv", "unrecorded.csv"])
+    specs = read_json(tmp_path / "capture_specs.json")["specs"]
+    replaced, same, _ = specs.values()
+    replaced["receipt_template"]["expected_sha256"] = "0" * 64
+    same["receipt_template"]["expected_sha256"] = hashlib.sha256(world.bodies[world.units[1]["url"]]).hexdigest()
+    world.write_inputs(specs)
+    lines: list[dict] = []
+    first = world.run(log=lines.append)
+    notes = {item["snapshot_id"]: item.get("notes") for item in first["units"]["completed"]}
+    expected = {unit["snapshot_id"]: found for unit, found in zip(world.units, (["digest_differs"], None, None), strict=True)}
+    check(notes == expected, f"only the replaced file is named: {notes}")
+    logged = {line["snapshot_id"]: line.get("notes") for line in lines}
+    check(logged == expected, f"the job log names it too: {logged}")
+    again = world.run(recheck=True)["units"]["unchanged"]
+    check({item["snapshot_id"]: item.get("notes") for item in again} == expected, f"a monthly run names it again: {again}")
+
+
+def member_archive(files: dict[tuple[str, ...], bytes]) -> bytes:
+    """A zip with one member for each chain of names. A chain of two names is a member of a nested zip."""
+    buffer, nested = io.BytesIO(), {chain[0]: body for chain, body in files.items() if len(chain) == 1}
+    for outer, inner in [chain for chain in files if len(chain) == 2]:
+        nested[outer] = member_archive({(inner,): files[(outer, inner)]})
+    with zipfile.ZipFile(buffer, "w") as handle:
+        for name, body in nested.items():
+            handle.writestr(name, body)
+    return buffer.getvalue()
+
+
+def members_world(folder: Path, files: dict[tuple[str, ...], tuple[str, bytes]]) -> World:
+    """A world with one archive unit, whose reviewed members have the given roles and bodies."""
+    members = [{"member_chain": list(chain), "role": role, "dataset_id": "synthetic_table"} for chain, (role, _) in files.items()]
+    world = World(folder, ["a.zip"], {"a.zip": members})
+    world.bodies[world.units[0]["url"]] = member_archive({chain: body for chain, (_, body) in files.items()})
+    return world
+
+
+@pytest.mark.parametrize("chain", [("release/data.csv",), ("release/DATA.TXT",), ("one.zip", "shared.csv")], ids=["csv", "upper_txt", "nested_csv"])
+def test_an_archive_whose_csv_or_txt_data_member_is_a_page_is_refused_and_names_the_member(tmp_path: Path, chain: tuple[str, ...]) -> None:
+    world = members_world(tmp_path, {("plain.csv",): ("data", csv_body(1)), chain: ("data", b"\xef\xbb\xbf\r\n" + PAGE)})
+    failed = world.run()["units"]["failed"]
+    check([item["reason"] for item in failed] == ["html_instead_of_data"], f"the member is refused as a page: {failed}")
+    check("/".join(chain) in failed[0]["detail"] and "plain.csv" not in failed[0]["detail"], f"the detail names the one member: {failed}")
+    check(world.records() == {} and world.intents() == {} and not world.bucket.names(DATASETS), "nothing of the archive is stored")
+
+
+def test_an_archive_keeps_its_reference_members_and_other_data_members_that_start_with_markup(tmp_path: Path) -> None:
+    files: dict[tuple[str, ...], tuple[str, bytes]] = {
+        ("plain.csv",): ("data", csv_body(1)),
+        ("notes.txt",): ("reference", b"<notes> of the publisher\n"),
+        ("table.xml",): ("data", b"<table><row>1</row></table>\n"),
+    }
+    units = members_world(tmp_path, files).run()["units"]
+    check(len(units["completed"]) == 1, f"the check looks at csv and txt data members only: {units}")
+
+
+def headers_without_length(world: World, url: str, **headers: str) -> None:
+    reply = Response(world.bodies[url], url, headers=headers)
+    del reply.headers["Content-Length"]
+    world.site.override[url] = reply
+
+
+def test_a_reply_that_states_no_length_completes_and_is_named_in_the_run_record(tmp_path: Path) -> None:
+    world = World(tmp_path, ["open.csv", "chunked.csv", "stated.csv", "listed.csv", "other.csv"])
+    for index, coding in (
+        (0, {}),
+        (1, {"Transfer-Encoding": "chunked"}),
+        (3, {"Transfer-Encoding": "gzip, Chunked"}),
+        (4, {"Transfer-Encoding": "notchunked"}),
+    ):
+        headers_without_length(world, world.units[index]["url"], **coding)
+    lines: list[dict] = []
+    units = world.run(log=lines.append)["units"]
+    notes = {item["snapshot_id"]: item.get("notes") for item in units["completed"]}
+    expected = {unit["snapshot_id"]: found for unit, found in zip(world.units, (UNKNOWN, None, None, None, UNKNOWN), strict=True)}
+    check(notes == expected, f"only the reply with neither a length nor chunks is named: {notes}")
+    check({line["snapshot_id"]: line.get("notes") for line in lines} == expected, f"the job log names it too: {lines}")
+
+
+def test_a_reply_without_a_length_does_not_name_the_next_unit_that_uses_a_connection_of_its_own(tmp_path: Path) -> None:
+    world = World(tmp_path, ["open.csv", "own.csv"])
+    headers_without_length(world, world.units[0]["url"])
+
+    def adapter(unit: dict, spec: dict, folder: Path, run: mode.CaptureRun, counted: Any) -> Path:
+        """The second unit is fetched outside the run's opener, as a collector with its own connection does."""
+        return mode.capture_file(unit, spec, folder, run, counted if unit["url"] == world.units[0]["url"] else opener(world.site))
+
+    units = world.run(adapters={"file": adapter})["units"]["completed"]
+    check([item.get("notes") for item in units] == [["length_unknown"], None], f"each unit has the notes of its own replies: {units}")
+
+
+@pytest.mark.parametrize(
+    ("open_replies", "expected"),
+    [(("extra",), UNKNOWN), (("last",), UNKNOWN), (("extra", "last"), UNKNOWN), ((), None)],
+    ids=["first", "last", "both", "neither"],
+)
+def test_a_kept_file_that_stated_no_length_names_its_unit_whatever_its_other_replies_state(
+    tmp_path: Path, open_replies: tuple[str, ...], expected: list[str] | None
+) -> None:
+    world = World(tmp_path, ["a.csv"])
+    urls = {"last": world.units[0]["url"], "extra": world.units[0]["url"].replace("a.csv", "extra.csv")}
+    world.bodies[urls["extra"]] = csv_body(9)
+    for name in open_replies:
+        headers_without_length(world, urls[name])
+
+    def adapter(unit: dict, spec: dict, folder: Path, run: mode.CaptureRun, counted: Any) -> Path:
+        """A collector that keeps two files for its unit."""
+        found = transport.download(urls["extra"], folder / "extra", "extra.csv", "csv", "data", transport.Limits(attempts=1), opener=counted)
+        check(found.complete, f"the first file is kept: {found.failure}")
+        return mode.capture_file(unit, spec, folder, run, counted)
+
+    (unit,) = world.run(adapters={"file": adapter})["units"]["completed"]
+    check(unit.get("notes") == expected, f"the note belongs to the unit: {unit}")
+
+
+class CutBody(io.BytesIO):
+    """The body of a reply whose connection is reset at the first read."""
+
+    def read(self, size: int | None = -1) -> bytes:
+        raise ConnectionResetError
+
+
+class FirstWithoutLength(Publisher):
+    """The publisher stand-in whose first reply has the given status and body and states no length. Every later reply states one."""
+
+    def __init__(self, web: Web, status: int, body: io.BytesIO, location: str | None) -> None:
+        super().__init__(web)
+        self.status, self.body, self.location, self.sent = status, body, location, 0
+
+    def https_open(self, request: Any) -> Any:
+        self.sent += 1
+        if self.sent > 1:
+            return super().https_open(request)
+        headers = Message()
+        if self.location is not None:
+            headers["Location"] = self.location
+        return Answer(self.body, headers, request.full_url, self.status)
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "moved"),
+    [(302, io.BytesIO(), True), (503, io.BytesIO(b"busy"), False), (200, CutBody(b"id"), False)],
+    ids=["redirect", "refused", "cut"],
+)
+def test_a_reply_that_the_unit_does_not_keep_never_names_it_for_a_missing_length(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: int, body: io.BytesIO, moved: bool
+) -> None:
+    monkeypatch.setattr(transport.time, "sleep", lambda seconds: None)
+    world = World(tmp_path, ["a.csv"])
+    location = world.units[0]["url"].replace("a.csv", "moved.csv") if moved else None
+    if location is not None:
+        world.bodies[location] = csv_body(1)
+    publisher = FirstWithoutLength(world.site, status, body, location)
+    units = world.run(opener=transport.ReviewedTransport(urllib.request.ProxyHandler({}), publisher))["units"]
+    check(publisher.sent == 2 and len(units["completed"]) == 1, f"the second reply is the file: {publisher.sent} {units}")
+    check("notes" not in units["completed"][0], f"the file that was kept stated its length: {units}")
+
+
+def test_a_reply_without_headers_counts_as_one_that_states_no_length() -> None:
+    observer = mode.Observer(byte_cap=10**6)
+    reply = SimpleNamespace(status=200)
+    observer.note(reply)
+    observer.read(lambda _response, size: b"id"[:size], reply, 100)
+    check(observer.length_unknown, "a missing header set states no length")
+
+
+class WithoutHeaders(Publisher):
+    """The publisher stand-in whose replies have STATUS and no header set."""
+
+    def __init__(self, web: Web, status: int) -> None:
+        super().__init__(web)
+        self.status = status
+
+    def https_open(self, request: Any) -> Any:
+        answer = super().https_open(request)
+        answer.headers, answer.code = None, self.status
+        return answer
+
+
+@pytest.mark.parametrize("split", [False, True], ids=["whole_source", "split_source"])
+@pytest.mark.parametrize(("status", "reason"), [(200, None), (302, "http_302"), (404, "http_404"), (429, "http_429")])
+def test_a_publisher_reply_without_headers_gives_the_outcome_of_its_status(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: int, reason: str | None, split: bool
+) -> None:
+    monkeypatch.setattr(transport.time, "sleep", lambda _seconds: None)
+    world = World(tmp_path, ["a.csv"])
+    holds = {"holds": lane_shared.Holds(tmp_path / "holds", "lane_1")} if split else {}
+    units = world.run(opener=transport.ReviewedTransport(urllib.request.ProxyHandler({}), WithoutHeaders(world.site, status)), **holds)["units"]
+    check([item["reason"] for item in units["failed"]] == ([] if reason is None else [reason]), f"the status decides: {units}")
+    check([item.get("notes") for item in units["completed"]] == ([UNKNOWN] if reason is None else []), f"a kept file is named for its missing length: {units}")
+
+
+class ShortFirst(Site):
+    """The publisher stand-in whose first reply for each URL states the whole length and closes after half of the body."""
+
+    def open(self, request: Any, timeout: float) -> Any:
+        reply = super().open(request, timeout)
+        if self.asked.count(request.full_url) > 1:
+            return reply
+        body = self.bodies[request.full_url]
+        return Response(body[: len(body) // 2], request.full_url, headers={"Content-Length": str(len(body))})
+
+
+def test_a_connection_that_closes_early_once_completes_on_the_second_attempt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    waits: list[float] = []
+    monkeypatch.setattr(transport.time, "sleep", waits.append)
+    world = World(tmp_path, ["a.csv"])
+    world.site = ShortFirst(world.bodies)
+    units = world.run()["units"]
+    check(len(units["completed"]) == 1 and not units["paused_sources"], f"the unit completes and its source is not paused: {units}")
+    check(world.site.requests == 2 and waits == [1], f"one more request after the short wait: {world.site.requests} {waits}")
+    stored = [body for key, (_, body, _) in world.bucket.objects.items() if "/datasets/" in key and key.endswith("/a.csv")]
+    check(stored == [csv_body(1)], f"the stored object is the whole file: {stored}")
 
 
 def test_a_stale_expected_digest_in_a_receipt_template_is_ignored_and_a_reference_only_unit_still_gets_a_record(tmp_path: Path) -> None:

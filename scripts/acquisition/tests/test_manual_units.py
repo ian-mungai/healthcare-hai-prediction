@@ -452,6 +452,25 @@ def test_a_served_file_that_passes_the_contract_is_captured_with_a_completion_re
     check(not world.scratch.exists() or list(world.scratch.iterdir()) == [], "the unit's working files were removed")
 
 
+@pytest.mark.parametrize("status", [200, 429])
+def test_a_reply_without_headers_gives_the_unit_the_outcome_of_its_status(world: World, monkeypatch: pytest.MonkeyPatch, status: int) -> None:
+    [unit] = hud_units(world, 1)
+    world.site.serve(HUD_URL, Reply(status, hud_batch_workbook() if status == 200 else b""))
+    answer = world.site.https_open
+
+    def bare(request: Any) -> Any:
+        reply = answer(request)
+        reply.headers = None
+        return reply
+
+    monkeypatch.setattr(world.site, "https_open", bare)
+    world.run([unit])
+    if status == 200:
+        check(len(world.sink.captured) == 1 and read_all(world) == [], "the workbook is captured")
+    else:
+        check(only_stale(world, unit)["http_status"] == 429, "the refused unit is recorded with its status")
+
+
 def test_a_workbook_with_other_bytes_than_the_plan_binds_fails_the_contract(world: World) -> None:
     [unit] = hud_units(world, 1)
     serve_workbook(world, hud_workbook([*hud_rows(2010, 1), ["99998", "01001", "1", "0", "0", "1"]]))

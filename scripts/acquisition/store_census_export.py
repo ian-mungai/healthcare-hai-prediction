@@ -10,6 +10,7 @@ import zipfile
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from scripts.acquisition.archive_review import refuse_page
 from scripts.acquisition.capture import capture, receipt_validator, validate_receipt
 from scripts.acquisition.cli_tools import executable, run_argv
 from scripts.acquisition.collection_layout import load_routes, object_prefix
@@ -135,6 +136,7 @@ def main() -> None:
             member["reference_kind"] = "dictionary_candidate"
         if data:
             local = next((path.parent / "history_members").rglob(name))
+            refuse_page(local, "/".join(member["member_chain"]), member["role"])
             with local.open(newline="", encoding="utf-8-sig") as handle:
                 reader = csv.reader(handle)
                 header, labels = next(reader), next(reader)

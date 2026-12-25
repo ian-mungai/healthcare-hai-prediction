@@ -43,6 +43,7 @@ from scripts.acquisition import bls_api_transport, data_paths, restored_outcomes
 from scripts.acquisition import hud_xlsx_contract as download_metadata
 from scripts.acquisition import redownload_controls as controls
 from scripts.acquisition import redownload_route as route
+from scripts.acquisition.archive_review import PageMember
 from scripts.acquisition.capture import artifact_record, receipt_validator, validate_receipt
 from scripts.acquisition.collection_layout import capture_root, load_routes
 from scripts.acquisition.data_paths import current
@@ -66,6 +67,8 @@ ACTIVE = ("api", "direct_download", "approved_manual")
 BYTE_CAP = 128 * 2**30
 BLS_LIMIT = 450
 MAX_ATTEMPTS = 2
+# The most characters of an exception's message that a record keeps as its detail.
+DETAIL_LIMIT = 300
 RETRYABLE_STATUS = {408, 500, 502, 503, 504}
 RETRYABLE_FAILURE = {"URLError", "TimeoutError", "ConnectionResetError", "incomplete_read"}
 FORMATS = {".csv": "csv", ".txt": "txt", ".zip": "zip", ".xlsx": "xlsx", ".xls": "xls", ".pdf": "pdf", ".json": "json", ".docx": "docx", ".gz": "gzip"}
@@ -915,13 +918,20 @@ def store_fresh(unit: dict, run: Run, results: list[Any], companions: Sequence[t
 
 
 def stored_outcome(unit: dict, run: Run, fields: dict, results: list[Any], companions: Sequence[tuple[str, bytes, str]] = ()) -> dict:
-    """Store a task's fresh capture under the raw root and read it back. Without that the unit is blocked, whatever the comparison found."""
+    """Store a task's fresh capture under the raw root and read it back. Without that the unit is blocked, whatever the comparison found.
+
+    A page in place of a data member of an archive keeps its own reason code, and the detail names the member, as in capture mode.
+    """
     if run.task_storage is None or fields["outcome"] not in STORED_OUTCOMES:
         return fields
     try:
         return fields | {"stored": store_fresh(unit, run, results, companions)}
     except (Pause, Pending, controls.BudgetExceeded):
         raise
+    except PageMember as error:
+        record_diagnostic(run, unit["snapshot_id"], error)
+        detail = " ".join(str(error).split())[:DETAIL_LIMIT]
+        return fields | {"outcome": "blocked", "reason": error.reason, "detail": detail, "error_category": error_category(error)}
     except Exception as error:
         record_diagnostic(run, unit["snapshot_id"], error)
         return fields | {"outcome": "blocked", "reason": "raw_store_failed", "error_category": error_category(error)}

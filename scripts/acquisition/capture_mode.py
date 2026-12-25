@@ -16,6 +16,9 @@ units of its ``sources`` (and of its sub-lane ``part`` when the source is split)
 one state merged from theirs (``publisher_lanes.py``, ``lane_plan.py``). The sub-lanes of a split source share pauses and cooldowns through hold files, and
 a capped host has a limit on the requests open at once (``lane_shared.py``). For a process that ends before it returns them, ``unfinished_run`` gives the record
 of the unit outcomes it noted and lists the rest as not attempted.
+A captured unit's entry in the run record has ``notes`` when a person should look at the capture: ``digest_differs`` (the file is not the one whose digest the
+specification records, which a source changes by design) and ``length_unknown`` (a reply that the unit kept stated no length, so a cut file could not be told
+from a whole one).
 It sits beside the earlier redownload and compare paths in ``redownload.py``, which later work removes.
 """
 
@@ -65,6 +68,7 @@ from scripts.acquisition import (
 )
 from scripts.acquisition import completion_record as records
 from scripts.acquisition import ingestion_intent as intents
+from scripts.acquisition.archive_review import PageMember, refuse_page
 from scripts.acquisition.capture import capture, receipt_validator
 from scripts.acquisition.collection_layout import capture_root, load_routes
 from scripts.acquisition.mapped_archives import TREE_BYTES, expand_tree, stored_member_names
@@ -77,7 +81,7 @@ BYTE_CAP = 128 * 2**30
 STALE_RETRY = timedelta(hours=20)
 MAX_ATTEMPTS = 2
 MIN_DOWNLOAD_RATE = 512 * 1024
-DETAIL_LIMIT = 300
+DETAIL_LIMIT = redownload.DETAIL_LIMIT
 UNIT_FOLDER = re.compile(r"[a-f0-9]{64}")
 MANUAL_MODES = redownload.MANUAL_MODES
 COLLECTOR_MODES = frozenset(redownload.PLANNED) | {"mmd_api"}
@@ -95,6 +99,8 @@ LINEAGE_ID = {
 }
 URL_BOUND = frozenset({"file", "cms_owners_org", "onc_mu_hospital", "hcai_util_workbook"})
 REVERTED = "payload_reverted"
+CAPTURED = frozenset({"completed", "unchanged", "changed"})
+DIGEST_DIFFERS, LENGTH_UNKNOWN = "digest_differs", "length_unknown"
 # The reason of a unit whose stored record does not verify (it names another unit, source, mode or collection, or its objects differ): the refusal text, which
 # names keys, is the detail.
 RECORD_UNVERIFIED = "record_unverified"
@@ -189,6 +195,10 @@ class Observer:
         # unit's replies showed. A split source is paused at the reply, before the transport's own wait and retry, whatever that retry would get.
         self.on_429: Callable[[Any], Any] | None = None
         self.limited: Any = None
+        # Whether the last reply was an HTTP 200 that stated neither its length nor chunks, and whether the unit read such a reply to its end. No later reply
+        # clears the second, and a redirect, a refused reply and a reply that was cut off never set it.
+        self.unstated = False
+        self.length_unknown = False
 
     def sent(self, host: str | None = None) -> None:
         """Count a request, after it took a slot of its host when the host is capped and the process has slots, and after the hold check at this moment: a
@@ -208,8 +218,12 @@ class Observer:
             raise SourceHeld
 
     def note(self, response: Any) -> None:
-        """Look at a reply when it arrives: an HTTP 429 of a split source's unit writes the source's hold at once, with the resume time."""
+        """Look at a reply when it arrives: whether it states a length (no headers state none), and an HTTP 429 of a split source's unit writes the
+        source's hold at once, with the resume time."""
         status = getattr(response, "status", None) or getattr(response, "code", None)
+        headers = getattr(response, "headers", None) or {}
+        codings = {coding.strip().lower() for coding in (headers.get("Transfer-Encoding") or "").split(",")}
+        self.unstated = status == 200 and headers.get("Content-Length") is None and "chunked" not in codings
         if status == 429 and self.on_429 is not None and self.source is not None and self.limited is None:
             self.limited = self.on_429(response)
 
@@ -259,6 +273,7 @@ class Observer:
         reported = getattr(response, "isclosed", None)
         if ended or not body or (callable(reported) and reported()):
             self.finished(self.current())
+            self.length_unknown, self.unstated = self.length_unknown or self.unstated, False
         if size > left and len(body) >= left:
             raise ContractFailure("byte_cap_exceeded")
         return body
@@ -1402,6 +1417,8 @@ def archive_mapping(unit: Mapping[str, Any], spec: Mapping[str, Any], receipt_pa
         leaves = expand_tree(receipt_path.parent / artifact["storage_path"], Path(scratch) / "leaves", artifact["sha256"])
         if set(reviewed) != set(leaves):
             raise ContractFailure("archive_members_differ")
+        for chain, item in reviewed.items():
+            refuse_page(leaves[chain]["local_path"], "/".join(chain), item["role"])
         members = [
             {
                 "member_chain": list(chain),
@@ -1503,6 +1520,7 @@ class Result:
     status: str
     reason: str | None = None
     detail: str | None = None
+    notes: tuple[str, ...] = ()
 
 
 def rechecks(run: CaptureRun, unit: Mapping[str, Any]) -> bool:
@@ -1581,10 +1599,12 @@ def attempt(run: CaptureRun, unit: dict, spec: dict, key: str, opener: Any, stat
         if receipt["snapshot_status"] != "acquired_unvalidated":
             raise ContractFailure((receipt["quality_profile"]["checks_failed"] or ["capture_failed"])[0])
         mapping = archive_mapping(unit, spec, receipt_path, registry) if spec.get("archive_members") else None
+        recorded = spec.get("receipt_template", {}).get("expected_sha256") if adapter is None else None
+        notes = (DIGEST_DIFFERS,) if recorded is not None and receipt["artifacts"][0]["sha256"] != recorded else ()
         payload = records.payload_sha256(local_payload(receipt, mapping))
         target = records.record_key(run.root, key, payload)
         if rechecks(run, unit) and (decided := recheck_unit(run, unit, key, payload, receipt["acquisition"]["retrieved_at_utc"], expected)) is not None:
-            return decided
+            return replace(decided, notes=notes)
         generation = len(list_objects(run.storage, records.unit_prefix(run.root, key))) + 1
         try:
             snapshot_id = claim_intent(run, unit, key, generation, receipt["snapshot_id"])
@@ -1611,7 +1631,7 @@ def attempt(run: CaptureRun, unit: dict, spec: dict, key: str, opener: Any, stat
         )
         if body["payload_sha256"] != payload:
             raise ContractFailure("payload_differs_after_storage")
-        return close_unit(run, unit, key, target, records.encode(body), expected)
+        return replace(close_unit(run, unit, key, target, records.encode(body), expected), notes=notes)
     finally:
         if run.slots is not None:
             run.slots.release()
@@ -1626,6 +1646,8 @@ def failure_reason(error: Exception) -> str:
         return str(error)
     if isinstance(error, SpecError):
         return "spec_incomplete"
+    if isinstance(error, PageMember):
+        return error.reason
     return redownload.error_category(error)
 
 
@@ -1633,8 +1655,9 @@ def failure_detail(error: Exception) -> str:
     """What the run record says about a failed unit besides its code: the message of the project's own contract exceptions (``CaptureError``,
     ``RegistryError`` and ``ContractFailure`` with their subclasses), cut to ``DETAIL_LIMIT`` characters, and only the type name of any other exception. The
     messages are fixed text, except that a contract may name a value of a response after it checked the value against its public form (the HUD period and scope
-    check does, and shows a fixed placeholder for any other text); a response body, a request detail and a credential are never put in one. A
-    ``StorageError`` names its type only, because its text carries the storage service's own error code, which no record may hold."""
+    check does, and shows a fixed placeholder for any other text) or a member of the reviewed archive map (``PageMember``); a response body, a request detail
+    and a credential are never put in one. A ``StorageError`` names its type only, because its text carries the storage service's own error code, which no
+    record may hold."""
     if isinstance(error, (CaptureError, RegistryError, ContractFailure)) and not isinstance(error, StorageError):
         return " ".join(str(error).split())[:DETAIL_LIMIT]
     return type(error).__name__
@@ -1711,11 +1734,12 @@ def save_cooldown(run: CaptureRun, source: str, seconds: int, form: str, observe
 
 def log_unit(run: CaptureRun, item: Mapping[str, Any], status: str, **more: Any) -> None:
     """The log line of a unit: its snapshot ID, source and status. A failed or refused unit adds its reason and the same bounded detail that the run record
-    keeps (``failure_detail``), so the job log says why without the run record."""
+    keeps (``failure_detail``), so the job log says why without the run record. A unit with notes for a review adds them."""
     if run.log is not None:
         run.log(
             {"snapshot_id": item["snapshot_id"], "source_id": item["source_id"], "status": status}
             | ({"reason": item["reason"], "detail": item["detail"]} if "detail" in item else {})
+            | ({"notes": item["notes"]} if "notes" in item else {})
             | more
         )
 
@@ -1732,10 +1756,13 @@ def unverified_entry(key: str, unit: Mapping[str, Any], detail: str | None) -> d
 
 
 def entry(result: Result) -> dict[str, Any]:
-    """The run record's entry of a unit. A failed or refused unit also names its detail: the exception's detail, else its refusal text."""
+    """The run record's entry of a unit. A failed or refused unit also names its detail: the exception's detail, else its refusal text. A unit with notes for a
+    review names them."""
     item = {"unit_key": result.key, "source_id": result.unit["source_id"], "snapshot_id": result.unit["snapshot_id"], "reason": result.reason}
     if result.status in {"failed", "refused"}:
         item["detail"] = (result.detail if result.detail is not None else str(result.reason))[:DETAIL_LIMIT]
+    if result.notes:
+        item["notes"] = list(result.notes)
     return item
 
 
@@ -2075,7 +2102,7 @@ def process(run: CaptureRun, units: list[dict], specs: dict[str, dict], queue_sh
             state["attempts"][key] = state["attempts"].get(key, 0) + 1
             limited: RateLimit | None = None
             started_with = journal.faults
-            observer.source, observer.refused, observer.limited = source, False, None
+            observer.source, observer.refused, observer.limited, observer.unstated, observer.length_unknown = source, False, None, False, False
             sent_before = observer.requests
             try:
                 result = attempt(run, unit, spec, key, opener, state, expected)
@@ -2083,6 +2110,8 @@ def process(run: CaptureRun, units: list[dict], specs: dict[str, dict], queue_sh
                 result = Result(key, unit, "failed", failure_reason(error), failure_detail(error))
                 limited = error if isinstance(error, RateLimit) else None
             observer.source = None
+            if observer.length_unknown and result.status in CAPTURED:
+                result = replace(result, notes=(*result.notes, LENGTH_UNKNOWN))
             state["bytes_downloaded"] = observer.bytes
             if observer.limited is not None and result.status in {"failed", "refused"}:
                 # The reply was a 429 when it arrived: the hold was written then, and any retry after it was refused. The unit ends as limited, with the
