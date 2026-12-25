@@ -134,8 +134,10 @@ DERIVED_EVENTS = (
     ("EV4", date(2023, 1, 1), DERIVED_CCN, "990016", "ACQ"),
 )
 # SVI editions (county, edition, population, area in square miles; None leaves the area row out). County 01001: the area of 2023 is zero, and 2021 has a
-# population but no area, so the window 2022 pairs the editions of 2020, not the population of 2021 with the area of 2020. County 12001 (hospital 990005) has
-# no pair: 2021 has a population and no area, and the area row of 2020 has no value (see DERIVED_SVI_NO_VALUE).
+# population but no area, so the window 2022 has no density: neither the area nor the whole edition of 2020 stands in. County 12001 (hospital 990005) has no
+# density either: 2021 has a population and no area, and the area row of 2020 has no value (see DERIVED_SVI_NO_VALUE). County 13001 (hospital 990020) is
+# in the edition of 2020 only, so it has no value of any later window. The edition 2021 has a population of the county 09001 and an area of the planning region
+# 09110 of the Connecticut hospital 990004: two geographies give no density.
 DERIVED_SVI = (
     ("01001", "2020", 50000.0, 100.0),
     ("01001", "2021", 55000.0, None),
@@ -143,6 +145,9 @@ DERIVED_SVI = (
     ("01001", "2023", 70000.0, 0.0),
     ("12001", "2020", 80000.0, None),
     ("12001", "2021", 90000.0, None),
+    ("13001", "2020", 30000.0, 300.0),
+    ("09001", "2021", 55000.0, None),
+    ("09110", "2021", None, 100.0),
 )
 # SVI area rows that are published with no number (county, edition): the row exists and the value is missing.
 DERIVED_SVI_NO_VALUE = (("12001", "2020"),)
@@ -153,6 +158,81 @@ DERIVED_RUCC = (("01001", "2013", "3"), ("48001", "2013", "9"), ("12001", "2013"
 TIE_CCN = "990020"
 TIE_COUNTY = "13001"
 TIE_YEAR = 2023
+# County context and owner cases (scripts/features/derived_column_cases.py): hospitals with the windows 2022 to 2024, each in a county of its own.
+CONTEXT_YEARS = (2022, 2023, 2024)
+CONTEXT_HOSPITALS = {
+    "990021": ("MS", "28001", "38001"),
+    "990022": ("MS", "28003", "38003"),
+    "990023": ("MS", "28005", "38005"),
+    # A Connecticut hospital whose ZIP spans two planning regions, so only its old county is known.
+    "990024": ("CT", "09003", "06002"),
+    # The two codes of Valdez, Alaska: the retired census area and its successor.
+    "990025": ("AK", "02261", "99686"),
+    "990026": ("AK", "02063", "99687"),
+}
+# HPSA components: (ID, county, designated, withdrawn, last updated, score). One of 28001 was rescored in 2024. In 28003 one was updated on the start of the
+# window 2023 and one left force in 2016 and was updated later. One of 28005 has no designation date. The one of 09003 has no update date
+# and one of the two of 02261 has no score.
+CONTEXT_HPSA = (
+    ("H1", "28001", date(2010, 1, 1), None, date(2024, 5, 1), 19.0),
+    ("H2", "28001", date(2012, 1, 1), None, date(2015, 1, 1), 12.0),
+    ("H3", "28003", date(2011, 1, 1), None, date(2023, 1, 1), 15.0),
+    ("H4", "28003", date(2009, 1, 1), date(2016, 1, 1), date(2024, 6, 1), 25.0),
+    ("H5", "28005", None, None, date(2015, 1, 1), 14.0),
+    ("H6", "28005", date(2012, 1, 1), None, date(2015, 1, 1), 12.0),
+    ("H7", "09003", date(2012, 1, 1), None, None, 13.0),
+    ("H8", "02261", date(2012, 1, 1), None, date(2015, 1, 1), 12.0),
+    ("H9", "02261", date(2012, 1, 1), None, date(2015, 1, 1), None),
+)
+# MUA components, the same columns. The one of 09003 has no update date and one of the two of 02261 has no score.
+CONTEXT_MUA = (
+    ("M1", "28001", date(1994, 1, 1), None, date(2022, 6, 1), 40.0),
+    ("M2", "28005", None, None, date(2000, 1, 1), 55.0),
+    ("M3", "28005", date(1994, 1, 1), None, date(2000, 1, 1), 50.0),
+    ("M4", "09003", date(1994, 1, 1), None, None, 45.0),
+    ("M5", "02261", date(1994, 1, 1), None, date(2000, 1, 1), 50.0),
+    ("M6", "02261", date(1994, 1, 1), None, date(2000, 1, 1), None),
+)
+# County rows of SAIPE, SAHIE and geographic variation: (year, county, value). No county has a row of 2021. The rows of 2022 hold the Connecticut planning
+# regions and the new Alaska code in place of the old codes, and the row of 28003 is published with a missing mark.
+CONTEXT_COUNTY_VALUES = (
+    *((2020, county, 40.0 + number) for number, county in enumerate(("28001", "28003", "28005", "09001", "09003", "02261"))),
+    *((2022, county, 60.0 + number) for number, county in enumerate(("28001", "28005", "09110", "09140", "02063"))),
+    (2022, "28003", None),
+)
+# Two owner releases of the seed ownership_release_periods: the first has no private equity and REIT columns, the second has both.
+CONTEXT_OWNER_RELEASES = (
+    ("da87dcbeaf6da24660da5095e99f2fd726af2c88989e1f148ff37ee792146af9", False),
+    ("32bef778f85ebbd0d980afddc08efffb77d594c8e6840cde04f14ef9c00be72e", True),
+)
+# Medicare inpatient rows: (hospital, data year, average age, discharges, beneficiaries, dual beneficiaries, discharges by DRG). A DRG that is not named has
+# no row, as a cell under 11 discharges, and None is a row without a count. 990021 lacks the DRGs 870 and 872 in 2021 and the count of 870 in 2022; its average
+# age and its dual count are blank in 2021. 2023 has a provider file and no DRG file.
+CONTEXT_INPATIENT: tuple[tuple[str, int, float | None, float, float, float | None, dict[str, float | None]], ...] = (
+    ("990021", 2020, 70.0, 400.0, 300.0, 30.0, {"870": 20.0, "871": 40.0, "872": 20.0}),
+    ("990021", 2021, None, 400.0, 300.0, None, {"871": 40.0}),
+    ("990021", 2022, 72.0, 400.0, 0.0, 30.0, {"870": None, "871": 40.0, "872": 20.0}),
+    ("990022", 2021, 71.0, 200.0, 100.0, 50.0, {"870": 11.0, "871": 28.0, "872": 11.0}),
+    ("990022", 2023, 73.0, 200.0, 100.0, 50.0, {}),
+)
+# IPPS impact files: (rule fiscal year, field, published text). The file of 2021 marks the beds as missing with a dot and leaves the wage area blank.
+CONTEXT_IMPACT = (
+    (2020, "beds", "120"),
+    (2020, "average_daily_census", "60"),
+    (2020, "urgeo", "LURBAN"),
+    (2021, "beds", "."),
+    (2021, "average_daily_census", "66"),
+    (2021, "urgeo", None),
+    (2022, "beds", "130"),
+    (2022, "average_daily_census", "."),
+    (2022, "urgeo", "RURAL"),
+)
+# Cost reports of 990021 (year, beds, type of control) and its occupational-mix surveys (end, RN hours, a second copy's RN hours): the latest report before the
+# window 2022 leaves both blank, and the latest survey before the window 2023 has no hours.
+CONTEXT_REPORTS = ((2020, 100.0, "2"), (2021, None, None), (2022, 110.0, "4"))
+CONTEXT_SURVEYS = ((date(2021, 6, 30), None, 9.0), (date(2022, 6, 30), None, None))
+# WONDER deaths of the single-race database: (county, year, deaths). None is a suppressed count, whose token columns read Suppressed.
+CONTEXT_WONDER = (("28001", 2020, 15.0), ("28001", 2021, None), ("28003", 2020, None), ("28003", 2021, 17.0))
 Rows = dict[str, list[dict[str, Any]]]
 INSERT_SQL = 'insert into main."{table}" ({names}) values ({marks})'
 COPY_SQL = "copy (select * from main.\"{table}\") to '{path}' (format parquet)"
@@ -376,6 +456,180 @@ def onc_product(ccn: str, start: date, end: date, developer: str, number: str) -
     }
 
 
+def context_rows(rows: Rows) -> None:
+    """The gold rows of the county context and owner cases: shortage designations, county sources whose latest year holds other codes and owner releases."""
+    for ccn, (state, county, zip_code) in CONTEXT_HOSPITALS.items():
+        for year in CONTEXT_YEARS:
+            rows["fct_pos_snapshot"].append(snapshot(ccn, date(year - 1, 12, 31), state_code=state, zip_code=zip_code, county_fips=county))
+    for region in ("09110", "09140"):
+        rows["bridge_zip_county"].append(
+            {
+                "quarter_label": "2021Q1",
+                "quarter_start_date": date(2021, 1, 1),
+                "quarter_end_date": date(2021, 3, 31),
+                "zip_code": "06002",
+                "county_fips": region,
+                "county_scope": "connecticut",
+                "usps_state": "CT",
+                "res_ratio": 0.5,
+                "tot_ratio": 0.5,
+                "hud_row_key": f"ct-06002-{region}-2021q1",
+                "is_connecticut": True,
+            }
+        )
+    for key, county, designated, withdrawn, updated, score in CONTEXT_HPSA:
+        rows["fct_hpsa_component"].append(
+            {
+                "hpsa_row_key": key,
+                "hpsa_id": key,
+                "county_fips": county,
+                "hpsa_status": "Withdrawn" if withdrawn else "Designated",
+                "designation_date": designated,
+                "withdrawn_date": withdrawn,
+                "last_update_date": updated,
+                "hpsa_score": score,
+            }
+        )
+    for key, county, designated, withdrawn, updated, score in CONTEXT_MUA:
+        rows["fct_mua_component"].append(
+            {
+                "mua_row_key": key,
+                "mua_id": key,
+                "county_fips": county,
+                "mua_status": "Withdrawn" if withdrawn else "Designated",
+                "designation_date": designated,
+                "withdrawal_date": withdrawn,
+                "update_date": updated,
+                "imu_score": score,
+            }
+        )
+    for year, county, value in CONTEXT_COUNTY_VALUES:
+        key = f"{county}-{year}"
+        base = {"county_fips": county, "estimate_year": year}
+        missing = value is None
+        rows["fct_saipe_county_estimate"].append(
+            {**base, "saipe_row_key": key, "median_household_income": value, "missing_fields": ["median_household_income"] if missing else []}
+        )
+        rows["fct_sahie_county_value"].append(
+            {**base, "sahie_row_key": key, "file_year": year, "is_all_groups": True, "pctui": value, "missing_fields": ["pctui"] if missing else []}
+        )
+        rows["fct_gv_county_value"].append(
+            {
+                "gv_value_key": key,
+                "data_year": year,
+                "county_fips": county,
+                "field": "bene_dual_pct",
+                "bene_age_lvl": "All",
+                "value_published": "*" if missing else str(value),
+                "value_number": value,
+            }
+        )
+    rows["fct_enrollment_release"].append(
+        {"enrollment_id": "I990021", "state": "MS", "zip_code": "38001", "ccn": "990021", "enrollment_key": "990021-e1", "period_end": date(2021, 12, 31)}
+    )
+    for number, (member, published) in enumerate(CONTEXT_OWNER_RELEASES):
+        rows["fct_hospital_owner_release"].append(
+            {
+                "owner_row_key": f"owner-{number}",
+                "member_sha256": member,
+                "enrollment_id": "I990021",
+                "associate_id_owner": "O1",
+                "role_code": "34",
+                "private_equity_company_owner": True if published else None,
+                "reit_owner": False if published else None,
+                "flags_published": published,
+            }
+        )
+
+
+def unpublished_rows(rows: Rows) -> None:
+    """The gold rows whose latest period before a window hides or lacks its value: inpatient summaries, impact files, cost reports, surveys and WONDER."""
+    for ccn, year, age, discharges, people, dual, groups in CONTEXT_INPATIENT:
+        files = {"ccn": ccn, "data_year": year, "release_year": year + 2}
+        rows["fct_medicare_inpatient_provider"].append(
+            {
+                **files,
+                "member_sha256": f"mup-{year}",
+                "provider_key": f"mup-{year}:{ccn}",
+                "bene_avg_age": age,
+                "tot_dschrgs": discharges,
+                "tot_benes": people,
+                "bene_dual_cnt": dual,
+            }
+        )
+        for code, count in groups.items():
+            rows["fct_medicare_inpatient_drg"].append(
+                {**files, "member_sha256": f"drg-{year}", "drg_key": f"drg-{year}:{ccn}:{code}", "drg_cd": code, "tot_dschrgs": count}
+            )
+    for year, field, text in CONTEXT_IMPACT:
+        rows["fct_ipps_impact_value"].append(
+            {
+                "member_sha256": f"impact-{year}",
+                "sheet_name": "",
+                "family": "impact",
+                "rule_fiscal_year": year,
+                "rule_stage": "final",
+                "ccn": "990021",
+                "field": field,
+                "is_numeric_field": field != "urgeo",
+                "value_text": text,
+                "value_number": float(text) if text and text.isdigit() else None,
+                "value_key": f"impact-{year}:{field}",
+            }
+        )
+    for year, beds, control in CONTEXT_REPORTS:
+        rows["fct_cost_report"].append(
+            {
+                "rpt_rec_num": f"U{year}",
+                "ccn": "990021",
+                "provider_ccn_raw": "990021",
+                "period_begin": date(year, 1, 1),
+                "period_end": date(year, 12, 30),
+                "file_fiscal_year": year,
+                "fiscal_year": year,
+                "reporting_days": 365,
+                "number_of_beds": beds,
+                "type_of_control": control,
+                "member_sha256": f"cost-U{year}",
+            }
+        )
+    for end, *copies in CONTEXT_SURVEYS:
+        for number, hours in enumerate(copies):
+            key = f"occmix-990021-{end.year}-{number}"
+            rows["fct_occupational_mix_survey"].append(
+                {
+                    "bronze_table": "occmix_fixture",
+                    "member_sha256": key,
+                    "sheet_name": "sheet",
+                    "source_row_number": number,
+                    "survey_row_key": key,
+                    "rule_fiscal_years": [end.year],
+                    "rule_stages": ["final"],
+                    "is_deleted": False,
+                    "ccn": "990021",
+                    "survey_start_date": date(end.year - 1, 7, 1),
+                    "survey_end_date": end,
+                    "rnhr": hours,
+                    "rows_for_provider_period": 2,
+                }
+            )
+    for county, year, deaths in CONTEXT_WONDER:
+        token = "Suppressed" if deaths is None else None
+        rows["fct_wonder_county_deaths"].append(
+            {
+                "wonder_row_key": f"wonder-{county}-{year}",
+                "wonder_database": "Underlying Cause of Death by Single Race",
+                "county_fips": county,
+                "data_year": year,
+                "deaths": deaths,
+                "deaths_token": token,
+                "population": 1000.0,
+                "crude_rate": deaths,
+                "crude_rate_token": token,
+            }
+        )
+
+
 def tie_rows(rows: Rows) -> None:
     """The gold rows of the row-choice ties of hospital 990020: two ONC performance periods with the same end, two influenza-vaccination windows (C154) with
     the same end and two different PLACES values of one edition (held in silver: no value, value_hold_reason). The row that the as-of rule names is inserted
@@ -420,6 +674,7 @@ def gold_rows(version: int = 1) -> Rows:
         "990007": [2017, 2018, 2019],
         **{ccn: list(years) for ccn, years in DERIVED_WINDOWS.items()},
         TIE_CCN: [TIE_YEAR],
+        **{ccn: list(CONTEXT_YEARS) for ccn in CONTEXT_HOSPITALS},
     }
     if version == 2:
         hospitals["990006"] = [2023, 2024]
@@ -601,6 +856,8 @@ def gold_rows(version: int = 1) -> Rows:
             )
     derived_rows(rows)
     tie_rows(rows)
+    context_rows(rows)
+    unpublished_rows(rows)
     for measure in ("PSI_90", "PSI_13"):
         for year in range(2020, 2025):
             rows["fct_complications_deaths_window"].append(
@@ -725,6 +982,16 @@ TABLES = (
     "fct_svi_county_value",
     "fct_rucc_county",
     "fct_occupational_mix_survey",
+    "fct_hpsa_component",
+    "fct_mua_component",
+    "fct_saipe_county_estimate",
+    "fct_sahie_county_value",
+    "fct_gv_county_value",
+    "fct_hospital_owner_release",
+    "fct_medicare_inpatient_provider",
+    "fct_medicare_inpatient_drg",
+    "fct_ipps_impact_value",
+    "fct_wonder_county_deaths",
 )
 
 

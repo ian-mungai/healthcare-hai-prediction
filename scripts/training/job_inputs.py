@@ -12,6 +12,7 @@ from typing import Any, Literal
 from jsonschema import Draft202012Validator
 
 from orchestration import training_contract
+from scripts.model_code import NON_PREDICTOR_CONTROLS
 from scripts.training.models.common import Dataset, Deadline, Feature, ModelError, ModelRequest
 from scripts.training.step_records import file_sha256
 
@@ -168,6 +169,9 @@ def model_request(
 
     ``with_cmi`` adds the case-mix index to the dataset without adding it to any feature list, so a model that leaves CMI out of its own specification can
     still supply the intercept-plus-CMI reference. The feature lists, and so the model's own fit, stay as they are.
+
+    The columns of ``NON_PREDICTOR_CONTROLS`` stay in the dataset, because the extract holds them, but every slot's list leaves them out. So no fit, no served
+    input, no drift baseline and no model record names one.
     """
     lists = feature_lists(root, model)
     known = catalog(root)
@@ -178,10 +182,12 @@ def model_request(
     forced = config["slots"]["m2_elastic_net"]["forced_references"]
     if len(forced) != 1 or forced[0] not in known:
         raise InputError("feature_lists", "the Elastic Net slot must force exactly one registered covariate")
+    lists = {slot: tuple(reference for reference in items if known[reference].control not in NON_PREDICTOR_CONTROLS) for slot, items in lists.items()}
     if with_cmi:
         references = sorted({*references, forced[0]})
     process_list = read_json(root / "config/training/feature_lists/m1_ols.json", "feature_list")["references"]
-    processes = tuple(reference for reference in process_list if reference in references and known[reference].family == PROCESS_FAMILY)
+    used = {reference for items in lists.values() for reference in items}
+    processes = tuple(reference for reference in process_list if reference in used and known[reference].family == PROCESS_FAMILY)
     try:
         data = Dataset(tuple(rows), tuple(known[reference] for reference in references), hai_type)
         return ModelRequest(data, lists, config, tuple(adjacency), processes, forced[0], threads(), Deadline.after(seconds))

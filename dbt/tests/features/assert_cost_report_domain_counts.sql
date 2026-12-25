@@ -1,7 +1,7 @@
 -- Fails when int_cost_report_domain_checks differs, for any control and fiscal year that states a domain or a floor, from the counts recomputed here from the
 -- numerator, the denominator and the recipe bounds, or from the nulls that int_cost_report_measures produced because of a bound or a floor; and for each row
 -- whose domain_status disagrees with its value. The recomputation does not read domain_status, so a status and a count that agree with each other but not
--- with the data fail.
+-- with the data fail. A row without a numerator has the status not_published and is in no count.
 with
 
 bounds as (
@@ -28,6 +28,7 @@ recomputed as (
         measures.domain_status,
         bounds.domain_min,
         bounds.domain_max,
+        measures.numerator is null as is_blank,
         coalesce(
             bounds.denominator_floor is not null and (measures.denominator is null or measures.denominator <= bounds.denominator_floor),
             false
@@ -50,6 +51,7 @@ classified as (
         fiscal_year,
         value_number,
         domain_status,
+        is_blank,
         is_bad_denominator,
         unbounded_value,
         not is_bad_denominator and (unbounded_value < domain_min or unbounded_value > domain_max) as is_out_of_domain
@@ -65,6 +67,7 @@ expected as (
         count(*) filter (where is_bad_denominator) as rows_bad_denominator,
         count(*) filter (where value_number is null and (is_bad_denominator or unbounded_value is not null)) as rows_nulled
     from classified
+    where not is_blank
     group by
         measure_control,
         fiscal_year
@@ -114,6 +117,11 @@ select
 from classified
 where
     domain_status is distinct from (
-        case when is_bad_denominator then 'denominator_not_positive' when is_out_of_domain then 'out_of_domain' else 'in_domain' end
+        case
+            when is_blank then 'not_published'
+            when is_bad_denominator then 'denominator_not_positive'
+            when is_out_of_domain then 'out_of_domain'
+            else 'in_domain'
+        end
     )
     or (domain_status <> 'in_domain' and value_number is not null)

@@ -1,7 +1,8 @@
--- One row per cost report and registry measure control of the cost-report recipe whose numerator the report publishes: the value by
--- the recipe's rule (value, code, ratio, per_day or ratio_per_day_denominator); a zero or missing denominator gives null,
--- never infinity (failure modes 339 and 340). The value is also null when the control's denominator is not above the recipe's floor or the value
--- lies outside the recipe's domain, and domain_status says which. Staging a measure does not make it a predictor.
+-- One row per cost report and registry measure control of the cost-report recipe: the value by the recipe's rule (value, code, ratio, per_day or
+-- ratio_per_day_denominator); a zero or missing denominator gives null, never infinity (failure modes 339 and 340). The value is also null when
+-- the report leaves the value or numerator blank, when the control's denominator is not above the recipe's floor or when the value lies outside
+-- the recipe's domain, and domain_status says which. A blank keeps its row, so an older report never stands in for it. Staging a measure does
+-- not make it a predictor.
 {{ config(materialized='table') }}
 
 with
@@ -42,24 +43,21 @@ reports as (
 ),
 
 amounts as (
-    unpivot (
-        select
-            rpt_rec_num,
-            {%- for column in cost_report_amount_columns() %}
-            {{ column }}{% if not loop.last %},{% endif %}
-            {%- endfor %}
-        from reports
-    ) on columns(* exclude (rpt_rec_num)) into name column_name value amount
+    select
+        rpt_rec_num,
+        column_name,
+        amount
+    from reports
+    unpivot include nulls (amount for column_name in ({{ cost_report_amount_columns() | join(', ') }}))
 ),
 
 codes as (
-    unpivot (
-        select
-            rpt_rec_num,
-            type_of_control,
-            provider_type
-        from reports
-    ) on type_of_control, provider_type into name column_name value code
+    select
+        rpt_rec_num,
+        column_name,
+        code
+    from reports
+    unpivot include nulls (code for column_name in (type_of_control, provider_type))
 ),
 
 ruled_measures as (
@@ -95,7 +93,8 @@ ruled_measures as (
 ),
 
 numeric_measures as (
-    -- A denominator that is missing or not above the floor, or a value outside the domain, gives a null value and the status that names the cause.
+    -- A blank numerator, a denominator that is missing or not above the floor or a value outside the domain gives a null value and the status that
+    -- names the cause.
     select
         rpt_rec_num,
         ccn,
@@ -112,6 +111,7 @@ numeric_measures as (
             else ruled_value
         end as value_number,
         case
+            when numerator is null then 'not_published'
             when denominator_floor is not null and (denominator is null or denominator <= denominator_floor) then 'denominator_not_positive'
             when ruled_value < domain_min or ruled_value > domain_max then 'out_of_domain'
             else 'in_domain'
@@ -131,7 +131,7 @@ code_measures as (
         cast(null as double) as denominator,
         codes.code as value_code,
         cast(null as double) as value_number,
-        'in_domain' as domain_status
+        case when codes.code is null then 'not_published' else 'in_domain' end as domain_status
     from measures
     inner join codes on measures.numerator_column = codes.column_name
     inner join reports on codes.rpt_rec_num = reports.rpt_rec_num

@@ -825,12 +825,11 @@ models:
 
   - name: int_cost_report_measures
     description: >
-      One row per cost report and registry measure control of the cost-report recipe whose numerator the report
-      publishes, computed by the cost-report recipe (failure modes 339 and 340): value, code, ratio, per_day
+      One row per cost report and registry measure control of the cost-report recipe, computed by the cost-report recipe (failure modes 339 and 340): value, code, ratio, per_day
       (numerator over reporting days) or ratio_per_day_denominator (numerator over the denominator per reporting day).
       A zero or missing denominator gives a null value_number, never infinity. Staging a measure does not make it a
       predictor; review_decision is the registry's. A value outside the domain or below the floor that the recipe states for its control is
-      removed: value_number is null and domain_status names the cause.
+      removed: value_number is null and domain_status names the cause. A report that leaves the value or numerator blank keeps its row without a value.
     meta:
       classification: Public
     columns:
@@ -876,13 +875,13 @@ models:
       - name: domain_status
         data_type: varchar
         description: >
-          in_domain (the value is kept, or the control states no domain and no floor), out_of_domain (the value lay outside the recipe's domain and is removed)
+          in_domain (the value is kept, or the control states no domain and no floor), not_published (the report leaves the value or numerator blank), out_of_domain (the value lay outside the recipe's domain and is removed)
           or denominator_not_positive (the denominator is missing or not above the recipe's floor and the value is removed).
         data_tests:
           - not_null
           - accepted_values:
               arguments:
-                values: [in_domain, out_of_domain, denominator_not_positive]
+                values: [in_domain, not_published, out_of_domain, denominator_not_positive]
       - name: measure_key
         data_type: varchar
         description: Report record number and measure control.
@@ -905,7 +904,7 @@ models:
         description: The cost report's fiscal year.
       - name: rows_evaluated
         data_type: bigint
-        description: The number of measure rows of the control in that fiscal year.
+        description: The number of measure rows of the control in that fiscal year; a report with a blank numerator is not counted.
       - name: rows_out_of_domain
         data_type: bigint
         description: The rows whose value lay outside the domain and was removed.
@@ -931,9 +930,10 @@ models:
 
   - name: int_impact_measures
     description: >
-      One row per impact-file release, CCN and registry measure field of source CMS_IPPS (family S04) whose value is
-      published, by the impact recipe (failure mode 353): value, code or ratio (C040, average daily census over beds;
-      a zero or missing denominator gives null). Staging a measure does not make it a predictor.
+      One row per impact-file release, CCN and registry measure field of source CMS_IPPS (family S04) that the file
+      holds, by the impact recipe (failure mode 353): value, code or ratio (C040, average daily census over beds;
+      a zero or missing denominator gives null). A blank or a missing mark keeps its row without a value. Staging a
+      measure does not make it a predictor.
     meta:
       classification: Public
     columns:
@@ -988,6 +988,15 @@ models:
         description: >
           The value by the rule (the field, or the field over the denominator field); null for a code rule and for a
           zero or missing denominator.
+      - name: value_note
+        data_type: varchar
+        description: >
+          Why the row has no value: not_published (a blank or a missing mark in the file) or denominator_not_positive (the denominator is zero
+          or missing); null when it has one.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [denominator_not_positive, not_published]
       - name: measure_key
         data_type: varchar
         description: File checksum, sheet name, CCN, measure control and field.
@@ -996,10 +1005,11 @@ models:
   - name: int_mup_measures
     description: >
       One row per Medicare inpatient provider summary and registry measure field of sources CMS-MUP-PROVIDER and
-      CMS_MEDICARE_PROVIDER (family S08) whose value or numerator is published, by the Medicare inpatient recipe:
+      CMS_MEDICARE_PROVIDER (family S08), by the Medicare inpatient recipe:
       value, ratio (a null or zero denominator gives null) or drg_share (C117, the published discharges of DRG 870 to
       872 over the provider total in the same data year, from the year's one DRG file, which can be an earlier
-      release; small cells are not published, so the share can be low). C084 has one row per race field; held and
+      release; null unless all three are published, because small cells are not). A value that is not published keeps
+      its row, and value_note names the reason. C084 has one row per race field; held and
       closed controls give no rows (failure modes 356, 357 and 360 to 363). Staging a measure does not make it a
       predictor.
     meta:
@@ -1040,7 +1050,16 @@ models:
                 values: [hold_definition, retain_conditional]
       - name: value_number
         data_type: double
-        description: The value by the rule; null for a null or zero denominator.
+        description: The value by the rule; null when value_note names a reason.
+      - name: value_note
+        data_type: varchar
+        description: >
+          Why the row has no value: not_published (the value or numerator is blank), case_group_not_published (one of the listed DRGs has no
+          published count) or denominator_not_positive (the denominator is zero or missing); null when it has one.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [case_group_not_published, denominator_not_positive, not_published]
       - name: measure_key
         data_type: varchar
         description: File checksum, CCN, measure control and field.
@@ -1344,7 +1363,8 @@ models:
       reports, IPPS impact files, Medicare inpatient summaries, occupational-mix surveys). Each takes the latest
       period that ends before the HAI window starts: the report period, the rule fiscal year (Oct 1 to Sep 30, most
       final stage), the data year or the survey. Values that disagree for one period are held; occupational-mix copies
-      within 0.0001 count as one value. Age in months, no limit; no eligibility choice.
+      within 0.0001 count as one value. A latest period without a value gives no value and value_note names the reason;
+      an older period never stands in for it. Age in months, no limit; no eligibility choice.
       Rows of the reviewed log and change fields (dbt/seeds/features/derived_fields.csv) sit beside them: a log is the natural log of the value (null when the value
       is not above 0); a change is the value of the chosen period minus that of the period before it (null when either is missing or the two period ends are more
       than 18 months apart).
@@ -1426,6 +1446,17 @@ models:
       - name: value_number
         data_type: double
         description: The value as a number; null when the values of one period disagree.
+      - name: value_note
+        data_type: varchar
+        description: >
+          Why the chosen period has no value: not_published (blank or marked as missing in the source), case_group_not_published (one of the
+          listed DRGs has no published count), denominator_not_positive (the denominator is zero, missing or not above the recipe's floor) or
+          out_of_domain (outside the recipe's domain); null when it has a value, without a period and when its values disagree. A log or change row
+          carries the note of its parent.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [case_group_not_published, denominator_not_positive, not_published, out_of_domain]
       - name: age_months
         data_type: bigint
         description: Calendar months from the period end to the window start, kept without a limit; null without a period.
@@ -1448,7 +1479,8 @@ models:
       rows). HHS capacity: the weeks of the calendar year before the window (ratio of sums for two fields, a sum of
       7-day sums, a mean of 7-day averages; a CCN-week with two HHS hospitals skipped and counted). ONC: the latest
       performance period ending before the start. Ownership: the latest owner release before the start through the
-      enrollment CCN, private equity and REIT flags from ownership roles only (Y or not_reported). Change of
+      enrollment CCN, private equity and REIT flags from ownership roles only (Y or not_reported, with the
+      number of owners, null when the release has no flag columns). Change of
       ownership: events in the year before the start (C069), 0 when there is none inside the register (a true zero from the reviewed coverage start of the
       register, 2016-01-01, seed register_coverage, never the earliest event of the data) and missing before it, with its any-event flag, and months since the latest (C070).
     meta:
@@ -1633,7 +1665,8 @@ models:
     description: >
       AL4a: one row per spine hospital-window and county control-field from PLACES, Medicare Geographic Variation, CDC
       WONDER, Mapping Medicare Disparities and RUCC, through the hospital's POS county: the latest data year (RUCC
-      vintage) that ends before the HAI window starts. PLACES: all-state measure-years only, the latest release of
+      vintage) that ends before the HAI window starts. A county that this period of the source does not hold has no
+      value, never the last one. PLACES: all-state measure-years only, the latest release of
       each data year; two rows of that release with different values are held (held_in_staging, value missing). WONDER 2018 to 2020 from the single-race database. Connecticut matches on its old county or its
       planning region.
     meta:
@@ -1720,10 +1753,12 @@ models:
     description: >
       AL4b: one row per spine hospital-window and county context control-field. ACS and SVI (the vintage or edition
       whose period ends before the window), SAIPE, SAHIE (all-group rows, latest file) and BLS (annual averages): the
-      latest period that ends before the start. HPSA and MUA: designations in force at the start, rebuilt from the
-      designation and withdrawal dates, with the highest score as published at the capture; undated withdrawals and
-      the 1970 date hold the window. RUCA from the hospital ZIP's code. HUD shares and the hospital service area are
-      in int_spine_linkage. Counties come from the filled spine; Connecticut matches on its old county or its planning
+      latest period of the whole source that ends before the start. A county or a field that this period does not hold
+      has no value, never the last one, and a value that this period does not publish is null. HPSA and MUA:
+      designations in force at the start, rebuilt from the designation and withdrawal dates, with the highest score as
+      published at the capture, or no score when one of them was updated on or after the start or has no update date; a
+      missing designation date, an undated withdrawal and the 1970 date hold the window. RUCA from the hospital ZIP's
+      code. HUD shares and the hospital service area are in int_spine_linkage. Counties come from the filled spine; Connecticut matches on its old county or its planning
       region (failure modes 604 to 611 and 634 to 637).
     meta:
       classification: Public
@@ -1774,19 +1809,22 @@ models:
         description: Last day of the data period used (for HPSA and MUA, the day before the window start); null when no period is used.
       - name: value_text
         data_type: varchar
-        description: The value as published or as a count; null when the values of one period disagree or the window is held.
+        description: The value as published or as a count, also the published missing mark of a null number; null when the values of one period disagree or the window is held.
       - name: value_number
         data_type: double
         description: The value as a number when it is one; null otherwise.
       - name: value_note
         data_type: varchar
         description: >
-          score_as_published_at_capture for HPSA and MUA scores (none_in_force when no designation is in force),
-          zip_code_approximation for RUCA; null otherwise.
+          score_as_published_at_capture for HPSA and MUA scores (none_in_force when no designation is in force,
+          updated_on_or_after_start when one in force was updated on or after the window start and update_date_not_published
+          when one in force has no update date, so its score at the start is not known, and score_not_published when one in
+          force has no score), zip_code_approximation for RUCA; null otherwise.
         data_tests:
           - accepted_values:
               arguments:
-                values: [none_in_force, score_as_published_at_capture, zip_code_approximation]
+                values:
+                  [none_in_force, score_as_published_at_capture, score_not_published, update_date_not_published, updated_on_or_after_start, zip_code_approximation]
       - name: alignment_status
         data_type: varchar
         description: aligned, no_period_before_start, held_in_staging or not_in_source.

@@ -14,6 +14,7 @@ from typing import Any
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
 
+from scripts.model_code import NON_PREDICTOR_CONTROLS
 from scripts.process import TimeoutExpired, run_command
 from scripts.training import targets
 
@@ -24,6 +25,8 @@ EXCLUDED_DECISIONS = frozenset(("exclude_primary", "comparison_only"))
 # A control on hold waits for a review of its definition or observations, so no feature list may name it. The rule is
 # exact: a child control with no hold rows of its own (C051.01 under C051) is not held by its parent.
 HOLD_DECISIONS = frozenset(("hold_definition", "hold_observations"))
+# The review decisions of the controls in NON_PREDICTOR_CONTROLS. The check below holds that record to the gold control bridges.
+NON_PREDICTOR_DECISIONS = frozenset(("linkage_only", "closed_not_predictor", "closed_unavailable_public_sources"))
 CMI_COLUMNS = frozenset(("cmi", "cmi_cases", "has_cmi", "is_cmi_held", "cmi_cases_log", "cmi_change"))
 # Counties nest in states, so their one-hot columns are collinear; geography enters through county context and the spatial test instead.
 LOCATION_COLUMNS = frozenset(("state_code", "county_fips"))
@@ -59,10 +62,12 @@ def _validate(path: Path, schema_path: Path) -> dict[str, Any]:
     return document
 
 
-def _bridge_controls(root: Path) -> tuple[set[str], dict[str, str]]:
-    """Return the excluded controls (every row of the all-row bridges and every excluding decision) and each held control with its hold decision."""
+def _bridge_controls(root: Path) -> tuple[set[str], dict[str, str], dict[str, str]]:
+    """Return the excluded controls (every row of the all-row bridges and every excluding decision), then each held control and each control that is no
+    predictor with its decision."""
     controls: set[str] = set()
     holds: dict[str, str] = {}
+    closed: dict[str, str] = {}
     paths = sorted((root / "dbt/seeds/gold").glob("*_bridge.csv"))
     missing = ALL_ROW_BRIDGES - {path.name for path in paths}
     if missing:
@@ -77,6 +82,8 @@ def _bridge_controls(root: Path) -> tuple[set[str], dict[str, str]]:
                 for row in reader:
                     if row["review_decision"] in HOLD_DECISIONS and row["measure_control"]:
                         holds.setdefault(row["measure_control"], row["review_decision"])
+                    if row["review_decision"] in NON_PREDICTOR_DECISIONS and row["measure_control"]:
+                        closed.setdefault(row["measure_control"], row["review_decision"])
                     if name not in ALL_ROW_BRIDGES and row["review_decision"] not in EXCLUDED_DECISIONS:
                         continue
                     control = row["measure_control"]
@@ -85,7 +92,7 @@ def _bridge_controls(root: Path) -> tuple[set[str], dict[str, str]]:
                     controls.add(control)
         except OSError as error:
             raise GuardError(f"{name}: cannot read control bridge ({type(error).__name__})") from error
-    return controls, holds
+    return controls, holds, closed
 
 
 def _columns(schema: dict[str, Any]) -> tuple[dict[str, tuple[dict[str, Any], dict[str, Any]]], set[str]]:
@@ -190,6 +197,17 @@ def _references(
         raise GuardError(f"{document['slot']}: feature list differs from its {document['scope']} scope. Regenerate the reviewed feature list.")
 
 
+def _non_predictors(listed: set[str], closed: dict[str, str]) -> None:
+    """Check that NON_PREDICTOR_CONTROLS names exactly the listed controls that a gold bridge closed or keeps for linkage only."""
+    for control in sorted((listed & set(closed)) - set(NON_PREDICTOR_CONTROLS)):
+        raise GuardError(
+            f"reference: listed control {control} has review decision {closed[control]} in the gold control bridges. "
+            "Name it in NON_PREDICTOR_CONTROLS of scripts/model_code.py, so that no model uses it."
+        )
+    for control in sorted(set(NON_PREDICTOR_CONTROLS) - (listed & set(closed))):
+        raise GuardError(f"NON_PREDICTOR_CONTROLS: stale entry {control}. No feature list holds it, or its review decision allows a predictor. Remove it.")
+
+
 def _labels(schema: dict[str, Any], lists: dict[str, list[dict[str, str]]]) -> None:
     for target in lists["target_candidates"]:
         number = target["hai_type"].split("_")[1]
@@ -224,7 +242,7 @@ def check(root: Path = ROOT, *, feature_schema: Path | None = None, git_commit: 
     if target_problems:
         raise GuardError("targets: " + "; ".join(target_problems))
     excluded = set(documents["excluded_controls"]["controls"])
-    bridge_controls, holds = _bridge_controls(root)
+    bridge_controls, holds, closed = _bridge_controls(root)
     if excluded != bridge_controls:
         raise GuardError("exclusions: bridge mismatch. Regenerate excluded_controls.json from all gold control bridges and their review decisions.")
     schema_path = feature_schema or root / "data_contracts/features/feature_schema.json"
@@ -236,6 +254,7 @@ def check(root: Path = ROOT, *, feature_schema: Path | None = None, git_commit: 
     forbidden = excluded | {entry["control"] for entries in lists.values() for entry in entries} | set(feature.get("excluded_controls", []))
     _labels(feature, lists)
     redundant = frozenset(entry["reference"] for entry in documents["redundant_features"]["features"])
+    listed: set[str] = set()
     for slot in SLOTS:
         key = f"feature_lists/{slot}"
         paths[key] = config / f"{key}.json"
@@ -243,8 +262,10 @@ def check(root: Path = ROOT, *, feature_schema: Path | None = None, git_commit: 
         if document["slot"] != slot:
             raise GuardError(f"{slot}.json: slot does not match the filename")
         _references(document, columns, servable, forbidden, redundant, holds)
+        listed.update(_control(columns[reference][1]) for reference in document["references"])
         if slot != "rq4_reduced" and not set(documents["models"]["slots"][slot]["forced_references"]).issubset(document["references"]):
             raise GuardError(f"{slot}: a forced covariate is missing from the feature list")
+    _non_predictors(listed, closed)
     _redundant(documents["redundant_features"], columns, servable)
     file_hashes = {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in sorted(paths.items())}
     config_hashes = {name: value for name, value in file_hashes.items() if name not in ("bundle", "model_contract")}

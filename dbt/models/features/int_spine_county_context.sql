@@ -1,6 +1,7 @@
 -- One row per spine hospital-window and county context control-field from ACS, SVI, SAIPE, SAHIE and BLS (the latest
--- vintage, edition or year that ends before the HAI window starts), HPSA and MUA designations in force at the start
--- (rebuilt from the designation and withdrawal dates) and RUCA codes for the hospital ZIP; the HUD and service-area
+-- vintage, edition or year that ends before the HAI window starts; no value when the source's latest one does not hold the
+-- county or publishes no value for it), HPSA and MUA designations in force at the start (rebuilt from the designation and withdrawal dates; no score
+-- when one of them was updated on or after the start or has no update date or score) and RUCA codes for the hospital ZIP; the HUD and service-area
 -- linkage is in int_spine_linkage. Counties come from the filled spine; Connecticut matches on its old county or its
 -- planning region (alignment step AL4b, failure modes 604 to 611 and 634 to 637, plans/alignment_20261008/failure_modes_al4.md).
 {{ config(materialized='table') }}
@@ -69,22 +70,20 @@ value_controls as (
 ),
 
 saipe_long as (
-    unpivot (
-        select
-            county_fips,
-            estimate_year,
-            poverty_all_pct,
-            poverty_all_pct_lb90,
-            poverty_all_pct_ub90,
-            poverty_all_count,
-            median_household_income,
-            median_household_income_lb90,
+    -- A missing value keeps its row, so an older year never stands in for it.
+    select
+        county_fips,
+        estimate_year,
+        missing_fields,
+        field,
+        value_number
+    from {{ ref('fct_saipe_county_estimate') }}
+    unpivot include nulls (
+        value_number for field in (
+            poverty_all_pct, poverty_all_pct_lb90, poverty_all_pct_ub90, poverty_all_count, median_household_income, median_household_income_lb90,
             median_household_income_ub90
-        from {{ ref('fct_saipe_county_estimate') }}
+        )
     )
-    on poverty_all_pct, poverty_all_pct_lb90, poverty_all_pct_ub90, poverty_all_count, median_household_income,
-    median_household_income_lb90, median_household_income_ub90
-    into name field value value_number
 ),
 
 sahie_latest as (
@@ -95,25 +94,22 @@ sahie_latest as (
         nipr,
         nui,
         pctui,
-        pctui_moe
+        pctui_moe,
+        missing_fields
     from {{ ref('fct_sahie_county_value') }}
     where is_all_groups
     qualify rank() over (partition by county_fips, estimate_year order by file_year desc) = 1
 ),
 
 sahie_long as (
-    unpivot (
-        select
-            county_fips,
-            estimate_year,
-            nipr,
-            nui,
-            pctui,
-            pctui_moe
-        from sahie_latest
-    )
-    on nipr, nui, pctui, pctui_moe
-    into name field value value_number
+    select
+        county_fips,
+        estimate_year,
+        missing_fields,
+        field,
+        value_number
+    from sahie_latest
+    unpivot include nulls (value_number for field in (nipr, nui, pctui, pctui_moe))
 ),
 
 periods as (
@@ -135,10 +131,11 @@ periods as (
         make_date(edition::integer, 12, 31) as period_end
     from {{ ref('fct_svi_county_value') }}
     union all
+    -- SAIPE and SAHIE publish a missing value as a dot.
     select
         county_fips,
         field,
-        value_number::varchar as value_text,
+        case when list_contains(missing_fields, field) then '.' else value_number::varchar end as value_text,
         value_number,
         'saipe' as measure_source,
         make_date(estimate_year, 12, 31) as period_end
@@ -147,7 +144,7 @@ periods as (
     select
         county_fips,
         field,
-        value_number::varchar as value_text,
+        case when list_contains(missing_fields, field) then '.' else value_number::varchar end as value_text,
         value_number,
         'sahie' as measure_source,
         make_date(estimate_year, 12, 31) as period_end
@@ -163,6 +160,49 @@ periods as (
         make_date(data_year, 12, 31) as period_end
     from {{ ref('fct_bls_county_series') }}
     where is_annual_average
+),
+
+source_counties as (
+    -- The counties each source publishes in each period, with or without a value.
+    select distinct
+        measure_source,
+        county_fips,
+        period_end
+    from periods
+),
+
+window_starts as (
+    select distinct window_start
+    from spine
+),
+
+source_latest as (
+    -- The latest period of each source, over all counties, that ends before each window start.
+    select
+        window_starts.window_start,
+        source_counties.measure_source,
+        max(source_counties.period_end) as period_end
+    from window_starts
+    inner join source_counties on window_starts.window_start > source_counties.period_end
+    group by
+        window_starts.window_start,
+        source_counties.measure_source
+),
+
+held_sources as (
+    -- The sources that still hold a window's county or region in that period. A code that left a source (a retired Connecticut or Alaska county) has no
+    -- value from it, never the last one. A year that a source skips for every county is no period, so it takes nothing away.
+    select distinct
+        spine.spine_key,
+        source_latest.measure_source,
+        source_latest.period_end
+    from spine_geos as spine
+    inner join source_latest on spine.window_start = source_latest.window_start
+    inner join source_counties
+        on
+            source_latest.measure_source = source_counties.measure_source
+            and source_latest.period_end = source_counties.period_end
+            and spine.geo_fips = source_counties.county_fips
 ),
 
 control_periods as (
@@ -182,25 +222,27 @@ control_periods as (
 ),
 
 value_candidates as (
-    -- The latest period that ends before the HAI window starts [604] [634]; two values for one period are held [632].
+    -- The values of the source's latest period that ends before the HAI window starts [604] [634]. A field that this period does not hold for the county has
+    -- no value: no older period stands in for it. Two values for one period are held [632], also when one of the two is missing. A Connecticut hospital has two
+    -- geographies, its old county and its planning region: the first and the last name the ones that gave the value.
     select
         spine.spine_key,
         control_periods.measure_control,
         control_periods.measure_source,
         control_periods.field,
         control_periods.period_end,
-        count(distinct coalesce(control_periods.value_text, control_periods.value_number::varchar)) > 1 as is_conflict,
+        count(distinct coalesce(control_periods.value_text, control_periods.value_number::varchar, '')) > 1 as is_conflict,
+        min(control_periods.county_fips) as first_geography,
+        max(control_periods.county_fips) as last_geography,
         max(control_periods.value_text) as value_text,
-        max(control_periods.value_number) as value_number,
-        row_number() over (
-            partition by spine.spine_key, control_periods.measure_control, control_periods.measure_source, control_periods.field
-            order by control_periods.period_end desc
-        ) as recency
+        max(control_periods.value_number) as value_number
     from spine_geos as spine
+    inner join held_sources on spine.spine_key = held_sources.spine_key
     inner join control_periods
         on
             spine.geo_fips = control_periods.county_fips
-            and spine.window_start > control_periods.period_end
+            and held_sources.measure_source = control_periods.measure_source
+            and held_sources.period_end = control_periods.period_end
     group by
         spine.spine_key,
         control_periods.measure_control,
@@ -209,14 +251,18 @@ value_candidates as (
         control_periods.period_end
 ),
 
-value_any_period as (
+value_later_period as (
+    -- The controls whose county has a period that ends on or after the start.
     select distinct
         spine.spine_key,
         control_periods.measure_control,
         control_periods.measure_source,
         control_periods.field
     from spine_geos as spine
-    inner join control_periods on spine.geo_fips = control_periods.county_fips
+    inner join control_periods
+        on
+            spine.geo_fips = control_periods.county_fips
+            and spine.window_start <= control_periods.period_end
 ),
 
 value_rows as (
@@ -233,7 +279,7 @@ value_rows as (
         case
             when chosen.is_conflict then 'held_in_staging'
             when chosen.spine_key is not null then 'aligned'
-            when value_any_period.spine_key is not null then 'no_period_before_start'
+            when value_later_period.spine_key is not null then 'no_period_before_start'
             else 'not_in_source'
         end as alignment_status
     from spine
@@ -244,27 +290,28 @@ value_rows as (
             and value_controls.measure_control = chosen.measure_control
             and value_controls.measure_source = chosen.measure_source
             and value_controls.field = chosen.field
-            and chosen.recency = 1
-    left join value_any_period
+    left join value_later_period
         on
-            spine.spine_key = value_any_period.spine_key
-            and value_controls.measure_control = value_any_period.measure_control
-            and value_controls.measure_source = value_any_period.measure_source
-            and value_controls.field = value_any_period.field
+            spine.spine_key = value_later_period.spine_key
+            and value_controls.measure_control = value_later_period.measure_control
+            and value_controls.measure_source = value_later_period.measure_source
+            and value_controls.field = value_later_period.field
 ),
 
 designations as (
-    -- HPSA and MUA components with their dates; a withdrawal without a date and the 1970 placeholder are held [636].
+    -- HPSA and MUA components with their dates; a missing designation date, a withdrawal without a date and the 1970 placeholder are held [636].
     select
         'hpsa' as measure_source,
         county_fips,
         hpsa_id as designation_id,
         designation_date,
         withdrawn_date as withdrawal_date,
+        last_update_date as update_date,
         hpsa_score::double as score,
         hold_reason is null
         and not (hpsa_status = 'Withdrawn' and withdrawn_date is null)
-        and coalesce(designation_date <> date '1970-01-01', true) as is_dated
+        and designation_date is not null
+        and designation_date <> date '1970-01-01' as is_dated
     from {{ ref('fct_hpsa_component') }}
     where county_fips is not null and (hold_reason is null or hold_reason <> 'exact_repeat')
     union all
@@ -274,37 +321,49 @@ designations as (
         mua_id as designation_id,
         designation_date,
         withdrawal_date,
+        update_date,
         imu_score as score,
-        not(mua_status = 'Withdrawn' and withdrawal_date is null) as is_dated
+        not (mua_status = 'Withdrawn' and withdrawal_date is null)
+        and designation_date is not null as is_dated
     from {{ ref('fct_mua_component') }}
     where county_fips is not null and (hold_reason is null or hold_reason <> 'exact_repeat')
 ),
 
-designation_windows as (
+window_designations as (
     -- In force at the start: designated before it and not withdrawn on or before it [636].
     select
         spine.spine_key,
         designations.measure_source,
-        count(distinct designations.designation_id) filter (
-            where
-            designations.is_dated
-            and designations.designation_date < spine.window_start
-            and (designations.withdrawal_date is null or designations.withdrawal_date > spine.window_start)
-        ) as designations_in_force,
-        max(designations.score) filter (
-            where
-            designations.is_dated
-            and designations.designation_date < spine.window_start
-            and (designations.withdrawal_date is null or designations.withdrawal_date > spine.window_start)
-        ) as highest_score,
-        bool_or(not designations.is_dated and coalesce(designations.designation_date, date '1970-01-01') < spine.window_start)
-            as has_held
-    from spine_geos as spine_geo
-    inner join spine on spine_geo.spine_key = spine.spine_key
-    inner join designations on spine_geo.geo_fips = designations.county_fips
+        designations.designation_id,
+        designations.score,
+        designations.is_dated
+        and designations.designation_date < spine.window_start
+        and (designations.withdrawal_date is null or designations.withdrawal_date > spine.window_start) as is_in_force,
+        designations.update_date >= spine.window_start as is_updated_after_start,
+        designations.update_date is null as is_undated_score,
+        designations.score is null as is_missing_score,
+        not designations.is_dated and coalesce(designations.designation_date, date '1970-01-01') < spine.window_start as is_held
+    from spine_geos as spine
+    inner join designations on spine.geo_fips = designations.county_fips
+),
+
+designation_windows as (
+    -- The file holds one score per designation, as of its last update: a designation in force that was updated on or after the start may have had another
+    -- score at the start, so the window has no highest score. One without an update date proves nothing about the start either. One without a
+    -- score may be the highest.
+    select
+        spine_key,
+        measure_source,
+        count(distinct designation_id) filter (where is_in_force) as designations_in_force,
+        coalesce(bool_or(is_updated_after_start) filter (where is_in_force), false) as has_later_score,
+        coalesce(bool_or(is_undated_score) filter (where is_in_force), false) as has_undated_score,
+        coalesce(bool_or(is_missing_score) filter (where is_in_force), false) as has_missing_score,
+        case when not has_later_score and not has_undated_score and not has_missing_score then max(score) filter (where is_in_force) end as highest_score,
+        bool_or(is_held) as has_held
+    from window_designations
     group by
-        spine.spine_key,
-        designations.measure_source
+        spine_key,
+        measure_source
 ),
 
 shortage_controls as (
@@ -356,6 +415,9 @@ designation_rows as (
             when designation_windows.has_held then null
             when designation_controls.field = 'highest_score' and coalesce(designation_windows.designations_in_force, 0) = 0
                 then 'none_in_force'
+            when designation_controls.field = 'highest_score' and designation_windows.has_later_score then 'updated_on_or_after_start'
+            when designation_controls.field = 'highest_score' and designation_windows.has_undated_score then 'update_date_not_published'
+            when designation_controls.field = 'highest_score' and designation_windows.has_missing_score then 'score_not_published'
             when designation_controls.field = 'highest_score' then 'score_as_published_at_capture'
         end as value_note,
         case
@@ -450,58 +512,49 @@ computed_fields as (
         and transform = 'computed'
 ),
 
-density_pairs as (
-    -- The SVI editions that have both a population and an area for the spine key: each a single value, not missing, from the same edition (period), never a
-    -- population of one edition over the area of another. The latest such edition that ends before the window start comes first.
+density_editions as (
+    -- The population and the area of the latest SVI edition that ends before the window start; a value that is missing or held in that edition is null.
+    -- Two values of different geographies are no pair, so they are held.
     select
-        population.spine_key,
-        population.measure_source,
-        population.measure_control,
-        population.period_end,
-        population.value_number as population,
-        area.value_number as area,
-        row_number() over (
-            partition by population.spine_key, population.measure_source, population.measure_control
-            order by population.period_end desc
-        ) as recency
-    from value_candidates as population
-    inner join value_candidates as area
-        on
-            population.spine_key = area.spine_key
-            and population.measure_source = area.measure_source
-            and population.measure_control = area.measure_control
-            and population.period_end = area.period_end
+        value_candidates.spine_key,
+        value_candidates.measure_source,
+        value_candidates.measure_control,
+        value_candidates.period_end,
+        max(value_candidates.value_number) filter (where value_candidates.field = 'e_totpop') as population,
+        max(value_candidates.value_number) filter (where value_candidates.field = 'area_sqmi') as area,
+        bool_or(value_candidates.is_conflict)
+        or count(distinct value_candidates.first_geography || value_candidates.last_geography) > 1 as is_conflict
+    from value_candidates
     inner join computed_fields
         on
-            population.measure_source = computed_fields.measure_source
-            and population.measure_control = computed_fields.measure_control
+            value_candidates.measure_source = computed_fields.measure_source
+            and value_candidates.measure_control = computed_fields.measure_control
     where
         computed_fields.field = 'density_log'
-        and population.field = 'e_totpop'
-        and area.field = 'area_sqmi'
-        and not population.is_conflict
-        and not area.is_conflict
-        and population.value_number is not null
-        and area.value_number is not null
+        and value_candidates.field in ('e_totpop', 'area_sqmi')
+    group by
+        value_candidates.spine_key,
+        value_candidates.measure_source,
+        value_candidates.measure_control,
+        value_candidates.period_end
 ),
 
 density_rows as (
-    -- Density is the natural log of the SVI population over the SVI area in square miles of the latest SVI edition that has both (density_pairs); null when
-    -- either is not above 0. The row takes the period of that edition. With no edition that has both, the value and the period are null, also when the
-    -- population has a period of its own.
+    -- Density is the natural log of the SVI population over the SVI area in square miles of one edition (density_editions); null when either is missing
+    -- or not above 0. The row takes the period of that edition.
     select
         spine.spine_key,
         computed_fields.measure_source,
         computed_fields.measure_control,
         computed_fields.field,
         value_controls.review_decision,
-        pair.period_end,
+        edition.period_end,
         null::varchar as value_text,
-        case when pair.population > 0 and pair.area > 0 then ln(pair.population / pair.area) end as value_number,
+        case when not edition.is_conflict and edition.population > 0 and edition.area > 0 then ln(edition.population / edition.area) end as value_number,
         null::varchar as value_note,
         case
-            when pair.spine_key is not null then 'aligned'
-            when population.alignment_status = 'aligned' then 'no_period_before_start'
+            when edition.is_conflict then 'held_in_staging'
+            when edition.spine_key is not null then 'aligned'
             else population.alignment_status
         end as alignment_status
     from spine
@@ -511,12 +564,11 @@ density_rows as (
             computed_fields.measure_source = value_controls.measure_source
             and computed_fields.measure_control = value_controls.measure_control
             and value_controls.field = 'e_totpop'
-    left join density_pairs as pair
+    left join density_editions as edition
         on
-            spine.spine_key = pair.spine_key
-            and computed_fields.measure_source = pair.measure_source
-            and computed_fields.measure_control = pair.measure_control
-            and pair.recency = 1
+            spine.spine_key = edition.spine_key
+            and computed_fields.measure_source = edition.measure_source
+            and computed_fields.measure_control = edition.measure_control
     left join base_rows as population
         on
             spine.spine_key = population.spine_key

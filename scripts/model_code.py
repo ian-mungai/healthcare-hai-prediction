@@ -635,6 +635,15 @@ MAX_ROWS = 8
 # The keys the training writer writes (``scripts/training/bundle.py``: ``feature_list_document`` and ``build``). Any other key is refused. The nested
 # metadata of a permitted key is checked under three budgets: values nested at most ``MAX_DEPTH`` containers deep, at most ``MAX_ENTRIES`` entries in one
 # container and at most ``MAX_NODES`` values in a document. The real ``inputs`` value nests three deep (inputs, auxiliary_files, one file's record).
+# The published feature tables only gain columns, so the tables and the reviewed lists keep the columns of these controls. The controls are no predictors:
+# ``scripts/training/job_inputs.py`` leaves their columns out of every fit, and ``check_feature_list`` refuses a saved model that names one.
+# ``scripts/training/guards.py`` holds this record to the review decisions.
+NON_PREDICTOR_CONTROLS = {
+    "C043": "closed_unavailable_public_sources: no public source holds the value",
+    "C074": "closed_not_predictor: the review closed it as a predictor",
+    "C118": "closed_not_predictor: the review closed it as a predictor",
+    "L005": "linkage_only: owner enrollment IDs and their count link a hospital to its owners and do not describe care",
+}
 FEATURE_LIST_KEYS = frozenset({"slot", "references", "columns", "fitted_slot", "kept_references", "kept_columns"})
 PROVENANCE_KEYS = frozenset({"run_id", "timings", "try", "git_commit", "git_dirty", "code_digest", "resolved_versions", CLOSURE_KEY, "inputs"})
 SELF_CHECK_KEYS = frozenset({"schema", "slot", "references", "rows", "predictions"})
@@ -734,7 +743,9 @@ def check_metadata(value: Any, name: str, nodes: list[int]) -> None:
 
 def check_feature_list(document: Any) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """The closed shape of ``bundle/feature_list.json``: the six keys the writer writes. ``references`` and ``columns`` are required; the slots are null or text
-    and the two kept lists, when present, are texts of equal length. Returns the references and the columns. Raises ``DataRuleError`` (``feature_list``)."""
+    and the two kept lists, when present, are texts of equal length. No list names a column of a control in ``NON_PREDICTOR_CONTROLS`` (a name is
+    ``<view>:<column>`` or ``<column>``, and a column starts with its control). Returns the references and the columns. Raises ``DataRuleError``
+    (``feature_list``)."""
     if not isinstance(document, dict):
         raise DataRuleError("feature_list", f"{FEATURE_LIST} must be one JSON object")
     if not set(document) <= FEATURE_LIST_KEYS:
@@ -747,6 +758,10 @@ def check_feature_list(document: Any) -> tuple[tuple[str, ...], tuple[str, ...]]
     kept = [text_list(document, key, FEATURE_LIST) for key in ("kept_references", "kept_columns") if key in document]
     if len(kept) == 1 or (kept and len(kept[0]) != len(kept[1])):
         raise DataRuleError("feature_list", f"{FEATURE_LIST} must hold kept_references and kept_columns together, of equal length")
+    for name in (*references, *columns, *(name for names in kept for name in names)):
+        control = name.rpartition(":")[2].partition("__")[0].upper()
+        if control in NON_PREDICTOR_CONTROLS:
+            raise DataRuleError("feature_list", f"{FEATURE_LIST} names a column of {control}, which is no predictor")
     return tuple(references), tuple(columns)
 
 

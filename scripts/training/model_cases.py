@@ -1105,6 +1105,82 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
             "an earlier outcome is in the comparison",
         )
 
+    # The published columns of the four controls that the source registry closed or keeps for linkage only.
+    not_predictors = (
+        ("feature_matrix_hospital:c043__none__number", "double", "C043"),
+        ("feature_matrix_hospital:c118__none__number", "double", "C118"),
+        ("feature_matrix_operations:c074__value__category", "varchar", "C074"),
+        ("feature_matrix_operations:l005__value__category", "varchar", "L005"),
+        ("feature_matrix_operations:l005__value__number", "double", "L005"),
+    )
+
+    def real_requests_leave_the_non_predictors_out() -> None:
+        from scripts.training import job_inputs
+
+        root = Path(__file__).resolve().parents[2]
+        known = job_inputs.catalog(root)
+        values = {reference.split(":", 1)[1]: "a" if feature.kind == "category" else 1.0 for reference, feature in known.items()}
+        left_out = {reference for reference, _, _ in not_predictors}
+        for model, slot in MODEL_SLOT.items():
+            lists = job_inputs.feature_lists(root, model)
+            names = sorted({reference.split(":", 1)[1] for items in lists.values() for reference in items})
+            rows = [
+                {"spine_key": f"{990000 + hospital}:{year}", "ccn": str(990000 + hospital), "window_year": year, "hai_1__sir__number": 1.0}
+                | {name: values[name] for name in names}
+                for hospital in range(4)
+                for year in (2022, 2023)
+            ]
+            built = job_inputs.model_request("HAI_1", rows, (), job_inputs.config_of(root), 60.0, root, model)
+            require(set(built.feature_lists) == set(lists), f"{model} lost a feature list")
+            for name, listed in lists.items():
+                used = [feature.reference for feature in built.features_for(name)]
+                require(not left_out.intersection(used), f"{name} still uses {sorted(left_out.intersection(used))}")
+                require(used == [reference for reference in listed if reference not in left_out], f"{name} lost another predictor or its order")
+            if model != "m1":
+                require(left_out.issubset(lists[slot]), f"the committed list of {slot} no longer holds the published columns")
+
+    def no_fit_uses_a_non_predictor() -> None:
+        """Every slot fits through the job's own request path, from lists that hold the four controls, and nothing of its record names one."""
+        from scripts.training import bundle, job_inputs
+
+        forced = req.cmi_reference
+        columns = [(feature.reference, "double", feature.control, feature.family) for feature in req.data.features]
+        columns += [(reference, kind, control, "hospital") for reference, kind, control in not_predictors]
+        listed = [reference for reference, *_ in columns]
+        tables: dict[str, Any] = {}
+        for reference, kind, control, family in columns:
+            view, name = reference.split(":", 1)
+            column = {"name": name, "view": view, "role": "predictor", "type": kind, "pivot": {"match": {"measure_control": control} if control else {}}}
+            tables.setdefault(view, {"family": family, "columns": []})["columns"].append(column)
+        rows = []
+        for index, row in enumerate(req.data.rows):
+            added = {
+                reference.split(":", 1)[1]: "ab"[index % 7 // 4] if kind == "varchar" else float(np.sin((place + 2) * index))
+                for place, (reference, kind, _) in enumerate(not_predictors)
+            }
+            rows.append({**row, **added})
+        config = {**req.config, "slots": {**req.config["slots"], "m2_elastic_net": {**req.config["slots"]["m2_elastic_net"], "forced_references": [forced]}}}
+        planted_names = {reference.split(":", 1)[1] for reference, _, _ in not_predictors}
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "config/training/feature_lists").mkdir(parents=True)
+            (root / "data_contracts/features").mkdir(parents=True)
+            (root / "data_contracts/features/feature_schema.json").write_text(json.dumps({"schema": 1, "tables": tables}))
+            for slot in (*MODEL_SLOT.values(), "rq4_reduced"):
+                (root / f"config/training/feature_lists/{slot}.json").write_text(json.dumps({"references": listed}))
+            for model, slot in MODEL_SLOT.items():
+                built = job_inputs.model_request("HAI_1", rows, (), config, 60.0, root, model)
+                for name in built.feature_lists:
+                    kept = [feature.name for feature in built.features_for(name)]
+                    require(kept == ["process", "cmi", "extra"], f"the {name} list of {model} holds {kept}")
+                fitted = fitted_model_suite(model, built)
+                result = fitted.slots[slot]
+                require(result.status == "fitted", f"{model} did not fit: {result.reason}")
+                require("feature_matrix_hospital:extra" in result.details["used_references"], f"{model} lost a predictor")
+                record = json.dumps([result.details, bundle.feature_list_document(fitted), fitted.to_result()], default=str)
+                named = sorted(name for name in planted_names if name in record)
+                require(not named, f"the record of {model} names {named}")
+
     def complete_suite() -> None:
         with libraries(), patch.object(panel, "native_fits", side_effect=panel_standin):
             output = suite.fit_models(req)
@@ -5578,6 +5654,8 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
         ("other_models_are_not_winsorized", other_models_are_not_winsorized),
         ("rq1_comparison_fits_process_measures_and_cmi_only", rq1_comparison_fits_process_measures_and_cmi_only),
         ("rq1_comparison_columns_in_the_real_lists", rq1_comparison_columns_in_the_real_lists),
+        ("real_requests_leave_the_non_predictors_out", real_requests_leave_the_non_predictors_out),
+        ("no_fit_uses_a_non_predictor", no_fit_uses_a_non_predictor),
         ("rq1_result_always_states_the_cmi_clipping", rq1_result_always_states_the_cmi_clipping),
         ("rq1_baseline_clips_cmi_at_the_same_bounds", rq1_baseline_clips_cmi_at_the_same_bounds),
         ("other_intercept_cmi_models_keep_raw_cmi", other_intercept_cmi_models_keep_raw_cmi),

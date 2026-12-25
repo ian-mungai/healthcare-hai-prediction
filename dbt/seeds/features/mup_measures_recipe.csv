@@ -61,6 +61,6 @@ C113,value,value,fct_medicare_inpatient_provider,bene_cc_bh_adhd_othcd_v1_pct,,,
 C114,hold,,,,,,,,,,,,46
 C115,hold,,,,,,,,,,,,47
 C116,hold,,,,,,,,,,,,48
-C117,drg_share,numerator,fct_medicare_inpatient_drg,tot_dschrgs,drg_cd,870|871|872,ccn data_year,sum,the sum of the listed DRG codes is not null (cells under 11 discharges are not published); one DRG file per data year,,,,49
+C117,drg_share,numerator,fct_medicare_inpatient_drg,tot_dschrgs,drg_cd,870|871|872,ccn data_year,sum,every listed DRG code has a published count (cells under 11 discharges are not published); otherwise the value is null; one DRG file per data year,,,,49
 C117,drg_share,denominator,fct_medicare_inpatient_provider,tot_dschrgs,,,ccn data_year,,not null and not zero; the provider total of the same CCN and data year,,,,49
 C118,hold,,,,,,,,,,,,50

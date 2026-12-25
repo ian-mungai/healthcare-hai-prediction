@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Mapping
+from functools import partial
 from typing import Any, NamedTuple
 
 FEATURE_LIST, PROVENANCE, SELF_CHECK = "feature_list", "provenance", "self_check"
@@ -174,6 +175,22 @@ def deep(depth: int) -> Any:
     return value
 
 
+def in_list(key: str, name: str, document: Any) -> None:
+    """Put a name into a list of the feature list. The two kept lists stay of equal length."""
+    if key.startswith("kept_"):
+        document["kept_references"], document["kept_columns"] = ["feature_matrix_hospital:c001__value__number"], ["c001__value__number"]
+    document[key][0] = name
+
+
+# A reference and a column of each control that is no predictor, in each list that names features.
+NO_PREDICTOR_NAMES = {
+    "references": ("feature_matrix_hospital:c043__none__number", "feature_matrix_operations:l005__value__category"),
+    "columns": ("c074__value__category",),
+    "kept_references": ("feature_matrix_hospital:c118__none__number",),
+    "kept_columns": ("l005__value__number",),
+}
+
+
 def too_large() -> Build:
     return lambda document: b"{" + b" " * MIB + b"}"
 
@@ -253,6 +270,17 @@ def entries() -> list[Entry]:
         Entry("feature_list_slot_of_257_characters", f, put("slot", long), "feature_list"),
         Entry("feature_list_fitted_slot_of_257_characters", f, put("fitted_slot", long), "feature_list"),
         Entry("feature_list_slot_that_is_not_text", f, put("slot", 3), "feature_list"),
+        *(
+            Entry(
+                f"feature_list_with_the_{key.removesuffix('s')}_{name.replace(':', '_')}_of_no_predictor",
+                f,
+                edited(partial(in_list, key, name)),
+                "feature_list",
+            )
+            for key, names in NO_PREDICTOR_NAMES.items()
+            for name in names
+        ),
+        Entry("feature_list_with_a_column_that_only_starts_like_no_predictor", f, edited(partial(in_list, "kept_columns", "c0430__value__number")), ""),
         Entry("feature_list_with_one_kept_list_only", f, edited(kept_one), "feature_list"),
         Entry("feature_list_with_kept_lists_of_unequal_length", f, edited(kept_unequal), "feature_list"),
         Entry("feature_list_of_a_result_that_is_not_registrable", f, edited(not_registrable), "", (), True),

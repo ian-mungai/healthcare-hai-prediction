@@ -26,7 +26,15 @@ OLDER = f"cp3{int(TAG[3:]) - 1}"  # A CPython older than the project's: its whee
 SLOTS = ("m1_ols", "m2_elastic_net", "m3_mixed", "m4_boosting", "m5_spatial", "m6_fixed_effects", "rq4_reduced")
 CMS = ["feature_matrix_care_compare:c119__value__number", "feature_matrix_hospital_window:bed_count"]
 CMI_DERIVED = ["feature_matrix_hospital_window:cmi_cases_log", "feature_matrix_hospital_window:cmi_change"]
-ALL = sorted([*CMS, "feature_matrix_hospital:c001__value__number", "feature_matrix_hospital_window:cmi", *CMI_DERIVED])
+# The published tables and the lists hold these columns, but their controls are no predictors: scripts/model_code.py names each one.
+NON_PREDICTORS = {
+    "feature_matrix_hospital:c043__none__number": "C043",
+    "feature_matrix_hospital:c118__none__number": "C118",
+    "feature_matrix_operations:c074__value__category": "C074",
+    "feature_matrix_operations:l005__value__category": "L005",
+    "feature_matrix_operations:l005__value__number": "L005",
+}
+ALL = sorted([*CMS, "feature_matrix_hospital:c001__value__number", "feature_matrix_hospital_window:cmi", *CMI_DERIVED, *NON_PREDICTORS])
 # Registered and servable, but location identity never enters a feature list (owner decision, Nov 8 2026).
 LOCATION = ["feature_matrix_hospital_window:county_fips", "feature_matrix_hospital_window:state_code"]
 REDUNDANT = "feature_matrix_hospital:c001_01__value__number"
@@ -36,6 +44,8 @@ HOLD_DECISIONS = ("hold_definition", "hold_observations")
 HOLD = "feature_matrix_hospital:c036__value__number"
 HOLD_OBSERVATIONS = "feature_matrix_care_compare:c161__value__number"
 HOLD_CHILD = "feature_matrix_hospital:c036_01__value__number"
+# The real bridges mark L001 linkage_only, and NON_PREDICTOR_CONTROLS does not name it, because no list holds it.
+LINKAGE = "feature_matrix_hospital:l001__value__category"
 ALL_SCOPE_SLOTS = ("m2_elastic_net", "m3_mixed", "m4_boosting", "m5_spatial", "m6_fixed_effects")
 TRAINING_PINS = {
     "mlflow": "3.18.0",
@@ -134,8 +144,12 @@ def _fixture(folder: Path) -> None:
                 _column(name, "feature_matrix_hospital_window") for name in ("bed_count", "cmi", "cmi_cases_log", "cmi_change", "state_code", "county_fips")
             ],
         },
+        "feature_matrix_operations": {"family": "operations", "role": "predictor", "columns": []},
         "label_matrix_hai_outcomes": {"family": "hai_outcomes", "role": "label", "columns": [], "label_views": {}},
     }
+    for reference, control in NON_PREDICTORS.items():
+        view, name = reference.split(":")
+        tables[view]["columns"].append(_column(name, view, control=control))
     labels = tables["label_matrix_hai_outcomes"]
     for number in range(1, 7):
         name = f"hai_{number}__sir__number"
@@ -198,15 +212,19 @@ def _add_column(folder: Path, reference: str, control: str, slots: tuple[str, ..
     _write(path, schema)
     for slot in slots:
         _edit(folder / f"config/training/feature_lists/{slot}.json", partial(_append_reference, reference=reference))
-    if cleared is None:
-        return
+    if cleared is not None:
+        _set_decision(folder, control, cleared)
+
+
+def _set_decision(folder: Path, control: str, decision: str) -> None:
+    """Rewrite every copied bridge row of ``control`` to another review decision."""
     for bridge in sorted((folder / "dbt/seeds/gold").glob("*_bridge.csv")):
         with bridge.open(newline="", encoding="utf-8") as handle:
             reader = csv.DictReader(handle)
             fields, rows = reader.fieldnames or [], list(reader)
         for row in rows:
             if row["measure_control"] == control:
-                row["review_decision"] = cleared
+                row["review_decision"] = decision
         with bridge.open("w", newline="", encoding="utf-8") as handle:
             writer = csv.DictWriter(handle, fieldnames=fields)
             writer.writeheader()
@@ -492,6 +510,41 @@ def _guard_cases(report: Report, scratch: Path) -> None:
         "E11",
     )
     run("child_of_hold_control_listed_accepted", partial(_add_column, reference=HOLD_CHILD, control="C036.01", slots=ALL_SCOPE_SLOTS))
+    # Published columns of a control that is no predictor stay in the lists, and NON_PREDICTOR_CONTROLS must name exactly those controls.
+    run("linkage_only_control_outside_the_constant_refused", partial(_add_column, reference=LINKAGE, control="L001", slots=ALL_SCOPE_SLOTS), "L001", "E11")
+    for decision in ("closed_not_predictor", "closed_unavailable_public_sources", "linkage_only"):
+        run(
+            f"{decision}_decision_outside_the_constant_refused",
+            partial(_add_column, reference=HOLD, control="C036", slots=ALL_SCOPE_SLOTS, cleared=decision),
+            f"C036 has review decision {decision}",
+            "E11",
+        )
+    run(
+        "comparison_only_control_in_a_list_still_refused",
+        partial(_add_column, reference=HOLD, control="C036", slots=ALL_SCOPE_SLOTS, cleared="comparison_only"),
+        "exclusions: bridge mismatch",
+        "E40",
+    )
+
+    def drop_control(folder: Path, control: str) -> None:
+        dropped = {reference for reference, owner in NON_PREDICTORS.items() if owner == control}
+        path = folder / "data_contracts/features/feature_schema.json"
+        schema = json.loads(path.read_text(encoding="utf-8"))
+        schema["servable"] = [reference for reference in schema["servable"] if reference not in dropped]
+        for table in schema["tables"].values():
+            table["columns"] = [column for column in table["columns"] if f"{column['view']}:{column['name']}" not in dropped]
+        _write(path, schema)
+        for slot in ALL_SCOPE_SLOTS:
+            _edit_config(folder, f"feature_lists/{slot}.json", lambda d: d.update(references=[item for item in d["references"] if item not in dropped]))
+
+    for control in sorted(set(NON_PREDICTORS.values())):
+        run(f"stale_entry_{control.lower()}_without_a_listed_column_refused", partial(drop_control, control=control), f"stale entry {control}", "E11")
+    run(
+        "stale_entry_whose_decision_allows_a_predictor_refused",
+        partial(_set_decision, control="L005", decision="retain_conditional"),
+        "stale entry L005",
+        "E11",
+    )
     run(
         "county_fips_in_cms_baseline",
         partial(_edit_config, filename="feature_lists/m1_ols.json", change=lambda d: d["references"].append(LOCATION[0])),

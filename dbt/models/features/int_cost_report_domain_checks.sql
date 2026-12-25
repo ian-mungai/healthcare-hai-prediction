@@ -1,7 +1,7 @@
--- One row per cost-report control that states a domain or a floor in the recipe and per fiscal year: the rows evaluated, the rows whose value was removed
--- because it lay outside the domain and the rows whose value was removed because the denominator was missing or not above the floor. The counts come from
--- the domain_status that int_cost_report_measures writes; assert_cost_report_domain_counts recomputes them from the amounts. The features build copies
--- these rows into its receipt.
+-- One row per cost-report control that states a domain or a floor in the recipe and per fiscal year: the rows evaluated (a blank numerator is not), the
+-- rows whose value was removed because it lay outside the domain and the rows whose value was removed because the denominator was missing or not above
+-- the floor. The counts come from the domain_status that int_cost_report_measures writes; assert_cost_report_domain_counts recomputes them from the
+-- amounts. The features build copies these rows into its receipt.
 
 with
 
@@ -27,6 +27,7 @@ measures as (
         fiscal_year,
         domain_status
     from {{ ref('int_cost_report_measures') }}
+    where domain_status <> 'not_published'
 )
 
 select

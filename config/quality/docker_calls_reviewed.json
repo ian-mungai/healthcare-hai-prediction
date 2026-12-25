@@ -2,6 +2,23 @@
   "note": "Process starts that the Docker-call guard (scripts/quality/docker_calls.py) cannot prove and that do not run Docker. Each entry clears its findings only while its whole file, the repository modules it imports, its finding class and its number of findings match the recorded hashes and counts. A changed binding requires another review. Fewer process starts require entries in this list.",
   "sites": [
     {
+      "path": "orchestration/dag_runtime.py",
+      "line": 663,
+      "code_sha256": "283cc928de87db0c7733588fe72c4e11f5ad65711699a324e0ed37f050d7f648",
+      "problem": "imported by a computed name",
+      "occurrences": 1,
+      "file_sha256": "bbbbdca8dea1d720f96b64be1b23334e3bb1e8e88158c1f1bb0c949033a41a90",
+      "dependencies": {
+        "orchestration/ingestion_schedule.py": "sha256:ea49b11db6b764263a95afc3f587a07cb86c9ccf501b7f7a797b4b2f4c86aa5b",
+        "orchestration/interface.py": "sha256:1b42a78e7c86b6357f59ba7ec6ef83e733a0e3c4c2c91e92dbf217fc1f966892",
+        "orchestration/training_contract.py": "sha256:74a066c149f81779cadf1b60603ac19196ee00f52b95ea187267b27b222c1c43"
+      },
+      "reason": "loads the step launcher (orchestration/airflow_steps.py) by the fixed name LAUNCH_MODULE when a step runs, so a container without it still parses the DAGs; that module and the ones it imports call S3, ECS, Logs and Parameter Store clients and start no process",
+      "lines": [
+        75
+      ]
+    },
+    {
       "path": "scripts/acquisition/collect_bls_api.py",
       "line": 285,
       "code_sha256": "368e2a5fd4cc51f82cdf8d56fa29bdd7f7676a60684f7f989448b102f8e8faa7",
@@ -80,45 +97,6 @@
     },
     {
       "path": "scripts/acquisition/redownload.py",
-      "line": 1256,
-      "code_sha256": "1f9cde2b11b126d85b0a497a720ed502098d56b9be95ecc5ee818a47b3260b0d",
-      "problem": "imported by a computed name",
-      "occurrences": 1,
-      "file_sha256": "ec69bd22ceb0363f9b5e68324afafb0becfddfba4e50a3f51d6d4cd336aac8cc",
-      "dependencies": {
-        "scripts/acquisition/bls_api_transport.py": "sha256:ab20cccad03c6543176f66af6018fcd5c80e51bd29bf84569b5d928463aabf76",
-        "scripts/acquisition/capture.py": "sha256:8650aee5f7ef438adf746bd656270f3f030148efd836b721df29363fc4f3348e",
-        "scripts/acquisition/collect_bls_api.py": "sha256:07244f038c32d9da6dd8f5b8c32b1b185b86c3e7425c131da1ee4722cb207ec4",
-        "scripts/acquisition/collect_mmd_api.py": "sha256:be50fffdc039758f76265a7658d6ae169e481700f17dc94f856a2b884eb073c3",
-        "scripts/acquisition/collection_layout.py": "sha256:dcc4c7e6a949f3e8c98200df56a1cde91884e5543b601d967d1f5054e8686621",
-        "scripts/acquisition/data_paths.py": "sha256:2113d95ad89c04c2d62ab988e4cafb5421d982ce8160918a8ced4529a5fa3b42",
-        "scripts/acquisition/history_redirects.py": "sha256:c60e0949ce12fcaeb34d96005c27e52304cd23e6a514ed982179157dc24330d1",
-        "scripts/acquisition/hud_api_transport.py": "sha256:b3c64bcdeb49742eb6a745dd7038c49397a34b3e2468338038135449ffa90f0a",
-        "scripts/acquisition/hud_xlsx_contract.py": "sha256:aba8eb961541d527804488cd707cba98c5186a6d341728892700f56de6cbe45c",
-        "scripts/acquisition/mapped_archives.py": "sha256:4df1e9ad680a3f7d808bf1b00d609cc1fba3b1557819485a5747bf72240a87d9",
-        "scripts/acquisition/mmd_api_contract.py": "sha256:75054a7d2739ad1672d6b27c65210b03c7b39e877b07d5ecaf5c168276d08a31",
-        "scripts/acquisition/raw_root.py": "sha256:f05030de9007418e529422e2328db2b209ea9bce8c09f92b24a1dd71aeb9d60e",
-        "scripts/acquisition/redownload_controls.py": "sha256:97a2b284d4483404d909be8771b788b62fe1ac16784b9ef9b36e257fb93d9da7",
-        "scripts/acquisition/redownload_route.py": "sha256:bc6a54b06acb716d5f7688b51b983146400c3297516843220cbf333532648440",
-        "scripts/acquisition/restored_outcomes.py": "sha256:41b8e7dd7e9c2caae5eb7ae77b775085d3c1edac2c0f985cf74f1af7f8297fb9",
-        "scripts/acquisition/s3_store.py": "sha256:8eda95295586f7467c6d4afd0ba95bdbe5f38c77d8f107b006eacf75b0fb9b7e",
-        "scripts/acquisition/source_registry.py": "sha256:8a201611c371ecfc2982f80473d2a94107db8ed2c8be33278503c6e8a60e1e94",
-        "scripts/acquisition/storage_controls.py": "sha256:105037aa95ce001940676cadb1258783136086e0dfe14b32d9c0d1a098a8e650",
-        "scripts/acquisition/store_onc_mu.py": "sha256:f15198e842566749b6f6a5ce2806bbe89a223c551fd0de3aece73df54e9c1cea",
-        "scripts/acquisition/stored_mirror.py": "sha256:c45a6af50dec64510c600b8ad3698dd4a0555a74a9a569ab5b986abe70c6782f",
-        "scripts/acquisition/task_role.py": "sha256:6bd26a6b56d30141bdccaec933137b2b550392b659a0f1f158bc42fa17212b0d",
-        "scripts/acquisition/transport.py": "sha256:af25537da5966ccb5490793ce0da47844c25a9e0a62f9981b62a596bf627635f",
-        "scripts/acquisition/wonder_export_contract.py": "sha256:60759b00fd5ea0687486e76ed60bff625e6e8b1388a828f9c6809fcf14aa6005",
-        "scripts/infrastructure/render_project_config.py": "sha256:1c0d66a60c6fd277e28615fe48000f41fd5b014741d0e565d4cc2fa4ef43880d",
-        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
-      },
-      "reason": "imports a plan module named in the PLANNED table (scripts.acquisition collector contracts); the plan loaders read and validate plans and start no process",
-      "lines": [
-        734
-      ]
-    },
-    {
-      "path": "scripts/acquisition/redownload.py",
       "line": 127,
       "code_sha256": "465341b9818d9470082c277fe541dde751a8de546e5d0df64cc7b3e909e87322",
       "problem": "is used as a value",
@@ -154,6 +132,45 @@
       "reason": "aws_runner (imported from the BLS collector) is handed to AwsCli; AwsCli builds every command as a list that starts with the literal aws",
       "lines": [
         90
+      ]
+    },
+    {
+      "path": "scripts/acquisition/redownload.py",
+      "line": 1256,
+      "code_sha256": "1f9cde2b11b126d85b0a497a720ed502098d56b9be95ecc5ee818a47b3260b0d",
+      "problem": "imported by a computed name",
+      "occurrences": 1,
+      "file_sha256": "ec69bd22ceb0363f9b5e68324afafb0becfddfba4e50a3f51d6d4cd336aac8cc",
+      "dependencies": {
+        "scripts/acquisition/bls_api_transport.py": "sha256:ab20cccad03c6543176f66af6018fcd5c80e51bd29bf84569b5d928463aabf76",
+        "scripts/acquisition/capture.py": "sha256:8650aee5f7ef438adf746bd656270f3f030148efd836b721df29363fc4f3348e",
+        "scripts/acquisition/collect_bls_api.py": "sha256:07244f038c32d9da6dd8f5b8c32b1b185b86c3e7425c131da1ee4722cb207ec4",
+        "scripts/acquisition/collect_mmd_api.py": "sha256:be50fffdc039758f76265a7658d6ae169e481700f17dc94f856a2b884eb073c3",
+        "scripts/acquisition/collection_layout.py": "sha256:dcc4c7e6a949f3e8c98200df56a1cde91884e5543b601d967d1f5054e8686621",
+        "scripts/acquisition/data_paths.py": "sha256:2113d95ad89c04c2d62ab988e4cafb5421d982ce8160918a8ced4529a5fa3b42",
+        "scripts/acquisition/history_redirects.py": "sha256:c60e0949ce12fcaeb34d96005c27e52304cd23e6a514ed982179157dc24330d1",
+        "scripts/acquisition/hud_api_transport.py": "sha256:b3c64bcdeb49742eb6a745dd7038c49397a34b3e2468338038135449ffa90f0a",
+        "scripts/acquisition/hud_xlsx_contract.py": "sha256:aba8eb961541d527804488cd707cba98c5186a6d341728892700f56de6cbe45c",
+        "scripts/acquisition/mapped_archives.py": "sha256:4df1e9ad680a3f7d808bf1b00d609cc1fba3b1557819485a5747bf72240a87d9",
+        "scripts/acquisition/mmd_api_contract.py": "sha256:75054a7d2739ad1672d6b27c65210b03c7b39e877b07d5ecaf5c168276d08a31",
+        "scripts/acquisition/raw_root.py": "sha256:f05030de9007418e529422e2328db2b209ea9bce8c09f92b24a1dd71aeb9d60e",
+        "scripts/acquisition/redownload_controls.py": "sha256:97a2b284d4483404d909be8771b788b62fe1ac16784b9ef9b36e257fb93d9da7",
+        "scripts/acquisition/redownload_route.py": "sha256:bc6a54b06acb716d5f7688b51b983146400c3297516843220cbf333532648440",
+        "scripts/acquisition/restored_outcomes.py": "sha256:41b8e7dd7e9c2caae5eb7ae77b775085d3c1edac2c0f985cf74f1af7f8297fb9",
+        "scripts/acquisition/s3_store.py": "sha256:8eda95295586f7467c6d4afd0ba95bdbe5f38c77d8f107b006eacf75b0fb9b7e",
+        "scripts/acquisition/source_registry.py": "sha256:8a201611c371ecfc2982f80473d2a94107db8ed2c8be33278503c6e8a60e1e94",
+        "scripts/acquisition/storage_controls.py": "sha256:105037aa95ce001940676cadb1258783136086e0dfe14b32d9c0d1a098a8e650",
+        "scripts/acquisition/store_onc_mu.py": "sha256:f15198e842566749b6f6a5ce2806bbe89a223c551fd0de3aece73df54e9c1cea",
+        "scripts/acquisition/stored_mirror.py": "sha256:c45a6af50dec64510c600b8ad3698dd4a0555a74a9a569ab5b986abe70c6782f",
+        "scripts/acquisition/task_role.py": "sha256:6bd26a6b56d30141bdccaec933137b2b550392b659a0f1f158bc42fa17212b0d",
+        "scripts/acquisition/transport.py": "sha256:af25537da5966ccb5490793ce0da47844c25a9e0a62f9981b62a596bf627635f",
+        "scripts/acquisition/wonder_export_contract.py": "sha256:60759b00fd5ea0687486e76ed60bff625e6e8b1388a828f9c6809fcf14aa6005",
+        "scripts/infrastructure/render_project_config.py": "sha256:1c0d66a60c6fd277e28615fe48000f41fd5b014741d0e565d4cc2fa4ef43880d",
+        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
+      },
+      "reason": "imports a plan module named in the PLANNED table (scripts.acquisition collector contracts); the plan loaders read and validate plans and start no process",
+      "lines": [
+        734
       ]
     },
     {
@@ -316,6 +333,29 @@
       ]
     },
     {
+      "path": "scripts/infrastructure/host_session.py",
+      "line": 2006,
+      "code_sha256": "b64948ae8a859f576289293f77651f3c9db7e3807837b638332ba773d64a3116",
+      "problem": "is used as a value",
+      "occurrences": 1,
+      "file_sha256": "7c9693bfebc026797c2b49b53a5f2ba046d3a868ea0256c9b256c4b59bbb5998",
+      "dependencies": {
+        "orchestration/ecs_adapter.py": "sha256:a1a7f84ebdeadf6a36da3dd444f204ba57d4430b93646b343f4b9093dc4a1a8c",
+        "orchestration/training_contract.py": "sha256:74a066c149f81779cadf1b60603ac19196ee00f52b95ea187267b27b222c1c43",
+        "scripts/acquisition/cli_tools.py": "sha256:d518f204b446de6cda15d9c19267788c22ddac0c2ce39fd9447ebabcd59e65be",
+        "scripts/acquisition/s3_store.py": "sha256:8eda95295586f7467c6d4afd0ba95bdbe5f38c77d8f107b006eacf75b0fb9b7e",
+        "scripts/infrastructure/aws_tasks.py": "sha256:205fab149a67fdc3790455082c45259d72545412241e54f1104cbcaa23c5bd4e",
+        "scripts/infrastructure/host_launch_settle.py": "sha256:f8b94a85965e31a9091c284b53e309343f0524fb303fd800712d3fe2904be39a",
+        "scripts/infrastructure/render_platform_config.py": "sha256:24359f680dbc00d864ba27c631ac8dc921a068ce51d828200063afa72e749df4",
+        "scripts/infrastructure/render_project_config.py": "sha256:1c0d66a60c6fd277e28615fe48000f41fd5b014741d0e565d4cc2fa4ef43880d",
+        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
+      },
+      "reason": "tolerant_runner is handed to AwsCli as its runner; AwsCli builds every command as a list that starts with the literal aws, and tolerant_runner runs run_argv(command, ...) and only replaces an empty successful output with an empty JSON object",
+      "lines": [
+        325
+      ]
+    },
+    {
       "path": "scripts/infrastructure/run_e2e.py",
       "line": 920,
       "code_sha256": "6528e3517932d758564fcd8f1945878372a41b8c0340ba088741c4e3fefb5996",
@@ -334,6 +374,49 @@
       "lines": [
         366
       ]
+    },
+    {
+      "path": "scripts/infrastructure/services_apply.py",
+      "line": 704,
+      "code_sha256": "3ceba3be999ca17624a8a9c35ccc676a22da14148dbb37ceaaf8f6b46ffa3bf5",
+      "problem": "is used as a value",
+      "occurrences": 1,
+      "file_sha256": "a3de6825bb3a694b1c86edd9ce4d5c89d939fa9d3ff5c07c0500ead5870b4d17",
+      "dependencies": {
+        "orchestration/ecs_adapter.py": "sha256:a1a7f84ebdeadf6a36da3dd444f204ba57d4430b93646b343f4b9093dc4a1a8c",
+        "orchestration/ecs_preflight.py": "sha256:efa1ba84740f3cd5fcf592e805e694a30df1d083b0eca5a4dfc0808804ba9672",
+        "scripts/acquisition/s3_store.py": "sha256:8eda95295586f7467c6d4afd0ba95bdbe5f38c77d8f107b006eacf75b0fb9b7e",
+        "scripts/infrastructure/capture_reader.py": "sha256:9f3f4c8da176a956a319ff5f7b41490f6f6cf0ad5a4f75dc358a16803c34221e",
+        "scripts/infrastructure/host_session.py": "sha256:7c9693bfebc026797c2b49b53a5f2ba046d3a868ea0256c9b256c4b59bbb5998",
+        "scripts/infrastructure/render_jobs_config.py": "sha256:7f2e29c779104277d288289b9b27f5ca17f71089a3af0e22d2f48d0a2d02df60",
+        "scripts/infrastructure/render_project_config.py": "sha256:1c0d66a60c6fd277e28615fe48000f41fd5b014741d0e565d4cc2fa4ef43880d",
+        "scripts/infrastructure/stack_settings.py": "sha256:c71e9d77d78e0350cf99b69285c9bf57ffa94cfbeefd2d441fd63b0a693a5225"
+      },
+      "reason": "tolerant_runner (imported from host_session) is handed to AwsCli as its runner; AwsCli builds every command as a list that starts with the literal aws, and tolerant_runner runs run_argv(command, ...) and only replaces an empty successful output with an empty JSON object",
+      "lines": [
+        240
+      ]
+    },
+    {
+      "path": "scripts/lakehouse/run_duckdb_view_e2e.py",
+      "line": 80,
+      "code_sha256": "5425f17cb3640b284a0c38c5d5558fe72066bf557bc253981f78e7597732f1d1",
+      "problem": "whose program the check cannot prove",
+      "occurrences": 1,
+      "file_sha256": "273e11aee7e912d23e4206beb3ad57f155f64de922af71c9cad9cce64a7630d7",
+      "dependencies": {
+        "orchestration/launcher.py": "sha256:cc2dc5dd65dd9e6e201b0f3b447e64f1152febe26ce323b77a55ed6f3a5583a9",
+        "scripts/infrastructure/secret_store.py": "sha256:0686ea41920b4a7600d77dd08901a4323d45d1bf2a9ae493e06fb58569e78d86",
+        "scripts/lakehouse/bronze.py": "sha256:bbb6c872b3e1135473abef50ebbc3ba7446277dea36533c455d00f865bb3b1b6",
+        "scripts/lakehouse/catalog.py": "sha256:99aaed1e3e8e45030392e53da3791ee113cd61dc0ce3cc138584d680ad379270",
+        "scripts/lakehouse/checksums.py": "sha256:1e5bdfb59c775a2f9990e80990b3b4fb762a099b2a98ac0f9f6f21509aea87ae",
+        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
+      },
+      "reason": "the duckdb helper passes DuckDB SQL text to scripts/lakehouse/query.sh after -c (SQL, not a shell command); query.sh asks the launcher's query template",
+      "lines": [
+        80
+      ],
+      "ast_sha256": "61b0d6cdcad8576fe8a139e0cdb338f80e8f39df4f1c11f25114b8c46b53b15a"
     },
     {
       "path": "scripts/lakehouse/run_duckdb_view_e2e.py",
@@ -376,27 +459,6 @@
         138
       ],
       "ast_sha256": "d6c78e23a47e40fdb4287cbd2e06f90169ca4ae32413f5d6f97ef8a21d3df461"
-    },
-    {
-      "path": "scripts/lakehouse/run_duckdb_view_e2e.py",
-      "line": 80,
-      "code_sha256": "5425f17cb3640b284a0c38c5d5558fe72066bf557bc253981f78e7597732f1d1",
-      "problem": "whose program the check cannot prove",
-      "occurrences": 1,
-      "file_sha256": "273e11aee7e912d23e4206beb3ad57f155f64de922af71c9cad9cce64a7630d7",
-      "dependencies": {
-        "orchestration/launcher.py": "sha256:cc2dc5dd65dd9e6e201b0f3b447e64f1152febe26ce323b77a55ed6f3a5583a9",
-        "scripts/infrastructure/secret_store.py": "sha256:0686ea41920b4a7600d77dd08901a4323d45d1bf2a9ae493e06fb58569e78d86",
-        "scripts/lakehouse/bronze.py": "sha256:bbb6c872b3e1135473abef50ebbc3ba7446277dea36533c455d00f865bb3b1b6",
-        "scripts/lakehouse/catalog.py": "sha256:99aaed1e3e8e45030392e53da3791ee113cd61dc0ce3cc138584d680ad379270",
-        "scripts/lakehouse/checksums.py": "sha256:1e5bdfb59c775a2f9990e80990b3b4fb762a099b2a98ac0f9f6f21509aea87ae",
-        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
-      },
-      "reason": "the duckdb helper passes DuckDB SQL text to scripts/lakehouse/query.sh after -c (SQL, not a shell command); query.sh asks the launcher's query template",
-      "lines": [
-        80
-      ],
-      "ast_sha256": "61b0d6cdcad8576fe8a139e0cdb338f80e8f39df4f1c11f25114b8c46b53b15a"
     },
     {
       "path": "scripts/lakehouse/run_launcher_e2e.py",
@@ -457,234 +519,6 @@
         46
       ],
       "ast_sha256": "2c3cd6aaada8fc94288e434898456009b94a1ef64be446108c54c7e26ff8bb43"
-    },
-    {
-      "path": "scripts/quality/static_checks.py",
-      "line": 147,
-      "code_sha256": "6f1a30c3aa77ac7a428f4a29379d7000945c01f753cb614c445e9e82eb039436",
-      "problem": "whose program the check cannot prove",
-      "occurrences": 1,
-      "file_sha256": "0209cde34a4b00054297d0b35c8d075942b7fa34704dd0a7c93e4502d9386e60",
-      "dependencies": {
-        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
-        "scripts/quality/lint_sources.py": "sha256:4a4f9403fb7c10660caaef4de952e2b37612e9f3126a37a83004d5a93ba19da7"
-      },
-      "reason": "runs the Terraform check table built in the same function: terraform, tflint, checkov through sys.executable -m and trivy",
-      "lines": [
-        145
-      ]
-    },
-    {
-      "path": "tests/test_project_config.py",
-      "line": 434,
-      "code_sha256": "fafe3fdef33731c7736790b263e816db40768e724710f8b527400d4ef3a701c9",
-      "problem": "whose program the check cannot prove",
-      "occurrences": 4,
-      "file_sha256": "ed4e150e997b6ec779c5a606dc9f6b48c57ca340d2346837e8be07c5f80820fe",
-      "dependencies": {
-        "scripts/infrastructure/data_key_cutover.py": "sha256:693040b81d37e03b78fdf15017d85c4a9bb37826b8eaa2e9d9c81557f7e79773",
-        "scripts/infrastructure/render_jobs_config.py": "sha256:7f2e29c779104277d288289b9b27f5ca17f71089a3af0e22d2f48d0a2d02df60",
-        "scripts/infrastructure/render_project_config.py": "sha256:1c0d66a60c6fd277e28615fe48000f41fd5b014741d0e565d4cc2fa4ef43880d",
-        "scripts/infrastructure/secret_store.py": "sha256:0686ea41920b4a7600d77dd08901a4323d45d1bf2a9ae493e06fb58569e78d86",
-        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
-        "tests/support.py": "sha256:3d2e07dfb959c8670c79fa35e4a3b143958b5ac9e30d12014e4fc8945191d4ec"
-      },
-      "reason": "/bin/bash runs scripts/infrastructure/terraform.sh (checked by the shell rules) with test arguments and synthetic tool commands",
-      "lines": [
-        428,
-        460,
-        503,
-        519
-      ]
-    },
-    {
-      "path": "tests/test_project_config.py",
-      "line": 1067,
-      "code_sha256": "f8c56d974f57abe387f78f0bef9bbf3b8eef1ad258f002599ef6a36441d701a7",
-      "problem": "whose program the check cannot prove",
-      "occurrences": 1,
-      "file_sha256": "ed4e150e997b6ec779c5a606dc9f6b48c57ca340d2346837e8be07c5f80820fe",
-      "dependencies": {
-        "scripts/infrastructure/data_key_cutover.py": "sha256:693040b81d37e03b78fdf15017d85c4a9bb37826b8eaa2e9d9c81557f7e79773",
-        "scripts/infrastructure/render_jobs_config.py": "sha256:7f2e29c779104277d288289b9b27f5ca17f71089a3af0e22d2f48d0a2d02df60",
-        "scripts/infrastructure/render_project_config.py": "sha256:1c0d66a60c6fd277e28615fe48000f41fd5b014741d0e565d4cc2fa4ef43880d",
-        "scripts/infrastructure/secret_store.py": "sha256:0686ea41920b4a7600d77dd08901a4323d45d1bf2a9ae493e06fb58569e78d86",
-        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
-        "tests/support.py": "sha256:3d2e07dfb959c8670c79fa35e4a3b143958b5ac9e30d12014e4fc8945191d4ec"
-      },
-      "reason": "/bin/bash runs scripts/infrastructure/terraform.sh (checked by the shell rules) with test arguments and synthetic tool commands"
-    },
-    {
-      "path": "scripts/quality/lint_sources.py",
-      "line": 122,
-      "code_sha256": "f358f8cea2df557bf32cdaf6b4dc0246232da9aa20916194c11c4bbbbe384b12",
-      "problem": "whose program the check cannot prove",
-      "occurrences": 1,
-      "file_sha256": "4a4f9403fb7c10660caaef4de952e2b37612e9f3126a37a83004d5a93ba19da7",
-      "dependencies": {
-        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
-        "scripts/quality/dockerfile_reader.py": "sha256:d8c9419bbd9f0f8af6ef261a1908de29bb4894037c8f74006827fa82a562d065",
-        "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2"
-      },
-      "reason": "runs a pinned native linter from .tools/bin (shellcheck, actionlint or hadolint, named from config/quality_tools.json) with its version flag"
-    },
-    {
-      "path": "scripts/quality/lint_sources.py",
-      "line": 151,
-      "code_sha256": "965b2fb24fba80e1b4dc15abfb79a40639337d8a6bd307be3a3d50b9a3338de1",
-      "problem": "whose program the check cannot prove",
-      "occurrences": 1,
-      "file_sha256": "4a4f9403fb7c10660caaef4de952e2b37612e9f3126a37a83004d5a93ba19da7",
-      "dependencies": {
-        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
-        "scripts/quality/dockerfile_reader.py": "sha256:d8c9419bbd9f0f8af6ef261a1908de29bb4894037c8f74006827fa82a562d065",
-        "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2"
-      },
-      "reason": "runs a declared shell interpreter (sh, bash, dash, zsh or ksh only, from the source's shebang or extension) with -n to check syntax"
-    },
-    {
-      "path": "scripts/quality/lint_sources.py",
-      "line": 194,
-      "code_sha256": "39a3afa6a0a69adcc9cb15d6c7b7105112f89071c6180fb66ce1a850a3f83d82",
-      "problem": "whose program the check cannot prove",
-      "occurrences": 1,
-      "file_sha256": "4a4f9403fb7c10660caaef4de952e2b37612e9f3126a37a83004d5a93ba19da7",
-      "dependencies": {
-        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
-        "scripts/quality/dockerfile_reader.py": "sha256:d8c9419bbd9f0f8af6ef261a1908de29bb4894037c8f74006827fa82a562d065",
-        "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2"
-      },
-      "reason": "runs the pinned SQLFluff from .tools/sqlfluff/bin with lint arguments"
-    },
-    {
-      "path": "scripts/quality/lint_sources.py",
-      "line": 209,
-      "code_sha256": "f8c56d974f57abe387f78f0bef9bbf3b8eef1ad258f002599ef6a36441d701a7",
-      "problem": "whose program the check cannot prove",
-      "occurrences": 2,
-      "file_sha256": "4a4f9403fb7c10660caaef4de952e2b37612e9f3126a37a83004d5a93ba19da7",
-      "dependencies": {
-        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
-        "scripts/quality/dockerfile_reader.py": "sha256:d8c9419bbd9f0f8af6ef261a1908de29bb4894037c8f74006827fa82a562d065",
-        "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2"
-      },
-      "reason": "two calls whose first line is the same code: line 258 runs pinned dbt from .tools/sqlfluff/bin with parse to read the macro call graph; line 327 runs pinned SQLFluff from .tools/sqlfluff/bin on temporary masked copies of DuckDB CLI scripts"
-    },
-    {
-      "path": "scripts/quality/lint_sources.py",
-      "line": 305,
-      "code_sha256": "d75274826882b437b689d5b81193a2f97388dbc7fe9fa2dfe757f94933685050",
-      "problem": "whose program the check cannot prove",
-      "occurrences": 1,
-      "file_sha256": "4a4f9403fb7c10660caaef4de952e2b37612e9f3126a37a83004d5a93ba19da7",
-      "dependencies": {
-        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
-        "scripts/quality/dockerfile_reader.py": "sha256:d8c9419bbd9f0f8af6ef261a1908de29bb4894037c8f74006827fa82a562d065",
-        "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2"
-      },
-      "reason": "runs gofmt from the folder of the verified Go 1.27.3 program with -l"
-    },
-    {
-      "path": "scripts/quality/lint_sources.py",
-      "line": 808,
-      "code_sha256": "cff80cdc4d10023eadcab151ee1587c2fa228a6a33f7ddf690876b575403b4b5",
-      "problem": "whose program the check cannot prove",
-      "occurrences": 1,
-      "file_sha256": "4a4f9403fb7c10660caaef4de952e2b37612e9f3126a37a83004d5a93ba19da7",
-      "dependencies": {
-        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
-        "scripts/quality/dockerfile_reader.py": "sha256:d8c9419bbd9f0f8af6ef261a1908de29bb4894037c8f74006827fa82a562d065",
-        "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2"
-      },
-      "reason": "runs the Python that yamllint_environment selects (the private yamllint environment, else .venv), with -m yamllint --version"
-    },
-    {
-      "path": "scripts/quality/lint_sources.py",
-      "line": 814,
-      "code_sha256": "1893430c33b623d1bbcc9424e6727d2ca17af3dc51718382c93583a4e8bbdef9",
-      "problem": "whose program the check cannot prove",
-      "occurrences": 1,
-      "file_sha256": "4a4f9403fb7c10660caaef4de952e2b37612e9f3126a37a83004d5a93ba19da7",
-      "dependencies": {
-        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
-        "scripts/quality/dockerfile_reader.py": "sha256:d8c9419bbd9f0f8af6ef261a1908de29bb4894037c8f74006827fa82a562d065",
-        "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2"
-      },
-      "reason": "runs the Python that yamllint_environment selects (the private yamllint environment, else .venv), with -m yamllint on the selected sources"
-    },
-    {
-      "path": "scripts/quality/lint_sources.py",
-      "line": 818,
-      "code_sha256": "5a40e40360800053230faed6c6757add11e7596eff8d6184c10034c5b8532ec0",
-      "problem": "whose program the check cannot prove",
-      "occurrences": 1,
-      "file_sha256": "4a4f9403fb7c10660caaef4de952e2b37612e9f3126a37a83004d5a93ba19da7",
-      "dependencies": {
-        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
-        "scripts/quality/dockerfile_reader.py": "sha256:d8c9419bbd9f0f8af6ef261a1908de29bb4894037c8f74006827fa82a562d065",
-        "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2"
-      },
-      "reason": "runs a pinned native linter from .tools/bin (shellcheck, actionlint or hadolint) on the selected sources"
-    },
-    {
-      "path": "scripts/quality/run_e2e.py",
-      "line": 165,
-      "code_sha256": "04c06b7303d92911d832b3b9c112a8f64085320728d615867f21063678745014",
-      "problem": "whose program the check cannot prove",
-      "occurrences": 1,
-      "file_sha256": "a9ddcd95fb9e1ecb96e758e5e79c6b82aa7e0645bd26fd9bb9cd59bf89b1d6d7",
-      "dependencies": {
-        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
-      },
-      "reason": "runs the synthetic tool installer command (sys.executable -m scripts.quality.install_tools) with a raw-binary manifest"
-    },
-    {
-      "path": "scripts/quality/run_e2e.py",
-      "line": 169,
-      "code_sha256": "37e86a837af86f100fc191ac9c394a5b53ca706deedc0e337748466a7a55d7e6",
-      "problem": "whose program the check cannot prove",
-      "occurrences": 1,
-      "file_sha256": "a9ddcd95fb9e1ecb96e758e5e79c6b82aa7e0645bd26fd9bb9cd59bf89b1d6d7",
-      "dependencies": {
-        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
-      },
-      "reason": "runs the synthetic tool installer command (sys.executable -m scripts.quality.install_tools) with a raw-binary manifest"
-    },
-    {
-      "path": "scripts/quality/run_e2e.py",
-      "line": 192,
-      "code_sha256": "5153c28e335132f17886d69826d733a4fac8f775b179e97ae4d1ad1e0ba2528e",
-      "problem": "whose program the check cannot prove",
-      "occurrences": 1,
-      "file_sha256": "a9ddcd95fb9e1ecb96e758e5e79c6b82aa7e0645bd26fd9bb9cd59bf89b1d6d7",
-      "dependencies": {
-        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
-      },
-      "reason": "runs the synthetic tool installer command (sys.executable -m scripts.quality.install_tools) with a nested-member manifest"
-    },
-    {
-      "path": "scripts/quality/run_e2e.py",
-      "line": 211,
-      "code_sha256": "31f8dd394225de0536b48c47435e8da927c12e7a0021123867cb07b1fd01e48e",
-      "problem": "whose program the check cannot prove",
-      "occurrences": 1,
-      "file_sha256": "a9ddcd95fb9e1ecb96e758e5e79c6b82aa7e0645bd26fd9bb9cd59bf89b1d6d7",
-      "dependencies": {
-        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
-      },
-      "reason": "runs the synthetic tool installer command (sys.executable -m scripts.quality.install_tools) selecting one tool"
-    },
-    {
-      "path": "scripts/quality/run_e2e.py",
-      "line": 231,
-      "code_sha256": "d40b7f65cacfada8124817951806e3a41dbd8b6aa8454118024581749e2bb2ff",
-      "problem": "whose program the check cannot prove",
-      "occurrences": 1,
-      "file_sha256": "a9ddcd95fb9e1ecb96e758e5e79c6b82aa7e0645bd26fd9bb9cd59bf89b1d6d7",
-      "dependencies": {
-        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
-      },
-      "reason": "runs the synthetic tool installer command (sys.executable -m scripts.quality.install_tools) with an unsafe archive"
     },
     {
       "code_sha256": "cea51af81ad31da866b00bfa3d89cd75975f39dad3cced550e5d8fc50b4f6260",
@@ -1337,6 +1171,297 @@
       "reason": "duckdb_binary() resolves only ROOT/.tools/bin/duckdb and checks the committed 1.5.6 pin. This call uses -readonly on the retained local database, -json, -init /dev/null and metadata-only SQL. Timeout is 60 seconds. No shell, Docker command, socket or Engine API is used."
     },
     {
+      "path": "scripts/quality/check_tools.py",
+      "line": 120,
+      "code_sha256": "1f518e8e10f713162bd088d947ea9f9a4573dd022aea9566056f9b773df50dba",
+      "problem": "whose program the check cannot prove",
+      "occurrences": 1,
+      "file_sha256": "1458c7bfeb951d3c7f6b5ff572d22c343c713c4e8894104ae7e50af35ae6159c",
+      "dependencies": {
+        "scripts/lakehouse/dbt_package_archive.py": "sha256:b5eeba5e5ae835b219c5f866ebc990b8ceff4429dab31ae1eb8c5bbc8117e5ca",
+        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
+        "scripts/quality/lint_sources.py": "sha256:4a4f9403fb7c10660caaef4de952e2b37612e9f3126a37a83004d5a93ba19da7",
+        "scripts/quality/lock_env.py": "sha256:4ccccd3faea289f3d3d06a7dc0124a68eba3c1363c83a878e97a140e7716c85e",
+        "scripts/quality/pre_push.py": "sha256:0ca21a84c3db597fca69dfa7a3d96f8f47a7179b6fc5f05361cf7983544ac548",
+        "scripts/quality/python_version.py": "sha256:d299753419d34debd0ff5c23e7cf06e6a64bfbe8ca7ed8520c3bbc9f2b745249"
+      },
+      "reason": "runs the Python that yamllint_environment selects (the private yamllint environment, else .venv), with -m yamllint --version"
+    },
+    {
+      "path": "scripts/quality/install_lint_tools.py",
+      "line": 64,
+      "code_sha256": "65d96f1f2077158032cd264f1555ce9c2a58a6cd1e124572f4839b241a021453",
+      "problem": "a process start (scripts.process.run_command) whose program the check cannot prove is not Docker",
+      "occurrences": 1,
+      "file_sha256": "814ea7ce64a1bddf7cb080b5dda1414272cd53b9e062a553c72f43cc79cbd495",
+      "dependencies": {
+        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
+        "scripts/quality/lock_env.py": "sha256:4ccccd3faea289f3d3d06a7dc0124a68eba3c1363c83a878e97a140e7716c85e",
+        "scripts/quality/python_version.py": "sha256:d299753419d34debd0ff5c23e7cf06e6a64bfbe8ca7ed8520c3bbc9f2b745249"
+      },
+      "reason": "runs the pinned lint tool named in config/quality_tools.json with --version to check its version"
+    },
+    {
+      "path": "scripts/quality/lint_sources.py",
+      "line": 122,
+      "code_sha256": "f358f8cea2df557bf32cdaf6b4dc0246232da9aa20916194c11c4bbbbe384b12",
+      "problem": "whose program the check cannot prove",
+      "occurrences": 1,
+      "file_sha256": "4a4f9403fb7c10660caaef4de952e2b37612e9f3126a37a83004d5a93ba19da7",
+      "dependencies": {
+        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
+        "scripts/quality/dockerfile_reader.py": "sha256:d8c9419bbd9f0f8af6ef261a1908de29bb4894037c8f74006827fa82a562d065",
+        "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2"
+      },
+      "reason": "runs a pinned native linter from .tools/bin (shellcheck, actionlint or hadolint, named from config/quality_tools.json) with its version flag"
+    },
+    {
+      "path": "scripts/quality/lint_sources.py",
+      "line": 151,
+      "code_sha256": "965b2fb24fba80e1b4dc15abfb79a40639337d8a6bd307be3a3d50b9a3338de1",
+      "problem": "whose program the check cannot prove",
+      "occurrences": 1,
+      "file_sha256": "4a4f9403fb7c10660caaef4de952e2b37612e9f3126a37a83004d5a93ba19da7",
+      "dependencies": {
+        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
+        "scripts/quality/dockerfile_reader.py": "sha256:d8c9419bbd9f0f8af6ef261a1908de29bb4894037c8f74006827fa82a562d065",
+        "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2"
+      },
+      "reason": "runs a declared shell interpreter (sh, bash, dash, zsh or ksh only, from the source's shebang or extension) with -n to check syntax"
+    },
+    {
+      "path": "scripts/quality/lint_sources.py",
+      "line": 194,
+      "code_sha256": "39a3afa6a0a69adcc9cb15d6c7b7105112f89071c6180fb66ce1a850a3f83d82",
+      "problem": "whose program the check cannot prove",
+      "occurrences": 1,
+      "file_sha256": "4a4f9403fb7c10660caaef4de952e2b37612e9f3126a37a83004d5a93ba19da7",
+      "dependencies": {
+        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
+        "scripts/quality/dockerfile_reader.py": "sha256:d8c9419bbd9f0f8af6ef261a1908de29bb4894037c8f74006827fa82a562d065",
+        "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2"
+      },
+      "reason": "runs the pinned SQLFluff from .tools/sqlfluff/bin with lint arguments"
+    },
+    {
+      "path": "scripts/quality/lint_sources.py",
+      "line": 209,
+      "code_sha256": "f8c56d974f57abe387f78f0bef9bbf3b8eef1ad258f002599ef6a36441d701a7",
+      "problem": "whose program the check cannot prove",
+      "occurrences": 2,
+      "file_sha256": "4a4f9403fb7c10660caaef4de952e2b37612e9f3126a37a83004d5a93ba19da7",
+      "dependencies": {
+        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
+        "scripts/quality/dockerfile_reader.py": "sha256:d8c9419bbd9f0f8af6ef261a1908de29bb4894037c8f74006827fa82a562d065",
+        "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2"
+      },
+      "reason": "two calls whose first line is the same code: line 258 runs pinned dbt from .tools/sqlfluff/bin with parse to read the macro call graph; line 327 runs pinned SQLFluff from .tools/sqlfluff/bin on temporary masked copies of DuckDB CLI scripts"
+    },
+    {
+      "path": "scripts/quality/lint_sources.py",
+      "line": 305,
+      "code_sha256": "d75274826882b437b689d5b81193a2f97388dbc7fe9fa2dfe757f94933685050",
+      "problem": "whose program the check cannot prove",
+      "occurrences": 1,
+      "file_sha256": "4a4f9403fb7c10660caaef4de952e2b37612e9f3126a37a83004d5a93ba19da7",
+      "dependencies": {
+        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
+        "scripts/quality/dockerfile_reader.py": "sha256:d8c9419bbd9f0f8af6ef261a1908de29bb4894037c8f74006827fa82a562d065",
+        "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2"
+      },
+      "reason": "runs gofmt from the folder of the verified Go 1.27.3 program with -l"
+    },
+    {
+      "path": "scripts/quality/lint_sources.py",
+      "line": 808,
+      "code_sha256": "cff80cdc4d10023eadcab151ee1587c2fa228a6a33f7ddf690876b575403b4b5",
+      "problem": "whose program the check cannot prove",
+      "occurrences": 1,
+      "file_sha256": "4a4f9403fb7c10660caaef4de952e2b37612e9f3126a37a83004d5a93ba19da7",
+      "dependencies": {
+        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
+        "scripts/quality/dockerfile_reader.py": "sha256:d8c9419bbd9f0f8af6ef261a1908de29bb4894037c8f74006827fa82a562d065",
+        "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2"
+      },
+      "reason": "runs the Python that yamllint_environment selects (the private yamllint environment, else .venv), with -m yamllint --version"
+    },
+    {
+      "path": "scripts/quality/lint_sources.py",
+      "line": 814,
+      "code_sha256": "1893430c33b623d1bbcc9424e6727d2ca17af3dc51718382c93583a4e8bbdef9",
+      "problem": "whose program the check cannot prove",
+      "occurrences": 1,
+      "file_sha256": "4a4f9403fb7c10660caaef4de952e2b37612e9f3126a37a83004d5a93ba19da7",
+      "dependencies": {
+        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
+        "scripts/quality/dockerfile_reader.py": "sha256:d8c9419bbd9f0f8af6ef261a1908de29bb4894037c8f74006827fa82a562d065",
+        "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2"
+      },
+      "reason": "runs the Python that yamllint_environment selects (the private yamllint environment, else .venv), with -m yamllint on the selected sources"
+    },
+    {
+      "path": "scripts/quality/lint_sources.py",
+      "line": 818,
+      "code_sha256": "5a40e40360800053230faed6c6757add11e7596eff8d6184c10034c5b8532ec0",
+      "problem": "whose program the check cannot prove",
+      "occurrences": 1,
+      "file_sha256": "4a4f9403fb7c10660caaef4de952e2b37612e9f3126a37a83004d5a93ba19da7",
+      "dependencies": {
+        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
+        "scripts/quality/dockerfile_reader.py": "sha256:d8c9419bbd9f0f8af6ef261a1908de29bb4894037c8f74006827fa82a562d065",
+        "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2"
+      },
+      "reason": "runs a pinned native linter from .tools/bin (shellcheck, actionlint or hadolint) on the selected sources"
+    },
+    {
+      "path": "scripts/quality/lint_tools.py",
+      "line": 65,
+      "code_sha256": "a4736163dd24a98efbc0a8995774f6408df81be0bd71fe2e6d41c1476095bf44",
+      "problem": "a process start (scripts.process.run_command) whose program the check cannot prove is not Docker",
+      "occurrences": 1,
+      "file_sha256": "4908764e32d707457d77b88b54ad189ac155723282a5a7718002c3e1c2f17112",
+      "dependencies": {
+        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
+        "scripts/quality/lint_sources.py": "sha256:4a4f9403fb7c10660caaef4de952e2b37612e9f3126a37a83004d5a93ba19da7",
+        "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2"
+      },
+      "reason": "runs the pinned lint tool named in config/quality_tools.json with --version to check its version"
+    },
+    {
+      "path": "scripts/quality/lint_tools.py",
+      "line": 116,
+      "code_sha256": "9f88f77491fde0080d2298e91d17d0b5340fbece7f221e626d6d9929b1afcadc",
+      "problem": "a process start (scripts.process.run_command) whose program the check cannot prove is not Docker",
+      "occurrences": 1,
+      "file_sha256": "4908764e32d707457d77b88b54ad189ac155723282a5a7718002c3e1c2f17112",
+      "dependencies": {
+        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
+        "scripts/quality/lint_sources.py": "sha256:4a4f9403fb7c10660caaef4de952e2b37612e9f3126a37a83004d5a93ba19da7",
+        "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2"
+      },
+      "reason": "runs the pinned .tools/bin/tflint with the project's .tflint.hcl over one Terraform folder"
+    },
+    {
+      "path": "scripts/quality/lint_tools.py",
+      "line": 137,
+      "code_sha256": "3c1db58758fa280711417fd7eea03b1ee88c5a1ea273e2052fee5273122552ab",
+      "problem": "a process start (scripts.process.run_command) whose program the check cannot prove is not Docker",
+      "occurrences": 1,
+      "file_sha256": "4908764e32d707457d77b88b54ad189ac155723282a5a7718002c3e1c2f17112",
+      "dependencies": {
+        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
+        "scripts/quality/lint_sources.py": "sha256:4a4f9403fb7c10660caaef4de952e2b37612e9f3126a37a83004d5a93ba19da7",
+        "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2"
+      },
+      "reason": "runs the pinned trivy config scan over infra/ with its skip flags and a throwaway cache"
+    },
+    {
+      "path": "scripts/quality/lint_tools.py",
+      "line": 158,
+      "code_sha256": "fb77582ae6d93075c1388387ffe73ec7cbd55170287f2d665c472e1b3b2112d0",
+      "problem": "a process start (scripts.process.run_command) whose program the check cannot prove is not Docker",
+      "occurrences": 1,
+      "file_sha256": "4908764e32d707457d77b88b54ad189ac155723282a5a7718002c3e1c2f17112",
+      "dependencies": {
+        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
+        "scripts/quality/lint_sources.py": "sha256:4a4f9403fb7c10660caaef4de952e2b37612e9f3126a37a83004d5a93ba19da7",
+        "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2"
+      },
+      "reason": "runs the pinned OSV-Scanner over the tracked requirements files"
+    },
+    {
+      "path": "scripts/quality/lint_tools.py",
+      "line": 181,
+      "code_sha256": "a4f1d6bc19e5785326a616a20679827641615f37b9fe86b9a8813006cf2eea08",
+      "problem": "a process start (scripts.process.run_command) whose program the check cannot prove is not Docker",
+      "occurrences": 1,
+      "file_sha256": "4908764e32d707457d77b88b54ad189ac155723282a5a7718002c3e1c2f17112",
+      "dependencies": {
+        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
+        "scripts/quality/lint_sources.py": "sha256:4a4f9403fb7c10660caaef4de952e2b37612e9f3126a37a83004d5a93ba19da7",
+        "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2"
+      },
+      "reason": "runs the pinned zizmor in offline mode over .github/workflows"
+    },
+    {
+      "path": "scripts/quality/lint_tools.py",
+      "line": 201,
+      "code_sha256": "a1100cb9424da73e39c705ef806304231e3beaba326329e2e7bfaf7e74c49007",
+      "problem": "a process start (scripts.process.run_command) whose program the check cannot prove is not Docker",
+      "occurrences": 1,
+      "file_sha256": "4908764e32d707457d77b88b54ad189ac155723282a5a7718002c3e1c2f17112",
+      "dependencies": {
+        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
+        "scripts/quality/lint_sources.py": "sha256:4a4f9403fb7c10660caaef4de952e2b37612e9f3126a37a83004d5a93ba19da7",
+        "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2"
+      },
+      "reason": "runs the pinned import-linter with .importlinter"
+    },
+    {
+      "path": "scripts/quality/lint_tools.py",
+      "line": 210,
+      "code_sha256": "478caea49b5dd93154bf67735409e484acfec34b75d8ecf9b33f87afc7d307f0",
+      "problem": "a process start (scripts.process.run_command) whose program the check cannot prove is not Docker",
+      "occurrences": 1,
+      "file_sha256": "4908764e32d707457d77b88b54ad189ac155723282a5a7718002c3e1c2f17112",
+      "dependencies": {
+        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
+        "scripts/quality/lint_sources.py": "sha256:4a4f9403fb7c10660caaef4de952e2b37612e9f3126a37a83004d5a93ba19da7",
+        "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2"
+      },
+      "reason": "runs the pinned typos with _typos.toml over the given files"
+    },
+    {
+      "path": "scripts/quality/lint_tools.py",
+      "line": 233,
+      "code_sha256": "831f64d116d631a36a334c8f75c6233ccefce5da6a9f9c687e17968e1590a9d4",
+      "problem": "a process start (scripts.process.run_command) whose program the check cannot prove is not Docker",
+      "occurrences": 1,
+      "file_sha256": "4908764e32d707457d77b88b54ad189ac155723282a5a7718002c3e1c2f17112",
+      "dependencies": {
+        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
+        "scripts/quality/lint_sources.py": "sha256:4a4f9403fb7c10660caaef4de952e2b37612e9f3126a37a83004d5a93ba19da7",
+        "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2"
+      },
+      "reason": "runs the pinned check-jsonschema over mapped files"
+    },
+    {
+      "path": "scripts/quality/python_version.py",
+      "line": 462,
+      "code_sha256": "42a9c828e96c2f2e834288dc68043b969b221f2fdd3de736068b8d2e09ee2b07",
+      "problem": "whose program the check cannot prove",
+      "occurrences": 1,
+      "file_sha256": "d299753419d34debd0ff5c23e7cf06e6a64bfbe8ca7ed8520c3bbc9f2b745249",
+      "dependencies": {
+        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
+      },
+      "reason": "runs the one configured Python builder (HAI_PYTHON_BUILDER, else config/python_builder.txt) with --version only, after checked_builder has required an absolute path to an executable file outside every environment folder. The program is the Python interpreter that builds the environments, not Docker"
+    },
+    {
+      "path": "scripts/quality/python_version.py",
+      "line": 630,
+      "code_sha256": "8f9dc120ccdb4d9fe3a2b55c0c5857d1d1c701c34cfa8a4cb05b4b53e45ded96",
+      "problem": "whose program the check cannot prove",
+      "occurrences": 1,
+      "file_sha256": "d299753419d34debd0ff5c23e7cf06e6a64bfbe8ca7ed8520c3bbc9f2b745249",
+      "dependencies": {
+        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
+      },
+      "reason": "runs the bin/python of one environment folder (a generation this code built, the one a public link names or the folder given to --installed) with -I -B -c PROBE, where PROBE is a literal in this file that only lists installed distributions. The program is that environment's Python interpreter, not Docker"
+    },
+    {
+      "path": "scripts/quality/python_version.py",
+      "line": 1407,
+      "code_sha256": "7fb2732846da93ed1ae817e5ab993e43aba6ebdc1c6a19fed5f56cd47473a834",
+      "problem": "whose program the check cannot prove",
+      "occurrences": 1,
+      "file_sha256": "d299753419d34debd0ff5c23e7cf06e6a64bfbe8ca7ed8520c3bbc9f2b745249",
+      "dependencies": {
+        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
+      },
+      "reason": "runs the one configured Python builder (HAI_PYTHON_BUILDER, else config/python_builder.txt) with -m venv <environment folder>. checked_builder has already required an absolute path to an executable file outside every environment folder that reports the project Python. The program is that Python interpreter running its venv module, not Docker"
+    },
+    {
       "path": "scripts/quality/run_ci_groups_e2e.py",
       "line": 4445,
       "code_sha256": "7262a5d12d7ddd7c8b9f95d4ab8d9e815af69e92bbb232841afa48127d0a5f36",
@@ -1389,218 +1514,64 @@
       "reason": "Runs the literal HOOK_DEADLINE_PROGRAM with the project Python. It records calls to the shared process launcher and invokes ci_hooks against a scratch pre-commit stand-in that only records arguments and exits. It does not call Docker."
     },
     {
-      "path": "scripts/infrastructure/host_session.py",
-      "line": 2006,
-      "code_sha256": "b64948ae8a859f576289293f77651f3c9db7e3807837b638332ba773d64a3116",
-      "problem": "is used as a value",
+      "path": "scripts/quality/run_e2e.py",
+      "line": 165,
+      "code_sha256": "04c06b7303d92911d832b3b9c112a8f64085320728d615867f21063678745014",
+      "problem": "whose program the check cannot prove",
       "occurrences": 1,
-      "file_sha256": "7c9693bfebc026797c2b49b53a5f2ba046d3a868ea0256c9b256c4b59bbb5998",
+      "file_sha256": "a9ddcd95fb9e1ecb96e758e5e79c6b82aa7e0645bd26fd9bb9cd59bf89b1d6d7",
       "dependencies": {
-        "orchestration/ecs_adapter.py": "sha256:a1a7f84ebdeadf6a36da3dd444f204ba57d4430b93646b343f4b9093dc4a1a8c",
-        "orchestration/training_contract.py": "sha256:74a066c149f81779cadf1b60603ac19196ee00f52b95ea187267b27b222c1c43",
-        "scripts/acquisition/cli_tools.py": "sha256:d518f204b446de6cda15d9c19267788c22ddac0c2ce39fd9447ebabcd59e65be",
-        "scripts/acquisition/s3_store.py": "sha256:8eda95295586f7467c6d4afd0ba95bdbe5f38c77d8f107b006eacf75b0fb9b7e",
-        "scripts/infrastructure/aws_tasks.py": "sha256:205fab149a67fdc3790455082c45259d72545412241e54f1104cbcaa23c5bd4e",
-        "scripts/infrastructure/host_launch_settle.py": "sha256:f8b94a85965e31a9091c284b53e309343f0524fb303fd800712d3fe2904be39a",
-        "scripts/infrastructure/render_platform_config.py": "sha256:24359f680dbc00d864ba27c631ac8dc921a068ce51d828200063afa72e749df4",
-        "scripts/infrastructure/render_project_config.py": "sha256:1c0d66a60c6fd277e28615fe48000f41fd5b014741d0e565d4cc2fa4ef43880d",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
       },
-      "reason": "tolerant_runner is handed to AwsCli as its runner; AwsCli builds every command as a list that starts with the literal aws, and tolerant_runner runs run_argv(command, ...) and only replaces an empty successful output with an empty JSON object",
-      "lines": [
-        325
-      ]
+      "reason": "runs the synthetic tool installer command (sys.executable -m scripts.quality.install_tools) with a raw-binary manifest"
     },
     {
-      "path": "scripts/quality/run_scratch_worktree_e2e.py",
-      "line": 142,
-      "code_sha256": "930ba1acb68f1d905d4be5b7a78587309476a3874b5d40c6f896a97b3238558d",
+      "path": "scripts/quality/run_e2e.py",
+      "line": 169,
+      "code_sha256": "37e86a837af86f100fc191ac9c394a5b53ca706deedc0e337748466a7a55d7e6",
       "problem": "whose program the check cannot prove",
       "occurrences": 1,
-      "file_sha256": "88a26edf954fd75951e8e3fc7fa6fcdca839e844b760e3197d585eaf2f68bb5b",
+      "file_sha256": "a9ddcd95fb9e1ecb96e758e5e79c6b82aa7e0645bd26fd9bb9cd59bf89b1d6d7",
       "dependencies": {
-        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
-        "scripts/quality/scratch_worktree.py": "sha256:8c456b186230e3bcc8344113890b75b4674defd7e6ef73326c284491ab6fd089"
+        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
       },
-      "reason": "The literal bash program runs SHELL_HARNESS, which extracts only scratch declarations and cleanup from scripts/acquisition/run_checks_ci_e2e.sh. Its fixed actions use Git, chmod and removal in throwaway repositories and start no container."
+      "reason": "runs the synthetic tool installer command (sys.executable -m scripts.quality.install_tools) with a raw-binary manifest"
     },
     {
-      "path": "scripts/training/run_training_e2e.py",
-      "line": 279,
-      "code_sha256": "b95cd0ad79eb069a8ee9d023080ef02ae686a3a1caf63df98a07dc57209f2a7a",
+      "path": "scripts/quality/run_e2e.py",
+      "line": 192,
+      "code_sha256": "5153c28e335132f17886d69826d733a4fac8f775b179e97ae4d1ad1e0ba2528e",
       "problem": "whose program the check cannot prove",
       "occurrences": 1,
-      "file_sha256": "5061300bfea6449b1a97d8ae474ea5c0a8323db72ac89301c207147546f4ec72",
+      "file_sha256": "a9ddcd95fb9e1ecb96e758e5e79c6b82aa7e0645bd26fd9bb9cd59bf89b1d6d7",
       "dependencies": {
-        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
-        "scripts/training/locks.py": "sha256:c10b581644dd46b75fc1bab1cfd3a769c6bda000ead01dfb431721d715ffd24b"
+        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
       },
-      "reason": "Report.command runs sys.executable -m <module> --check with its arguments; every caller passes the literal module scripts.training.guards or scripts.training.locks, and the check cannot follow the module because the list is built from the parameter"
+      "reason": "runs the synthetic tool installer command (sys.executable -m scripts.quality.install_tools) with a nested-member manifest"
     },
     {
-      "path": "scripts/quality/install_lint_tools.py",
-      "line": 64,
-      "code_sha256": "65d96f1f2077158032cd264f1555ce9c2a58a6cd1e124572f4839b241a021453",
-      "problem": "a process start (scripts.process.run_command) whose program the check cannot prove is not Docker",
+      "path": "scripts/quality/run_e2e.py",
+      "line": 211,
+      "code_sha256": "31f8dd394225de0536b48c47435e8da927c12e7a0021123867cb07b1fd01e48e",
+      "problem": "whose program the check cannot prove",
       "occurrences": 1,
-      "file_sha256": "814ea7ce64a1bddf7cb080b5dda1414272cd53b9e062a553c72f43cc79cbd495",
+      "file_sha256": "a9ddcd95fb9e1ecb96e758e5e79c6b82aa7e0645bd26fd9bb9cd59bf89b1d6d7",
       "dependencies": {
-        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
-        "scripts/quality/lock_env.py": "sha256:4ccccd3faea289f3d3d06a7dc0124a68eba3c1363c83a878e97a140e7716c85e",
-        "scripts/quality/python_version.py": "sha256:d299753419d34debd0ff5c23e7cf06e6a64bfbe8ca7ed8520c3bbc9f2b745249"
+        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
       },
-      "reason": "runs the pinned lint tool named in config/quality_tools.json with --version to check its version"
+      "reason": "runs the synthetic tool installer command (sys.executable -m scripts.quality.install_tools) selecting one tool"
     },
     {
-      "path": "scripts/quality/lint_tools.py",
-      "line": 137,
-      "code_sha256": "3c1db58758fa280711417fd7eea03b1ee88c5a1ea273e2052fee5273122552ab",
-      "problem": "a process start (scripts.process.run_command) whose program the check cannot prove is not Docker",
+      "path": "scripts/quality/run_e2e.py",
+      "line": 231,
+      "code_sha256": "d40b7f65cacfada8124817951806e3a41dbd8b6aa8454118024581749e2bb2ff",
+      "problem": "whose program the check cannot prove",
       "occurrences": 1,
-      "file_sha256": "4908764e32d707457d77b88b54ad189ac155723282a5a7718002c3e1c2f17112",
+      "file_sha256": "a9ddcd95fb9e1ecb96e758e5e79c6b82aa7e0645bd26fd9bb9cd59bf89b1d6d7",
       "dependencies": {
-        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
-        "scripts/quality/lint_sources.py": "sha256:4a4f9403fb7c10660caaef4de952e2b37612e9f3126a37a83004d5a93ba19da7",
-        "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2"
+        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
       },
-      "reason": "runs the pinned trivy config scan over infra/ with its skip flags and a throwaway cache"
-    },
-    {
-      "path": "scripts/quality/lint_tools.py",
-      "line": 210,
-      "code_sha256": "478caea49b5dd93154bf67735409e484acfec34b75d8ecf9b33f87afc7d307f0",
-      "problem": "a process start (scripts.process.run_command) whose program the check cannot prove is not Docker",
-      "occurrences": 1,
-      "file_sha256": "4908764e32d707457d77b88b54ad189ac155723282a5a7718002c3e1c2f17112",
-      "dependencies": {
-        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
-        "scripts/quality/lint_sources.py": "sha256:4a4f9403fb7c10660caaef4de952e2b37612e9f3126a37a83004d5a93ba19da7",
-        "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2"
-      },
-      "reason": "runs the pinned typos with _typos.toml over the given files"
-    },
-    {
-      "path": "scripts/quality/lint_tools.py",
-      "line": 233,
-      "code_sha256": "831f64d116d631a36a334c8f75c6233ccefce5da6a9f9c687e17968e1590a9d4",
-      "problem": "a process start (scripts.process.run_command) whose program the check cannot prove is not Docker",
-      "occurrences": 1,
-      "file_sha256": "4908764e32d707457d77b88b54ad189ac155723282a5a7718002c3e1c2f17112",
-      "dependencies": {
-        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
-        "scripts/quality/lint_sources.py": "sha256:4a4f9403fb7c10660caaef4de952e2b37612e9f3126a37a83004d5a93ba19da7",
-        "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2"
-      },
-      "reason": "runs the pinned check-jsonschema over mapped files"
-    },
-    {
-      "path": "scripts/quality/lint_tools.py",
-      "line": 116,
-      "code_sha256": "9f88f77491fde0080d2298e91d17d0b5340fbece7f221e626d6d9929b1afcadc",
-      "problem": "a process start (scripts.process.run_command) whose program the check cannot prove is not Docker",
-      "occurrences": 1,
-      "file_sha256": "4908764e32d707457d77b88b54ad189ac155723282a5a7718002c3e1c2f17112",
-      "dependencies": {
-        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
-        "scripts/quality/lint_sources.py": "sha256:4a4f9403fb7c10660caaef4de952e2b37612e9f3126a37a83004d5a93ba19da7",
-        "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2"
-      },
-      "reason": "runs the pinned .tools/bin/tflint with the project's .tflint.hcl over one Terraform folder"
-    },
-    {
-      "path": "scripts/quality/lint_tools.py",
-      "line": 201,
-      "code_sha256": "a1100cb9424da73e39c705ef806304231e3beaba326329e2e7bfaf7e74c49007",
-      "problem": "a process start (scripts.process.run_command) whose program the check cannot prove is not Docker",
-      "occurrences": 1,
-      "file_sha256": "4908764e32d707457d77b88b54ad189ac155723282a5a7718002c3e1c2f17112",
-      "dependencies": {
-        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
-        "scripts/quality/lint_sources.py": "sha256:4a4f9403fb7c10660caaef4de952e2b37612e9f3126a37a83004d5a93ba19da7",
-        "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2"
-      },
-      "reason": "runs the pinned import-linter with .importlinter"
-    },
-    {
-      "path": "scripts/quality/lint_tools.py",
-      "line": 65,
-      "code_sha256": "a4736163dd24a98efbc0a8995774f6408df81be0bd71fe2e6d41c1476095bf44",
-      "problem": "a process start (scripts.process.run_command) whose program the check cannot prove is not Docker",
-      "occurrences": 1,
-      "file_sha256": "4908764e32d707457d77b88b54ad189ac155723282a5a7718002c3e1c2f17112",
-      "dependencies": {
-        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
-        "scripts/quality/lint_sources.py": "sha256:4a4f9403fb7c10660caaef4de952e2b37612e9f3126a37a83004d5a93ba19da7",
-        "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2"
-      },
-      "reason": "runs the pinned lint tool named in config/quality_tools.json with --version to check its version"
-    },
-    {
-      "path": "scripts/quality/lint_tools.py",
-      "line": 181,
-      "code_sha256": "a4f1d6bc19e5785326a616a20679827641615f37b9fe86b9a8813006cf2eea08",
-      "problem": "a process start (scripts.process.run_command) whose program the check cannot prove is not Docker",
-      "occurrences": 1,
-      "file_sha256": "4908764e32d707457d77b88b54ad189ac155723282a5a7718002c3e1c2f17112",
-      "dependencies": {
-        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
-        "scripts/quality/lint_sources.py": "sha256:4a4f9403fb7c10660caaef4de952e2b37612e9f3126a37a83004d5a93ba19da7",
-        "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2"
-      },
-      "reason": "runs the pinned zizmor in offline mode over .github/workflows"
-    },
-    {
-      "path": "scripts/quality/lint_tools.py",
-      "line": 158,
-      "code_sha256": "fb77582ae6d93075c1388387ffe73ec7cbd55170287f2d665c472e1b3b2112d0",
-      "problem": "a process start (scripts.process.run_command) whose program the check cannot prove is not Docker",
-      "occurrences": 1,
-      "file_sha256": "4908764e32d707457d77b88b54ad189ac155723282a5a7718002c3e1c2f17112",
-      "dependencies": {
-        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
-        "scripts/quality/lint_sources.py": "sha256:4a4f9403fb7c10660caaef4de952e2b37612e9f3126a37a83004d5a93ba19da7",
-        "scripts/quality/repo_checks.py": "sha256:dce9b93bd4e747bf62c45fe4299a24d2d6f74d506f89fd6d5ced4ce7a351fbb2"
-      },
-      "reason": "runs the pinned OSV-Scanner over the tracked requirements files"
-    },
-    {
-      "path": "orchestration/dag_runtime.py",
-      "line": 663,
-      "code_sha256": "283cc928de87db0c7733588fe72c4e11f5ad65711699a324e0ed37f050d7f648",
-      "problem": "imported by a computed name",
-      "occurrences": 1,
-      "file_sha256": "bbbbdca8dea1d720f96b64be1b23334e3bb1e8e88158c1f1bb0c949033a41a90",
-      "dependencies": {
-        "orchestration/ingestion_schedule.py": "sha256:ea49b11db6b764263a95afc3f587a07cb86c9ccf501b7f7a797b4b2f4c86aa5b",
-        "orchestration/interface.py": "sha256:1b42a78e7c86b6357f59ba7ec6ef83e733a0e3c4c2c91e92dbf217fc1f966892",
-        "orchestration/training_contract.py": "sha256:74a066c149f81779cadf1b60603ac19196ee00f52b95ea187267b27b222c1c43"
-      },
-      "reason": "loads the step launcher (orchestration/airflow_steps.py) by the fixed name LAUNCH_MODULE when a step runs, so a container without it still parses the DAGs; that module and the ones it imports call S3, ECS, Logs and Parameter Store clients and start no process",
-      "lines": [
-        75
-      ]
-    },
-    {
-      "path": "scripts/infrastructure/services_apply.py",
-      "line": 704,
-      "code_sha256": "3ceba3be999ca17624a8a9c35ccc676a22da14148dbb37ceaaf8f6b46ffa3bf5",
-      "problem": "is used as a value",
-      "occurrences": 1,
-      "file_sha256": "a3de6825bb3a694b1c86edd9ce4d5c89d939fa9d3ff5c07c0500ead5870b4d17",
-      "dependencies": {
-        "orchestration/ecs_adapter.py": "sha256:a1a7f84ebdeadf6a36da3dd444f204ba57d4430b93646b343f4b9093dc4a1a8c",
-        "orchestration/ecs_preflight.py": "sha256:efa1ba84740f3cd5fcf592e805e694a30df1d083b0eca5a4dfc0808804ba9672",
-        "scripts/acquisition/s3_store.py": "sha256:8eda95295586f7467c6d4afd0ba95bdbe5f38c77d8f107b006eacf75b0fb9b7e",
-        "scripts/infrastructure/capture_reader.py": "sha256:9f3f4c8da176a956a319ff5f7b41490f6f6cf0ad5a4f75dc358a16803c34221e",
-        "scripts/infrastructure/host_session.py": "sha256:7c9693bfebc026797c2b49b53a5f2ba046d3a868ea0256c9b256c4b59bbb5998",
-        "scripts/infrastructure/render_jobs_config.py": "sha256:7f2e29c779104277d288289b9b27f5ca17f71089a3af0e22d2f48d0a2d02df60",
-        "scripts/infrastructure/render_project_config.py": "sha256:1c0d66a60c6fd277e28615fe48000f41fd5b014741d0e565d4cc2fa4ef43880d",
-        "scripts/infrastructure/stack_settings.py": "sha256:c71e9d77d78e0350cf99b69285c9bf57ffa94cfbeefd2d441fd63b0a693a5225"
-      },
-      "reason": "tolerant_runner (imported from host_session) is handed to AwsCli as its runner; AwsCli builds every command as a list that starts with the literal aws, and tolerant_runner runs run_argv(command, ...) and only replaces an empty successful output with an empty JSON object",
-      "lines": [
-        240
-      ]
+      "reason": "runs the synthetic tool installer command (sys.executable -m scripts.quality.install_tools) with an unsafe archive"
     },
     {
       "path": "scripts/quality/run_process_e2e.py",
@@ -1629,57 +1600,86 @@
       "reason": "a stand-in for process.start refuses a listing whose arguments exceed the budget and then runs the real start with the listing program's own arguments: a process listing (ps), never Docker"
     },
     {
-      "path": "scripts/quality/check_tools.py",
-      "line": 120,
-      "code_sha256": "1f518e8e10f713162bd088d947ea9f9a4573dd022aea9566056f9b773df50dba",
+      "path": "scripts/quality/run_scratch_worktree_e2e.py",
+      "line": 142,
+      "code_sha256": "930ba1acb68f1d905d4be5b7a78587309476a3874b5d40c6f896a97b3238558d",
       "problem": "whose program the check cannot prove",
       "occurrences": 1,
-      "file_sha256": "1458c7bfeb951d3c7f6b5ff572d22c343c713c4e8894104ae7e50af35ae6159c",
+      "file_sha256": "88a26edf954fd75951e8e3fc7fa6fcdca839e844b760e3197d585eaf2f68bb5b",
       "dependencies": {
-        "scripts/lakehouse/dbt_package_archive.py": "sha256:b5eeba5e5ae835b219c5f866ebc990b8ceff4429dab31ae1eb8c5bbc8117e5ca",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
-        "scripts/quality/lint_sources.py": "sha256:4a4f9403fb7c10660caaef4de952e2b37612e9f3126a37a83004d5a93ba19da7",
-        "scripts/quality/lock_env.py": "sha256:4ccccd3faea289f3d3d06a7dc0124a68eba3c1363c83a878e97a140e7716c85e",
-        "scripts/quality/pre_push.py": "sha256:0ca21a84c3db597fca69dfa7a3d96f8f47a7179b6fc5f05361cf7983544ac548",
-        "scripts/quality/python_version.py": "sha256:d299753419d34debd0ff5c23e7cf06e6a64bfbe8ca7ed8520c3bbc9f2b745249"
+        "scripts/quality/scratch_worktree.py": "sha256:8c456b186230e3bcc8344113890b75b4674defd7e6ef73326c284491ab6fd089"
       },
-      "reason": "runs the Python that yamllint_environment selects (the private yamllint environment, else .venv), with -m yamllint --version"
+      "reason": "The literal bash program runs SHELL_HARNESS, which extracts only scratch declarations and cleanup from scripts/acquisition/run_checks_ci_e2e.sh. Its fixed actions use Git, chmod and removal in throwaway repositories and start no container."
     },
     {
-      "path": "scripts/quality/python_version.py",
-      "line": 462,
-      "code_sha256": "42a9c828e96c2f2e834288dc68043b969b221f2fdd3de736068b8d2e09ee2b07",
+      "path": "scripts/quality/static_checks.py",
+      "line": 147,
+      "code_sha256": "6f1a30c3aa77ac7a428f4a29379d7000945c01f753cb614c445e9e82eb039436",
       "problem": "whose program the check cannot prove",
       "occurrences": 1,
-      "file_sha256": "d299753419d34debd0ff5c23e7cf06e6a64bfbe8ca7ed8520c3bbc9f2b745249",
+      "file_sha256": "0209cde34a4b00054297d0b35c8d075942b7fa34704dd0a7c93e4502d9386e60",
       "dependencies": {
-        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
+        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
+        "scripts/quality/lint_sources.py": "sha256:4a4f9403fb7c10660caaef4de952e2b37612e9f3126a37a83004d5a93ba19da7"
       },
-      "reason": "runs the one configured Python builder (HAI_PYTHON_BUILDER, else config/python_builder.txt) with --version only, after checked_builder has required an absolute path to an executable file outside every environment folder. The program is the Python interpreter that builds the environments, not Docker"
+      "reason": "runs the Terraform check table built in the same function: terraform, tflint, checkov through sys.executable -m and trivy",
+      "lines": [
+        145
+      ]
     },
     {
-      "path": "scripts/quality/python_version.py",
-      "line": 630,
-      "code_sha256": "8f9dc120ccdb4d9fe3a2b55c0c5857d1d1c701c34cfa8a4cb05b4b53e45ded96",
+      "path": "scripts/training/run_training_e2e.py",
+      "line": 297,
+      "code_sha256": "b95cd0ad79eb069a8ee9d023080ef02ae686a3a1caf63df98a07dc57209f2a7a",
       "problem": "whose program the check cannot prove",
       "occurrences": 1,
-      "file_sha256": "d299753419d34debd0ff5c23e7cf06e6a64bfbe8ca7ed8520c3bbc9f2b745249",
+      "file_sha256": "3113c7101e6e3f2335d1e6a61e5bba8e15b9a6a72dd4464c9d038537cdda5aac",
       "dependencies": {
-        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
+        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
+        "scripts/training/locks.py": "sha256:c10b581644dd46b75fc1bab1cfd3a769c6bda000ead01dfb431721d715ffd24b"
       },
-      "reason": "runs the bin/python of one environment folder (a generation this code built, the one a public link names or the folder given to --installed) with -I -B -c PROBE, where PROBE is a literal in this file that only lists installed distributions. The program is that environment's Python interpreter, not Docker"
+      "reason": "Report.command runs sys.executable -m <module> --check with its arguments; every caller passes the literal module scripts.training.guards or scripts.training.locks, and the check cannot follow the module because the list is built from the parameter"
     },
     {
-      "path": "scripts/quality/python_version.py",
-      "line": 1407,
-      "code_sha256": "7fb2732846da93ed1ae817e5ab993e43aba6ebdc1c6a19fed5f56cd47473a834",
+      "path": "tests/test_project_config.py",
+      "line": 434,
+      "code_sha256": "fafe3fdef33731c7736790b263e816db40768e724710f8b527400d4ef3a701c9",
+      "problem": "whose program the check cannot prove",
+      "occurrences": 4,
+      "file_sha256": "ed4e150e997b6ec779c5a606dc9f6b48c57ca340d2346837e8be07c5f80820fe",
+      "dependencies": {
+        "scripts/infrastructure/data_key_cutover.py": "sha256:693040b81d37e03b78fdf15017d85c4a9bb37826b8eaa2e9d9c81557f7e79773",
+        "scripts/infrastructure/render_jobs_config.py": "sha256:7f2e29c779104277d288289b9b27f5ca17f71089a3af0e22d2f48d0a2d02df60",
+        "scripts/infrastructure/render_project_config.py": "sha256:1c0d66a60c6fd277e28615fe48000f41fd5b014741d0e565d4cc2fa4ef43880d",
+        "scripts/infrastructure/secret_store.py": "sha256:0686ea41920b4a7600d77dd08901a4323d45d1bf2a9ae493e06fb58569e78d86",
+        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
+        "tests/support.py": "sha256:3d2e07dfb959c8670c79fa35e4a3b143958b5ac9e30d12014e4fc8945191d4ec"
+      },
+      "reason": "/bin/bash runs scripts/infrastructure/terraform.sh (checked by the shell rules) with test arguments and synthetic tool commands",
+      "lines": [
+        428,
+        460,
+        503,
+        519
+      ]
+    },
+    {
+      "path": "tests/test_project_config.py",
+      "line": 1067,
+      "code_sha256": "f8c56d974f57abe387f78f0bef9bbf3b8eef1ad258f002599ef6a36441d701a7",
       "problem": "whose program the check cannot prove",
       "occurrences": 1,
-      "file_sha256": "d299753419d34debd0ff5c23e7cf06e6a64bfbe8ca7ed8520c3bbc9f2b745249",
+      "file_sha256": "ed4e150e997b6ec779c5a606dc9f6b48c57ca340d2346837e8be07c5f80820fe",
       "dependencies": {
-        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
+        "scripts/infrastructure/data_key_cutover.py": "sha256:693040b81d37e03b78fdf15017d85c4a9bb37826b8eaa2e9d9c81557f7e79773",
+        "scripts/infrastructure/render_jobs_config.py": "sha256:7f2e29c779104277d288289b9b27f5ca17f71089a3af0e22d2f48d0a2d02df60",
+        "scripts/infrastructure/render_project_config.py": "sha256:1c0d66a60c6fd277e28615fe48000f41fd5b014741d0e565d4cc2fa4ef43880d",
+        "scripts/infrastructure/secret_store.py": "sha256:0686ea41920b4a7600d77dd08901a4323d45d1bf2a9ae493e06fb58569e78d86",
+        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
+        "tests/support.py": "sha256:3d2e07dfb959c8670c79fa35e4a3b143958b5ac9e30d12014e4fc8945191d4ec"
       },
-      "reason": "runs the one configured Python builder (HAI_PYTHON_BUILDER, else config/python_builder.txt) with -m venv <environment folder>. checked_builder has already required an absolute path to an executable file outside every environment folder that reports the project Python. The program is that Python interpreter running its venv module, not Docker"
+      "reason": "/bin/bash runs scripts/infrastructure/terraform.sh (checked by the shell rules) with test arguments and synthetic tool commands"
     }
   ]
 }

@@ -1,7 +1,8 @@
 -- One row per Medicare inpatient provider summary, data year and registry measure field of sources CMS-MUP-PROVIDER and
--- CMS_MEDICARE_PROVIDER whose value or numerator is published, by the Medicare inpatient recipe: value, ratio (a null or zero
--- denominator gives null) or drg_share (published DRG discharges over the provider total; cells under 11 discharges are
--- not published). Held and closed controls give no rows (failure modes 357 and 360 to 363).
+-- CMS_MEDICARE_PROVIDER, by the Medicare inpatient recipe: value, ratio (a null or zero denominator gives null) or drg_share
+-- (DRG discharges over the provider total; null unless every listed DRG is published for the hospital and year, because cells
+-- under 11 discharges are not). A value that is not published keeps its row and value_note names the reason, so an older year
+-- never stands in for it. Held and closed controls give no rows (failure modes 357 and 360 to 363).
 {{ config(materialized='table') }}
 
 with
@@ -38,9 +39,14 @@ providers as (
 ),
 
 provider_values as (
-    -- A file holds one row per CCN, so each value keeps its file and CCN.
-    unpivot (select * exclude (data_year, release_year) from providers)
-    on columns(* exclude (member_sha256, ccn)) into name field value field_value
+    -- A file holds one row per CCN, so each value keeps its file and CCN. A blank value keeps its row.
+    select
+        member_sha256,
+        ccn,
+        field,
+        field_value
+    from providers
+    unpivot include nulls (field_value for field in ({{ mup_provider_numeric_columns() | join(', ') }}))
 ),
 
 provider_keys as (
@@ -53,13 +59,16 @@ provider_keys as (
 ),
 
 drg_totals as (
-    -- The published discharges of each drg_share's DRG codes, per provider and data year. A data year has one DRG file
-    -- (assert_mup_drg_one_file_per_data_year), which can come from an earlier release than its provider file (356).
+    -- The discharges of each drg_share's DRG codes, per provider and data year: null unless every code has a published count. A data year has one
+    -- DRG file (assert_mup_drg_one_file_per_data_year), which can come from an earlier release than its provider file (356).
     select
         measures.measure_control,
         drg_cells.ccn,
         drg_cells.data_year,
-        sum(drg_cells.tot_dschrgs) as drg_discharges
+        case
+            when count(distinct drg_cells.drg_cd) filter (where drg_cells.tot_dschrgs is not null) = any_value(len(string_split(measures.drg_codes, ' ')))
+                then sum(drg_cells.tot_dschrgs)
+        end as drg_discharges
     from measures
     inner join {{ ref('fct_medicare_inpatient_drg') }} as drg_cells
         on list_contains(string_split(measures.drg_codes, ' '), drg_cells.drg_cd)
@@ -68,6 +77,12 @@ drg_totals as (
         measures.measure_control,
         drg_cells.ccn,
         drg_cells.data_year
+),
+
+drg_years as (
+    -- A data year without any DRG file is no period of a drg_share.
+    select distinct data_year
+    from {{ ref('fct_medicare_inpatient_drg') }}
 ),
 
 measure_values as (
@@ -84,7 +99,12 @@ measure_values as (
             when 'value' then numerators.field_value
             when 'ratio' then numerators.field_value / nullif(denominators.field_value, 0)
             when 'drg_share' then drg_totals.drg_discharges / nullif(denominators.field_value, 0)
-        end as value_number
+        end as value_number,
+        case
+            when measures.rule = 'drg_share' and drg_totals.drg_discharges is null then 'case_group_not_published'
+            when measures.rule <> 'drg_share' and numerators.field_value is null then 'not_published'
+            when measures.rule <> 'value' and coalesce(denominators.field_value, 0) = 0 then 'denominator_not_positive'
+        end as value_note
     from measures
     inner join provider_values as numerators on measures.field = numerators.field
     inner join provider_keys
@@ -101,7 +121,8 @@ measure_values as (
             measures.measure_control = drg_totals.measure_control
             and provider_keys.ccn = drg_totals.ccn
             and provider_keys.data_year = drg_totals.data_year
-    where measures.rule <> 'drg_share' or drg_totals.drg_discharges is not null
+    left join drg_years on provider_keys.data_year = drg_years.data_year
+    where measures.rule <> 'drg_share' or drg_years.data_year is not null
 )
 
 select

@@ -61,7 +61,7 @@ BOUNDS = {
     "C048": (-1000.0, 1000.0),  # days of operating expense
 }
 CHECKED = tuple(sorted(RULES))
-STATUSES = ("in_domain", "out_of_domain", "denominator_not_positive")
+STATUSES = ("in_domain", "not_published", "out_of_domain", "denominator_not_positive")
 MEASURES_SQL = (
     "select rpt_rec_num, measure_control, domain_status, value_number from int_cost_report_measures where ccn = ? and list_contains(?, measure_control)"
 )
@@ -82,6 +82,8 @@ def raw_value(control: str, row: dict[str, Any]) -> float | None:
 
 def expected_row(control: str, row: dict[str, Any]) -> tuple[str, float | None]:
     """The status and the published value the firm domains and plausibility bounds give for one control and one report."""
+    if not has_amount(control, row):
+        return "not_published", None
     denominator = row[RULES[control][1]]
     if control in FLOORED and (denominator is None or denominator <= 0):
         return "denominator_not_positive", None
@@ -100,13 +102,13 @@ def domain_reports() -> list[dict[str, Any]]:
 
 
 def has_amount(control: str, row: dict[str, Any]) -> bool:
-    """Whether the report holds the numerator amount of the control; the model gives no row otherwise."""
+    """Whether the report holds the numerator amount of the control; its row has no value otherwise and the counts leave it out."""
     return row.get(RULES[control][0]) is not None
 
 
 def expected_rows() -> dict[tuple[str, str], tuple[str, float | None]]:
     """The expected status and value by report and control, over the domain hospital's reports."""
-    return {(row["rpt_rec_num"], control): expected_row(control, row) for row in domain_reports() for control in CHECKED if has_amount(control, row)}
+    return {(row["rpt_rec_num"], control): expected_row(control, row) for row in domain_reports() for control in CHECKED}
 
 
 def fixture_reports() -> list[dict[str, Any]]:
@@ -163,7 +165,7 @@ def built_domains(report: Any, run_folder: Path) -> None:
     )
     wrong_value = sorted(f"{key[0]} {key[1]}" for key in wanted if key in found and not same(found[key][1], wanted[key][1]))
     report.case("E01", "CR3", "each row publishes the expected value, null outside the domain and below the floor", not wrong_value, wrong=wrong_value[:5])
-    report.case("E01", "CR4", "the status column holds only the three statuses", every_status <= set(STATUSES), found=sorted(every_status))
+    report.case("E01", "CR4", "the status column holds only the four statuses", every_status <= set(STATUSES), found=sorted(every_status))
     seen = {(row[0], row[1]): tuple(row[2:]) for row in checks}
     differing = count_differences(seen, expected_counts())
     report.case(

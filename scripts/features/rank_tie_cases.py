@@ -59,6 +59,11 @@ SPINE_COLUMNS = (
     "is_connecticut boolean, is_maryland boolean"
 )
 Row = tuple[Any, ...]
+# The sources of the county probes: each still holds the county of the window.
+HELD_SOURCES: tuple[str, list[Row]] = (
+    "spine_key varchar, measure_source varchar",
+    [("T1:2023", source) for source in ("places", "geographic_variation", "wonder", "mmd")],
+)
 
 
 def cte_texts(model: str) -> dict[str, str]:
@@ -301,7 +306,7 @@ def places_text_probe() -> Probe:
         "places_text",
         "int_spine_county_measures.sql",
         ("joined", "candidates"),
-        {"spine_geos": (geos, [("T1:2023", date(2023, 1, 1), "13001")]), "control_periods": (periods, held)},
+        {"spine_geos": (geos, [("T1:2023", date(2023, 1, 1), "13001")]), "held_sources": HELD_SOURCES, "control_periods": (periods, held)},
         "control_periods",
         "select spine_key, is_conflict, value_number from candidates order by spine_key",
         wanted,
@@ -331,7 +336,11 @@ def places_edition_probe() -> Probe:
         "places_edition",
         "int_spine_county_measures.sql",
         ("joined", "candidates"),
-        {"spine_geos": (geos, [("T1:2023", date(2023, 1, 1), "09001"), ("T1:2023", date(2023, 1, 1), "09120")]), "control_periods": (periods, held)},
+        {
+            "spine_geos": (geos, [("T1:2023", date(2023, 1, 1), "09001"), ("T1:2023", date(2023, 1, 1), "09120")]),
+            "held_sources": HELD_SOURCES,
+            "control_periods": (periods, held),
+        },
         "control_periods",
         "select spine_key, is_conflict, value_number from candidates order by spine_key",
         wanted,
@@ -358,7 +367,11 @@ def places_two_keys_probe() -> Probe:
         "places_two_keys",
         "int_spine_county_measures.sql",
         ("joined", "candidates"),
-        {"spine_geos": (geos, [("T1:2023", date(2023, 1, 1), "09001"), ("T1:2023", date(2023, 1, 1), "09120")]), "control_periods": (periods, held)},
+        {
+            "spine_geos": (geos, [("T1:2023", date(2023, 1, 1), "09001"), ("T1:2023", date(2023, 1, 1), "09120")]),
+            "held_sources": HELD_SOURCES,
+            "control_periods": (periods, held),
+        },
         "control_periods",
         "select spine_key, is_conflict from candidates order by spine_key",
         wanted,
@@ -385,7 +398,11 @@ def places_equal_keys_probe() -> Probe:
         "places_equal_keys",
         "int_spine_county_measures.sql",
         ("joined", "candidates"),
-        {"spine_geos": (geos, [("T1:2023", date(2023, 1, 1), "09001"), ("T1:2023", date(2023, 1, 1), "09120")]), "control_periods": (periods, held)},
+        {
+            "spine_geos": (geos, [("T1:2023", date(2023, 1, 1), "09001"), ("T1:2023", date(2023, 1, 1), "09120")]),
+            "held_sources": HELD_SOURCES,
+            "control_periods": (periods, held),
+        },
         "control_periods",
         "select spine_key, is_conflict, value_number from candidates order by spine_key",
         wanted,
@@ -412,7 +429,7 @@ def places_suppressed_probe() -> Probe:
         "places_suppressed",
         "int_spine_county_measures.sql",
         ("joined", "candidates"),
-        {"spine_geos": (geos, [("T1:2023", date(2023, 1, 1), "09001")]), "control_periods": (periods, held)},
+        {"spine_geos": (geos, [("T1:2023", date(2023, 1, 1), "09001")]), "held_sources": HELD_SOURCES, "control_periods": (periods, held)},
         "control_periods",
         "select spine_key, is_conflict, value_text from candidates order by spine_key",
         wanted,
@@ -442,7 +459,7 @@ def source_probe() -> Probe:
         "county_source",
         "int_spine_county_measures.sql",
         ("joined", "candidates", "chosen"),
-        {"spine_geos": (geos, [("T1:2023", date(2023, 1, 1), "13001")]), "control_periods": (periods, held)},
+        {"spine_geos": (geos, [("T1:2023", date(2023, 1, 1), "13001")]), "held_sources": HELD_SOURCES, "control_periods": (periods, held)},
         "control_periods",
         "select spine_key, measure_source, period_end, value_number from chosen order by spine_key",
         wanted,

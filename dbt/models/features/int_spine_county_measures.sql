@@ -1,6 +1,7 @@
 -- One row per spine hospital-window and county control-field from PLACES, Medicare Geographic Variation, CDC WONDER, CMS
 -- Mapping Medicare Disparities and the Rural-Urban Continuum Codes, through the spine's county (POS or filled): the latest data
--- year (or RUCC vintage) that ends before the HAI window starts. A PLACES data year published twice takes the latest
+-- year (or RUCC vintage) that ends before the HAI window starts; no value when the source's latest one does not hold the
+-- county or suppresses its value. A PLACES data year published twice takes the latest
 -- release; only all-state PLACES measure-years count; WONDER 2018 to 2020 come from the single-race database. Connecticut
 -- hospitals match a source on their old county or their planning region (alignment step AL4a, failure modes 604 to 611 and
 -- 631 to 633, plans/alignment_20261008/failure_modes_al4.md and failure_modes_fill.md).
@@ -122,8 +123,9 @@ places as (
 ),
 
 wonder_long as (
-    -- WONDER 2018 to 2020 from the single-race database, which continues to 2024; earlier years from the bridged one.
-    unpivot (
+    -- WONDER 2018 to 2020 from the single-race database, which continues to 2024; earlier years from the bridged one. A suppressed number and an
+    -- absent token keep their rows, so the numbers and the tokens of a window come from one year.
+    select * from (
         select
             county_fips,
             data_year,
@@ -143,8 +145,11 @@ wonder_long as (
                 or data_year >= 2018 and wonder_database like '%Single Race%'
             )
     )
-    on deaths, population, crude_rate, crude_rate_lower_95, crude_rate_upper_95, crude_rate_standard_error, deaths_token, crude_rate_token
-    into name field value value_text
+    unpivot include nulls (
+        value_text for field in (
+            deaths, population, crude_rate, crude_rate_lower_95, crude_rate_upper_95, crude_rate_standard_error, deaths_token, crude_rate_token
+        )
+    )
 ),
 
 periods as (
@@ -211,6 +216,48 @@ periods as (
     from {{ ref('fct_rucc_county') }}
 ),
 
+source_counties as (
+    -- The counties each source publishes in each period, with or without a value.
+    select distinct
+        measure_source,
+        county_fips,
+        period_end
+    from periods
+),
+
+window_starts as (
+    select distinct window_start
+    from spine
+),
+
+source_latest as (
+    -- The latest period of each source, over all counties, that ends before each window start.
+    select
+        window_starts.window_start,
+        source_counties.measure_source,
+        max(source_counties.period_end) as period_end
+    from window_starts
+    inner join source_counties on window_starts.window_start > source_counties.period_end
+    group by
+        window_starts.window_start,
+        source_counties.measure_source
+),
+
+held_sources as (
+    -- The sources that still hold a window's county or region in that period. A code that left a source (a retired Connecticut or Alaska county) has no
+    -- value from it, never the last one. A year that a source skips for every county is no period, so it takes nothing away.
+    select distinct
+        spine.spine_key,
+        source_latest.measure_source
+    from spine_geos as spine
+    inner join source_latest on spine.window_start = source_latest.window_start
+    inner join source_counties
+        on
+            source_latest.measure_source = source_counties.measure_source
+            and source_latest.period_end = source_counties.period_end
+            and spine.geo_fips = source_counties.county_fips
+),
+
 control_periods as (
     -- MMD rows name their own control; the other sources join their control through the field.
     select
@@ -254,6 +301,10 @@ joined as (
         on
             spine.geo_fips = control_periods.county_fips
             and spine.window_start > control_periods.period_end
+    inner join held_sources
+        on
+            spine.spine_key = held_sources.spine_key
+            and control_periods.measure_source = held_sources.measure_source
 ),
 
 candidates as (
@@ -292,14 +343,17 @@ chosen as (
     where recency = 1
 ),
 
-any_period as (
-    -- One row per window, control and field with any period for its county or region, so Connecticut never doubles [632].
+later_period as (
+    -- One row per window, control and field with a period of its county or region that ends on or after the start, so Connecticut never doubles [632].
     select distinct
         spine.spine_key,
         control_periods.measure_control,
         control_periods.field
     from spine_geos as spine
-    inner join control_periods on spine.geo_fips = control_periods.county_fips
+    inner join control_periods
+        on
+            spine.geo_fips = control_periods.county_fips
+            and spine.window_start <= control_periods.period_end
 ),
 
 base as (
@@ -326,7 +380,7 @@ base as (
         case
             when chosen.is_conflict then 'held_in_staging'
             when chosen.spine_key is not null then 'aligned'
-            when any_period.spine_key is not null then 'no_period_before_start'
+            when later_period.spine_key is not null then 'no_period_before_start'
             else 'not_in_source'
         end as alignment_status,
         spine.spine_key || ':' || controls.measure_source || ':' || controls.measure_control || ':' || controls.field as alignment_key
@@ -337,11 +391,11 @@ base as (
             spine.spine_key = chosen.spine_key
             and controls.measure_control = chosen.measure_control
             and controls.field = chosen.field
-    left join any_period
+    left join later_period
         on
-            spine.spine_key = any_period.spine_key
-            and controls.measure_control = any_period.measure_control
-            and controls.field = any_period.field
+            spine.spine_key = later_period.spine_key
+            and controls.measure_control = later_period.measure_control
+            and controls.field = later_period.field
 ),
 
 derived_fields as (

@@ -1,13 +1,9 @@
--- Fails for each county derived row that is missing or has the wrong value (design 2.11). Density (C191 density_log) is the natural log of the SVI
--- population over the area in square miles and is null when either is not above 0 or missing. The ordinal of the rural-urban continuum code (C198) is the
--- code as a number from 1 to 9 and is null for any other text. The expected values come from the parent rows of the same spine key and literal rules.
-
 -- Fails for each county derived row that is missing or has the wrong value or period (design 2.11). Density (C191 density_log) is the natural log of the SVI
--- population over the area in square miles of the same SVI edition: the latest edition that ends before the window start and has both a population and an area
--- (each one value, not missing). It is null when the area or the population is not above 0, and null with no period when no edition has both; the row takes
--- the period of the pair. An edition with a population and no area is skipped, never paired with the area of another edition. The ordinal of the rural-urban
--- continuum code (C198) is the code as a number from 1 to 9 and is null for any other text. The expected values come from the gold SVI and RUCC rows and
--- the spine, not from the parent rows of the model.
+-- population over the area in square miles of the latest SVI edition, over all counties, that ends before the window start; the row takes the period of that
+-- edition. It is null when that edition does not hold the county or when its population or area is missing, has two values or is not above 0: no older
+-- edition stands in for it. It is also null when a geography of the hospital (its old county or its planning region) holds only one of the two.
+-- The ordinal of the rural-urban continuum code (C198) is the code as a number from 1 to 9 and is null for any other text. The expected values come from
+-- the gold SVI and RUCC rows and the spine, not from the parent rows of the model.
 
 with
 
@@ -27,54 +23,75 @@ geos as (
     where planning_region_fips is not null
 ),
 
+source_editions as (
+    -- The latest edition of the whole source before each window start.
+    select
+        window_starts.window_start,
+        max(make_date(svi.edition::integer, 12, 31)) as period_end
+    from (select distinct window_start from geos) as window_starts
+    inner join {{ ref('fct_svi_county_value') }} as svi on window_starts.window_start > make_date(svi.edition::integer, 12, 31)
+    group by window_starts.window_start
+),
+
 svi_values as (
     select
         geos.spine_key,
         svi.field,
-        make_date(svi.edition::integer, 12, 31) as period_end,
+        source_editions.period_end,
         count(distinct svi.value_number) as value_count,
         count(*) filter (where svi.value_number is null) as missing_count,
         max(svi.value_number) as value_number
     from geos
+    inner join source_editions on geos.window_start = source_editions.window_start
     inner join {{ ref('fct_svi_county_value') }} as svi
         on
             geos.geo_fips = svi.county_fips
-            and geos.window_start > make_date(svi.edition::integer, 12, 31)
+            and source_editions.period_end = make_date(svi.edition::integer, 12, 31)
     where svi.field in ('e_totpop', 'area_sqmi')
     group by
         geos.spine_key,
         svi.field,
-        make_date(svi.edition::integer, 12, 31)
+        source_editions.period_end
 ),
 
-svi_pairs as (
+geography_fields as (
     select
-        population.spine_key,
-        population.period_end,
-        population.value_number as population,
-        area.value_number as area
-    from svi_values as population
-    inner join svi_values as area
+        geos.spine_key,
+        geos.geo_fips,
+        count(distinct svi.field) as field_count
+    from geos
+    inner join source_editions on geos.window_start = source_editions.window_start
+    inner join {{ ref('fct_svi_county_value') }} as svi
         on
-            population.spine_key = area.spine_key
-            and population.period_end = area.period_end
-    where
-        population.field = 'e_totpop'
-        and area.field = 'area_sqmi'
-        and population.value_count = 1
-        and population.missing_count = 0
-        and area.value_count = 1
-        and area.missing_count = 0
+            geos.geo_fips = svi.county_fips
+            and source_editions.period_end = make_date(svi.edition::integer, 12, 31)
+    where svi.field in ('e_totpop', 'area_sqmi')
+    group by
+        geos.spine_key,
+        geos.geo_fips
 ),
 
-latest_pairs as (
+incomplete_hospitals as (
+    select distinct spine_key
+    from geography_fields
+    where field_count < 2
+),
+
+latest_editions as (
     select
-        spine_key,
-        period_end,
-        population,
-        area
-    from svi_pairs
-    qualify row_number() over (partition by spine_key order by period_end desc) = 1
+        svi_values.spine_key,
+        svi_values.period_end,
+        max(svi_values.value_number) filter (
+            where svi_values.field = 'e_totpop' and svi_values.value_count = 1 and svi_values.missing_count = 0 and incomplete_hospitals.spine_key is null
+        ) as population,
+        max(svi_values.value_number) filter (
+            where svi_values.field = 'area_sqmi' and svi_values.value_count = 1 and svi_values.missing_count = 0 and incomplete_hospitals.spine_key is null
+        ) as area
+    from svi_values
+    left join incomplete_hospitals on svi_values.spine_key = incomplete_hospitals.spine_key
+    group by
+        svi_values.spine_key,
+        svi_values.period_end
 ),
 
 density as (
@@ -82,10 +99,10 @@ density as (
         spine.spine_key,
         'C191' as measure_control,
         'density_log' as derived_field,
-        latest_pairs.period_end as expected_period_end,
-        case when latest_pairs.population > 0 and latest_pairs.area > 0 then ln(latest_pairs.population / latest_pairs.area) end as expected_value
+        latest_editions.period_end as expected_period_end,
+        case when latest_editions.population > 0 and latest_editions.area > 0 then ln(latest_editions.population / latest_editions.area) end as expected_value
     from {{ ref('int_hospital_spine') }} as spine
-    left join latest_pairs on spine.spine_key = latest_pairs.spine_key
+    left join latest_editions on spine.spine_key = latest_editions.spine_key
 ),
 
 rucc as (

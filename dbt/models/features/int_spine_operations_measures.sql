@@ -287,6 +287,7 @@ owner_flags as (
         owner_latest.period_end,
         owner_rows.enrollment_id,
         owner_rows.associate_id_owner,
+        owner_rows.flags_published,
         owner_rows.role_code in ('34', '35', '38', '39') and owner_rows.private_equity_company_owner as is_private_equity,
         owner_rows.role_code in ('34', '35', '38', '39') and owner_rows.reit_owner as is_reit
     from owner_latest
@@ -299,7 +300,7 @@ owner_flags as (
 ),
 
 owners as (
-    -- Y when any qualifying owner reports the flag, otherwise not_reported, never N [592].
+    -- Y when any qualifying owner reports the flag, otherwise not_reported, never N [592]. A release without the flag columns has no owner count.
     select
         owner_flags.spine_key,
         controls.measure_control,
@@ -313,9 +314,10 @@ owners as (
             when 'C067' then case when bool_or(owner_flags.is_private_equity) then 'Y' else 'not_reported' end
             else case when bool_or(owner_flags.is_reit) then 'Y' else 'not_reported' end
         end as value_text,
-        case controls.measure_control
-            when 'L005' then count(distinct owner_flags.enrollment_id)
-            when 'C067' then count(distinct owner_flags.associate_id_owner) filter (where owner_flags.is_private_equity)
+        case
+            when controls.measure_control = 'L005' then count(distinct owner_flags.enrollment_id)
+            when not bool_or(owner_flags.flags_published) then null
+            when controls.measure_control = 'C067' then count(distinct owner_flags.associate_id_owner) filter (where owner_flags.is_private_equity)
             else count(distinct owner_flags.associate_id_owner) filter (where owner_flags.is_reit)
         end::double as value_number,
         count(*) as unit_count

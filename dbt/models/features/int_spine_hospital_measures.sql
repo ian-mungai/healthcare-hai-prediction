@@ -1,7 +1,8 @@
 -- One row per spine hospital-window and hospital finance or operations control (cost reports, IPPS impact files,
 -- Medicare inpatient summaries and the occupational-mix survey), by measure_source and field: the latest period that ends before
--- the HAI window starts, its age in months and an alignment status. Several values for one period are held, never chosen
--- (alignment step AL3a, failure modes 576 to 586, plans/alignment_20261008/failure_modes_al3a.md).
+-- the HAI window starts, its age in months and an alignment status. A period without a value gives no value and a note with
+-- the reason, never the value of an older period. Several values for one period are held, never chosen (alignment step AL3a,
+-- failure modes 576 to 586, plans/alignment_20261008/failure_modes_al3a.md).
 {{ config(materialized='table') }}
 
 with
@@ -78,6 +79,8 @@ cost as (
         null as rule_stage,
         max(measures.value_code) as value_code,
         max(measures.value_number) as value_number,
+        -- A ratio without a floor has no status for a zero or missing denominator.
+        coalesce(min(nullif(measures.domain_status, 'in_domain')), 'denominator_not_positive') as value_note,
         count(distinct measures.rpt_rec_num) as period_copy_count,
         count(distinct coalesce(measures.value_code, measures.value_number::varchar)) > 1 as is_conflict
     from {{ ref('int_cost_report_measures') }} as measures
@@ -99,6 +102,7 @@ impact_ranked as (
         rule_stage,
         value_code,
         value_number,
+        value_note,
         member_sha256,
         dense_rank() over (
             partition by ccn, measure_control, field, rule_fiscal_year
@@ -121,6 +125,7 @@ impact as (
         max(rule_stage) as rule_stage,
         max(value_code) as value_code,
         max(value_number) as value_number,
+        min(value_note) as value_note,
         count(distinct member_sha256) as period_copy_count,
         count(distinct coalesce(value_code, value_number::varchar)) > 1 as is_conflict
     from impact_ranked
@@ -144,6 +149,7 @@ inpatient as (
         null as rule_stage,
         null as value_code,
         max(value_number) as value_number,
+        min(value_note) as value_note,
         count(distinct member_sha256) as period_copy_count,
         count(distinct value_number) > 1 as is_conflict
     from {{ ref('int_mup_measures') }}
@@ -156,7 +162,8 @@ inpatient as (
 ),
 
 occmix_ranked as (
-    -- Copies of one survey from the latest rule year and most final stage, the workbook copy first [581].
+    -- Copies of one survey from the latest rule year and most final stage, a copy with a value first, then the workbook copy [581]. A survey without
+    -- a value keeps its period. A control without an output column has none.
     select
         measures.ccn,
         measures.measure_control,
@@ -175,6 +182,7 @@ occmix_ranked as (
             order by
                 list_max(measures.rule_fiscal_years) desc,
                 list_min(list_transform(measures.rule_stages, stage -> {{ ipps_stage_rank('stage') }})),
+                measures.value_number is null,
                 measures.sheet_name is null,
                 measures.survey_row_key
         ) as copy_order
@@ -185,7 +193,7 @@ occmix_ranked as (
             and controls.measure_source = 'occupational_mix'
     where
         measures.hold_reason is null
-        and measures.value_number is not null
+        and controls.field <> 'none'
 ),
 
 occmix as (
@@ -200,8 +208,9 @@ occmix as (
         null as rule_stage,
         null as value_code,
         max(value_number) filter (where copy_order = 1) as value_number,
+        'not_published' as value_note,
         count(distinct member_sha256) as period_copy_count,
-        max(value_number) - min(value_number) > 0.0001 as is_conflict
+        coalesce(max(value_number) - min(value_number) > 0.0001, false) as is_conflict
     from occmix_ranked
     where copy_rank = 1
     group by
@@ -294,6 +303,7 @@ base as (
         spine.is_maryland,
         case when not chosen.is_conflict then chosen.value_code end as value_code,
         case when not chosen.is_conflict then chosen.value_number end as value_number,
+        case when not chosen.is_conflict and coalesce(chosen.value_code, chosen.value_number::varchar) is null then chosen.value_note end as value_note,
         -- Calendar months from the period end to the window start; no limit [585].
         case when chosen.period_end is not null then datediff('month', chosen.period_end, spine.window_start) end as age_months,
         case
@@ -368,6 +378,7 @@ derived as (
                         then base.value_number - previous.value_number
                 end
         end as value_number,
+        base.value_note,
         base.age_months,
         base.alignment_status,
         base.alignment_key || ':' || derived_fields.field as alignment_key
