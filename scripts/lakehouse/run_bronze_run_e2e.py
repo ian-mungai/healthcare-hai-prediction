@@ -419,6 +419,12 @@ def patched(root: Path) -> Iterator[Case]:
         yield Case(root)
 
 
+def first_registration() -> dict[str, str]:
+    """The outcomes of the first registration of a load of both tables: each table and its dictionary, and no side table, for the stand-in catalog has none."""
+    created = ["alpha_data", "beta_data", "bronze_dictionary.alpha_data", "bronze_dictionary.beta_data"]
+    return {**dict.fromkeys(created, "created"), **dict.fromkeys(glue_mirror.bronze_loader_tables(), "not mirrored: no such table in the catalog yet")}
+
+
 def case_real_run_writes_only_bronze(case: Case) -> None:
     require(case.chain() == [0, 0, 0], case.err)
     require(len(LOADS) == 1, LOADS)
@@ -436,8 +442,7 @@ def case_real_run_writes_only_bronze(case: Case) -> None:
     require("mirror" not in record, f"the load receipt carries the mirror outcome: {record}")
     raw_lineage.loaded_objects(record, "check.json", RUN)
     latest = attempts()[-1]
-    registered = {"alpha_data": "created", "beta_data": "created", "bronze_dictionary.alpha_data": "created", "bronze_dictionary.beta_data": "created"}
-    require(latest["mirror"] == {"status": "ok", "tables": registered}, f"the attempt record lacks the outcome: {latest}")
+    require(latest["mirror"] == {"status": "ok", "tables": first_registration()}, f"the attempt record lacks the outcome: {latest}")
     require(latest["bronze_run"] == RUN and latest["metadata_generation"] == "1", f"the attempt is not bound to the run and the generation: {latest}")
     require("glue mirror ok" in case.out, "the check phase does not show the mirror outcome")
     require(bronze_mirror.acceptance(STORAGE[0].client, BUCKET, RUN)["state"] == "ok", "the receipt and the attempt chain are not accepted")
@@ -712,9 +717,7 @@ def case_a_retry_repairing_the_mirror_keeps_the_receipt(case: Case) -> None:
     found = attempts()
     require([item["mirror"]["status"] for item in found] == ["failed", "ok"], f"{[item['mirror']['status'] for item in found]}")
     latest = bronze_mirror.latest_attempt(STORAGE[0].client, BUCKET, RUN)
-    require(
-        latest is not None and set(latest["mirror"]["tables"].values()) == {"created"} and len(latest["mirror"]["tables"]) == 4, "the repair is not the latest"
-    )
+    require(latest is not None and latest["mirror"]["tables"] == first_registration(), "the repair is not the latest")
     require(found[0]["report_sha256"] != found[1]["report_sha256"], "two attempts share one record")
 
 

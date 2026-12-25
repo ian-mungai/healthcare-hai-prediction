@@ -8,6 +8,7 @@ no Spark are used: a stand-in Glue client and a stand-in Polaris source, and the
 from __future__ import annotations
 
 import contextlib
+import functools
 import io
 import json
 from dataclasses import replace
@@ -48,6 +49,10 @@ class Source:
         return list(COLUMNS)
 
 
+SIDE = ["column_map", "file_metadata", "file_preambles", "stored_copies"]
+NO_SIDE_TABLE = dict.fromkeys(SIDE, "not mirrored: no such table in the catalog yet")
+
+
 def enabled(**changes: Any) -> glue_mirror.MirrorConfig:
     return replace(glue_mirror.load_config(), enabled=True, **changes)
 
@@ -79,7 +84,7 @@ def test_the_tracked_config_mirrors_bronze_and_the_qualification_twin_stays_out(
 def test_a_committed_load_registers_each_loaded_table_in_the_bronze_database_with_the_run() -> None:
     glue = FakeGlue()
     report = hook(glue=glue)
-    check(report["status"] == "ok" and report["tables"] == {"alpha_data": "created", "beta_data": "created"}, f"{report}")
+    check(report["status"] == "ok" and report["tables"] == {"alpha_data": "created", "beta_data": "created", **NO_SIDE_TABLE}, f"{report}")
     for table, snapshot in SNAPSHOTS.items():
         held = glue.tables[("bronze", table)]
         check(held["Parameters"]["metadata_location"] == metadata_file(table, snapshot), f"{table}: {held['Parameters']}")
@@ -91,9 +96,8 @@ def test_a_committed_load_registers_each_loaded_table_in_the_bronze_database_wit
 def test_only_the_tables_of_the_committed_generation_are_registered() -> None:
     glue = FakeGlue()
     report = hook(glue=glue, snapshots={"alpha_data": 41})
-    check(
-        report["tables"] == {"alpha_data": "created"} and set(glue.tables) == {("bronze", "alpha_data")}, f"a table without a snapshot was registered: {report}"
-    )
+    check(report["tables"] == {"alpha_data": "created", **NO_SIDE_TABLE}, f"a table without a snapshot was registered: {report}")
+    check(set(glue.tables) == {("bronze", "alpha_data")}, f"a table without a snapshot was registered: {sorted(glue.tables)}")
 
 
 def test_a_repeat_writes_nothing_and_a_new_snapshot_moves_the_registration() -> None:
@@ -103,7 +107,7 @@ def test_a_repeat_writes_nothing_and_a_new_snapshot_moves_the_registration() -> 
     again = hook(glue=glue)
     check(again["status"] == "unchanged" and glue.writes() == [], f"a repeat wrote to Glue: {again} {glue.writes()}")
     moved = hook(glue=glue, snapshots={"alpha_data": 43, "beta_data": 42}, run_id="bronze_0a1b2c3e")
-    check(moved["tables"] == {"alpha_data": "updated", "beta_data": "updated"}, f"{moved}")
+    check(moved["tables"] == {"alpha_data": "updated", "beta_data": "updated", **NO_SIDE_TABLE}, f"{moved}")
     check(
         glue.tables[("bronze", "alpha_data")]["Parameters"]["metadata_location"] == metadata_file("alpha_data", 43),
         "the registration did not follow the new snapshot",
@@ -282,7 +286,6 @@ def test_the_run_id_must_be_a_bronze_run_id(tmp_path: Path) -> None:
 
 # Review round 2: the side tables that a load commits beside the mapped tables.
 
-SIDE = ["column_map", "file_metadata", "file_preambles", "stored_copies"]
 SIDE_SNAPSHOTS = {"column_map": 71, "file_metadata": 72, "file_preambles": 73, "stored_copies": 74}
 
 
@@ -337,10 +340,19 @@ def test_a_second_load_advances_the_side_table_pointers() -> None:
     check(glue.tables[("bronze", "file_metadata")]["Parameters"]["metadata_location"] == metadata_file("file_metadata", 82), "file_metadata did not advance")
 
 
-def test_a_side_table_the_catalog_does_not_hold_yet_is_not_mirrored_and_is_no_failure() -> None:
+@pytest.mark.parametrize("absent", [["file_preambles"], ["file_metadata"], ["column_map", "stored_copies"], SIDE])
+def test_a_side_table_the_catalog_does_not_hold_yet_is_named_and_is_no_failure(absent: list[str]) -> None:
+    """The catalog holds no ``file_preambles`` until an object with a preamble is loaded. The report names each side table that is not there, so a reader of
+    the report sees that Athena has no such table. The load does not fail for it, and a repeat reports the same."""
+    spark = Catalog({name: [snapshot] for name, snapshot in SIDE_SNAPSHOTS.items() if name not in absent})
     glue = FakeGlue()
-    report = hook(glue=glue, read_loader=reader({"file_metadata": 72, "column_map": 71}))
-    check(report["status"] == "ok" and set(report["tables"]) == {*TABLES, "file_metadata", "column_map"}, f"{report}")
+    with pyspark_functions():
+        report = hook(glue=glue, read_loader=functools.partial(side_read, spark))
+        again = hook(glue=glue, read_loader=functools.partial(side_read, spark))
+    there = {**dict.fromkeys([*TABLES, *SIDE], "created"), **{name: NO_SIDE_TABLE[name] for name in absent}}
+    check(report["tables"] == there and report["status"] == "ok" and "reason" not in report, f"{report}")
+    check({name for _, name in glue.tables} == {*TABLES, *SIDE} - set(absent), f"registered: {sorted(glue.tables)}")
+    check(again["status"] == "unchanged" and {name: again["tables"].get(name) for name in absent} == {name: NO_SIDE_TABLE[name] for name in absent}, f"{again}")
 
 
 def test_a_partial_load_mirrors_its_tables_and_the_side_tables_and_no_other_mapped_table() -> None:
@@ -385,6 +397,11 @@ class Catalog:
 
         frame.orderBy, frame.limit = order_by, limit
         return frame
+
+
+def side_read(catalog: Catalog, _spark: Any, namespace: str, tables: Any) -> tuple[dict[str, int], list[str]]:
+    """The hook's own read of the side tables, on a catalog stand-in."""
+    return bronze_mirror.loader_snapshots(catalog, namespace, tables)
 
 
 @contextlib.contextmanager
@@ -796,7 +813,8 @@ class PolicyGlue(FakeGlue):
 def test_the_hook_registers_the_tables_and_the_dictionaries_with_exactly_the_two_grants_of_the_bronze_writer() -> None:
     glue = PolicyGlue([glue_grant("bronze"), glue_grant(DICTIONARY)])
     report = load_hook(glue)
-    check(report["status"] == "ok" and set(report["tables"].values()) == {"created"}, f"{report}")
+    created = {name for name, outcome in report["tables"].items() if outcome == "created"}
+    check(report["status"] == "ok" and set(report["tables"]) - created == set(SIDE), f"{report}")
     check({database for database, _ in glue.tables} == {"bronze", DICTIONARY} and len(glue.tables) == 4, f"{sorted(glue.tables)}")
     again = load_hook(glue)
     check(again["status"] == "unchanged", f"{again}")

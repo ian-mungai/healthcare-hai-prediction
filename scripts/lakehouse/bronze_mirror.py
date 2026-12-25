@@ -19,8 +19,9 @@ its worker starts. A dictionary registration that fails is repaired by a rerun o
 
 The mirrored set is what the load committed: the snapshot of each table the load names (a table that the load left out is simply not mirrored) and the
 snapshot of each loader side table that has one (``file_metadata``, ``stored_copies``, ``column_map`` and ``file_preambles``), read after the metadata
-generation is published. A side table is absent (no table yet: not named), waiting (the table exists and no commit wrote a row to it, as
-``column_map`` after a first load of headerless formats: reported as not mirrored yet, and it blocks nothing) or committed (mirrored).
+generation is published. A side table is absent (the catalog has no such table yet, as ``file_preambles`` before the first object with a preamble: it is
+named as not mirrored and blocks nothing), waiting (the table exists and no commit wrote a row to it, as ``column_map`` after a first load of headerless
+formats: named as not mirrored yet, and it blocks nothing) or committed (mirrored).
 ``glue_mirror.bronze_table_set`` is the one function that names the set, and the by-hand ``register`` takes it from there too. A rerun of the load
 registers whatever is missing or stale.
 
@@ -97,6 +98,7 @@ ATTEMPT_KEYS = {"schema", "bronze_run", "sequence", "metadata_generation", "repo
 SHA256 = re.compile(r"[a-f0-9]{64}")
 RUN_ID = re.compile(r"bronze_[a-f0-9]{8}(?:_[0-9]{1,2}){0,2}")
 WAITING = "not mirrored: no committed snapshot yet"
+ABSENT = "not mirrored: no such table in the catalog yet"
 DICTIONARY_PREFIX = f"{glue_mirror.DICTIONARY_LAYER}."
 DICTIONARY_MISSING = "failed: no dictionary exists for it in the catalog"
 NOT_ATTEMPTED = "failed: not attempted: {why}"
@@ -159,7 +161,8 @@ def mirror_after_load(
     dictionary_namespace: str | None = None,
     dictionary_source: Any = None,
 ) -> dict[str, Any]:
-    """Register the committed snapshot of each loaded table of ``names``, and of each loader side table that exists, in the bronze Glue mirror database.
+    """Register the committed snapshot of each loaded table of ``names``, and of each loader side table that has one, in the bronze Glue mirror database.
+    The report names every side table, also one that is not in the catalog.
 
     Then the dictionary of each loaded table, in the ``bronze_dictionary`` database, when ``namespace`` is ``bronze`` and ``dictionary_namespace`` is
     ``bronze_dictionary`` (``dictionary_source`` is its Polaris side). ``read_loader`` reads their snapshots too.
@@ -177,9 +180,9 @@ def mirror_after_load(
         if not wanted:
             return {"status": "skipped", "reason": reason, "tables": {}}
         budget = glue_mirror.Budget(config.mirror_seconds, started=entered)
-        side, waiting = budget.run(
-            "reading the snapshots of the loader tables", read_loader or loader_snapshots, spark, namespace, glue_mirror.bronze_loader_tables()
-        )
+        loader_tables = glue_mirror.bronze_loader_tables()
+        side, waiting = budget.run("reading the snapshots of the loader tables", read_loader or loader_snapshots, spark, namespace, loader_tables)
+        unmirrored = {name: WAITING if name in waiting else ABSENT for name in loader_tables if name not in side}
         committed = {**loaded, **{name: int(snapshot) for name, snapshot in side.items()}}
         if source is None:
             from scripts.lakehouse.session import CATALOG
@@ -221,7 +224,7 @@ def mirror_after_load(
         registered = register_dictionaries(
             spark, config, dictionary_namespace, sorted(loaded), run_id or HAND_RUN, glue, read_loader or loader_snapshots, budget, dictionary_source
         )
-        tables = {**report["tables"], **dict.fromkeys(waiting, WAITING), **extra, **{f"{DICTIONARY_PREFIX}{name}": text for name, text in registered.items()}}
+        tables = {**report["tables"], **unmirrored, **extra, **{f"{DICTIONARY_PREFIX}{name}": text for name, text in registered.items()}}
         failures = {name: text for name, text in tables.items() if text.startswith("failed")}
         if failures:
             denied = all(ACCESS_DENIED in text for text in failures.values())
