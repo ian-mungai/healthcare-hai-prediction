@@ -524,7 +524,7 @@ def fail_early(argv: Sequence[str] | None) -> None:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the items of a suite (all, or one CI shard), combine the shard manifests or list the items."""
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None, epilog=case_shards.RUN_HELP)
     parser.add_argument("command", choices=("run", "combine", "inventory", "item"))
     parser.add_argument("--suite", action=Once, choices=SUITES, required=True)
     parser.add_argument("--directory", type=Path, help="the folder of the report (run) or of the shard_<K> folders (combine)")

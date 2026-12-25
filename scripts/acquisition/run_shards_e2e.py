@@ -37,6 +37,7 @@ ROOT = Path(__file__).resolve().parents[2]
 TARGET = 85.0
 CODE = (
     "scripts/acquisition/shards.py",
+    "scripts/quality/case_shards.py",
     "scripts/acquisition/run_shards_e2e.py",
     "config/acquisition/shard_weights.json",
     "config/acquisition/coverage.ini",
@@ -640,6 +641,33 @@ def synthetic_cases(scratch: Path) -> list[dict[str, Any]]:
     other = copy_run(good, scratch, "other_run")
     code, out = run_gate(project, other, GITHUB_RUN_ID="999")
     cases.append(negative("shard_from_another_run_fails_the_gate", code, out, "belongs to another CI run"))
+    code, out = run_gate(project, other, GITHUB_SHA="b" * 40)
+    cases.append(negative("shard_from_another_commit_fails_the_gate", code, out, "belongs to another CI run"))
+
+    local = copy_run(good, scratch, "local_runs")
+    local_codes = [run_shard(project, local, shard, GITHUB_RUN_ID="", CI_LOCAL_RUN="first") for shard in ("1/2", "2/2")]
+    code, out = run_gate(project, local, GITHUB_RUN_ID="", CI_LOCAL_RUN="first")
+    cases.append(
+        {"case": "one_local_run_passes_the_gate", "passed": local_codes == [0, 0] and code == 0 and "TOTAL" in out, "exit": code, "output_tail": out[-300:]}
+    )
+    code, out = run_gate(project, local, GITHUB_RUN_ID="", CI_LOCAL_RUN="second")
+    cases.append(negative("shards_of_another_local_run_fail_the_gate", code, out, "belongs to another CI run"))
+
+    rerun = copy_run(good, scratch, "partial_rerun")
+    rerun_code = run_shard(project, rerun, "2/2", GITHUB_RUN_ATTEMPT="2")
+    code, out = run_gate(project, rerun, GITHUB_RUN_ATTEMPT="2")
+    attempts = [manifest(rerun, index)["context"]["run_attempt"] for index in (1, 2)]
+    cases.append(
+        {
+            "case": "shard_of_an_earlier_attempt_of_the_same_run_passes_the_gate",
+            "passed": rerun_code == 0 and code == 0 and "TOTAL" in out and attempts == ["1", "2"],
+            "attempts": attempts,
+            "exit": code,
+            "output_tail": out.strip()[-300:],
+        }
+    )
+    code, out = run_gate(project, rerun)
+    cases.append(negative("shard_of_a_later_attempt_fails_the_gate", code, out, "belongs to another CI run"))
 
     tampered = copy_run(good, scratch, "mismatch")
     document = manifest(tampered, 2)

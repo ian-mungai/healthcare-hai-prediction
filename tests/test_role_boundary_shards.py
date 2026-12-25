@@ -28,6 +28,8 @@ from scripts.quality.repo_checks import load_yaml
 from tests.support import check
 
 ROOT = Path(__file__).resolve().parents[1]
+# The shards that a test writes and the step that combines them are one run.
+case_shards.name_local_run()
 PYTHON = sys.executable
 DECIDED = "aws_iam_role.example_decided"
 POLICY = "aws_iam_role_policy.example_policy"

@@ -1211,7 +1211,7 @@ def fail_early(argv: Sequence[str] | None) -> None:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the script defects (all, or one CI shard) or combine the shard manifests; exit 1 when a defect is not caught or a shard is wrong."""
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None, epilog=case_shards.RUN_HELP)
     parser.add_argument("command", choices=("run", "combine", "inventory"))
     parser.add_argument("--directory", type=Path, help="the folder of the report (run) or of the shard_<K> folders (combine)")
     parser.add_argument("--shard", action=Once, help="one-based K/N: run only the defects of this shard (run)")

@@ -238,6 +238,8 @@ REQUIREMENTS = "7a967b2"
 ZERO = "0" * 40
 MISSING = "0123456789abcdef0123456789abcdef01234567"
 MARKDOWN_PROBES = ("ci_groups_probe.MD", "ci_groups_probe_two.Markdown")
+# The variables that name a hosted run to scripts/quality/case_shards.py.
+HOSTED_RUN = ("GITHUB_SHA", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")
 FEATURE_COUNTS = json.loads((ROOT / "config/quality/ci_groups.json").read_text(encoding="utf-8"))["feature_shards"]
 LAYERS = ["lakehouse_bronze", "lakehouse_silver", "lakehouse_gold", "lakehouse_features"]
 CORE = [
@@ -3376,6 +3378,18 @@ def unit_refusal_case(work: Path, out: Path) -> dict[str, Any]:
     }
 
 
+def local_environment(name: str) -> dict[str, str]:
+    """The environment of a run outside GitHub with this name."""
+    return {**{key: value for key, value in os.environ.items() if key not in HOSTED_RUN}, "CI_LOCAL_RUN": name}
+
+
+def local_context(name: str) -> dict[str, str]:
+    """What the helper writes as the run of a shard in the local run with this name."""
+    code = "import json; from scripts.quality import case_shards; print(json.dumps(case_shards.ci_context()))"
+    context: dict[str, str] = json.loads(run_command(str(PYTHON), ["-c", code], cwd=ROOT, env=local_environment(name), timeout=60, check=True).stdout)
+    return context
+
+
 def feature_combination_cases(scratch: Path) -> list[dict[str, Any]]:
     """Use synthetic case outcomes to exercise the real combiner's complete membership and candidate checks."""
     results = []
@@ -3390,17 +3404,11 @@ def feature_combination_cases(scratch: Path) -> list[dict[str, Any]]:
         for index in range(1, count + 1):
             shard = f"{index}/{count}"
             names = manifest["shards"][shard]
-            reports[index] = {
-                "suite": suite,
-                "shard": shard,
-                "case_inventory": manifest["case_inventory"],
-                "selected_cases": names,
-                "source_hashes": manifest["source_hashes"],
-                "problems": [],
-                "status": "pass",
-                "cases": [{"case": name, "ok": True} for name in names],
-            }
-        mutations = ("control", "dropped_shard", "duplicate_case", "missing_case", "failed_shard", "other_candidate")
+            passing = {"status": "pass", "cases": [{"case": name, "ok": True} for name in names]}
+            reports[index] = feature_shards.finish(
+                folder / f"shard_{index}", suite, shard, manifest["case_inventory"], names, manifest["source_hashes"], passing
+            )
+        mutations = ("control", "dropped_shard", "duplicate_case", "missing_case", "failed_shard", "other_candidate", "other_run", "other_local_run")
         for mutation in mutations:
             for index, report in reports.items():
                 path = folder / f"shard_{index}" / "report.json"
@@ -3418,6 +3426,10 @@ def feature_combination_cases(scratch: Path) -> list[dict[str, Any]]:
                 damaged["status"] = "fail"
             elif mutation == "other_candidate":
                 damaged["source_hashes"] = {}
+            elif mutation == "other_run":
+                damaged["context"] = {**case_shards.ci_context(), "run_id": "999"}
+            elif mutation == "other_local_run":
+                damaged["context"] = local_context("second")
             if mutation != "dropped_shard":
                 target.write_text(json.dumps(damaged))
             run = run_command(
@@ -3434,6 +3446,8 @@ def feature_combination_cases(scratch: Path) -> list[dict[str, Any]]:
                 "missing_case": "missing",
                 "failed_shard": "did not pass",
                 "other_candidate": "candidate or case inventory differs",
+                "other_run": f"shard 2/{count} belongs to another CI run",
+                "other_local_run": f"shard 2/{count} belongs to another CI run",
             }[mutation]
             passed = run.returncode == 0 and combined["status"] == "pass" and len(combined["cases"]) == len(manifest["case_inventory"])
             if mutation != "control":
@@ -3487,6 +3501,7 @@ def feature_gather_suite_cases(scratch: Path, run_id: str, suite: str, count: in
         return {
             "suite": suite,
             "shard": f"{index}/{count}",
+            "context": case_shards.ci_context(),
             "case_inventory": manifest["case_inventory"],
             "selected_cases": names,
             "source_hashes": manifest["source_hashes"],
@@ -3964,7 +3979,9 @@ def hook_shard_combine_cases(scratch: Path, inventory: list[str], count: int) ->
     costs = case_shards.saved_costs(CHECKS_SUITE)
     results: list[dict[str, Any]] = []
 
-    def combine(label: str, damage: Callable[[Path], None], expect_pass: bool, marker: str, arguments: tuple[str, ...] = ()) -> None:
+    def combine(
+        label: str, damage: Callable[[Path], None], expect_pass: bool, marker: str, arguments: tuple[str, ...] = (), environment: dict[str, str] | None = None
+    ) -> None:
         base = scratch / f"hook_shard_combine_{label}"
         planted_shard_folders(base, inventory, count)
         damage(base)
@@ -3972,6 +3989,7 @@ def hook_shard_combine_cases(scratch: Path, inventory: list[str], count: int) ->
             str(PYTHON),
             ["-m", "scripts.quality.ci_hooks", "--group", "samples", "--combine", "--count", str(count), "--output-directory", str(base), *arguments],
             cwd=ROOT,
+            env=environment,
             timeout=120,
         )
         output = outcome.stdout + outcome.stderr
@@ -3993,13 +4011,26 @@ def hook_shard_combine_cases(scratch: Path, inventory: list[str], count: int) ->
         def damage(base: Path) -> None:
             for index in range(first, count + 1):
                 (base / f"shard_{index}" / "manifest.json").unlink()
-                report = {"group": "samples", "status": "pass", "hooks": [{"hook": "test-checks", "exit": 0, "skipped": True}]}
+                hooks = [{"hook": "test-checks", "exit": 0, "skipped": True}]
+                report = {"group": "samples", "context": case_shards.ci_context(), "status": "pass", "hooks": hooks}
                 (base / f"shard_{index}" / "report.json").write_text(json.dumps(report))
 
         return damage
 
     def nothing_damaged(base: Path) -> None:
         return None
+
+    def written_by(here: dict[str, str], other: dict[str, str], damage: Callable[[Path], None]) -> Callable[[Path], None]:
+        """Shard 2 belongs to the run ``other`` and every other shard to the run ``here``."""
+
+        def rename(base: Path) -> None:
+            damage(base)
+            for index in range(1, count + 1):
+                folder = base / f"shard_{index}"
+                path = next(path for path in (folder / "manifest.json", folder / "report.json") if path.exists())
+                path.write_text(json.dumps({**json.loads(path.read_text()), "context": other if index == 2 else here}))
+
+        return rename
 
     combine("complete_run_passes", nothing_damaged, True, "")
     combine("a_missing_case_fails", rewrite(2, lambda chosen, rows: (chosen, rows[1:])), False, f"shard 2/{HOOK_SAMPLE_SHARDS}")
@@ -4015,6 +4046,20 @@ def hook_shard_combine_cases(scratch: Path, inventory: list[str], count: int) ->
     combine("an_empty_shard_folder_fails", lambda base: (base / "shard_2" / "manifest.json").unlink(), False, f"shard 2/{HOOK_SAMPLE_SHARDS}")
     combine("every_shard_skipped_passes", skip_shards(1), True, "")
     combine("one_shard_ran_and_the_others_skipped_fails", skip_shards(2), False, "skipped")
+    here = {"sha": "a" * 40, "run_id": "100", "run_attempt": "2"}
+    hosted = {**os.environ, "GITHUB_SHA": here["sha"], "GITHUB_RUN_ID": here["run_id"], "GITHUB_RUN_ATTEMPT": here["run_attempt"]}
+    first, second = local_context("first"), local_context("second")
+    for kind, damage in (("ran", nothing_damaged), ("skipped", skip_shards(1))):
+        for label, combiner, context, environment, accepted in (
+            ("another_run", here, {**here, "run_id": "999"}, hosted, False),
+            ("another_commit", here, {**here, "sha": "b" * 40}, hosted, False),
+            ("an_earlier_attempt", here, {**here, "run_attempt": "1"}, hosted, True),
+            ("another_local_run", first, second, local_environment("first"), False),
+            ("the_same_local_run", first, first, local_environment("first"), True),
+        ):
+            marker = f"shard 2/{count} belongs to another CI run"
+            verdict = "passes" if accepted else "fails"
+            combine(f"a_shard_that_{kind}_in_{label}_{verdict}", written_by(combiner, context, damage), accepted, marker, environment=environment)
     combine("a_count_other_than_the_configuration_fails", nothing_damaged, False, "count", ("--count", "3"))
     return results
 
@@ -4048,6 +4093,8 @@ def hook_shard_run_cases(scratch: Path, count: int) -> list[dict[str, Any]]:
             str(PYTHON),
             ["-m", "scripts.quality.ci_hooks", "--root", str(root), "--group", "samples", *arguments, "--output-directory", str(output)],
             cwd=ROOT,
+            # Nothing names this run, so the group command names it for the shards that it starts and combines.
+            env={key: value for key, value in os.environ.items() if key not in {*HOSTED_RUN, "CI_LOCAL_RUN"}},
             timeout=300,
         )
         calls = [json.loads(line) for line in (root / "calls.jsonl").read_text().splitlines()] if (root / "calls.jsonl").exists() else []
@@ -4561,6 +4608,8 @@ def parallel_plan_cases(scratch: Path) -> list[dict[str, Any]]:
     gate.write_text(DRY_ACQUISITION.replace("@FAIL@", "").replace("@SKIP@", ""))
     results = []
     normal: dict[str, Any] = {}
+    # The run names that the workers and the combining steps of each run got.
+    run_names: dict[str, set[str]] = {}
     for label in ("control", "repeat", "feature_shard_failure", "hook_failure"):
         tree = scratch / f"parallel_plan_{label}"
         shutil.copytree(base, tree)
@@ -4571,13 +4620,15 @@ def parallel_plan_cases(scratch: Path) -> list[dict[str, Any]]:
         if label == "hook_failure":
             path = tree / "scripts/run_ci.sh"
             path.write_text(path.read_text().replace("hook_code() { hook_partition code; }", "hook_code() { return 3; }"))
-        code, log, _ = run_entry(
-            tree,
-            scratch,
-            f"parallel_{label}",
-            {"CI_SCOPE": "full", "CI_PART": "all", "QUALITY_ARTIFACT_DIR": str(tree / "quality"), "E2E_ARTIFACT_DIR": str(tree / "e2e"), **LOCAL_POLICY},
-        )
+        extra = {"CI_SCOPE": "full", "CI_PART": "all", "QUALITY_ARTIFACT_DIR": str(tree / "quality"), "E2E_ARTIFACT_DIR": str(tree / "e2e"), **LOCAL_POLICY}
+        with mock.patch.dict(os.environ):
+            # Nothing names the first run, and the caller of the others has the name of another run.
+            os.environ.pop("CI_LOCAL_RUN", None)
+            if label != "control":
+                extra["CI_LOCAL_RUN"] = "caller"
+            code, log, _ = run_entry(tree, scratch, f"parallel_{label}", extra)
         local = local_plan_of(log)
+        run_names[label] = set(re.findall(r"^RUN (?!gates: ).+ in (\S+)$", log, re.MULTILINE))
         if label == "control":
             normal = local
             differences = mirror_differences(github_plan_of(workflow_document()), local)
@@ -4594,6 +4645,15 @@ def parallel_plan_cases(scratch: Path) -> list[dict[str, Any]]:
         elif label == "repeat":
             differences = mirror_differences(normal, local)
             results.append({"case": "parallel_local_plan_is_repeatable", "passed": code == 0 and not differences, "differences": differences})
+            single = all(len(run_names[run]) == 1 for run in ("control", "repeat"))
+            distinct = {*run_names["control"], *run_names["repeat"], "none", "caller"}
+            results.append(
+                {
+                    "case": "every_worker_of_a_local_run_gets_the_one_name_of_that_run",
+                    "passed": single and len(distinct) == 4,
+                    "names": {run: sorted(found) for run, found in run_names.items()},
+                }
+            )
         else:
             intended = "lakehouse_features_sources_2" if label == "feature_shard_failure" else "hook_code"
             checks = {
@@ -5509,6 +5569,7 @@ DRY_TIMING = """#!/usr/bin/env bash
 timed() {
   local label="$1"
 @LABEL_RULE@  printf 'TIMED %s\\n' "$*"
+  printf 'RUN %s in %s\\n' "$label" "${CI_LOCAL_RUN:-none}"
 }
 timing_table() { :; }
 timing_entry() { :; }
@@ -5527,6 +5588,7 @@ if [[ "${ACQUISITION_PART:-}" == "shard" ]]; then
     touch "$ACQUISITION_SHARD_DIR/shard_${index}.marker"
   fi
 fi
+printf 'RUN acquisition %s %s in %s\\n' "${ACQUISITION_PART:-}" "$shard" "${CI_LOCAL_RUN:-none}"
 printf 'ACQ part=%s shard=%s count=%s dir=%s\\n' "${ACQUISITION_PART:-}" "$shard" "${ACQUISITION_SHARD_COUNT:-}" "${ACQUISITION_SHARD_DIR:-}"
 """
 
@@ -8503,6 +8565,8 @@ def runner_stage_cases(scratch: Path) -> list[dict[str, Any]]:
 
 def main() -> int:
     clear_git_environment()
+    # The shards that the cases write and the combine commands that they start are one run.
+    os.environ["CI_LOCAL_RUN"] = "suite"
     if "--gate-stage-only" in sys.argv[1:]:
         with tempfile.TemporaryDirectory(prefix="ci_gate_stage_e2e.") as folder:
             gate_results = gate_stage_cases(Path(folder))

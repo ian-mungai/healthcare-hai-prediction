@@ -306,8 +306,12 @@ if [[ "$part" == "gates" ]]; then
 fi
 
 # Every variable that run_group passes to a group is set here, before the first group runs, in every part and scope (the hosted launcher job exports neither folder).
-e2e_output="${E2E_ARTIFACT_DIR:-$repo_root/data/e2e/configuration/$(date -u +%Y%m%dT%H%M%SZ)_$$}"
-quality_output="${QUALITY_ARTIFACT_DIR:-$repo_root/data/e2e/quality/$(date -u +%Y%m%dT%H%M%SZ)_$$}"
+# CI_LOCAL_RUN names this run to every worker and combining step (ci_context in scripts/quality/case_shards.py), so a combining step refuses the shards of another
+# local run. A caller's value is replaced: it can be the name of an earlier or an enclosing run. Hosted CI uses GitHub's run id instead.
+CI_LOCAL_RUN="$(date -u +%Y%m%dT%H%M%SZ)_$$"
+export CI_LOCAL_RUN
+e2e_output="${E2E_ARTIFACT_DIR:-$repo_root/data/e2e/configuration/$CI_LOCAL_RUN}"
+quality_output="${QUALITY_ARTIFACT_DIR:-$repo_root/data/e2e/quality/$CI_LOCAL_RUN}"
 
 failed=()
 # descendants <pid>: the pids of all processes below <pid>, deepest first.

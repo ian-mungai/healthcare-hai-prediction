@@ -152,7 +152,15 @@ def finish(output: Path, suite: str, shard: str, inventory: list[str], selected:
     if snapshot(suite) != before:
         problems.append("feature inputs changed during the run")
     report.update(
-        {"suite": suite, "shard": shard or "1/1", "case_inventory": inventory, "selected_cases": selected, "source_hashes": before, "problems": problems}
+        {
+            "suite": suite,
+            "shard": shard or "1/1",
+            "context": case_shards.ci_context(),
+            "case_inventory": inventory,
+            "selected_cases": selected,
+            "source_hashes": before,
+            "problems": problems,
+        }
     )
     if problems:
         report["status"] = "fail"
@@ -206,7 +214,7 @@ def missing_cause(directory: Path, suite: str, index: int, error: Exception) -> 
 
 
 def combine(suite: str, count: int, directory: Path) -> dict[str, Any]:
-    """Require a successful report from every shard with the current candidate and exactly the expected cases.
+    """Require a successful report of this CI run from every shard with the current candidate and exactly the expected cases.
 
     Until the attempt has its result, ``combined.json`` says fail.
     """
@@ -231,6 +239,9 @@ def combine(suite: str, count: int, directory: Path) -> dict[str, Any]:
             continue
         if report.get("suite") != suite or report.get("shard") != shard:
             problems.append(f"shard {shard}: suite or shard identity differs")
+        provenance = case_shards.other_run(report.get("context"))
+        if provenance:
+            problems.append(f"shard {shard} {provenance}")
         if report.get("status") != "pass" or report.get("problems"):
             problems.append(f"shard {shard}: did not pass")
         if report.get("source_hashes") != identity or report.get("case_inventory") != inventory:
@@ -260,7 +271,7 @@ def combine(suite: str, count: int, directory: Path) -> dict[str, Any]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, epilog=case_shards.RUN_HELP)
     parser.add_argument("command", choices=("plan", "combine", "gather"))
     parser.add_argument("--suite", action=Once, choices=SUITES)
     parser.add_argument("--count", type=int)

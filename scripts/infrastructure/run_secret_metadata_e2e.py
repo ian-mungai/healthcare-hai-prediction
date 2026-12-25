@@ -308,7 +308,7 @@ def combine(out: Path, count: int) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0], epilog=case_shards.RUN_HELP)
     parser.add_argument("--out", type=Path, required=True, help="a new folder for the run record")
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--only", action="append", help="comma-separated names of scenarios and root cases (repeatable); the default runs all of them")

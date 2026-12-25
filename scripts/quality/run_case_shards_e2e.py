@@ -2,8 +2,8 @@
 
 Run from the repository root: ``.venv/bin/python -m scripts.quality.run_case_shards_e2e``. Each scenario runs ``python -m scripts.quality.case_shards``
 (plan, select and combine) on a synthetic case inventory and synthetic saved costs. The shard manifests that the runners of a suite write come from the
-helper's own ``write_manifest``. A scenario that plants a defect (a missing shard, a missing, doubled or failed case, another inventory) passes only when the
-combine fails and names it. The report goes to data/e2e/case_shards/<UTC>_<pid>/report.json.
+helper's own ``write_manifest``. A scenario that plants a defect (a missing shard, a missing, doubled or failed case, another inventory, another CI run)
+passes only when the combine fails and names it. The report goes to data/e2e/case_shards/<UTC>_<pid>/report.json.
 """
 
 from __future__ import annotations
@@ -14,7 +14,8 @@ import os
 import shutil
 import sys
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,16 @@ COSTS = {**{f"case_{number:02d}": 20.0 for number in range(1, 9)}, "case_11": 90
 COUNT = 4
 SECONDS = 30
 Scenario = Callable[[Path], str]
+
+
+def ci_run(sha: str = "a" * 40, run_id: str = "100", run_attempt: str = "2") -> dict[str, str | None]:
+    """The variables that name a hosted CI run to the helper."""
+    return {"GITHUB_SHA": sha, "GITHUB_RUN_ID": run_id, "GITHUB_RUN_ATTEMPT": run_attempt}
+
+
+def local_run(name: str | None) -> dict[str, str | None]:
+    """The variables of a run outside GitHub, which ``name`` names, or which nothing names."""
+    return {**dict.fromkeys(ci_run()), "CI_LOCAL_RUN": name}
 
 
 def run_helper(arguments: list[str]) -> tuple[int, str, dict[str, Any]]:
@@ -233,6 +244,98 @@ def combine_fails_a_broken_manifest(work: Path) -> str:
     return expect_combine_failure(work, root, "missing or invalid shard 4/4")
 
 
+@contextmanager
+def as_run(variables: dict[str, str | None]) -> Iterator[None]:
+    """Write manifests or combine them as one CI run: the helper reads the run from these variables (None: the variable is not set)."""
+
+    def apply(values: dict[str, str | None]) -> None:
+        for name, value in values.items():
+            os.environ.pop(name, None)
+            if value is not None:
+                os.environ[name] = value
+
+    before = {name: os.environ.get(name) for name in variables}
+    apply(variables)
+    try:
+        yield
+    finally:
+        apply(before)
+
+
+def combine_across_runs(work: Path, written: dict[str, str | None], refused: bool, here: dict[str, str | None] | None = None) -> str:
+    """Shard 2 comes from the run ``written`` and the other shards from the run ``here`` that combines."""
+    here = here or ci_run()
+    with as_run(here):
+        root = write_shards(work)
+    with as_run(written):
+        shutil.copytree(write_shards(work / "other") / "shard_2", root / "shard_2", dirs_exist_ok=True)
+    with as_run(here):
+        if refused:
+            return expect_combine_failure(work, root, "shard 2/4 belongs to another CI run")
+        code, output, document = combine(work, root)
+    return "" if code == 0 and document.get("status") == "pass" else f"expected a pass, got exit {code}: {output.strip()[-300:]}"
+
+
+def combine_fails_a_shard_of_another_run(work: Path) -> str:
+    return combine_across_runs(work, ci_run(run_id="999"), refused=True)
+
+
+def combine_fails_a_shard_of_another_commit(work: Path) -> str:
+    return combine_across_runs(work, ci_run(sha="b" * 40), refused=True)
+
+
+def combine_fails_a_shard_of_a_later_attempt(work: Path) -> str:
+    return combine_across_runs(work, ci_run(run_attempt="3"), refused=True)
+
+
+def combine_passes_a_shard_of_an_earlier_attempt(work: Path) -> str:
+    return combine_across_runs(work, ci_run(run_attempt="1"), refused=False)
+
+
+def combine_passes_one_local_run(work: Path) -> str:
+    return combine_across_runs(work, local_run("first"), refused=False, here=local_run("first"))
+
+
+def combine_fails_a_shard_of_another_local_run(work: Path) -> str:
+    return combine_across_runs(work, local_run("second"), refused=True, here=local_run("first"))
+
+
+def combine_fails_a_shard_that_no_local_run_names(work: Path) -> str:
+    return combine_across_runs(work, local_run(None), refused=True, here=local_run("first"))
+
+
+def combine_refuses_a_local_run_without_a_name(work: Path) -> str:
+    for name in (None, ""):
+        with as_run(local_run(name)):
+            problem = expect_combine_failure(work, write_shards(work), "set CI_LOCAL_RUN to one value for the shards and their combine step")
+        if problem:
+            return f"CI_LOCAL_RUN {name!r}: {problem}"
+    return ""
+
+
+def local_manifest_names_the_checked_out_commit(work: Path) -> str:
+    """The commit of a local manifest comes from Git, so evidence of another commit under the same run name is refused."""
+    commit = run_command("git", ["rev-parse", "HEAD"], cwd=ROOT, timeout=SECONDS, check=True).stdout.strip()
+    with as_run(local_run("first")):
+        root = write_shards(work)
+        path = root / "shard_2" / "manifest.json"
+        manifest = json.loads(path.read_text())
+        if manifest["context"]["sha"] != commit:
+            return f"the manifest names the commit {manifest['context']['sha']!r}, not {commit}"
+        manifest["context"]["sha"] = "b" * 40
+        path.write_text(json.dumps(manifest))
+        return expect_combine_failure(work, root, "shard 2/4 belongs to another CI run")
+
+
+def combine_fails_a_manifest_that_names_no_run(work: Path) -> str:
+    root = write_shards(work)
+    path = root / "shard_2" / "manifest.json"
+    manifest = json.loads(path.read_text())
+    manifest.pop("context", None)
+    path.write_text(json.dumps(manifest))
+    return expect_combine_failure(work, root, "shard 2/4 belongs to another CI run")
+
+
 SCENARIOS: tuple[Scenario, ...] = (
     plan_covers_every_case_once,
     plan_is_a_pure_function,
@@ -253,11 +356,21 @@ SCENARIOS: tuple[Scenario, ...] = (
     combine_fails_a_copied_manifest,
     combine_fails_another_shard_count,
     combine_fails_a_broken_manifest,
+    combine_fails_a_shard_of_another_run,
+    combine_fails_a_shard_of_another_commit,
+    combine_fails_a_shard_of_a_later_attempt,
+    combine_passes_a_shard_of_an_earlier_attempt,
+    combine_passes_one_local_run,
+    combine_fails_a_shard_of_another_local_run,
+    combine_fails_a_shard_that_no_local_run_names,
+    combine_refuses_a_local_run_without_a_name,
+    local_manifest_names_the_checked_out_commit,
+    combine_fails_a_manifest_that_names_no_run,
 )
 
 
 def run_scenario(scenario: Scenario) -> dict[str, Any]:
-    with tempfile.TemporaryDirectory(prefix="hai_case_shards_") as scratch:
+    with tempfile.TemporaryDirectory(prefix="hai_case_shards_") as scratch, as_run(local_run("scenario")):
         try:
             problem = scenario(Path(scratch))
         except (AssertionError, KeyError, OSError, ValueError) as error:

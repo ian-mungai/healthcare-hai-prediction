@@ -1,4 +1,4 @@
-"""The hosted jobs of the policy shards and of the secret metadata shards: artifacts that survive a partial rerun, timeouts with a measured basis, a
+"""The hosted jobs of the case shards: artifacts of every shard family that survive a partial rerun, timeouts of the policy shards with a measured basis, a
 dominating item in a shard of its own, and each scenario and root case of the secret metadata E2E in exactly one shard that the combining job requires.
 
 The cases read the real workflow and the real configuration files. The secret metadata cases start the real runner: one shard runs a real case that needs no
@@ -32,10 +32,15 @@ from scripts.quality.repo_checks import load_yaml
 from tests.support import check
 
 ROOT = Path(__file__).resolve().parents[1]
+# The shards that a test writes and the step that combines them are one run.
+case_shards.name_local_run()
 RUN_ID, MATRIX = "123456", {"matrix.shard": "3", "matrix.suite": "role_boundary_checks", "matrix.count": "8"}
 # (shard job, combine job) of each policy shard family, and the job titles their durations are recorded under.
 FAMILIES = (("policy_script_defects", "policy_script_defects_combine"), ("policy_role_boundaries", "policy_role_boundaries_combine"))
 SECRET_METADATA = ("secret_metadata", "secret_metadata_combine")
+HOOK_SAMPLES = ("hook_samples", "hook_samples_combine")
+ACQUISITION = ("acquisition_shard", "acquisition")
+FEATURES = (("feature_sources", "feature_evidence"), ("feature_columns", "feature_evidence"))
 SECRET_SHARDS = 4
 TITLES = ("Policy Script Defects", "Policy Role Boundary Checks", "Policy Role Boundary Defects", "Policy Role Boundaries")
 # A shard whose item holds more than this share of its cost is bound by that one item's wall time (the register case: 900 of 923 s at 1.25 cores).
@@ -62,7 +67,7 @@ def render(template: str, attempt: int, matrix: dict[str, str] | None = None) ->
     return template
 
 
-@pytest.mark.parametrize(("shard_job", "combine_job"), (*FAMILIES, SECRET_METADATA))
+@pytest.mark.parametrize(("shard_job", "combine_job"), (*FAMILIES, SECRET_METADATA, HOOK_SAMPLES, ACQUISITION))
 def test_a_rerun_of_one_shard_leaves_the_manifests_of_the_other_shards_readable_by_the_combine_job(shard_job: str, combine_job: str) -> None:
     jobs = workflow_jobs()
     upload = step_with(jobs[shard_job], "upload")["with"]
@@ -79,7 +84,16 @@ def test_a_rerun_of_one_shard_leaves_the_manifests_of_the_other_shards_readable_
         )
 
 
-@pytest.mark.parametrize(("shard_job", "combine_job"), (*FAMILIES, SECRET_METADATA))
+@pytest.mark.parametrize(("shard_job", "combine_job"), (*FAMILIES, SECRET_METADATA, HOOK_SAMPLES, ACQUISITION, *FEATURES))
+def test_a_shard_that_uploads_nothing_fails_so_its_earlier_artifact_never_stands_in(shard_job: str, combine_job: str) -> None:
+    jobs = workflow_jobs()
+    upload = step_with(jobs[shard_job], "upload")
+    check(shard_job in jobs[combine_job]["needs"], f"{combine_job} waits for {shard_job}")
+    check(upload["with"]["if-no-files-found"] == "error", f"{shard_job} fails when it has no file to upload: {upload['with']}")
+    check(upload["if"] == "${{ always() }}", f"{shard_job} uploads the evidence of a failed shard too: {upload['if']}")
+
+
+@pytest.mark.parametrize(("shard_job", "combine_job"), (*FAMILIES, SECRET_METADATA, HOOK_SAMPLES))
 def test_the_combined_evidence_is_named_by_attempt_so_a_second_combine_never_collides(shard_job: str, combine_job: str) -> None:
     name = step_with(workflow_jobs()[combine_job], "upload")["with"]["name"]
     check(render(name, 1) != render(name, 2), f"the combined artifact of each attempt has its own name: {name}")

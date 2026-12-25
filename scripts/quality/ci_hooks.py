@@ -194,7 +194,7 @@ def run(root: Path, group: str, hooks: list[str], output: Path, start: str, end:
     failed = len(results) != len(hooks) or any(row["exit"] != 0 for row in results)
     report = {
         "group": group,
-        **({"shard": shard} if shard else {}),
+        **({"shard": shard, "context": case_shards.ci_context()} if shard else {}),
         "selection": selection,
         "deadline_seconds": budget,
         "hooks": results,
@@ -226,7 +226,10 @@ def shard_skipped(folder: Path) -> bool:
 
 
 def combine(group: str, count: int, directory: Path) -> int:
-    """Require every shard of a sharded group to have run exactly its cases, once each in all, or every shard to have skipped. Writes combined.json."""
+    """Require every shard of a sharded group to have run exactly its cases, once each in all, or every shard to have skipped, all in this CI run.
+
+    Writes combined.json.
+    """
     from scripts.quality import run_checks_e2e  # the case list of the suite that the shards split
 
     case_shards.write_unfinished(directory, {"group": group, "shards": count})
@@ -234,11 +237,14 @@ def combine(group: str, count: int, directory: Path) -> int:
     skipped = [shard_skipped(folder) for folder in folders]
     directory.mkdir(parents=True, exist_ok=True)
     if all(skipped):
-        result: dict[str, Any] = {"group": group, "shards": count, "skipped": True, "problems": [], "status": "pass"}
+        contexts = [json.loads((folder / "report.json").read_text(encoding="utf-8")).get("context") for folder in folders]
+        problems = [f"shard {index}/{count} {problem}" for index, context in enumerate(contexts, 1) if (problem := case_shards.other_run(context))]
+        result: dict[str, Any] = {"group": group, "shards": count, "skipped": True, "problems": problems, "status": "fail" if problems else "pass"}
         case_shards.write_combined(directory, result)
-        sys.stdout.write(f"Hook group {group}: every one of the {count} shards skipped, because no file of the checked range matches the hook's filter.\n")
-        return 0
-    if any(skipped):
+        if not problems:
+            sys.stdout.write(f"Hook group {group}: every one of the {count} shards skipped, because no file of the checked range matches the hook's filter.\n")
+            return 0
+    elif any(skipped):
         problems = [
             f"shard {index}/{count} skipped its hook but another shard ran: the shards must all run or all skip"
             for index, flag in enumerate(skipped, 1)
@@ -263,6 +269,7 @@ def run_shards(root: Path, group: str, hooks: list[str], output: Path, start: st
     pool handles only SIGINT) and share the pool's one interrupt count: the first signal of any kind raises the interrupt and every later one is held until the
     stops are done. The CLI then exits 128 plus the number of that first signal (143 for TERM, 129 for HUP; an interrupt is raised on).
     """
+    case_shards.name_local_run()
     received: list[int] = []
     pool = LaunchPool(max_workers=count)
 
@@ -292,7 +299,7 @@ def run_shards(root: Path, group: str, hooks: list[str], output: Path, start: st
 
 
 def cli() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, epilog=case_shards.RUN_HELP)
     parser.add_argument("--root", type=Path, default=Path.cwd())
     parser.add_argument("--group", action=Once, required=True)
     parser.add_argument("--list", action="store_true")

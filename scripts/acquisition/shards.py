@@ -12,11 +12,12 @@ seconds of each test, the pytest exit status and the CI run it belongs to).
 coverage data. It writes a failed manifest when pytest wrote none.
 
 ``gate`` is the only place that enforces the coverage target. It trusts no field of a manifest that it can recompute. It passes only when every
-shard 1..N has a manifest of this CI run with exactly the fields of a manifest (no other, none missing), the matching count, collected-id hash and
-run; every manifest passed (exit 0, every outcome ``passed`` or ``skipped``, the counters equal to the counters recomputed from the outcomes, no
-failed or errored test, every assigned test reported once); the union of the assigned ids equals the ids that the gate collects itself, each once,
-and each shard was assigned the tests that the gate's own assignment gives it; each shard's coverage data matches its manifest hash and measures the
-number of files that its manifest says; and the merged coverage reaches ``--fail-under``. One shard's coverage is never judged alone.
+shard 1..N has a manifest of this CI run and commit (of this attempt or, after a rerun of the failed jobs, of an earlier one) with exactly the
+fields of a manifest (no other, none missing), the matching count and collected-id hash; every manifest passed (exit 0, every outcome ``passed`` or
+``skipped``, the counters equal to the counters recomputed from the outcomes, no failed or errored test, every assigned test reported once); the
+union of the assigned ids equals the ids that the gate collects itself, each once, and each shard was assigned the tests that the gate's own
+assignment gives it; each shard's coverage data matches its manifest hash and measures the number of files that its manifest says; and the merged
+coverage reaches ``--fail-under``. One shard's coverage is never judged alone.
 
     .venv/bin/python -m scripts.acquisition.shards gate --directory D --count 6 --fail-under 90 -- <pytest paths>
 
@@ -42,6 +43,7 @@ import pytest
 
 from scripts.command_flags import Once
 from scripts.process import run_command
+from scripts.quality.case_shards import RUN_HELP, ci_context, other_run
 
 ROOT = Path(__file__).resolve().parents[2]
 WEIGHTS = ROOT / "config" / "acquisition" / "shard_weights.json"
@@ -79,14 +81,6 @@ OUTCOMES = ("passed", "failed", "error", "skipped")
 
 class ShardError(Exception):
     """A shard run or the merged gate is not acceptable; the message names why."""
-
-
-def ci_context() -> dict[str, str]:
-    """The CI run the manifests of one gate must share (GitHub's run id and attempt and the commit); ``local`` outside GitHub."""
-    return {
-        name: os.environ.get(variable, "local")
-        for name, variable in (("sha", "GITHUB_SHA"), ("run_id", "GITHUB_RUN_ID"), ("run_attempt", "GITHUB_RUN_ATTEMPT"))
-    }
 
 
 def is_int(value: Any) -> bool:
@@ -285,10 +279,10 @@ def read_manifests(directory: Path, count: int) -> list[dict[str, Any]]:
 
 
 def check_context(manifests: list[dict[str, Any]]) -> None:
-    here = ci_context()
     for manifest in manifests:
-        if manifest.get("context") != here:
-            raise ShardError(f"shard {manifest['shard']} belongs to another CI run: {manifest.get('context')} instead of {here}")
+        problem = other_run(manifest.get("context"))
+        if problem:
+            raise ShardError(f"shard {manifest['shard']} {problem}")
 
 
 def collect_ids(paths: list[str], root: Path = ROOT) -> list[str]:
@@ -435,7 +429,7 @@ def bound_config(config: Path, source: Path, output: Path) -> Path:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None, epilog=RUN_HELP)
     commands = parser.add_subparsers(dest="command", required=True)
     sub = commands.add_parser("seal")
     sub.add_argument("--directory", type=Path, required=True)

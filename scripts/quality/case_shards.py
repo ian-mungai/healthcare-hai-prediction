@@ -2,14 +2,15 @@
 
 A suite names its cases in a fixed inventory order. The helper packs them into ``--shard K/N`` by the saved cost of each case
 (``config/quality/shard_costs.json``), heaviest first, each into the lightest shard so far, so the assignment is a pure function of the inventory and the
-costs. Each shard writes one manifest of the cases it selected and ran, and ``combine`` fails when a shard is missing, a case is missing, a case runs twice or
-a case failed. The same rules serve every suite, in place of one combine step per suite. Run from the repository root:
+costs. Each shard writes one manifest of the cases it selected and ran, and ``combine`` fails when a shard is missing or belongs to another CI run or commit, a
+case is missing, a case runs twice or a case failed. The same rules serve every suite, in place of one combine step per suite. Run from the repository root:
 
     .venv/bin/python -m scripts.quality.case_shards plan --suite <name> --inventory <cases.json> --count <N>
     .venv/bin/python -m scripts.quality.case_shards select --suite <name> --inventory <cases.json> --shard <K/N>
     .venv/bin/python -m scripts.quality.case_shards combine --suite <name> --inventory <cases.json> --count <N> --directory <folder>
 
-``combine`` reads ``<folder>/shard_<K>/manifest.json`` for every K and writes ``<folder>/combined.json``.
+``combine`` reads ``<folder>/shard_<K>/manifest.json`` for every K and writes ``<folder>/combined.json``. Outside GitHub a run is named by ``CI_LOCAL_RUN``:
+``scripts/run_ci.sh`` sets it for its workers, and a person who starts shards by hand sets one new value for the shards and their combine step.
 E2E: ``.venv/bin/python -m scripts.quality.run_case_shards_e2e``.
 """
 
@@ -28,16 +29,20 @@ import time
 from collections import Counter
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from scripts.command_flags import Once
+from scripts.process import run_command
 
 ROOT = Path(__file__).resolve().parents[2]
 COSTS = ROOT / "config" / "quality" / "shard_costs.json"
 SHARD = re.compile(r"([1-9][0-9]*)/([1-9][0-9]*)")
 # The longest deadline a case may have: well under the six hours a hosted job may run, so a typo cannot leave a hung case waiting for a day.
 MAX_DEADLINE_SECONDS = 7200.0
+GIT_SECONDS = 60.0
+RUN_HELP = "Outside GitHub, set CI_LOCAL_RUN to one value for the shards and their combine step (a new value for each run). A combine step without it fails."
 # The lock file of a result folder, and the longest wait for it: a write is a few milliseconds, so a longer hold is a stuck writer.
 LOCK_FILE = ".write.lock"
 LOCK_SECONDS = 60.0
@@ -105,6 +110,44 @@ def select(names: list[str], shard: str, costs: dict[str, float]) -> list[str]:
     return weighted_shards(names, costs, count)[index - 1]
 
 
+def ci_context() -> dict[str, str]:
+    """The CI run of a manifest or a gate: GitHub's commit, run id and attempt, or outside GitHub the checked-out commit and the run in ``CI_LOCAL_RUN``.
+
+    A commit or a run that nothing names is empty, and ``other_run`` accepts no manifest then.
+    """
+    hosted = {
+        name: os.environ.get(variable, "") for name, variable in (("sha", "GITHUB_SHA"), ("run_id", "GITHUB_RUN_ID"), ("run_attempt", "GITHUB_RUN_ATTEMPT"))
+    }
+    if hosted["run_id"]:
+        return hosted
+    commit = run_command("git", ["rev-parse", "--verify", "--quiet", "HEAD"], cwd=ROOT, timeout=GIT_SECONDS).stdout.strip()
+    return {"sha": commit, "run_id": os.environ.get("CI_LOCAL_RUN", ""), "run_attempt": "local"}
+
+
+def name_local_run() -> None:
+    """Name the run of a command that starts its shards and combines them itself, unless ``CI_LOCAL_RUN`` names it already."""
+    if not os.environ.get("CI_LOCAL_RUN"):
+        os.environ["CI_LOCAL_RUN"] = f"{datetime.now(UTC):%Y%m%dT%H%M%SZ}_{os.getpid()}"
+
+
+def same_run(context: Any, here: dict[str, str]) -> bool:
+    """Whether a manifest's context is this run of this commit. Its attempt can be an earlier one: a rerun of the failed jobs starts no shard that passed."""
+    if not isinstance(context, dict) or {**context, "run_attempt": here["run_attempt"]} != here:
+        return False
+    attempt, latest = context.get("run_attempt"), here["run_attempt"]
+    return attempt == latest or (isinstance(attempt, str) and attempt.isdecimal() and latest.isdecimal() and int(attempt) < int(latest))
+
+
+def other_run(context: Any) -> str:
+    """What is wrong when a manifest's context is not this run (``same_run``), as the end of a sentence that starts with the shard; empty when it is."""
+    here = ci_context()
+    if not here["run_id"]:
+        return "cannot be matched, because nothing names this run: set CI_LOCAL_RUN to one value for the shards and their combine step"
+    if not here["sha"]:
+        return "cannot be matched, because the commit of this run is not known"
+    return "" if same_run(context, here) else f"belongs to another CI run: {context} instead of {here}"
+
+
 def inventory_sha256(names: list[str]) -> str:
     return hashlib.sha256(json.dumps(names).encode()).hexdigest()
 
@@ -150,7 +193,7 @@ def replace_manifest(directory: Path, manifest: dict[str, Any]) -> None:
 def write_started(directory: Path, suite: str, shard: str) -> None:
     """Write the failed manifest that stands until a shard attempt has its own, so a retry that raises never leaves an earlier pass in the folder."""
     problems = ["this attempt of the shard is in progress or did not reach a result, so it proves nothing"]
-    replace_manifest(directory, {"suite": suite, "shard": shard, "problems": problems, "status": "fail"})
+    replace_manifest(directory, {"suite": suite, "shard": shard, "context": ci_context(), "problems": problems, "status": "fail"})
 
 
 def write_started_at(directory: Path, suite: str | None, shard: str | None) -> None:
@@ -199,6 +242,7 @@ def write_manifest(
     manifest = {
         "suite": suite,
         "shard": shard,
+        "context": ci_context(),
         "inventory_sha256": inventory_sha256(inventory),
         "selected_cases": selected,
         "shared": shared or {},
@@ -217,6 +261,9 @@ def shard_problems(manifest: Any, suite: str, shard: str, inventory: list[str], 
     problems = []
     if manifest.get("suite") != suite or manifest.get("shard") != shard:
         problems.append(f"shard {shard}: another suite or shard")
+    provenance = other_run(manifest.get("context"))
+    if provenance:
+        problems.append(f"shard {shard} {provenance}")
     if manifest.get("status") != "pass" or manifest.get("problems"):
         problems.append(f"shard {shard}: did not pass")
     if manifest.get("inventory_sha256") != inventory_sha256(inventory):
@@ -301,7 +348,7 @@ def read_inventory(path: Path) -> list[str]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None, epilog=RUN_HELP)
     parser.add_argument("command", choices=("plan", "select", "combine"))
     parser.add_argument("--suite", action=Once, required=True)
     parser.add_argument("--inventory", type=Path, required=True, help="JSON list of the case names of the suite, in inventory order")

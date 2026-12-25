@@ -260,9 +260,11 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: hook_samples_shard_${{ matrix.shard }}_${{ github.run_id }}_${{ github.run_attempt }}
+          # The name holds no attempt: a rerun of one shard replaces its artifact (overwrite) and the combine job reads the newest artifact of every shard of the run.
+          name: hook_samples_shard_${{ matrix.shard }}_${{ github.run_id }}
+          overwrite: true
           path: data/e2e/hooks/
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 14
 
   hook_samples_combine:
@@ -319,7 +321,7 @@ jobs:
       - name: Download the shard manifests of this run
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: hook_samples_shard_*_${{ github.run_id }}_${{ github.run_attempt }}
+          pattern: hook_samples_shard_*_${{ github.run_id }}
           path: data/e2e/hooks
           merge-multiple: true
 
@@ -568,7 +570,7 @@ jobs:
           overwrite: true
           # The path keeps its folders from the first wildcard on, so the artifact holds shard_<K>/manifest.json. The Terraform folders of the cases stay out.
           path: data/e2e/secret_metadata/shard_*/*.json
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 14
 
   secret_metadata_combine:
@@ -684,7 +686,7 @@ jobs:
           name: policy_script_defects_shard_${{ matrix.shard }}_${{ github.run_id }}
           overwrite: true
           path: data/e2e/policy_script_defects/
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 14
 
   policy_script_defects_combine:
@@ -925,7 +927,7 @@ jobs:
           name: policy_role_boundaries_${{ matrix.suite }}_${{ matrix.shard }}_${{ github.run_id }}
           overwrite: true
           path: data/e2e/policy_role_boundaries/
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 14
 
   policy_role_boundaries_combine:
@@ -1250,7 +1252,7 @@ jobs:
         with:
           name: feature_sources_shard_${{ matrix.shard }}_${{ github.run_id }}_${{ github.run_attempt }}
           path: data/e2e/quality/feature_shards/
-          if-no-files-found: ignore
+          if-no-files-found: error
           retention-days: 14
 
   feature_columns:
@@ -1302,7 +1304,7 @@ jobs:
         with:
           name: feature_columns_shard_${{ matrix.shard }}_${{ github.run_id }}_${{ github.run_attempt }}
           path: data/e2e/quality/feature_shards/
-          if-no-files-found: ignore
+          if-no-files-found: error
           retention-days: 14
 
   feature_evidence:
@@ -1569,9 +1571,11 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: acquisition_shard_${{ matrix.shard }}_${{ github.run_id }}_${{ github.run_attempt }}
+          # The name holds no attempt: a rerun of one shard replaces its artifact (overwrite) and the combine job reads the newest artifact of every shard of the run.
+          name: acquisition_shard_${{ matrix.shard }}_${{ github.run_id }}
+          overwrite: true
           path: data/e2e/acquisition_shards/
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 14
 
       - name: Retain acquisition E2E evidence
@@ -1646,7 +1650,7 @@ jobs:
       - name: Download the shard manifests and coverage data of this run
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: acquisition_shard_*_${{ github.run_id }}_${{ github.run_attempt }}
+          pattern: acquisition_shard_*_${{ github.run_id }}
           path: data/e2e/acquisition_shards
           merge-multiple: true
 
