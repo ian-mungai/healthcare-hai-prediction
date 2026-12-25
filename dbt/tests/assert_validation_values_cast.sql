@@ -1,7 +1,9 @@
 -- Fails when a group D window or program-year row differs from the published staging row it comes from. The expected rows
--- are rebuilt here from the staging views, the file dates and the reviewed seeds: the latest dated file per key with one
--- row. The expectations read no column of the model they check and no macro the models call (not strict_number and not
--- validation_date). One finding per row and field:
+-- are rebuilt here from the staging views, the file dates and the reviewed seeds: the latest dated file per key. The rows
+-- of a window on that date must agree in every published column, and the one whose file was first published earliest is
+-- expected, then the one of the lowest member_sha256; a program year must have one row. The expectations read no column of
+-- the model they check and no macro the models call (not strict_number and not validation_date). One finding per row and
+-- field:
 --   row missing: a source row that should be kept has no model row (an alias row beside its exact ID is not expected);
 --   row not in source: a model row has no source row of that file;
 --   a text column: the model differs from the published text, or the published text is neither a number nor a published
@@ -30,6 +32,7 @@
         'start': 'coalesce(stg.start_date, stg.measure_start_date)',
         'end': 'coalesce(stg.end_date, stg.measure_end_date)',
         'texts': window_texts,
+        'others': ['measure_name', 'compared_to_national', 'number_of_patients', 'number_of_patients_returned', 'footnote'],
         'numbers': [['score_number', 'score']]
     },
     {
@@ -40,6 +43,7 @@
         'start': 'coalesce(stg.start_date, stg.measure_start_date)',
         'end': 'coalesce(stg.end_date, stg.measure_end_date)',
         'texts': window_texts,
+        'others': ['measure_name', 'compared_to_national', 'footnote'],
         'numbers': [['score_number', 'score']]
     },
     {
@@ -56,6 +60,7 @@
             'number_of_discharges',
             'number_of_readmissions'
         ],
+        'others': ['footnote'],
         'numbers': [['excess_readmission_ratio_number', 'excess_readmission_ratio']]
     }
 ] %}
@@ -137,6 +142,7 @@
     'is_vbp': not is_window and m.year == 'vbp',
     'source_keys': source_keys,
     'partition': source_keys | join(', '),
+    'counted': 'distinct to_json([' ~ (m.texts + m.others) | join(', ') ~ '])::varchar' if is_window else '*',
     'texts': m.texts if is_window else m.texts | map(attribute=0) | list,
     'expected_key': expected_key | join(', '),
     'built_key': built_key | join(', '),
@@ -160,7 +166,7 @@ with
         nullif(trim({{ m.measure }}), '') as measure_id,
         try_strptime({{ m.start }}, '%m/%d/%Y')::date as window_start,
         try_strptime({{ m.end }}, '%m/%d/%Y')::date as window_end,
-        {%- for text in m.texts %}
+        {%- for text in m.texts + m.others %}
         stg.{{ text }},
         {%- endfor %}
         {%- else %}
@@ -177,7 +183,8 @@ with
 {{ m.name }}_dated as (
     select
         published.*,
-        files.latest_publication_date as release_date
+        files.latest_publication_date as release_date,
+        files.publication_dates[1] as first_release
     from {{ m.name }}_source as published
     inner join {{ ref('stg_bronze__files') }} as files
         on
@@ -199,7 +206,8 @@ with
 {{ m.name }}_counted as (
     select
         *,
-        count(*) over (partition by {{ p.partition }}) as newest_rows
+        count({{ p.counted }}) over (partition by {{ p.partition }}) as newest_count,
+        row_number() over (partition by {{ p.partition }} order by first_release asc, member_sha256 asc) as file_rank
     from {{ m.name }}_newest
     where release_date = newest_release
 ),
@@ -207,7 +215,9 @@ with
 {{ m.name }}_expected as (
     select *
     from {{ m.name }}_counted
-    where newest_rows = 1
+    where
+        newest_count = 1
+        and file_rank = 1
 ),
 {% endfor %}
 findings as (

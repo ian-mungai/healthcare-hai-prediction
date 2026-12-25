@@ -1,5 +1,5 @@
 -- One row per spine hospital-window and operations control (HHS capacity, ONC certified EHR, ownership and change of
--- ownership): HHS weeks of the calendar year before the window, the latest ONC performance period, the latest owner
+-- ownership): HHS weeks that start and end in the calendar year before the window, the latest ONC performance period, the latest owner
 -- release and the change-of-ownership events before the window start, each as the registry's exact field defines it,
 -- with its age in months and an alignment status (alignment step AL3b, failure modes 587 to 596,
 -- plans/alignment_20261008/failure_modes_al3b.md).
@@ -138,7 +138,8 @@ hhs_values as (
 ),
 
 hhs as (
-    -- The calendar year before the window [587]: ratio of sums, a sum of weekly sums or a mean of weekly averages.
+    -- The calendar year before the window [587]: ratio of sums, a sum of weekly sums or a mean of weekly averages. collection_week is the first day of a
+    -- 7-day week, so a week that ends after December 31 would count days inside the window and is left out.
     select
         spine.spine_key,
         hhs_values.measure_control,
@@ -166,7 +167,7 @@ hhs as (
     inner join hhs_values
         on
             spine.ccn = hhs_values.ccn
-            and hhs_values.collection_week between spine.prior_year_start and spine.prior_year_end
+            and hhs_values.collection_week between spine.prior_year_start and spine.prior_year_end - 6
     group by
         spine.spine_key,
         hhs_values.measure_control,

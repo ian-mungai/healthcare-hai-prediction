@@ -544,8 +544,8 @@ models:
     description: >
       AL1 outcome: one row per spine hospital-window (calendar year) and HAI infection type, with the published SIR,
       bounds, observed and predicted counts and exposure by exact measure ID, tokens kept as text, the SIR footnote
-      codes and the spine's population flags. Parts from releases after the last 2015-baseline review are held and
-      counted. Every type stays separate; no target is chosen here.
+      codes and the spine's population flags. Parts whose file was first published after the last 2015-baseline review are
+      held and counted; the same file published again later stays reviewed. Every type stays separate; no target is chosen here.
     meta:
       classification: Public
     columns:
@@ -634,10 +634,10 @@ models:
         description: The latest release date among the published parts.
       - name: published_parts
         data_type: bigint
-        description: Parts published in releases up to the last 2015-baseline review.
+        description: Parts whose file was first published by the last 2015-baseline review.
       - name: baseline_held_parts
         data_type: bigint
-        description: Parts from later releases, held until reviewed and never used.
+        description: Parts whose file was first published after that review, held until reviewed and never used.
       - name: staging_held_parts
         data_type: bigint
         description: Distinct measure IDs that staging held for the window and type.
@@ -1476,7 +1476,7 @@ models:
   - name: int_spine_operations_measures
     description: >
       AL3b: one row per spine hospital-window and operations control (the HHS and ONC recipe and the ownership bridge
-      rows). HHS capacity: the weeks of the calendar year before the window (ratio of sums for two fields, a sum of
+      rows). HHS capacity: the weeks that start and end in the calendar year before the window (ratio of sums for two fields, a sum of
       7-day sums, a mean of 7-day averages; a CCN-week with two HHS hospitals skipped and counted). ONC: the latest
       performance period ending before the start; no list and no count when a product of the period has no name or ID.
       Ownership: the latest owner release before the start through the CCN of the enrollment in the same month, private

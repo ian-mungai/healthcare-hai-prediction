@@ -10,6 +10,5 @@ select * from ({{ care_window_holds(
     validation_ccn('facility_id'),
     measure='measure_name',
     start_column='start_date',
-    end_column='end_date',
-    columns=[['footnote', 'footnote']]
+    end_column='end_date'
 ) }})

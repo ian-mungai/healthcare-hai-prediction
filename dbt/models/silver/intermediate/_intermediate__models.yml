@@ -4,8 +4,8 @@ models:
   - name: int_hai_hospital_windows
     description: >
       One HAI hospital row per entity, measure ID and measurement window, from the file with the latest stored release.
-      Windows whose
-      latest release holds two rows are held in int_hai_window_holds instead.
+      Rows of that release that agree in every value column give one row, the one whose file was first published earliest,
+      then the one of the lowest member_sha256. Windows whose rows differ are held in int_hai_window_holds instead.
     meta:
       classification: Public
     columns:
@@ -13,7 +13,7 @@ models:
         description: Entity, measure ID, window start and window end, the model's key.
         data_tests: [unique, not_null]
       - name: entity_id
-        description: The CMS Certification Number (facility_id, or provider_id in older layouts).
+        description: The CMS Certification Number (facility_id, or provider_id in older layouts) of 6 digits or capital letters, a 5-digit published ID left-padded with a zero.
         data_tests: [not_null]
       - name: measure_id
         description: The CMS measure ID.
@@ -46,8 +46,8 @@ models:
   - name: int_hai_state_windows
     description: >
       One HAI state row per entity, measure ID and measurement window, from the file with the latest stored release.
-      Windows whose
-      latest release holds two rows are held in int_hai_window_holds instead.
+      Rows of that release that agree in every value column give one row, the one whose file was first published earliest,
+      then the one of the lowest member_sha256. Windows whose rows differ are held in int_hai_window_holds instead.
     meta:
       classification: Public
     columns:
@@ -86,8 +86,8 @@ models:
   - name: int_hai_national_windows
     description: >
       One HAI national row per entity, measure ID and measurement window, from the file with the latest stored release.
-      Windows whose
-      latest release holds two rows are held in int_hai_window_holds instead.
+      Rows of that release that agree in every value column give one row, the one whose file was first published earliest,
+      then the one of the lowest member_sha256. Windows whose rows differ are held in int_hai_window_holds instead.
     meta:
       classification: Public
     columns:
@@ -126,7 +126,8 @@ models:
   - name: int_hai_window_holds
     description: >
       HAI rows the window models leave out, by reason: no_key, unparsed_date, label_held, undated_release,
-      same_date_conflict (two files at the latest release date) or repeated_in_file. A row hold
+      same_date_conflict (files at the latest release date with different values) or repeated_in_file (rows of one file
+      with different values). A row hold
       keeps its window dates null and hold_reason says why; each hold has a null-safe hold_key and the sorted checksums of
       its files.
     meta:
@@ -448,7 +449,7 @@ models:
       - name: score_number
         description: The score as a double where the trimmed text is a plain number (-?[0-9]+(\.[0-9]+)?); null for a category, token or other text.
       - name: entity_id
-        description: The CMS Certification Number (facility_id, or provider_id in older layouts).
+        description: The CMS Certification Number (facility_id, or provider_id in older layouts) of 6 digits or capital letters, a 5-digit published ID left-padded with a zero.
       - name: measure_id
         description: The CMS measure ID.
       - name: window_start
@@ -488,7 +489,7 @@ models:
       - name: score_number
         description: The score as a double where the trimmed text is a plain number (-?[0-9]+(\.[0-9]+)?); null for a category, token or other text.
       - name: entity_id
-        description: The CMS Certification Number (facility_id).
+        description: The CMS Certification Number (facility_id) of 6 digits or capital letters, a 5-digit published ID left-padded with a zero.
       - name: measure_id
         description: The CMS measure ID.
       - name: window_start
@@ -531,7 +532,7 @@ models:
       - name: survey_response_rate_percent_number
         description: survey_response_rate_percent as a double where the trimmed text is a plain number; null otherwise.
       - name: entity_id
-        description: The CMS Certification Number (facility_id, or provider_id in older layouts).
+        description: The CMS Certification Number (facility_id, or provider_id in older layouts) of 6 digits or capital letters, a 5-digit published ID left-padded with a zero.
       - name: measure_id
         description: The HCAHPS measure ID.
       - name: window_start

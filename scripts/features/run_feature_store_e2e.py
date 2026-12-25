@@ -2602,6 +2602,30 @@ def base_selection_case(report: Report, build: LocalBuild, base: Path, first: Pa
     )
 
 
+def source_date_cases(report: Report, connection: Any) -> None:
+    """The label and the HHS sum of hospital 990005's window 2022, which depend on a publication date and on the last day of a week."""
+    labels = rows(
+        connection,
+        "select hai_2__sir__number, hai_2__alignment_status__category, hai_3__sir__number, hai_3__alignment_status__category "
+        "from label_matrix_hai_outcomes where spine_key = '990005:2022'",
+    )
+    report.case(
+        "E14",
+        "HR1",
+        "a file published again unchanged after the last baseline review keeps its label, and a file first published after it is held",
+        labels == [(0.75, "aligned", None, "held_in_staging")],
+        labels=labels,
+    )
+    admissions = rows(connection, "select e034_01__value__number from feature_matrix_operations where spine_key = '990005:2022'")
+    report.case(
+        "E14",
+        "HW1",
+        "the prior year's HHS sum takes the week that ends on December 31 and leaves out the week that ends inside the window",
+        admissions == [(12.0,)],
+        admissions=admissions,
+    )
+
+
 def build_cases(report: Report, build: LocalBuild, base: Path) -> None:
     """The cases that need the fixture build."""
     started = time.monotonic()
@@ -2746,6 +2770,7 @@ def build_cases(report: Report, build: LocalBuild, base: Path) -> None:
             hospital["990001:2022"] == 120.12345678901234567 and hospital["990001:2023"] == 999.0,
         )
         report.case("E14", "C1", "a cost report that ends on the window start is not used for that window", hospital["990001:2022"] != 999.0)
+        source_date_cases(report, connection)
         zeros = sum(
             rows(connection, ZERO_COUNT.format(column=column))[0][0]
             for column in [

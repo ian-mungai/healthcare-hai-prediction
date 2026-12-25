@@ -1,8 +1,9 @@
 -- One row per spine hospital-window (calendar year) and HAI infection type: the published SIR, its bounds and counts by
 -- exact measure ID, tokens kept as text with a null number, the SIR footnote and its codes, and the spine's population
--- flags. A part from a release after the last 2015-baseline review is held and counted, never used; a part held in staging
--- is counted too, and the alignment status says which. Each part keeps its footnote. No value is derived (alignment step
--- AL1, failure modes 549 to 563, plans/alignment_20261008/failure_modes_al1.md and gap_review_al1.md).
+-- flags. A part whose file was first published after the last 2015-baseline review is held and counted, never used; the
+-- same file published again later stays reviewed. A part held in staging is counted too, and the alignment status says
+-- which. Each part keeps its footnote. No value is derived (alignment step AL1, failure modes 549 to 563,
+-- plans/alignment_20261008/failure_modes_al1.md and gap_review_al1.md).
 {{ config(materialized='table') }}
 
 with
@@ -32,21 +33,22 @@ types as (
 calendar_parts as (
     -- The spine's calendar-year windows only [549].
     select
-        entity_id as ccn,
-        year(window_start) as window_year,
-        left(measure_id, 5) as hai_type,
-        substr(measure_id, 7) as part,
-        measure_name,
-        score,
-        footnote,
-        compared_to_national,
-        release_date,
-        release_date <= {{ hai_baseline_reviewed_through() }} as is_baseline_reviewed
-    from {{ ref('fct_hai_hospital_window') }}
+        windows.entity_id as ccn,
+        year(windows.window_start) as window_year,
+        left(windows.measure_id, 5) as hai_type,
+        substr(windows.measure_id, 7) as part,
+        windows.measure_name,
+        windows.score,
+        windows.footnote,
+        windows.compared_to_national,
+        windows.release_date,
+        coalesce(list_min(releases.publication_dates) <= {{ hai_baseline_reviewed_through() }}, false) as is_baseline_reviewed
+    from {{ ref('fct_hai_hospital_window') }} as windows
+    left join {{ ref('dim_release') }} as releases on windows.member_sha256 = releases.member_sha256
     where
-        month(window_start) = 1
-        and day(window_start) = 1
-        and window_end = make_date(year(window_start), 12, 31)
+        month(windows.window_start) = 1
+        and day(windows.window_start) = 1
+        and windows.window_end = make_date(year(windows.window_start), 12, 31)
 ),
 
 pivoted as (
@@ -71,7 +73,7 @@ pivoted as (
 ),
 
 staging_holds as (
-    -- Calendar-year parts that staging held (for example two rows on one release date) [562].
+    -- Calendar-year parts that staging held (for example two rows on one release date that differ) [562].
     select
         entity_id as ccn,
         year(window_start) as window_year,

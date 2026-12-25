@@ -370,7 +370,7 @@ models:
                 to: ref('dim_release')
                 field: release_sk
       - name: entity_id
-        description: The CMS Certification Number (facility_id, or provider_id in older layouts).
+        description: The CMS Certification Number (facility_id, or provider_id in older layouts) of 6 digits or capital letters, a 5-digit published ID left-padded with a zero.
       - name: measure_id
         description: The CMS measure ID.
       - name: window_start
@@ -703,7 +703,7 @@ models:
         meta:
           additivity: non_additive
       - name: entity_id
-        description: The CMS Certification Number (facility_id, or provider_id in older layouts).
+        description: The CMS Certification Number (facility_id, or provider_id in older layouts) of 6 digits or capital letters, a 5-digit published ID left-padded with a zero.
       - name: measure_id
         description: The HCAHPS measure ID.
       - name: window_start
@@ -917,7 +917,7 @@ models:
         meta:
           additivity: non_additive
       - name: entity_id
-        description: The CMS Certification Number (facility_id).
+        description: The CMS Certification Number (facility_id) of 6 digits or capital letters, a 5-digit published ID left-padded with a zero.
       - name: measure_id
         description: The CMS measure ID.
       - name: window_start
@@ -1021,7 +1021,7 @@ models:
         meta:
           additivity: non_additive
       - name: entity_id
-        description: The CMS Certification Number (facility_id, or provider_id in older layouts).
+        description: The CMS Certification Number (facility_id, or provider_id in older layouts) of 6 digits or capital letters, a 5-digit published ID left-padded with a zero.
       - name: measure_id
         description: The CMS measure ID.
       - name: window_start

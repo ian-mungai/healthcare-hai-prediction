@@ -4,8 +4,8 @@
 {% endmacro %}
 
 {% macro hai_baseline_reviewed_through() %}
-{#- The last release reviewed as 2015-baseline (schema review; the latest stored release is Aug 13 2026). A later
-    release is held until it is reviewed, so 2022-baseline SIRs never join the series [554]. -#}
+{#- The last release reviewed as 2015-baseline (schema review; the latest stored release is Aug 13 2026). A file
+    first published later is held until it is reviewed, so 2022-baseline SIRs never join the series [554]. -#}
 date '2026-08-13'
 {% endmacro %}
 

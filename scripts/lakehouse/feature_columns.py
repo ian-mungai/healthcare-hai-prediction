@@ -15,7 +15,8 @@ environment (``.tools/sqlfluff``), which holds dbt and DuckDB; the comparison ru
 
 The build is shared with ``feature_sources`` so that one reviewed path decides what a feature model can read. ``build_shell`` builds the empty gold tables,
 all seeds and the control bridge in ``full.duckdb`` and copies into ``shell.duckdb`` only what a feature model may read: the published gold tables of the
-frozen contract (as far as the contract lists their columns), the seeds of ``dbt/seeds/features`` and the live reference seeds directly under ``dbt/seeds``.
+frozen contract (as far as the contract lists their columns, plus ``dim_measure`` and ``dim_release``), the seeds of ``dbt/seeds/features`` and the live
+reference seeds directly under ``dbt/seeds``.
 ``run_features`` then builds the feature phase in two stages. Stage 1 is no dbt run: this module builds the bridge filter tables itself in DuckDB, one per
 retired seed (``create table <filter> as select * from bridge_measure_control where source_seed = ?``, the seed taken from the file name
 ``dbt/models/features/bridge/feature_bridge_<seed>.sql``), so no hook, macro or configuration of the project can change their rows. Stage 2 runs every other
@@ -71,7 +72,8 @@ RAW_BRIDGE = "bridge_measure_control"
 # The gold models that ``build_shell`` runs with dbt, beside every seed: the registry controls and the raw control bridge built from the bridge seeds.
 SHELL_MODELS = {"dim_registry_control", RAW_BRIDGE}
 SHELL_HINT = (
-    "The database holds only the gold tables of the frozen contract that list their columns (not bridge_measure_control), the live seeds (dbt/seeds and "
+    "The database holds only the gold tables of the frozen contract that list their columns (not bridge_measure_control), dim_measure, dim_registry_control "
+    "and dim_release, the live seeds (dbt/seeds and "
     "dbt/seeds/features) and the bridge filter models (read feature_bridge_<retired seed> instead of the bridge); a model or test reads only the relations "
     "that dbt/models/features/_feature_inputs.json pins for it"
 )
@@ -265,9 +267,10 @@ def worker(tool_root: Path, action: str, *arguments: str) -> str:
 def build_shell(root: Path, folder: Path, tool_root: Path = REPO_ROOT) -> Path:
     """Build the empty gold tables, seeds and control bridge in ``full.duckdb``, copy what a feature model may read into ``shell.duckdb`` and return that file.
 
-    What a feature model may read is the published gold tables of the frozen contract (the empty ones, ``dim_measure``, ``dim_registry_control`` and
-    ``bridge_measure_control`` with their rows), the seeds of ``dbt/seeds/features`` and the live reference seeds directly under ``dbt/seeds`` (static lookup
-    tables that hold no silver data). Silver tables do not exist in either file; the bridge seeds and every other seed exist only in ``full.duckdb``.
+    What a feature model may read is the published gold tables of the frozen contract (the empty ones, ``dim_release`` among them, and ``dim_measure``,
+    ``dim_registry_control`` and ``bridge_measure_control`` with their rows), the seeds of ``dbt/seeds/features`` and the live reference seeds
+    directly under ``dbt/seeds`` (static lookup tables that hold no silver data). Silver tables do not exist in either file; the bridge seeds and every
+    other seed exist only in ``full.duckdb``.
     """
     require_tools(tool_root)
     dbt = tool_root / ".tools/sqlfluff/bin/dbt"
@@ -489,7 +492,7 @@ def worker_shell(database: Path, contract: Path) -> None:
 
 
 def worker_fill(database: Path) -> None:
-    """Fill dim_measure with the distinct fact, measure key and value column of the bridge seeds, so the control bridge can join it."""
+    """Fill dim_measure with the distinct fact, measure key and value column of the bridge seeds, so the control bridge can join it, and make dim_release."""
     duckdb: Any = importlib.import_module("duckdb")
     connection = duckdb_bounds.connect(duckdb, database)
     seeds = [
@@ -507,7 +510,11 @@ def worker_fill(database: Path) -> None:
                 [seed],
             ).fetchall()
         )
-    # dim_measure is a gold dimension without a column list in the frozen contract; the scratch table holds the columns the feature models join.
+    # dim_measure and dim_release are gold dimensions without a column list in the frozen contract; the scratch tables hold the columns the models join.
+    connection.execute(
+        "create table main.dim_release (release_sk varchar, member_sha256 varchar, object_key varchar, copy_count bigint, release_date date, "
+        "period_start date, period_end date, publication_dates date[], download_run_ids varchar[])"
+    )
     connection.execute(
         "create table main.dim_measure (measure_sk varchar, measure_identity varchar, fact varchar, measure_key varchar, value_column varchar, "
         "measure_label varchar, unit varchar, value_kind varchar, vintage_start varchar, vintage_end varchar, edition_start varchar, edition_end varchar, "

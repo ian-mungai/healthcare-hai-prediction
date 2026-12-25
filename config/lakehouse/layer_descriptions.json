@@ -72,7 +72,7 @@
   "int_cc_hcahps_windows": {
    "description": "One Care Compare HCAHPS row per hospital, HCAHPS measure ID and measurement window, from the latest stored release; the answer percent, linear mean, star rating, completed surveys and response rate each keep their own column and footnote. The answer percent, completed surveys and response rate each have a number column that is set only for a plain number.",
    "columns": {
-    "entity_id": "The CMS Certification Number (facility_id, or provider_id in older layouts).",
+    "entity_id": "The CMS Certification Number (facility_id, or provider_id in older layouts) of 6 digits or capital letters, a 5-digit published ID left-padded with a zero.",
     "hcahps_answer_description": "The published HCAHPS answer description, as text.",
     "hcahps_answer_percent": "The published HCAHPS answer percent, as text.",
     "hcahps_answer_percent_footnote": "The published HCAHPS answer percent footnote, as text.",
@@ -122,7 +122,7 @@
   "int_cc_maternal_windows": {
    "description": "One Care Compare maternal health row per hospital, measure and measurement window, from the latest stored release. The table has only facility_id, start_date and end_date; score_number is the score where it is a plain number.",
    "columns": {
-    "entity_id": "The CMS Certification Number (facility_id).",
+    "entity_id": "The CMS Certification Number (facility_id) of 6 digits or capital letters, a 5-digit published ID left-padded with a zero.",
     "footnote": "The published footnote code, as text.",
     "measure_id": "The CMS measure ID.",
     "measure_name": "The measure name as published in the chosen row.",
@@ -142,7 +142,7 @@
    "description": "One Care Compare timely and effective care row per hospital, measure and measurement window, from the latest stored release, by the same window macros as the HAI windows; conflicts are held in int_cc_window_holds. Values stay as published text; score_number is the score where it is a plain number.",
    "columns": {
     "condition": "The condition as published in the chosen row.",
-    "entity_id": "The CMS Certification Number (facility_id, or provider_id in older layouts).",
+    "entity_id": "The CMS Certification Number (facility_id, or provider_id in older layouts) of 6 digits or capital letters, a 5-digit published ID left-padded with a zero.",
     "footnote": "The published footnote code, as text.",
     "measure_id": "The CMS measure ID.",
     "measure_name": "The measure name as published in the chosen row.",
@@ -522,10 +522,10 @@
    }
   },
   "int_hai_hospital_windows": {
-   "description": "One HAI hospital row per entity, measure ID and measurement window, from the file with the latest stored release. Windows whose latest release holds two rows are held in int_hai_window_holds instead.",
+   "description": "One HAI hospital row per entity, measure ID and measurement window, from the file with the latest stored release. Rows of that release that agree in every value column give one row, the one whose file was first published earliest, then the one of the lowest member_sha256. Windows whose rows differ are held in int_hai_window_holds instead.",
    "columns": {
     "compared_to_national": "The national benchmark comparison category as published in the chosen row.",
-    "entity_id": "The CMS Certification Number (facility_id, or provider_id in older layouts).",
+    "entity_id": "The CMS Certification Number (facility_id, or provider_id in older layouts) of 6 digits or capital letters, a 5-digit published ID left-padded with a zero.",
     "footnote": "The published footnote code, as text.",
     "measure_id": "The CMS measure ID.",
     "measure_name": "The measure name as published in the chosen row.",
@@ -540,7 +540,7 @@
    }
   },
   "int_hai_national_windows": {
-   "description": "One HAI national row per entity, measure ID and measurement window, from the file with the latest stored release. Windows whose latest release holds two rows are held in int_hai_window_holds instead.",
+   "description": "One HAI national row per entity, measure ID and measurement window, from the file with the latest stored release. Rows of that release that agree in every value column give one row, the one whose file was first published earliest, then the one of the lowest member_sha256. Windows whose rows differ are held in int_hai_window_holds instead.",
    "columns": {
     "entity_id": "Always US.",
     "footnote": "The published footnote code, as text.",
@@ -557,7 +557,7 @@
    }
   },
   "int_hai_state_windows": {
-   "description": "One HAI state row per entity, measure ID and measurement window, from the file with the latest stored release. Windows whose latest release holds two rows are held in int_hai_window_holds instead.",
+   "description": "One HAI state row per entity, measure ID and measurement window, from the file with the latest stored release. Rows of that release that agree in every value column give one row, the one whose file was first published earliest, then the one of the lowest member_sha256. Windows whose rows differ are held in int_hai_window_holds instead.",
    "columns": {
     "entity_id": "The two-letter state code.",
     "footnote": "The published footnote code, as text.",
@@ -574,7 +574,7 @@
    }
   },
   "int_hai_window_holds": {
-   "description": "HAI rows the window models leave out, by reason: no_key, unparsed_date, label_held, undated_release, same_date_conflict (two files at the latest release date) or repeated_in_file. A row hold keeps its window dates null and hold_reason says why; each hold has a null-safe hold_key and the sorted checksums of its files.",
+   "description": "HAI rows the window models leave out, by reason: no_key, unparsed_date, label_held, undated_release, same_date_conflict (files at the latest release date with different values) or repeated_in_file (rows of one file with different values). A row hold keeps its window dates null and hold_reason says why; each hold has a null-safe hold_key and the sorted checksums of its files.",
    "columns": {
     "bronze_table": "The bronze HAI table the rows come from.",
     "entity_id": "The entity, when the rows have one.",
@@ -4878,7 +4878,7 @@
    "description": "Business process: Care Compare healthcare-associated infection reporting per hospital. Grain: one row per hospital, HAI measure and measurement window from the latest release. Dimensions: dim_hospital, dim_release. Measures: none. The silver model int_hai_hospital_windows with every column unchanged and one surrogate key per dimension it joins. The key is window_key. This fact is a periodic snapshot.",
    "columns": {
     "compared_to_national": "The national benchmark comparison category as published in the chosen row.",
-    "entity_id": "The CMS Certification Number (facility_id, or provider_id in older layouts).",
+    "entity_id": "The CMS Certification Number (facility_id, or provider_id in older layouts) of 6 digits or capital letters, a 5-digit published ID left-padded with a zero.",
     "footnote": "The published footnote code, as text.",
     "hospital_sk": "Key of dim_hospital; the unknown member for a null or unmatched entity_id.",
     "measure_id": "The CMS measure ID.",
@@ -4949,7 +4949,7 @@
   "fct_hcahps_window": {
    "description": "Business process: Care Compare HCAHPS patient survey reporting. Grain: one row per hospital, HCAHPS measure and measurement window from the latest release. Dimensions: dim_hospital, dim_release. Measures: hcahps_answer_percent_number, number_of_completed_surveys_number, survey_response_rate_percent_number. The silver model int_cc_hcahps_windows with every column unchanged and one surrogate key per dimension it joins. The key is window_key. Published numbers and text are unchanged from silver, so the silver test assert_care_compare_numbers_cast covers the values. This fact is a periodic snapshot.",
    "columns": {
-    "entity_id": "The CMS Certification Number (facility_id, or provider_id in older layouts).",
+    "entity_id": "The CMS Certification Number (facility_id, or provider_id in older layouts) of 6 digits or capital letters, a 5-digit published ID left-padded with a zero.",
     "hcahps_answer_description": "The published HCAHPS answer description, as text.",
     "hcahps_answer_percent": "The published HCAHPS answer percent, as text.",
     "hcahps_answer_percent_footnote": "The published HCAHPS answer percent footnote, as text.",
@@ -5330,7 +5330,7 @@
   "fct_maternal_health_window": {
    "description": "Business process: Care Compare maternal health reporting. Grain: one row per hospital, measure and measurement window from the latest release. Dimensions: dim_hospital, dim_release. Measures: score_number. The silver model int_cc_maternal_windows with every column unchanged and one surrogate key per dimension it joins. The key is window_key. Published numbers and text are unchanged from silver, so the silver test assert_care_compare_numbers_cast covers the values. This fact is a periodic snapshot.",
    "columns": {
-    "entity_id": "The CMS Certification Number (facility_id).",
+    "entity_id": "The CMS Certification Number (facility_id) of 6 digits or capital letters, a 5-digit published ID left-padded with a zero.",
     "footnote": "The published footnote code, as text.",
     "hospital_sk": "Key of dim_hospital; the unknown member for a null or unmatched entity_id.",
     "measure_id": "The CMS measure ID.",
@@ -5893,7 +5893,7 @@
    "description": "Business process: Care Compare timely and effective care reporting. Grain: one row per hospital, measure and measurement window from the latest release. Dimensions: dim_hospital, dim_release. Measures: score_number. The silver model int_cc_timely_effective_windows with every column unchanged and one surrogate key per dimension it joins. The key is window_key. Published numbers and text are unchanged from silver, so the silver test assert_care_compare_numbers_cast covers the values. This fact is a periodic snapshot.",
    "columns": {
     "condition": "The condition as published in the chosen row.",
-    "entity_id": "The CMS Certification Number (facility_id, or provider_id in older layouts).",
+    "entity_id": "The CMS Certification Number (facility_id, or provider_id in older layouts) of 6 digits or capital letters, a 5-digit published ID left-padded with a zero.",
     "footnote": "The published footnote code, as text.",
     "hospital_sk": "Key of dim_hospital; the unknown member for a null or unmatched entity_id.",
     "measure_id": "The CMS measure ID.",

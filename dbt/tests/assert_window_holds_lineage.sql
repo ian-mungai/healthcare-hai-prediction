@@ -1,75 +1,89 @@
 -- Fails for each HAI or Care Compare window hold whose member_sha256s or row_count differs from the rows it holds, and for
 -- each expected hold that is missing or unexpected (failure mode 792). The held rows are rebuilt here from the staging
--- rows (care_window_rows, with each window model's table, entity, measure, dates and columns) and the files' release
+-- rows (care_window_rows, with each window model's table, entity, measure and dates) and the files' release
 -- dates: a row hold by the first reason that applies (no key, unparsed date, held label, undated release) and a window
--- hold where the latest release date of a window holds more than one row. The checksums must be exactly the sorted
--- distinct files of those rows, so a real file of the same table that holds none of them is rejected.
+-- hold where the rows of the latest release date of a window differ in a value column. The value columns of each table are
+-- written out here as JSON text, so a column the window macros stop comparing is found. The checksums must be exactly the
+-- sorted distinct files of those rows, so a real file of the same table that holds none of them is rejected.
 with
 
 window_rows as (
     select
         *,
+        cast(to_json([measure_name, score, footnote, compared_to_national]) as varchar) as published_values,
         'int_hai_window_holds' as hold_model
     from ({{ care_window_rows(
         'cms_hai_hospital',
-        "coalesce(facility_id, provider_id)",
+        validation_ccn('coalesce(facility_id, provider_id)'),
         'measure_id',
         'coalesce(start_date, measure_start_date)',
-        'coalesce(end_date, measure_end_date)',
-        none
+        'coalesce(end_date, measure_end_date)'
     ) }})
     union all by name
     select
         *,
+        cast(to_json([measure_name, score, footnote]) as varchar) as published_values,
         'int_hai_window_holds' as hold_model
     from ({{ care_window_rows(
         'cms_hai_state',
         "state",
         'measure_id',
         'coalesce(start_date, measure_start_date)',
-        'coalesce(end_date, measure_end_date)',
-        none
+        'coalesce(end_date, measure_end_date)'
     ) }})
     union all by name
     select
         *,
+        cast(to_json([measure_name, score, footnote]) as varchar) as published_values,
         'int_hai_window_holds' as hold_model
     from ({{ care_window_rows(
         'cms_hai_national',
         "'US'",
         'measure_id',
         'coalesce(start_date, measure_start_date)',
-        'coalesce(end_date, measure_end_date)',
-        none
+        'coalesce(end_date, measure_end_date)'
     ) }})
     union all by name
     select
         *,
+        cast(to_json([measure_name, condition, score, sample, footnote]) as varchar) as published_values,
         'int_cc_window_holds' as hold_model
     from ({{ care_window_rows(
         'cms_cc_timely_and_effective_care_hospital',
-        "coalesce(facility_id, provider_id)",
+        validation_ccn('coalesce(facility_id, provider_id)'),
         'measure_id',
         'coalesce(start_date, measure_start_date)',
-        'coalesce(end_date, measure_end_date)',
-        none
+        'coalesce(end_date, measure_end_date)'
     ) }})
     union all by name
     select
         *,
+        cast(to_json([measure_name, score, sample, footnote]) as varchar) as published_values,
         'int_cc_window_holds' as hold_model
-    from ({{ care_window_rows('cms_cc_maternal_health_hospital', "facility_id", 'measure_id', 'start_date', 'end_date', none) }})
+    from ({{ care_window_rows('cms_cc_maternal_health_hospital', validation_ccn('facility_id'), 'measure_id', 'start_date', 'end_date') }})
     union all by name
     select
         *,
+        cast(to_json([
+            measure_name,
+            hcahps_answer_description,
+            hcahps_answer_percent,
+            hcahps_answer_percent_footnote,
+            hcahps_linear_mean_value,
+            patient_survey_star_rating,
+            patient_survey_star_rating_footnote,
+            number_of_completed_surveys,
+            number_of_completed_surveys_footnote,
+            survey_response_rate_percent,
+            survey_response_rate_percent_footnote
+        ]) as varchar) as published_values,
         'int_cc_window_holds' as hold_model
     from ({{ care_window_rows(
         'cms_cc_hcahps_hospital',
-        "coalesce(facility_id, provider_id)",
+        validation_ccn('coalesce(facility_id, provider_id)'),
         'hcahps_measure_id',
         'coalesce(start_date, measure_start_date)',
-        'coalesce(end_date, measure_end_date)',
-        [['measure_name', 'hcahps_question']]
+        'coalesce(end_date, measure_end_date)'
     ) }})
 ),
 
@@ -90,6 +104,7 @@ dated as (
         window_rows.window_start,
         window_rows.window_end,
         window_rows.member_sha256,
+        window_rows.published_values,
         files.latest_publication_date as release_date,
         case
             when window_rows.entity_id is null or window_rows.measure_id is null then 'no_key'
@@ -146,7 +161,7 @@ window_holds as (
         measure_id,
         window_start,
         window_end
-    having count(*) > 1
+    having count(distinct published_values) > 1
 ),
 
 expected as (

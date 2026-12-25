@@ -1286,11 +1286,35 @@ HAI_OUTCOME = (
     "070001|HAI_3_SIR|01/01/2021|12/31/2021|--|3, 13|No Different than National Benchmark",
     "070001|HAI_6_SIR|01/01/2021|12/31/2021|N/A|12",
 )
+# Two files of one release date. They agree on 990001's HAI_3 row, which gives one window row, and disagree on its HAI_4 score and its HAI_6 footnote, which
+# are held. A 5-digit hospital ID is padded and an ID that is no hospital ID is held.
+HAI_RELEASE_A = (
+    "990001|HAI_4_SIR|01/01/2021|12/31/2021|0.4",
+    "990001|HAI_3_SIR|01/01/2021|12/31/2021|0.5|5",
+    "990001|HAI_6_SIR|01/01/2021|12/31/2021|0.3|5",
+    "10007|HAI_1_SIR|01/01/2021|12/31/2021|0.2",
+    "01-007|HAI_1_SIR|01/01/2021|12/31/2021|0.2",
+)
+HAI_RELEASE_B = (
+    "990001|HAI_4_SIR|01/01/2021|12/31/2021|0.6",
+    "990001|HAI_3_SIR|01/01/2021|12/31/2021|0.5|5",
+    "990001|HAI_6_SIR|01/01/2021|12/31/2021|0.3|13",
+)
+# Three files of one latest publication date. Two were first published before the last 2015-baseline review, the third is new and its digest lies between
+# theirs. Each earlier file agrees with the new one on one SIR of 210001, so the kept row is the earlier file's in both digest orders.
+HAI_REPUBLISHED_HIGH = ("210001|HAI_2_SIR|01/01/2021|12/31/2021|0.75",)
+HAI_REPUBLISHED_LOW = ("210001|HAI_3_SIR|01/01/2021|12/31/2021|0.85",)
+HAI_NEW = HAI_REPUBLISHED_HIGH + HAI_REPUBLISHED_LOW
 GROUP_AL1 = (
+    Stored("cms_hai_hospital", "h13", "2025-11-26", "HAI_Republished_High.csv", sha("c7"), 1, content=HAI_REPUBLISHED_HIGH),
+    Stored("cms_hai_hospital", "h14", "2026-11-25", "HAI_Republished_High.csv", sha("c7"), 1, content=HAI_REPUBLISHED_HIGH),
+    Stored("cms_hai_hospital", "h15", "2025-11-26", "HAI_Republished_Low.csv", sha("c3"), 1, content=HAI_REPUBLISHED_LOW),
+    Stored("cms_hai_hospital", "h16", "2026-11-25", "HAI_Republished_Low.csv", sha("c3"), 1, content=HAI_REPUBLISHED_LOW),
+    Stored("cms_hai_hospital", "h17", "2026-11-25", "HAI_New.csv", sha("c5"), len(HAI_NEW), content=HAI_NEW),
     Stored("cms_hai_hospital", "h09", "2022-06-01", "HAI_Outcome_Fixture.csv", sha("a7"), len(HAI_OUTCOME), content=HAI_OUTCOME),
     Stored("cms_hai_hospital", "h10", "2026-09-01", "HAI_Late_Fixture.csv", sha("a8"), 1, content=("210001|HAI_5_SIR|01/01/2021|12/31/2021|0.7",)),
-    Stored("cms_hai_hospital", "h11", "2022-06-01", "HAI_Conflict_A.csv", sha("a9"), 1, content=("990001|HAI_4_SIR|01/01/2021|12/31/2021|0.4",)),
-    Stored("cms_hai_hospital", "h12", "2022-06-01", "HAI_Conflict_B.csv", sha("b9"), 1, content=("990001|HAI_4_SIR|01/01/2021|12/31/2021|0.6",)),
+    Stored("cms_hai_hospital", "h11", "2022-06-01", "HAI_Conflict_A.csv", sha("a9"), len(HAI_RELEASE_A), content=HAI_RELEASE_A),
+    Stored("cms_hai_hospital", "h12", "2022-06-01", "HAI_Conflict_B.csv", sha("b9"), len(HAI_RELEASE_B), content=HAI_RELEASE_B),
 )
 # Each POS file's catalog coverage, as the period seed gives it.
 POS_PERIODS = {"pa": ("2018-10-01", "2018-12-31"), "pb": ("2019-01-01", "2019-03-31"), "pc": ("2020-10-01", "2020-12-31")}
@@ -1575,10 +1599,11 @@ GROUP_B = (
         "2025-10-01",
         "Maternal_Health-Hospital.csv",
         sha("w4"),
-        2,
+        3,
         records=(
             cc(facility_id="010001", measure_id="SM_7", score="Yes", start_date="01/01/2023", end_date="12/31/2023"),
             cc(facility_id="010001", measure_id="PC_02", score="30", sample="100", start_date="01/01/2023", end_date="12/31/2023"),
+            cc(facility_id="10007", measure_id="PC_02", score="31", sample="50", start_date="01/01/2023", end_date="12/31/2023"),
         ),
     ),
     # HCAHPS: each value column stays apart; the facility-level counts repeat on every row.
@@ -1588,8 +1613,9 @@ GROUP_B = (
         "2024-01-31",
         "HCAHPS-Hospital.csv",
         sha("w5"),
-        2,
+        3,
         records=(
+            cc(facility_id="10007", hcahps_measure_id="H_COMP_1_A_P", hcahps_answer_percent="70", **DATES_2022),
             cc(
                 facility_id="010001",
                 hcahps_measure_id="H_STAR_RATING",
@@ -1820,7 +1846,8 @@ GROUP_B4 = (
 
 # windows that end before the 2019 and 2021 HAI windows start (two for OP_18b, so the later one wins),
 # a C141 spelling in another case, two files on one release date that disagree on 010005's 2020 OP_18b window (held in
-# staging), an overall rating released before the 2021 window and two files on one later date that disagree for 010005.
+# staging) and on the sample of its SEP_1 window (held) and agree on its EDV window (one row), an overall rating released before the 2021 window
+# and two files on one later date that disagree for 010005.
 DATES_2018 = {"start_date": "01/01/2018", "end_date": "12/31/2018"}
 DATES_2020 = {"start_date": "01/01/2020", "end_date": "12/31/2020"}
 GROUP_AL2 = (
@@ -1830,12 +1857,15 @@ GROUP_AL2 = (
         "2021-03-31",
         "Timely_and_Effective_Care-Hospital_al2.csv",
         sha("z6"),
-        4,
+        7,
         records=(
             cc(facility_id="010001", measure_id="OP_18b", score="130", **DATES_2018),
             cc(facility_id="010001", measure_id="OP_18b", score="145", **DATES_2020),
             cc(facility_id="010001", measure_id="EDV", score="Low", **DATES_2020),
             cc(facility_id="010005", measure_id="OP_18b", score="120", **DATES_2020),
+            cc(facility_id="010005", measure_id="SEP_1", score="60", sample="90", **DATES_2020),
+            cc(facility_id="010005", measure_id="EDV", score="Low", **DATES_2020),
+            cc(facility_id="10007", measure_id="OP_18b", score="99", **DATES_2020),
         ),
     ),
     Stored(
@@ -1844,8 +1874,12 @@ GROUP_AL2 = (
         "2021-03-31",
         "Timely_and_Effective_Care-Hospital_al2_supplement.csv",
         sha("z7"),
-        1,
-        records=(cc(facility_id="010005", measure_id="OP_18b", score="125", **DATES_2020),),
+        3,
+        records=(
+            cc(facility_id="010005", measure_id="OP_18b", score="125", **DATES_2020),
+            cc(facility_id="010005", measure_id="SEP_1", score="60", sample="91", **DATES_2020),
+            cc(facility_id="010005", measure_id="EDV", score="Low", **DATES_2020),
+        ),
     ),
     Stored(
         "cms_cc_hospital_general_information",
@@ -3136,10 +3170,16 @@ PSI_13_NAME = "Blood stream infection after surgery"
 PSI_13_POST_SEPSIS_NAME = "Postoperative sepsis (retired title)"
 OP_32_NAME = "Rate of unplanned hospital visits after colonoscopy (per 1,000 colonoscopies)"
 
+# The one row of the two unplanned visits files that agree.
+READM_HF_2021 = (cc(facility_id="010001", measure_id="READM_30_HF", score="19.8", start_date="01/01/2021", end_date="12/31/2021"),)
 # visits with an exact and a renamed OP_32, a measure no control names, a token and an older-layout file
 # whose OP_32 window a later release supersedes; deaths with a mapped mortality ID, exact and renamed PSI IDs and a window
 # repeated in one file; HRRP keyed by measure_name with tokens.
 GROUP_D1 = (
+    # A file published twice and a new file of the later date with a lower digest agree on one window: the row of the file first published earlier is kept.
+    Stored("cms_cc_unplanned_hospital_visits_hospital", "vi2", "2024-07-01", "Visits_Republished.csv", sha("e9"), 1, records=READM_HF_2021),
+    Stored("cms_cc_unplanned_hospital_visits_hospital", "vi3", "2025-01-01", "Visits_Republished.csv", sha("e9"), 1, records=READM_HF_2021),
+    Stored("cms_cc_unplanned_hospital_visits_hospital", "vi4", "2025-01-01", "Visits_New.csv", sha("e3"), 1, records=READM_HF_2021),
     Stored(
         "cms_cc_unplanned_hospital_visits_hospital",
         "vi1",
@@ -3184,7 +3224,7 @@ GROUP_D1 = (
         "2025-07-01",
         "Complications_and_Deaths-Hospital.csv",
         sha("de1"),
-        13,
+        15,
         records=(
             cc(facility_id="010001", measure_id="MORT_30_AMI", score="12.3", lower_estimate="10.9", higher_estimate="13.8", **DATES_2022),
             cc(facility_id="010001", measure_id="PSI_90", measure_name=PSI_90_NAME, score="1.01", denominator="Not Applicable", **DATES_2022),
@@ -3192,6 +3232,9 @@ GROUP_D1 = (
             cc(facility_id="010001", measure_id="PSI_13", measure_name=PSI_13_NAME, score="4.52", **DATES_2022),
             cc(facility_id="010001", measure_id="MORT_30_HF", score="10.0", **DATES_2022),
             cc(facility_id="010001", measure_id="MORT_30_HF", score="10.4", **DATES_2022),
+            # Two rows of one window that agree in every value give one window row.
+            cc(facility_id="010001", measure_id="MORT_30_PN", score="15.1", **DATES_2022),
+            cc(facility_id="010001", measure_id="MORT_30_PN", score="15.1", **DATES_2022),
             # A renamed PSI_13_POST_SEPSIS beside the exact PSI_13 of its hospital and window is dropped.
             cc(facility_id="010001", measure_id="PSI_13_POST_SEPSIS", measure_name=PSI_13_POST_SEPSIS_NAME, score="4.40", **DATES_2022),
             # The renamed PSI_90_SAFETY and PSI_13_POST_SEPSIS of a hospital and window with no exact row enter as PSI_90 and PSI_13.
@@ -5013,6 +5056,11 @@ WINDOWS_SQL = (
     "SELECT 'state' AS level, * FROM int_hai_state_windows UNION ALL BY NAME "
     "SELECT 'national' AS level, * FROM int_hai_national_windows) ORDER BY ALL;"
 )
+# The first publication date of the file each window of 210001 comes from, as the HAI label model reads it from the gold tables.
+HAI_FIRST_PUBLISHED_SQL = (
+    "SELECT windows.measure_id, list_min(releases.publication_dates)::VARCHAR FROM fct_hai_hospital_window AS windows "
+    "INNER JOIN dim_release AS releases ON windows.member_sha256 = releases.member_sha256 WHERE windows.entity_id = '210001' ORDER BY ALL;"
+)
 HOLDS_SQL = "SELECT bronze_table, coalesce(entity_id, ''), coalesce(measure_id, ''), hold_reason, row_count::VARCHAR FROM int_hai_window_holds ORDER BY ALL;"
 TWINS_SQL = "SELECT text_sha256, workbook_sha256, text_layout, twin_status, coalesce(preferred_sha256, '') FROM stg_bronze__twin_comparison ORDER BY ALL;"
 SELECTION_SQL = (
@@ -5864,6 +5912,7 @@ def read_models(case: str) -> dict[str, Any]:
         "selection": [tuple(row) for row in duckdb_csv(database, SELECTION_SQL)],
         "sheets": [tuple(row) for row in duckdb_csv(database, SHEETS_SQL)],
         "windows": [tuple(row) for row in duckdb_csv(database, WINDOWS_SQL)],
+        "hai_first_published": [tuple(row) for row in duckdb_csv(database, HAI_FIRST_PUBLISHED_SQL)],
         "holds": [tuple(row) for row in duckdb_csv(database, HOLDS_SQL)],
         "pos": [tuple(row) for row in duckdb_csv(database, POS_SQL)],
         "cmi_rows": [tuple(row) for row in duckdb_csv(database, CMI_ROWS_SQL)],
@@ -6476,10 +6525,12 @@ def validation_checks(base: dict[str, Any]) -> dict[str, bool]:
             # The OP-32 row beside the exact OP_32 for 010001 is dropped; 010003's alias-only row takes OP_32.
             ("visits", "010003", "OP_32", "2022-01-01", "4.0", sha("vi1")),
             ("visits", "010001", "READM_30_HF", "2022-01-01", "20.1", sha("vi1")),
+            ("visits", "010001", "READM_30_HF", "2021-01-01", "19.8", sha("e9")),
             ("visits", "010003", "OP_35_ED", "2022-01-01", "Not Available", sha("vi1")),
             ("visits", "010003", "OP_36", "2022-01-01", "7.0", sha("vi1")),
             ("visits", "010001", "OP_36", "2020-01-01", "9.9", sha("vi0")),
             ("deaths", "010001", "MORT_30_AMI", "2022-01-01", "12.3", sha("de1")),
+            ("deaths", "010001", "MORT_30_PN", "2022-01-01", "15.1", sha("de1")),
             ("deaths", "010001", "PSI_90", "2022-01-01", "1.01", sha("de1")),
             # The renamed PSI rows beside the exact IDs of 010001 are dropped; 010003's alias-only rows take PSI_90 and PSI_13.
             ("deaths", "010003", "PSI_90", "2022-01-01", "1.10", sha("de1")),
@@ -6506,10 +6557,12 @@ def validation_checks(base: dict[str, Any]) -> dict[str, bool]:
             ("visits", "010001", "OP_32", "OP_32", "2022-01-01", "12.5"),
             ("visits", "010003", "OP_32", "OP-32", "2022-01-01", "4.0"),
             ("visits", "010001", "READM_30_HF", "READM_30_HF", "2022-01-01", "20.1"),
+            ("visits", "010001", "READM_30_HF", "READM_30_HF", "2021-01-01", "19.8"),
             ("visits", "010003", "OP_35_ED", "OP_35_ED", "2022-01-01", ""),
             ("visits", "010003", "OP_36", "OP_36", "2022-01-01", "7.0"),
             ("visits", "010001", "OP_36", "OP_36", "2020-01-01", "9.9"),
             ("deaths", "010001", "MORT_30_AMI", "MORT_30_AMI", "2022-01-01", "12.3"),
+            ("deaths", "010001", "MORT_30_PN", "MORT_30_PN", "2022-01-01", "15.1"),
             ("deaths", "010001", "PSI_90", "PSI_90", "2022-01-01", "1.01"),
             ("deaths", "010003", "PSI_90", "PSI_90_SAFETY", "2022-01-01", "1.1"),
             ("deaths", "010003", "PSI_90", "PSI_90_SAFETY", "2019-01-01", "0.8"),
@@ -6566,12 +6619,12 @@ def validation_checks(base: dict[str, Any]) -> dict[str, bool]:
         ("cms_cc_complications_and_deaths_hospital", "010003", "PSI_90", "undated_release", "2"),
         ("cms_cc_unplanned_hospital_visits_hospital", "", "", "no_key", "1"),
     ]
-    # The key reconciliation: 13 dated keys, 11 windows and the two held windows (MORT_30_HF and the repeated PSI_13_POST_SEPSIS); the three undated rows (two
+    # The key reconciliation: 14 dated keys, 12 windows and the two held windows (MORT_30_HF and the repeated PSI_13_POST_SEPSIS); the three undated rows (two
     # PSI_90 windows and a PSI_13 window that a dated row shares) equal their holds' row counts, so no hospital and ID disagrees.
     checks["validation_keys_reconcile_expected"] = base.get("validation_keys") == [
-        ("cms_cc_complications_and_deaths_hospital", "13", "11", "2", "0", "3", "0"),
+        ("cms_cc_complications_and_deaths_hospital", "14", "12", "2", "0", "3", "0"),
         ("cms_cc_hospital_readmissions_reduction_program_hospital", "2", "2", "0", "0", "0", "0"),
-        ("cms_cc_unplanned_hospital_visits_hospital", "8", "8", "0", "0", "0", "0"),
+        ("cms_cc_unplanned_hospital_visits_hospital", "9", "9", "0", "0", "0", "0"),
     ]
     # A partial hold (one of the two staged undated PSI_90 rows of 010003) is reported as one mismatched hospital and ID, and the real check's predicate
     # fails for that table while the other tables still reconcile.
@@ -7012,7 +7065,11 @@ def _hai_window_checks(base: dict[str, Any]) -> dict[str, bool]:
             ("hospital", "01001F", "HAI_1_SIR", "2021-01-01", "2021-12-31", "0.3", sha("a6")),
             ("hospital", "070001", "HAI_1_SIR", "2021-01-01", "2021-12-31", "0.9", sha("a6")),
             ("hospital", "990001", "HAI_1_SIR", "2021-01-01", "2021-12-31", "1.0", sha("a6")),
+            ("hospital", "990001", "HAI_3_SIR", "2021-01-01", "2021-12-31", "0.5", min(sha("a9"), sha("b9"))),
+            ("hospital", "010007", "HAI_1_SIR", "2021-01-01", "2021-12-31", "0.2", sha("a9")),
             *(("hospital", line.split("|")[0], line.split("|")[1], "2021-01-01", "2021-12-31", line.split("|")[4], sha("a7")) for line in HAI_OUTCOME),
+            ("hospital", "210001", "HAI_2_SIR", "2021-01-01", "2021-12-31", "0.75", sha("c7")),
+            ("hospital", "210001", "HAI_3_SIR", "2021-01-01", "2021-12-31", "0.85", sha("c3")),
             ("hospital", "210001", "HAI_5_SIR", "2021-01-01", "2021-12-31", "0.7", sha("a8")),
             ("hospital", "210001", "HAI_1_SIR", "2021-01-01", "2021-12-31", "0.8", sha("a6")),
             ("hospital", "010001", "HAI_1_SIR", "2019-01-01", "2019-12-31", "0.6", sha("a2")),
@@ -7025,11 +7082,20 @@ def _hai_window_checks(base: dict[str, Any]) -> dict[str, bool]:
             ("state", "AL", "HAI_2_SIR", "2019-01-01", "2019-12-31", "0.9", sha("b1")),
         ]
     )
+    # The two SIRs that a new file repeats keep a file first published before the last 2015-baseline review, whichever file has the lower digest.
+    checks["hai_first_publication_kept"] = base.get("hai_first_published") == [
+        ("HAI_1_SIR", "2022-06-01"),
+        ("HAI_2_SIR", "2025-11-26"),
+        ("HAI_3_SIR", "2025-11-26"),
+        ("HAI_5_SIR", "2026-09-01"),
+    ]
     checks["hai_holds_match_expected"] = base.get("holds") == [
-        ("cms_hai_hospital", "", "", "no_key", "1"),
+        # The notes file and the ID 01-007, which is no hospital ID.
+        ("cms_hai_hospital", "", "", "no_key", "2"),
         ("cms_hai_hospital", "010003", "HAI_1_SIR", "same_date_conflict", "2"),
         ("cms_hai_hospital", "010004", "HAI_1_SIR", "unparsed_date", "1"),
         ("cms_hai_hospital", "990001", "HAI_4_SIR", "same_date_conflict", "2"),
+        ("cms_hai_hospital", "990001", "HAI_6_SIR", "same_date_conflict", "2"),
     ]
     return checks
 
@@ -7090,11 +7156,14 @@ def _care_compare_checks(base: dict[str, Any]) -> dict[str, bool]:
             ("010001", "OP_18b", "2020-01-01", "2020-12-31", "145", "", sha("z6")),
             ("010001", "OP_18b", "2022-01-01", "2022-12-31", "152", "310", sha("w2")),
             ("010002", "EDV", "2022-01-01", "2022-12-31", "high", "", sha("w1")),
+            ("010005", "EDV", "2020-01-01", "2020-12-31", "Low", "", min(sha("z6"), sha("z7"))),
+            ("010007", "OP_18b", "2020-01-01", "2020-12-31", "99", "", sha("z6")),
         ]
     )
     checks["maternal_windows_match_expected"] = base.get("maternal") == sorted(
         [
             ("010001", "PC_02", "2023-01-01", "2023-12-31", "30", "100", sha("w4")),
+            ("010007", "PC_02", "2023-01-01", "2023-12-31", "31", "50", sha("w4")),
             ("010001", "SM_7", "2023-01-01", "2023-12-31", "Yes", "", sha("w4")),
         ]
     )
@@ -7102,12 +7171,14 @@ def _care_compare_checks(base: dict[str, Any]) -> dict[str, bool]:
         [
             ("010001", "H_COMP_1_A_P", "2022-01-01", "2022-12-31", "80", "507", "21", "", sha("w5")),
             ("010001", "H_STAR_RATING", "2022-01-01", "2022-12-31", "Not Applicable", "507", "21", "4", sha("w5")),
+            ("010007", "H_COMP_1_A_P", "2022-01-01", "2022-12-31", "70", "", "", "", sha("w5")),
         ]
     )
     checks["cc_holds_match_expected"] = base.get("cc_holds") == [
         ("cms_cc_timely_and_effective_care_hospital", "010001", "SEP_1", "same_date_conflict", "2"),
         ("cms_cc_timely_and_effective_care_hospital", "010003", "SEP_1", "unparsed_date", "1"),
         ("cms_cc_timely_and_effective_care_hospital", "010005", "OP_18b", "same_date_conflict", "2"),
+        ("cms_cc_timely_and_effective_care_hospital", "010005", "SEP_1", "same_date_conflict", "2"),
     ]
     return checks
 

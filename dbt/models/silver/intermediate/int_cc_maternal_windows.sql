@@ -8,10 +8,9 @@ with
 windows as (
     {{ care_windows(
         'cms_cc_maternal_health_hospital',
-        "facility_id",
+        validation_ccn('facility_id'),
         start_column='start_date',
-        end_column='end_date',
-        columns=[['measure_name', 'measure_name'], ['score', 'score'], ['sample', 'sample'], ['footnote', 'footnote']]
+        end_column='end_date'
     ) }}
 )
 

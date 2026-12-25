@@ -241,6 +241,16 @@ CONTEXT_REPORTS = ((2020, 100.0, "2"), (2021, None, None), (2022, 110.0, "4"))
 CONTEXT_SURVEYS = ((date(2021, 6, 30), None, 9.0), (date(2022, 6, 30), None, None))
 # WONDER deaths of the single-race database: (county, year, deaths). None is a suppressed count, whose token columns read Suppressed.
 CONTEXT_WONDER = (("28001", 2020, 15.0), ("28001", 2021, None), ("28003", 2020, None), ("28003", 2021, 17.0))
+# HAI files by checksum, with their publication dates: one published once, one published again unchanged after the last 2015-baseline review and one first
+# published after it. Hospital 990005 reports HAI_2 in the second file and HAI_3 in the third for the window 2022.
+HAI_FILES = {
+    "hai-once": [date(2026, 1, 15)],
+    "hai-republished": [date(2025, 11, 26), date(2026, 11, 25)],
+    "hai-new": [date(2026, 11, 25)],
+}
+# HHS weeks of hospital 990005 (first day, admissions): the first week of 2021, a week in December, the week that ends on December 31 and the week that ends
+# on January 1, the first day of the window 2022.
+HHS_WEEKS = ((date(2021, 1, 1), 5.0), (date(2021, 12, 18), 3.0), (date(2021, 12, 25), 4.0), (date(2021, 12, 26), 100.0))
 Rows = dict[str, list[dict[str, Any]]]
 INSERT_SQL = 'insert into main."{table}" ({names}) values ({marks})'
 COPY_SQL = "copy (select * from main.\"{table}\") to '{path}' (format parquet)"
@@ -260,6 +270,7 @@ def window(ccn: str, year: int, version: int) -> list[dict[str, Any]]:
                 "window_end": date(year, 12, 31),
                 "measure_name": "Central line infections",
                 "score": f"{(0.5 + (year - FIRST_YEAR) * 0.1) * scale:.3f}" if part == "SIR" else "1",
+                "member_sha256": "hai-once",
                 "release_date": date(2026, 1, 15),
                 "release_file_count": 1,
                 "window_key": f"{ccn}:{year}:{part}",
@@ -442,6 +453,38 @@ def derived_rows(rows: Rows) -> None:
                 "rucc_key": f"rucc-{vintage}-{county}",
                 "rucc_code": code,
                 "is_connecticut": False,
+            }
+        )
+
+
+def source_date_rows(rows: Rows) -> None:
+    """The gold rows of the source date cases of hospital 990005: every HAI file with its publication dates, one SIR of a republished file, one of a file
+    first published after the last review and four HHS weeks around the end of 2021."""
+    for name, published in HAI_FILES.items():
+        rows["dim_release"].append({"release_sk": name, "member_sha256": name, "release_date": published[0], "publication_dates": published})
+    for name, measure in (("hai-republished", "HAI_2_SIR"), ("hai-new", "HAI_3_SIR")):
+        rows["fct_hai_hospital_window"].append(
+            {
+                "entity_id": "990005",
+                "measure_id": measure,
+                "window_start": date(2022, 1, 1),
+                "window_end": date(2022, 12, 31),
+                "score": "0.750",
+                "member_sha256": name,
+                "release_date": HAI_FILES[name][-1],
+                "release_file_count": 1,
+                "window_key": f"990005:2022:{measure}",
+            }
+        )
+    for number, (week, admissions) in enumerate(HHS_WEEKS, start=1):
+        rows["fct_hhs_capacity_week"].append(
+            {
+                "ccn": "990005",
+                "hospital_pk": "990005",
+                "collection_week": week,
+                "previous_day_admission_adult_covid_confirmed_7_day_sum": admissions,
+                "member_sha256": "hhs",
+                "source_row_number": number,
             }
         )
 
@@ -892,6 +935,7 @@ def gold_rows(version: int = 1) -> Rows:
     tie_rows(rows)
     context_rows(rows)
     unpublished_rows(rows)
+    source_date_rows(rows)
     for measure in ("PSI_90", "PSI_13"):
         for year in range(2020, 2025):
             rows["fct_complications_deaths_window"].append(
@@ -996,6 +1040,8 @@ def gold_rows(version: int = 1) -> Rows:
 
 TABLES = (
     "bridge_county_neighbor",
+    "dim_release",
+    "fct_hhs_capacity_week",
     "fct_complications_deaths_window",
     "fct_hac_program_year",
     "fct_validation_window_hold",
