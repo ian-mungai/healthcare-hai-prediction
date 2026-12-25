@@ -322,7 +322,7 @@ def _fit_slot(request: ModelRequest, slot: str, forest: bool, parts: tuple[Datas
     except NotConverged as error:
         return SlotResult(slot, "not_converged", str(error), details={"tuning": audit})
     except (NotEstimable, np.linalg.LinAlgError) as error:
-        return SlotResult(slot, "not_estimable", str(error), details={"tuning": audit, **_code_of(error)})
+        return SlotResult(slot, "not_estimable", str(error), details={"tuning": audit, **getattr(error, "record", {}), **_code_of(error)})
     prepare, model = pipeline.named_steps["prepare"], pipeline.named_steps["model"]
     fitted_hospitals = frozenset(model.effects_) if slot == "m6_fixed_effects" else None
     seen = fitted_hospitals if fitted_hospitals is not None else _seen_hospitals(request, panel_training)
@@ -344,7 +344,11 @@ def _fit_slot(request: ModelRequest, slot: str, forest: bool, parts: tuple[Datas
                 slot, "not_estimable", "no holdout row belongs to a hospital seen in training", details={**details, "reason_code": "no_seen_holdout_rows"}
             )
         positions, holdout = tuple(positions[index] for index in kept), holdout.subset(kept)
-    prediction = np.asarray(pipeline.predict(holdout.rows), dtype=np.float64).reshape(-1)
+    try:
+        prediction = np.asarray(pipeline.predict(holdout.rows), dtype=np.float64).reshape(-1)
+    except (NotEstimable, np.linalg.LinAlgError, ArithmeticError) as error:
+        refused = {**model.details_, **counts, "tuning": audit, "selected_parameters": parameters, "reason_code": "prediction_failed", **_code_of(error)}
+        return SlotResult(slot, "not_estimable", str(error), details=refused)
     scored = metrics(holdout.y, prediction)
     request.deadline.check()
     seen_positions = set() if seen is None else {index for index, row in enumerate(whole_holdout.rows) if row["ccn"] in seen}

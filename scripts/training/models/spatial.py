@@ -112,22 +112,48 @@ def moran_test(residuals: Array, keys: tuple[str, ...], graph: Weights, seed: in
     }
 
 
+def finite_values(diagnostics: Mapping[str, Sequence[float]]) -> dict[str, list[float | None]]:
+    """The statistic and the p-value of each LM test for the result file, which holds a null in the place of a value that is not finite."""
+    return {name: [float(value) if math.isfinite(value) else None for value in pair] for name, pair in diagnostics.items()}
+
+
 def choose_spatial_model(diagnostics: Mapping[str, Sequence[float]], significance: float = 0.05) -> tuple[str, str]:
-    """Choose a significant robust LM alternative and return the rule that selected it."""
-    supported = []
-    for kind, name in (("lag", "rlm_lag"), ("error", "rlm_error")):
-        statistic, p_value = map(float, diagnostics[name])
-        if not math.isfinite(statistic) or not math.isfinite(p_value) or not 0 <= p_value <= 1:
-            raise Refusal("LM diagnostic is not finite", "lm_diagnostic_nonfinite")
-        if p_value < significance:
-            supported.append((statistic, kind))
-    if not supported:
-        raise Refusal("neither robust LM alternative is significant", "no_significant_robust_lm")
-    if len(supported) == 1:
-        return supported[0][1], "one_significant_robust_alternative"
-    if supported[0][0] == supported[1][0]:
-        raise Refusal("significant robust LM alternatives have equal statistics", "equal_robust_lm_statistics")
-    return max(supported)[1], "both_significant_larger_robust_statistic"
+    """Choose the spatial lag or the spatial error model from the four LM tests and return the kind with the rule that decided.
+
+    1. Neither plain test is significant: no spatial model.
+    2. One plain test is significant: its model.
+    3. Both are significant: the robust tests decide. One significant robust test gives its model, and two give the larger robust statistic. When neither
+       robust test is significant, the larger plain statistic decides.
+
+    The robust values are checked only in step 3, because a test that decides nothing cannot stop the choice. Each refusal keeps the finite values.
+
+    Every LM test has one degree of freedom, so the larger statistic is the smaller p-value. The difference between the plain statistics equals the
+    difference between the robust ones, so the last step names the same model by either pair.
+
+    The order is the one of Anselin, Bera, Florax and Yoon (1996), "Simple diagnostic tests for spatial dependence", and of the search strategies in Florax,
+    Folmer and Rey (2003), "Specification searches in spatial econometrics: the relevance of Hendry's methodology".
+    """
+    record = {"lm_diagnostics": finite_values(diagnostics)}
+
+    def supported(prefix: str) -> list[tuple[float, str]]:
+        tests = {kind: (float(diagnostics[prefix + kind][0]), float(diagnostics[prefix + kind][1])) for kind in ("lag", "error")}
+        if not all(math.isfinite(statistic) and 0 <= p_value <= 1 for statistic, p_value in tests.values()):
+            raise Refusal("LM diagnostic is not finite", "lm_diagnostic_nonfinite", record)
+        return [(statistic, kind) for kind, (statistic, p_value) in tests.items() if p_value < significance]
+
+    plain = supported("lm_")
+    if not plain:
+        raise Refusal("neither LM alternative is significant", "no_significant_lm", record)
+    if len(plain) == 1:
+        return plain[0][1], "one_significant_plain_alternative"
+    robust = supported("rlm_")
+    if len(robust) == 1:
+        return robust[0][1], "one_significant_robust_alternative"
+    deciding = robust or plain
+    if deciding[0][0] == deciding[1][0]:
+        name = "robust LM" if robust else "LM"
+        raise Refusal(f"significant {name} alternatives have equal statistics", f"equal_{name.lower().replace(' ', '_')}_statistics", record)
+    return max(deciding)[1], "both_significant_larger_robust_statistic" if robust else "neither_robust_significant_larger_plain_statistic"
 
 
 class SpatialRegressor(Regressor):
@@ -137,7 +163,7 @@ class SpatialRegressor(Regressor):
         self.adjacency = adjacency
 
     def fit(self, design: Prepared, y: Array) -> SpatialRegressor:
-        """Fit the spatial alternative selected by robust training-sample LM diagnostics."""
+        """Fit the spatial alternative selected by the training-sample LM diagnostics."""
         full_rank(with_intercept(design.matrix))
         graph = build_weights(design.rows, self.adjacency)
         if len(graph.islands) == len(graph.keys):
@@ -153,17 +179,20 @@ class SpatialRegressor(Regressor):
         }
         self.kind_, selection_rule = choose_spatial_model(diagnostics)
         estimator = api.ML_Lag if self.kind_ == "lag" else api.ML_Error
-        native = estimator(y.reshape(-1, 1), design.matrix, weights, method="LU", epsilon=1e-7, name_x=list(design.names))
+        chosen = {"kind": self.kind_, "lm_diagnostics": finite_values(diagnostics), "lm_selection": selection_rule}
+        try:
+            native = estimator(y.reshape(-1, 1), design.matrix, weights, method="LU", epsilon=1e-7, name_x=list(design.names))
+        except np.linalg.LinAlgError as error:
+            raise Refusal(str(error), "spatial_fit_failed", chosen) from error
         beta = np.asarray(native.betas, dtype=np.float64).reshape(-1)
         if len(beta) != design.matrix.shape[1] + 2 or not np.isfinite(beta).all():
-            raise Refusal("spatial model changed coefficient identity or returned nonfinite estimates", "spatial_estimates_invalid")
+            raise Refusal("spatial model changed coefficient identity or returned nonfinite estimates", "spatial_estimates_invalid", chosen)
         self.coefficients_, self.spatial_parameter_ = beta[:-1], float(beta[-1])
         if abs(self.spatial_parameter_) >= 1:
-            raise Refusal("spatial dependence estimate is outside the stable prediction range", "spatial_dependence_out_of_range")
+            outside = {**chosen, "spatial_parameter": self.spatial_parameter_}
+            raise Refusal("spatial dependence estimate is outside the stable prediction range", "spatial_dependence_out_of_range", outside)
         self.details_ = {
-            "kind": self.kind_,
-            "lm_diagnostics": diagnostics,
-            "lm_selection": selection_rule,
+            **chosen,
             "coefficients": dict(zip(("intercept", *design.names), self.coefficients_.tolist(), strict=True)),
             "spatial_parameter": self.spatial_parameter_,
             "training_islands": len(graph.islands),

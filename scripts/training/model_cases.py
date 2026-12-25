@@ -16,7 +16,7 @@ from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import numpy as np
 
@@ -192,6 +192,17 @@ def mediation_panel(seed: int, path: float = 0.0, exposures: int = 40, hospitals
         {"spine_key": row["spine_key"], "measure": "PSI_90", "value_number": float(value), **aligned} for row, value in zip(rows, mediator, strict=True)
     )
     return Dataset(rows, features, "HAI_1"), mediators, references
+
+
+def lm_tests(lag: tuple[float, float], error: tuple[float, float], robust_lag: tuple[float, float], robust_error: tuple[float, float]) -> Any:
+    """A stand-in OLS with these plain and robust LM tests, each a statistic and its p-value."""
+
+    class Diagnostics(SpatialOLS):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            self.lm_lag, self.lm_error, self.rlm_lag, self.rlm_error = lag, error, robust_lag, robust_error
+
+    return Diagnostics
 
 
 def ownership_class_request(class_effect: float, hospitals: int = 90) -> Any:
@@ -1123,13 +1134,7 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
                 fixed = np.column_stack((np.ones(len(design.matrix)), design.matrix)) @ estimator.coefficients_
                 expected = np.linalg.solve(np.eye(len(fixed)) - estimator.spatial_parameter_ * weights, fixed)
                 require(np.allclose(spatial_result.predictions, expected), "spatial prediction used another graph or outcome values")
-
-            class ErrorDiagnostics(SpatialOLS):
-                def __init__(self, *args: Any, **kwargs: Any) -> None:
-                    super().__init__(*args, **kwargs)
-                    self.rlm_lag, self.rlm_error = (0.2, 0.7), (10.0, 0.002)
-
-            replacements["spreg"].OLS = ErrorDiagnostics
+            replacements["spreg"].OLS = lm_tests((1.0, 0.4), (12.0, 0.001), (0.2, 0.7), (10.0, 0.002))
             error_suite = suite.fit_models(replace(req, deadline=Deadline.after(60)))
             spatial_result = error_suite.slots["m5_spatial"]
             require(spatial_result.status == "fitted" and spatial_result.details["kind"] == "error", "LM diagnostics did not choose the error model")
@@ -1137,13 +1142,7 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
             design = spatial_result.pipeline.named_steps["prepare"].transform(holdout.rows)
             expected = np.column_stack((np.ones(len(design.matrix)), design.matrix)) @ spatial_result.pipeline.named_steps["model"].coefficients_
             require(np.allclose(spatial_result.predictions, expected), "spatial error prediction used holdout residuals")
-
-            class BothDiagnostics(SpatialOLS):
-                def __init__(self, *args: Any, **kwargs: Any) -> None:
-                    super().__init__(*args, **kwargs)
-                    self.rlm_lag, self.rlm_error = (10.0, 0.01), (9.0, 0.02)
-
-            replacements["spreg"].OLS = BothDiagnostics
+            replacements["spreg"].OLS = lm_tests((30.0, 0.001), (29.0, 0.001), (10.0, 0.01), (9.0, 0.02))
             ambiguous = suite.fit_models(replace(req, deadline=Deadline.after(60))).slots["m5_spatial"]
             require(ambiguous.status == "fitted" and ambiguous.details["kind"] == "lag", "both significant LM tests did not choose the larger statistic")
         group = Feature("feature_matrix_hospital_window:provider_subtype_code", "category", "", "hospital_window")
@@ -2297,25 +2296,20 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
         require(small["reason_code"] == "too_few_non_island_hospitals" and flat["reason_code"] == "residuals_nonfinite_or_constant", f"{small} {flat}")
         require(nonfinite == "moran_nonfinite", f"nonfinite Moran code {nonfinite}")
         refusals = (
-            ((1.0, 0.05), (2.0, 0.5), "no_significant_robust_lm"),
-            ((8.0, 0.01), (8.0, 0.01), "equal_robust_lm_statistics"),
-            ((float("nan"), 0.01), (8.0, 0.01), "lm_diagnostic_nonfinite"),
+            (((1.0, 0.05), (2.0, 0.5), (8.0, 0.01), (0.2, 0.7)), "no_significant_lm"),
+            (((30.0, 0.001), (30.0, 0.001), (8.0, 0.01), (8.0, 0.01)), "equal_robust_lm_statistics"),
+            (((5.0, 0.03), (5.0, 0.03), (1.0, 0.3), (1.0, 0.3)), "equal_lm_statistics"),
+            (((float("nan"), 0.01), (8.0, 0.01), (8.0, 0.01), (0.2, 0.7)), "lm_diagnostic_nonfinite"),
         )
-        for lag, rlm_error, code in refusals:
-
-            class Rejected(SpatialOLS):
-                def __init__(self, *args: Any, lag: tuple[float, float] = lag, error: tuple[float, float] = rlm_error, **kwargs: Any) -> None:
-                    super().__init__(*args, **kwargs)
-                    self.rlm_lag, self.rlm_error = lag, error
-
+        for tests, code in refusals:
             with libraries() as replacements:
-                replacements["spreg"].OLS = Rejected
+                replacements["spreg"].OLS = lm_tests(*tests)
                 result = suite.fit_slot(req, "m5_spatial")
             require(
                 result.status == "not_estimable" and result.details.get("reason_code", "") == code,
                 f"LM refusal {code}: {result.details.get('reason_code', '')}",
             )
-            if code == "no_significant_robust_lm":
+            if code == "no_significant_lm":
                 slots = {name: SlotResult(name, "not_run", "not part of this test") for name in SLOTS} | {"m5_spatial": result}
                 statuses = suite.ModelSuite(req, slots, None, None, {}, {}).to_result()["statuses"]
                 require(statuses["m5_spatial"]["reason_code"] == code, f"the result file does not carry the slot's reason code: {statuses['m5_spatial']}")
@@ -4684,39 +4678,123 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
                 )
 
     def robust_spatial_choice_policy() -> None:
+        """The plain LM tests decide when one of them is significant. The robust ones decide only between two significant plain ones."""
+        names = ("lm_lag", "lm_error", "rlm_lag", "rlm_error")
+        strong, medium, none = (30.0, 0.001), (29.0, 0.001), (1.0, 0.4)
+        plain, one_robust = "one_significant_plain_alternative", "one_significant_robust_alternative"
+        both_robust, neither_robust = "both_significant_larger_robust_statistic", "neither_robust_significant_larger_plain_statistic"
         choices = (
-            ((8.0, 0.01), (20.0, 0.5), "lag", "one_significant_robust_alternative"),
-            ((20.0, 0.5), (8.0, 0.01), "error", "one_significant_robust_alternative"),
-            ((10.0, 0.02), (9.0, 0.001), "lag", "both_significant_larger_robust_statistic"),
-            ((9.0, 0.001), (10.0, 0.02), "error", "both_significant_larger_robust_statistic"),
+            ((strong, none, (1.0, 0.3), (0.1, 0.8)), "lag", plain),
+            ((none, strong, (0.1, 0.8), (1.0, 0.3)), "error", plain),
+            ((strong, none, none, strong), "lag", plain),
+            ((none, strong, strong, none), "error", plain),
+            ((strong, medium, (8.0, 0.01), (20.0, 0.5)), "lag", one_robust),
+            ((strong, medium, (20.0, 0.5), (8.0, 0.01)), "error", one_robust),
+            ((medium, strong, (10.0, 0.02), (9.0, 0.001)), "lag", both_robust),
+            ((strong, medium, (9.0, 0.001), (10.0, 0.02)), "error", both_robust),
+            ((strong, medium, (2.0, 0.16), (1.0, 0.3)), "lag", neither_robust),
+            ((medium, strong, (1.0, 0.3), (2.0, 0.05)), "error", neither_robust),
         )
-        for lag, error, expected, rule in choices:
-
-            class Diagnostics(SpatialOLS):
-                def __init__(self, *args: Any, lag: tuple[float, float] = lag, error: tuple[float, float] = error, **kwargs: Any) -> None:
-                    super().__init__(*args, **kwargs)
-                    self.rlm_lag, self.rlm_error = lag, error
-
+        for tests, expected, rule in choices:
             with libraries() as replacements:
-                replacements["spreg"].OLS = Diagnostics
+                replacements["spreg"].OLS = lm_tests(*tests)
                 result = suite.fit_slot(req, "m5_spatial")
-            require(result.status == "fitted" and result.details["kind"] == expected, "robust LM choice ignored significance or the larger statistic")
-            require(result.details["lm_selection"] == rule, "spatial model did not record its selection rule")
-        for lag, error, reason in (
-            ((1.0, 0.05), (2.0, 0.5), "significant"),
-            ((8.0, 0.01), (8.0, 0.01), "equal"),
-            ((float("nan"), 0.01), (8.0, 0.01), "finite"),
+            found = (result.status, result.details.get("kind"), result.details.get("lm_selection"))
+            require(found == ("fitted", expected, rule), f"LM tests {tests}: {found}, expected {expected} by {rule}: {result.reason}")
+            require(result.details["lm_diagnostics"] == dict(zip(names, map(list, tests), strict=True)), "the record lacks an LM statistic or p-value")
+        for tests, reason in (
+            (((3.0, 0.05), (2.0, 0.5), strong, strong), "significant"),
+            ((strong, strong, (8.0, 0.01), (8.0, 0.01)), "equal"),
+            ((strong, strong, none, none), "equal"),
+            (((float("nan"), 0.01), strong, strong, none), "finite"),
+            ((strong, strong, (float("nan"), 0.01), none), "finite"),
         ):
-
-            class RejectedDiagnostics(SpatialOLS):
-                def __init__(self, *args: Any, lag: tuple[float, float] = lag, error: tuple[float, float] = error, **kwargs: Any) -> None:
-                    super().__init__(*args, **kwargs)
-                    self.rlm_lag, self.rlm_error = lag, error
-
             with libraries() as replacements:
-                replacements["spreg"].OLS = RejectedDiagnostics
+                replacements["spreg"].OLS = lm_tests(*tests)
                 result = suite.fit_slot(req, "m5_spatial")
-            require(result.status == "not_estimable" and reason in result.reason, "unresolved robust LM diagnostics produced a fitted model")
+            require(result.status == "not_estimable" and reason in result.reason, f"unresolved LM tests {tests}: {result.status} {result.reason}")
+            kept = result.details.get("lm_diagnostics")
+            require(reason == "finite" or kept == dict(zip(names, map(list, tests), strict=True)), f"the refusal lost its LM tests: {result.details}")
+            slots = {name: SlotResult(name, "not_run", "not part of this test") for name in SLOTS} | {"m5_spatial": result}
+            suite.ModelSuite(req, slots, None, None, {}, {}).to_result()
+
+    def robust_lm_tests_count_only_between_two_significant_plain_ones() -> None:
+        """A robust LM value that is not finite does not stop a choice that the plain tests make alone, and the record holds a null in its place."""
+        strong, none, broken = (30.0, 0.001), (1.0, 0.4), (float("nan"), float("inf"))
+        for tests, kind in (((strong, none, broken, none), "lag"), ((none, strong, none, broken), "error"), ((strong, none, broken, broken), "lag")):
+            with libraries() as replacements:
+                replacements["spreg"].OLS = lm_tests(*tests)
+                result = suite.fit_slot(req, "m5_spatial")
+            found = (result.status, result.details.get("kind"), result.details.get("lm_selection"))
+            require(found == ("fitted", kind, "one_significant_plain_alternative"), f"LM tests {tests}: {found}: {result.reason}")
+            kept = result.details["lm_diagnostics"]
+            require(kept["lm_lag"] == list(tests[0]) and kept["lm_error"] == list(tests[1]), f"the plain tests changed: {kept}")
+            require([None, None] in (kept["rlm_lag"], kept["rlm_error"]), f"a value that is not finite is not null: {kept}")
+            slots = {name: SlotResult(name, "not_run", "not part of this test") for name in SLOTS} | {"m5_spatial": result}
+            suite.ModelSuite(req, slots, None, None, {}, {}).to_result()
+        with libraries() as replacements:
+            replacements["spreg"].OLS = lm_tests(none, (3.0, 0.08), broken, broken)
+            quiet = suite.fit_slot(req, "m5_spatial")
+        require(quiet.details.get("reason_code") == "no_significant_lm", f"robust values that are not finite hid two quiet plain tests: {quiet.reason}")
+
+    def spatial_refusals_keep_the_finite_diagnostics() -> None:
+        """Every refusal after the LM tests keeps their finite values, and every refusal after the choice keeps the choice and its rule."""
+        strong, none = (30.0, 0.001), (1.0, 0.4)
+
+        def estimator(parameter: float = 0.2, intercept: float = 1.0, error: Exception | None = None) -> Any:
+            def fit(y: Any, matrix: Any, *_: Any, **__: Any) -> Any:
+                if error is not None:
+                    raise error
+                return SimpleNamespace(betas=np.array([intercept, *np.zeros(matrix.shape[1]), parameter]), aic=1.0, schwarz=1.0)
+
+            return fit
+
+        chosen = {"kind": "lag", "lm_selection": "one_significant_plain_alternative"}
+        nan = float("nan")
+        refusals: tuple[tuple[tuple[Any, ...], Any, str, dict[str, Any]], ...] = (
+            (((nan, 0.01), strong, none, none), estimator(), "lm_diagnostic_nonfinite", {}),
+            ((strong, (29.0, 1.5), none, none), estimator(), "lm_diagnostic_nonfinite", {}),
+            ((strong, strong, (8.0, nan), none), estimator(), "lm_diagnostic_nonfinite", {}),
+            ((none, none, none, none), estimator(), "no_significant_lm", {}),
+            ((strong, none, none, (nan, nan)), estimator(intercept=nan), "spatial_estimates_invalid", chosen),
+            ((strong, none, none, none), estimator(parameter=1.25), "spatial_dependence_out_of_range", {**chosen, "spatial_parameter": 1.25}),
+            ((strong, none, none, none), estimator(error=np.linalg.LinAlgError("Singular matrix")), "spatial_fit_failed", chosen),
+        )
+        for tests, fit, code, expected in refusals:
+            with libraries() as replacements:
+                replacements["spreg"].OLS, replacements["spreg"].ML_Lag = lm_tests(*tests), fit
+                result = suite.fit_slot(req, "m5_spatial")
+            require(result.status == "not_estimable" and result.details.get("reason_code") == code, f"{code}: {result.status} {result.reason} {result.details}")
+            finite = [[value if math.isfinite(value) else None for value in pair] for pair in tests]
+            kept = dict(zip(("lm_lag", "lm_error", "rlm_lag", "rlm_error"), finite, strict=True))
+            require(result.details.get("lm_diagnostics") == kept, f"{code} lost a finite LM value: {result.details}")
+            found = {key: result.details[key] for key in ("kind", "lm_selection", "spatial_parameter") if key in result.details}
+            require(found == expected, f"{code} lost the choice of the model: {found}")
+            slots = {name: SlotResult(name, "not_run", "not part of this test") for name in SLOTS} | {"m5_spatial": result}
+            suite.ModelSuite(req, slots, None, None, {}, {}).to_result()
+
+    def a_refused_spatial_prediction_keeps_the_choice() -> None:
+        """A prediction that fails after a completed spatial fit keeps the LM tests, the model and its rule, in the holdout and the validation fit."""
+        tests = ((30.0, 0.001), (1.0, 0.4), (float("nan"), 0.01), (1.0, 0.4))
+        kept = {"lm_lag": [30.0, 0.001], "lm_error": [1.0, 0.4], "rlm_lag": [None, 0.01], "rlm_error": [1.0, 0.4]}
+        small = replace(req, config={**req.config, "minimum_rows": {"training": 90, "holdout": 40}})
+        for error in (np.linalg.LinAlgError("Singular matrix"), FloatingPointError("overflow")):
+            for label, call in (
+                ("holdout", lambda: suite.fit_slot(req, "m5_spatial")),
+                ("validation", lambda: suite.fit_validation(small, "m5_spatial", 2021, (2022,))),
+            ):
+                with libraries() as replacements:
+                    replacements["spreg"].OLS = lm_tests(*tests)
+                    replacements["spreg.sputils"].inverse_prod = MagicMock(side_effect=error)
+                    result = call()
+                found = (result.status, result.reason, result.details.get("reason_code"), result.predictions)
+                require(found == ("not_estimable", str(error), "prediction_failed", ()), f"{label}: {found}")
+                chosen = {key: result.details.get(key) for key in ("kind", "lm_selection", "lm_diagnostics")}
+                expected = {"kind": "lag", "lm_selection": "one_significant_plain_alternative", "lm_diagnostics": kept}
+                require(chosen == expected, f"{label}: the refused prediction lost the completed fit: {chosen}")
+                require("tuning" in result.details and "selected_parameters" in result.details, f"{label}: the tuning record is lost: {result.details}")
+                slots = {name: SlotResult(name, "not_run", "not part of this test") for name in SLOTS} | {"m5_spatial": result}
+                suite.ModelSuite(req, slots, None, None, {}, {}).to_result()
 
     def feature_list_reaches_the_real_readers() -> None:
         """The real writer's list, with and without the keys of the kept list, through the three real readers: serving and promotion read the whole reviewed
@@ -4862,6 +4940,9 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
         ("mixed_leaves_every_form_of_the_ownership_class_out", mixed_leaves_every_form_of_the_ownership_class_out),
         ("missing_ownership_policy", missing_ownership_policy),
         ("robust_spatial_choice_policy", robust_spatial_choice_policy),
+        ("robust_lm_tests_count_only_between_two_significant_plain_ones", robust_lm_tests_count_only_between_two_significant_plain_ones),
+        ("spatial_refusals_keep_the_finite_diagnostics", spatial_refusals_keep_the_finite_diagnostics),
+        ("a_refused_spatial_prediction_keeps_the_choice", a_refused_spatial_prediction_keeps_the_choice),
         ("fold_local_missingness", preprocessing),
         ("unseen_category", unknown_category),
         ("extract_input_contract", input_contract),
