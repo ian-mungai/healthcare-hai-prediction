@@ -6,7 +6,7 @@ name: Deploy model API
 # repository the serving tasks may not use. Off until the owner sets the repository variable OIDC_DELIVERY_ENABLED to true (project guide: OIDC
 # delivery). The model-api-deploy environment holds the owner's approval. The deploy role can register only the two serving families, pass only the
 # two serving task roles and the serving execution role, and update only the two serving services (github_oidc_deploy_serving_enabled) and the
-# services named in github_oidc_deploy_services.
+# services named in github_oidc_deploy_services. The role ARN is a secret of that environment, because GitHub prints a variable in the public log.
 on:
   workflow_dispatch:
     inputs:
@@ -62,10 +62,16 @@ jobs:
           [[ "$PROJECT_NAME" =~ ^[a-z][a-z0-9_]{0,36}$ ]] || { echo "Set the repository variable PROJECT_NAME." >&2; exit 1; }
           [[ "$ENVIRONMENT" =~ ^[a-z]{2,10}$ ]] || { echo "Set the repository variable DEPLOY_ENVIRONMENT." >&2; exit 1; }
 
+      - name: Check the deploy role secret
+        env:
+          AWS_ROLE_DEPLOY: ${{ secrets.AWS_ROLE_DEPLOY }}
+        run: |
+          [[ -n "${AWS_ROLE_DEPLOY:-}" ]] || { echo "Owner task: set the secret AWS_ROLE_DEPLOY of the GitHub environment model-api-deploy to the ARN of the deploy role (gh_deploy of infra/iam). A variable shows the AWS account number in the public log." >&2; exit 1; }
+
       - name: Assume the deploy role
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
-          role-to-assume: ${{ vars.AWS_ROLE_DEPLOY }}
+          role-to-assume: ${{ secrets.AWS_ROLE_DEPLOY }}
           aws-region: ${{ vars.AWS_REGION }}
           role-session-name: gh_deploy_model_api
           mask-aws-account-id: true

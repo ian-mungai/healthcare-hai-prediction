@@ -242,6 +242,10 @@ check "the workflow checks out the pushed commit with its Git LFS files" the_che
 the_checkout_is_the_first_step() { [[ "$(grep -m1 -E '^      - name:' "$workflow")" == *"Checkout"* ]]; }
 check "the checkout runs before any step that reads the repository" the_checkout_is_the_first_step
 
+# GitHub resolves a short name to a tag of that name too, so the step names the branch.
+the_head_is_read_from_the_branch() { [[ "$(grep -oE '/commits/[^"]*' "$workflow")" == "/commits/heads/main" ]]; }
+check "the workflow reads the head of the branch main, never a tag of that name" the_head_is_read_from_the_branch
+
 if [[ "$failures" -ne 0 ]]; then
   echo "$failures stage_code case(s) failed." >&2
   exit 1

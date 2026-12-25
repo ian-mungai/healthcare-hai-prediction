@@ -42,7 +42,7 @@ from scripts.sdk_logs import quiet_sdk_logs
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SETTINGS = (DOCKER_ID_KEY, *SECRET_NAME_SETTINGS)
 LABELS = {
-    DOCKER_ID_KEY: "Docker ID that signs in to dhi.io (your Docker username, not a secret)",
+    DOCKER_ID_KEY: "Docker ID that signs in to dhi.io (your Docker username; it names a person, so it is kept out of public logs)",
     "DHI_TOKEN_SECRET_NAME": "Secrets Manager name of the Docker read token",
     "BLS_SECRET_NAME": "Secrets Manager name of the BLS API key",
     "CENSUS_SECRET_NAME": "Secrets Manager name of the Census API key",

@@ -3,10 +3,17 @@ name: Image Checks
 # The required image job of CI, in a workflow file of its own: ci.yml calls it as the job Orchestration Image Checks, so GitHub lists it as "Orchestration Image Checks / Airflow Image".
 # GitHub's OIDC token names the called file of a job in job_workflow_ref, and the CI image role (infra/iam/github_oidc.tf ci_image) is trusted only for this file, on any branch of this
 # repository, from the ci-image-checks environment. Moving or renaming the file or the environment needs the same change in that trust, which the owner applies.
-# The environment is set on the job here, because a job that calls a workflow cannot name one. The caller grants the two permissions below. The file takes no input and no secret:
-# the settings are repository variables.
+# The environment is set on the job here, because a job that calls a workflow cannot name one. The caller grants the two permissions below. The file takes no input.
+# The role ARN holds the AWS account number and the Docker ID names a person. GitHub prints a variable in the public log and masks a secret, so both are secrets of the
+# ci-image-checks environment. The caller must pass each by name, or GitHub gives this job an empty value
+# (https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows#using-inputs-and-secrets-in-a-reusable-workflow). The other settings are repository variables.
 on:
   workflow_call:
+    secrets:
+      AWS_ROLE_CI_IMAGE:
+        required: true
+      DHI_USERNAME:
+        required: true
 
 permissions: {}
 
@@ -111,16 +118,16 @@ jobs:
           path: ~/hai_wheelhouse
           key: python-env-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('uv.lock', 'pyproject.toml', 'scripts/quality/lock_env.py', 'scripts/quality/hosted_python_env.sh') }}
 
-      - name: Check the CI image role variable
+      - name: Check the CI image role secret
         env:
-          AWS_ROLE_CI_IMAGE: ${{ vars.AWS_ROLE_CI_IMAGE }}
+          AWS_ROLE_CI_IMAGE: ${{ secrets.AWS_ROLE_CI_IMAGE }}
         run: |
-          [[ -n "${AWS_ROLE_CI_IMAGE:-}" ]] || { echo "Owner task: set the GitHub Actions repository variable AWS_ROLE_CI_IMAGE to the ARN of the CI image role (gh_ci_image of infra/iam). It is not a secret." >&2; exit 1; }
+          [[ -n "${AWS_ROLE_CI_IMAGE:-}" ]] || { echo "Owner task: set the secret AWS_ROLE_CI_IMAGE of the GitHub environment ci-image-checks to the ARN of the CI image role (gh_ci_image of infra/iam). A variable shows the AWS account number in the public log." >&2; exit 1; }
 
       - name: Assume the CI image role
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
-          role-to-assume: ${{ vars.AWS_ROLE_CI_IMAGE }}
+          role-to-assume: ${{ secrets.AWS_ROLE_CI_IMAGE }}
           aws-region: ${{ vars.AWS_REGION }}
           role-session-name: gh_ci_image
           mask-aws-account-id: true
@@ -129,10 +136,10 @@ jobs:
       - name: Sign in to the hardened image registry
         env:
           AWS_REGION: ${{ vars.AWS_REGION }}
-          DHI_USERNAME: ${{ vars.DHI_USERNAME }}
+          DHI_USERNAME: ${{ secrets.DHI_USERNAME }}
           DHI_TOKEN_SECRET_NAME: ${{ vars.DHI_TOKEN_SECRET_NAME }}
         run: |
-          [[ -n "${DHI_USERNAME:-}" ]] || { echo "Owner task: set the GitHub Actions repository variable DHI_USERNAME to your Docker ID. It is not a secret." >&2; exit 1; }
+          [[ -n "${DHI_USERNAME:-}" ]] || { echo "Owner task: set the secret DHI_USERNAME of this job's GitHub environment to your Docker ID. A variable shows it in the public log." >&2; exit 1; }
           [[ -n "${DHI_TOKEN_SECRET_NAME:-}" ]] || { echo "Owner task: set the GitHub Actions repository variable DHI_TOKEN_SECRET_NAME to the Secrets Manager name of the Docker read token. It is not a secret." >&2; exit 1; }
           # The token is one line. The decoded value is checked inside jq, before it reaches the shell: command substitution strips the line feeds at the end of its output, and
           # a value of more than one line would make its first line the text of the mask command and print the rest unmasked. jq exits 3 for a line break and 4 for a value

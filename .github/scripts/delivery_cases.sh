@@ -94,7 +94,7 @@ push_sets_up_python_before_it_generates() {
   [[ -n "$setup" && -n "$generate" && "$setup" -lt "$generate" ]] && grep -q 'python-version: "3.13"' "$push"
 }
 # The hardened base images of the Dockerfiles come from dhi.io, which refuses an anonymous pull, and a hosted runner starts with no sign-in. The step takes the Docker
-# ID and the secret's name from two repository variables (DHI_USERNAME and DHI_TOKEN_SECRET_NAME, set by the owner; neither is a secret), reads the read-only token from
+# ID from the environment secret DHI_USERNAME and the token's secret name from the repository variable DHI_TOKEN_SECRET_NAME (the owner sets both), reads the read-only token from
 # Secrets Manager through the image push role (no GitHub secret holds it), masks it and passes it to the login on standard input.
 # It runs here with two stand-ins that record their arguments: record_aws answers the secret read with a value and records its arguments, and record_login records the
 # login, its standard input and whether the token is in its environment. They have fixed names, which the test copy of the script runs in place of the programs that
@@ -137,7 +137,7 @@ dhi_test_script() {
 }
 dhi_fixture_has_fixed_names() { [[ -x "$dhi_bin/record_login" && -x "$dhi_bin/record_aws" && "$(find "$dhi_bin" -type f | wc -l | tr -d ' ')" == 2 ]]; }
 # username, token, secret name and, optionally, "token" to make the stand-in report the secret missing; the status of the step's script. The step gets the two
-# variables through its environment, as the workflow's env block passes them; an empty argument leaves the variable unset.
+# settings through its environment, as the workflow's env block passes them; an empty argument leaves the variable unset.
 dhi_login() {
   local -a settings=()
   [[ -z "$1" ]] || settings+=("DHI_USERNAME=$1")
@@ -177,14 +177,14 @@ dhi_login_stops_when_the_token_is_empty() {
   [[ ! -e "$scratch/dhi_calls" ]] || return 1
   grep -q 'team/dhi_secret' "$scratch/dhi_out"
 }
-dhi_login_stops_and_names_the_owner_task_when_a_variable_is_missing() {
-  local row username secret missing_variable
+dhi_login_stops_and_names_the_owner_task_when_a_setting_is_missing() {
+  local row username secret missing_setting kind
   dhi_step_exists || return 1
-  for row in "|team/dhi_secret|DHI_USERNAME" "user_a||DHI_TOKEN_SECRET_NAME" "||DHI_USERNAME"; do
-    IFS='|' read -r username secret missing_variable <<< "$row"
+  for row in "|team/dhi_secret|DHI_USERNAME|the secret DHI_USERNAME of this job's GitHub environment" "user_a||DHI_TOKEN_SECRET_NAME|the GitHub Actions repository variable DHI_TOKEN_SECRET_NAME" "||DHI_USERNAME|the secret DHI_USERNAME of this job's GitHub environment"; do
+    IFS='|' read -r username secret missing_setting kind <<< "$row"
     ! dhi_login "$username" token_b "$secret" || return 1
     [[ ! -e "$scratch/dhi_calls" && ! -e "$scratch/dhi_aws_calls" ]] || return 1
-    grep -q 'Owner task' "$scratch/dhi_out" && grep -q "$missing_variable" "$scratch/dhi_out" && grep -q 'GitHub Actions repository variable' "$scratch/dhi_out" || return 1
+    grep -q 'Owner task' "$scratch/dhi_out" && grep -q "$missing_setting" "$scratch/dhi_out" && grep -qF "$kind" "$scratch/dhi_out" || return 1
   done
 }
 dhi_token_is_masked_before_the_login_and_never_printed() {
@@ -218,12 +218,12 @@ dhi_login_refuses_a_token_that_ends_in_a_line_feed() {
   done
 }
 dollar='$'
-dhi_settings_are_repository_variables_read_through_the_environment() {
+dhi_settings_are_read_through_the_environment() {
   dhi_step_exists || return 1
-  grep -qxF "          DHI_USERNAME: ${dollar}{{ vars.DHI_USERNAME }}" <<< "$(dhi_env)" && grep -qxF "          DHI_TOKEN_SECRET_NAME: ${dollar}{{ vars.DHI_TOKEN_SECRET_NAME }}" <<< "$(dhi_env)" &&
-    ! dhi_script | grep -qF "${dollar}{{" && ! dhi_step | grep -q 'secrets\.'
+  grep -qxF "          DHI_USERNAME: ${dollar}{{ secrets.DHI_USERNAME }}" <<< "$(dhi_env)" && grep -qxF "          DHI_TOKEN_SECRET_NAME: ${dollar}{{ vars.DHI_TOKEN_SECRET_NAME }}" <<< "$(dhi_env)" &&
+    ! dhi_script | grep -qF "${dollar}{{"
 }
-dhi_login_holds_no_github_secret() { ! grep -q 'secrets\.DHI' "$push" && ! dhi_step | grep -qF 'secrets.' && ! grep -q 'ssm get-parameter\|dhi_login\.py\|/dhi_username\|/dhi_token' "$push"; }
+no_github_secret_holds_the_token() { [[ "$(dhi_step | grep -o 'secrets\.[A-Za-z_]*')" == secrets.DHI_USERNAME ]] && ! grep -q 'secrets\.DHI_TOKEN' "$push" && ! grep -q 'ssm get-parameter\|dhi_login\.py\|/dhi_username\|/dhi_token' "$push"; }
 dhi_login_comes_before_the_build_and_after_the_credentials() {
   local credentials login build
   credentials="$(line_of_push 'name: Assume the image push role')"
@@ -371,18 +371,18 @@ check "the push workflow sets up Python 3.13 before it generates them" push_sets
 check "the push workflow checks out the LFS lock file" push_checks_out_the_lfs_lock
 check "the push workflow signs in to dhi.io in a step of its own" dhi_step_exists
 check "the stand-ins for the secret read and the login have fixed names, so no executable takes the name of a guarded tool" dhi_fixture_has_fixed_names
-check "that step signs in to dhi.io with the Docker ID of its variable and the token read from the secret" dhi_login_signs_in_with_the_variable_and_the_secret
+check "that step signs in to dhi.io with the Docker ID of its setting and the token read from the secret" dhi_login_signs_in_with_the_variable_and_the_secret
 check "the step reads exactly one Secrets Manager secret, by the name of its variable, and no parameter" dhi_login_reads_exactly_one_secret_by_the_variable
 check "a secret name with a leading dash is the value of --secret-id= and never an argument of its own" dhi_login_passes_a_name_with_a_leading_dash_as_the_value_of_its_option
 check "the token goes in on standard input, never on a command line or in the environment of a program" dhi_login_keeps_the_token_off_the_command_line_and_the_environment
 check "the step stops before any sign-in and names the secret when it cannot be read" dhi_login_stops_when_the_secret_cannot_be_read
 check "the step stops before any sign-in and names the secret when the token is empty" dhi_login_stops_when_the_token_is_empty
-check "a missing or empty variable stops the step before any call and names the variable and the owner task" dhi_login_stops_and_names_the_owner_task_when_a_variable_is_missing
+check "a missing or empty setting stops the step before any call and names the setting and the owner task" dhi_login_stops_and_names_the_owner_task_when_a_setting_is_missing
 check "the token is masked before the login and never printed" dhi_token_is_masked_before_the_login_and_never_printed
 check "a token with a line break or a carriage return is refused before the mask command and before docker, with no part of it printed" dhi_login_refuses_a_token_with_a_line_break_before_masking_or_login
 check "a token that ends in one or two line feeds, or in a carriage return and a line feed, is refused before the mask command and before the sign-in" dhi_login_refuses_a_token_that_ends_in_a_line_feed
-check "the Docker ID and the secret's name are repository variables that the step reads through its environment, never inside the script" dhi_settings_are_repository_variables_read_through_the_environment
-check "no GitHub secret holds the login and the workflow reads no retired parameter" dhi_login_holds_no_github_secret
+check "the Docker ID is an environment secret and the token's secret name a repository variable, and the step reads both through its environment, never inside the script" dhi_settings_are_read_through_the_environment
+check "no GitHub secret holds the token and the workflow reads no retired parameter" no_github_secret_holds_the_token
 check "the sign-in comes after the role is assumed and before the image build" dhi_login_comes_before_the_build_and_after_the_credentials
 check "the push workflow pins every action by SHA" push_pins_every_action_by_sha
 check "the push workflow keeps its minimal permissions and the arm64 runner" push_keeps_minimal_permissions_on_arm

@@ -4,6 +4,7 @@ name: Stage code
 # inputs staged on AWS, never locally"). The monthly publisher run and its daily retries bind to the current code run by its digest, so no owner step and no
 # local staging is needed. Off until the owner sets the repository variable OIDC_DELIVERY_ENABLED to true (project guide: OIDC delivery). The code-staging
 # environment has no approval step and may run from main only. The staging role may create the two code files of a run once and put the one parameter.
+# The role ARN is a secret of that environment, because GitHub prints a variable in the public log.
 on:
   push:
     branches:
@@ -65,20 +66,27 @@ jobs:
           .venv/bin/python -m scripts.lakehouse.code_archive build --output "$RUNNER_TEMP/code" --revision "$COMMIT"
           echo "STAMP=$(TZ=UTC git show --no-patch --format=%cd --date=format-local:%Y%m%dT%H%M%SZ "$COMMIT")" >> "$GITHUB_ENV"
 
+      - name: Check the code staging role secret
+        env:
+          AWS_ROLE_CODE_STAGING: ${{ secrets.AWS_ROLE_CODE_STAGING }}
+        run: |
+          [[ -n "${AWS_ROLE_CODE_STAGING:-}" ]] || { echo "Owner task: set the secret AWS_ROLE_CODE_STAGING of the GitHub environment code-staging to the ARN of the code staging role (gh_code_staging of infra/iam). A variable shows the AWS account number in the public log." >&2; exit 1; }
+
       - name: Assume the code staging role
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
-          role-to-assume: ${{ vars.AWS_ROLE_CODE_STAGING }}
+          role-to-assume: ${{ secrets.AWS_ROLE_CODE_STAGING }}
           aws-region: ${{ vars.AWS_REGION }}
           role-session-name: gh_code_staging
           mask-aws-account-id: true
 
       # Read just before the staging, so the newest head is the one compared. The token has the contents read this job already holds.
+      # heads/main names the branch: the short name main also matches a tag.
       - name: Read the head of main
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          echo "HEAD_OF_MAIN=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" >> "$GITHUB_ENV"
+          echo "HEAD_OF_MAIN=$(gh api "repos/$GITHUB_REPOSITORY/commits/heads/main" --jq .sha)" >> "$GITHUB_ENV"
 
       - name: Stage the archive and name the code run
         run: |

@@ -1127,6 +1127,10 @@ def external_secrets(root: Path) -> dict[str, bool]:
             for default, prompt in zip(("", "dhi_token", "bls_api_key", "census_api_key", "hud_api_key", "jev_api_key"), asked_first, strict=True)
         )
         and not any(value in prompt for value in secrets_seen for prompt in asked_first),
+        "the prompt of the Docker ID says that it names a person and stays out of public logs, and never calls it not a secret": "names a person"
+        in asked_first[0]
+        and "public logs" in asked_first[0]
+        and "not a secret" not in asked_first[0],
         "the six settings are written to .env, the typed ones and the kept defaults, and every other line is untouched": settings
         == {
             "AWS_REGION": "us-west-2",

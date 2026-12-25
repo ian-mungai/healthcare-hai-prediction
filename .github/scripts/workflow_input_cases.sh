@@ -366,20 +366,20 @@ check "the job listing check leaves out the headroom report job when it has not 
 rm -rf "$gate_dir"
 
 # --- the push workflow's own settings --------------------------------------------------------------------------------------------------------------
-# The Docker ID and the Secrets Manager name of the Docker read token are repository variables. A step takes every input and variable
-# through its env block: an expression inside a script would put the owner's text into the shell. The sign-in step names both variables and reads the token with the
-# image push role from Secrets Manager.
+# The Docker ID is a secret of the job's environment, because GitHub prints a variable in the public log. The Secrets Manager name of the Docker read token is a repository
+# variable. A step takes every input and setting through its env block: an expression inside a script would put the owner's text into the shell. The sign-in step names both
+# settings and reads the token with the image push role from Secrets Manager.
 push_workflow=.github/workflows/push_image.yml
 push_scripts() { awk '/^        run: \|$/ {run = 1; next} run && /^      - / {run = 0} run' "$push_workflow"; }
 push_scripts_hold_no_expression() { [[ -n "$(push_scripts)" ]] && ! push_scripts | grep -qF "${dollar}{{"; }
-push_sign_in_names_both_variables() {
-  grep -qxF "          DHI_USERNAME: ${dollar}{{ vars.DHI_USERNAME }}" "$push_workflow" && grep -qxF "          DHI_TOKEN_SECRET_NAME: ${dollar}{{ vars.DHI_TOKEN_SECRET_NAME }}" "$push_workflow"
+push_sign_in_names_both_settings() {
+  grep -qxF "          DHI_USERNAME: ${dollar}{{ secrets.DHI_USERNAME }}" "$push_workflow" && grep -qxF "          DHI_TOKEN_SECRET_NAME: ${dollar}{{ vars.DHI_TOKEN_SECRET_NAME }}" "$push_workflow"
 }
 push_reads_the_token_from_secrets_manager() {
   grep -qF "aws secretsmanager get-secret-value --secret-id=\"${dollar}DHI_TOKEN_SECRET_NAME\" --output json" "$push_workflow" && ! grep -q 'ssm get-parameter' "$push_workflow"
 }
-check "the push workflow's scripts hold no expression: every input and variable comes through env" push_scripts_hold_no_expression
-check "the push workflow's sign-in step takes the Docker ID and the token's secret name from the two repository variables" push_sign_in_names_both_variables
+check "the push workflow's scripts hold no expression: every input and setting comes through env" push_scripts_hold_no_expression
+check "the push workflow's sign-in step takes the Docker ID from the environment secret and the token's secret name from the repository variable" push_sign_in_names_both_settings
 check "the push workflow reads the token from Secrets Manager by the variable's name and reads no parameter" push_reads_the_token_from_secrets_manager
 
 # --- the hardened image sign-in of the Orchestration Image Checks job -------------------------------------------------------------------------------
@@ -394,34 +394,29 @@ step_script() { awk '/^        run: \|$/ {run = 1; next} run && /^      - / {exi
 sign_in='Sign in to the hardened image registry'
 push_sign_in() { awk -v name="      - name: $sign_in" '$0 == name {on = 1; print; next} on && /^      - / {exit} on {print}' "$push_workflow"; }
 image_sign_in_precedes_the_build() {
-  local variable role login build
-  variable="$(image_line 'Check the CI image role variable')" role="$(image_line 'Assume the CI image role')" login="$(image_line "$sign_in")" build="$(image_line 'Build the thin Airflow image')"
-  [[ -n "$variable" && -n "$role" && -n "$login" && -n "$build" ]] && ((variable < role && role < login && login < build))
+  local setting role login build
+  setting="$(image_line 'Check the CI image role secret')" role="$(image_line 'Assume the CI image role')" login="$(image_line "$sign_in")" build="$(image_line 'Build the thin Airflow image')"
+  [[ -n "$setting" && -n "$role" && -n "$login" && -n "$build" ]] && ((setting < role && role < login && login < build))
 }
 image_scripts_hold_no_expression() {
   local name script
-  for name in 'Check the CI image role variable' "$sign_in"; do
+  for name in 'Check the CI image role secret' "$sign_in"; do
     script="$(image_step "$name" | step_script)"
     [[ -n "$script" ]] || return 1
     if grep -qF "${dollar}{{" <<< "$script"; then return 1; fi
   done
 }
 image_sign_in_takes_every_input_through_env() {
-  local name
-  for name in AWS_REGION DHI_USERNAME DHI_TOKEN_SECRET_NAME; do
-    image_step "$sign_in" | grep -qxF "          $name: ${dollar}{{ vars.$name }}" || return 1
+  local setting
+  for setting in vars.AWS_REGION secrets.DHI_USERNAME vars.DHI_TOKEN_SECRET_NAME; do
+    image_step "$sign_in" | grep -qxF "          ${setting#*.}: ${dollar}{{ $setting }}" || return 1
   done
   ! image_step "$sign_in" | step_script | grep -qF "${dollar}{{"
 }
 image_reads_the_token_by_the_variables_name() {
-  image_step "$sign_in" | grep -qF "aws secretsmanager get-secret-value --secret-id=\"${dollar}DHI_TOKEN_SECRET_NAME\" --output json" && ! image_job | grep -qE 'ssm get-parameter|secrets\.|dhi_token'
+  image_step "$sign_in" | grep -qF "aws secretsmanager get-secret-value --secret-id=\"${dollar}DHI_TOKEN_SECRET_NAME\" --output json" && ! image_job | grep -qE 'ssm get-parameter|secrets\.DHI_TOKEN|dhi_token'
 }
 image_sign_in_is_the_push_workflows() { [[ -n "$(push_sign_in | step_script)" && "$(image_step "$sign_in" | step_script)" == "$(push_sign_in | step_script)" ]]; }
-image_role_is_the_repository_variable() {
-  image_step 'Assume the CI image role' | grep -qxF "          role-to-assume: ${dollar}{{ vars.AWS_ROLE_CI_IMAGE }}" &&
-    image_step 'Check the CI image role variable' | grep -qxF "          AWS_ROLE_CI_IMAGE: ${dollar}{{ vars.AWS_ROLE_CI_IMAGE }}" &&
-    image_step 'Check the CI image role variable' | grep -qF 'Owner task: set the GitHub Actions repository variable AWS_ROLE_CI_IMAGE'
-}
 image_action_is_the_push_workflows_pin() {
   local pin
   pin="$(grep -E '^        uses: aws-actions/configure-aws-credentials@[0-9a-f]{40} ' "$push_workflow")"
@@ -429,26 +424,134 @@ image_action_is_the_push_workflows_pin() {
 }
 image_job_runs_in_its_environment() { [[ "$(image_job | grep -E '^    environment:')" == '    environment: ci-image-checks' ]]; }
 image_job_permissions_are_the_two() { [[ "$(image_job | awk '/^    permissions:$/ {on = 1; next} on && /^      / {print; next} on {exit}')" == $'      contents: read\n      id-token: write' ]]; }
-# The call is the whole job: it grants the two permissions (a called workflow can only lower them) and passes no input and no secret.
-image_call_is_exact() { [[ "$(image_call)" == $'    name: Orchestration Image Checks\n    permissions:\n      contents: read\n      id-token: write\n    uses: ./.github/workflows/image_checks.yml' ]]; }
-image_workflow_only_runs_when_called() { [[ "$(awk '/^on:$/ {on = 1; next} on && /^[^ ]/ {exit} on && !/^ *(#|$)/' "$image_workflow" 2> /dev/null)" == '  workflow_call:' ]]; }
+# The call is the whole job: it grants the two permissions (a called workflow can only lower them), passes no input and passes the two environment secrets by name. GitHub gives the
+# called job an empty value for an environment secret that the caller does not pass, and "secrets: inherit" would pass every repository secret as well.
+image_call_is_exact() { [[ "$(image_call)" == $'    name: Orchestration Image Checks\n    permissions:\n      contents: read\n      id-token: write\n    uses: ./.github/workflows/image_checks.yml\n    secrets:\n      AWS_ROLE_CI_IMAGE: ${{ secrets.AWS_ROLE_CI_IMAGE }}\n      DHI_USERNAME: ${{ secrets.DHI_USERNAME }}' ]]; }
+image_workflow_only_runs_when_called() { [[ "$(awk '/^on:$/ {on = 1; next} on && /^[^ ]/ {exit} on && !/^ *(#|$)/' "$image_workflow" 2> /dev/null)" == $'  workflow_call:\n    secrets:\n      AWS_ROLE_CI_IMAGE:\n        required: true\n      DHI_USERNAME:\n        required: true' ]]; }
 image_workflow_holds_one_job() { [[ "$(awk '/^jobs:$/ {on = 1; next} on && /^  [A-Za-z0-9_-]+:/ {print}' "$image_workflow" 2> /dev/null)" == '  airflow_image:' ]] && grep -qxF 'permissions: {}' "$image_workflow"; }
-no_image_file_reads_a_github_secret() { [[ -f "$image_workflow" ]] && ! grep -qE '^ *secrets:|\$\{\{[^}]*secrets' "$workflow" "$image_workflow"; }
+github_secrets_of() { grep -ohE '\$\{\{[^}]*secrets[^}]*\}\}' "$1" | sort | uniq -c | awk '{$1 = $1; print}'; }
+image_files_read_only_the_two_secrets() {
+  [[ "$(github_secrets_of "$workflow")" == $'1 ${{ secrets.AWS_ROLE_CI_IMAGE }}\n1 ${{ secrets.DHI_USERNAME }}' && "$(github_secrets_of "$image_workflow")" == $'2 ${{ secrets.AWS_ROLE_CI_IMAGE }}\n1 ${{ secrets.DHI_USERNAME }}' ]]
+}
 no_other_ci_job_gets_a_token() { [[ "$(grep -c 'id-token:' "$workflow")" -eq 1 && "$(grep -c 'configure-aws-credentials@' "$workflow")" -eq 0 && "$(grep -cE '^    environment:' "$workflow")" -eq 0 ]] && [[ "$(awk '/^permissions:$/ {on = 1; next} on && /^  / {print; next} on {exit}' "$workflow")" == '  contents: read' ]]; }
-check "the image job checks the role variable, assumes the role and signs in before it builds the image" image_sign_in_precedes_the_build
+check "the image job checks the role secret, assumes the role and signs in before it builds the image" image_sign_in_precedes_the_build
 check "the image job's sign-in scripts hold no expression" image_scripts_hold_no_expression
 check "the image job's sign-in step takes the region, the Docker ID and the token's secret name through env" image_sign_in_takes_every_input_through_env
-check "the image job reads the token from Secrets Manager by the variable's name and names no secret itself" image_reads_the_token_by_the_variables_name
+check "the image job reads the token from Secrets Manager by the variable's name and holds no copy of it" image_reads_the_token_by_the_variables_name
 check "the image job signs in with exactly the push workflow's script" image_sign_in_is_the_push_workflows
-check "the image job's role is the repository variable AWS_ROLE_CI_IMAGE, and an unset variable names the owner task" image_role_is_the_repository_variable
 check "the image job assumes the role with the push workflow's pinned action and masks the account" image_action_is_the_push_workflows_pin
 check "the image job runs in the ci-image-checks environment that the role trusts" image_job_runs_in_its_environment
 check "the image job's permissions are contents: read and id-token: write" image_job_permissions_are_the_two
-check "ci.yml calls the image workflow with the two permissions and passes no input and no secret" image_call_is_exact
-check "the image workflow runs only when another workflow calls it, and takes no input and no secret" image_workflow_only_runs_when_called
+check "ci.yml calls the image workflow with the two permissions, passes the two environment secrets by name and passes no input" image_call_is_exact
+check "the image workflow runs only when another workflow calls it, takes no input and requires the two secrets" image_workflow_only_runs_when_called
 check "the image workflow holds the image job alone and grants nothing outside it" image_workflow_holds_one_job
-check "neither workflow reads or passes a GitHub secret" no_image_file_reads_a_github_secret
+check "the two workflows read and pass no other GitHub secret" image_files_read_only_the_two_secrets
 check "no other job of ci.yml gets an OIDC token, assumes a role or names an environment" no_other_ci_job_gets_a_token
+
+# --- the account and the Docker ID stay out of the public logs --------------------------------------------------------------------------------------
+# GitHub prints the env and with values of a step before it runs. It masks a secret there and prints a variable in clear. A role ARN holds the AWS account number and the Docker
+# ID names a person, so each is a secret of the environment that its job names.
+identifying_settings=("ci-image-checks|$image_workflow|airflow_image|AWS_ROLE_CI_IMAGE DHI_USERNAME" "image-push|$push_workflow|push|AWS_ROLE_IMAGE_PUSH DHI_USERNAME"
+  "model-api-deploy|.github/workflows/deploy_model_api.yml|deploy|AWS_ROLE_DEPLOY" "code-staging|.github/workflows/stage_code.yml|stage|AWS_ROLE_CODE_STAGING")
+# .github/scripts/workflow_roles.py parses every workflow and composite action below the .github folder of a root and holds each place that assumes a role against the rows above.
+role_operations() { "${python_bin:-.venv/bin/python}" .github/scripts/workflow_roles.py "$@" "${identifying_settings[@]}"; }
+# The credentials action takes an empty role as no role and looks for other credentials, so its failure names no secret. The step right before it checks the role secret, which is
+# the first name of the row. The script of that step runs here with the secret set, empty and unset.
+unset_role_stops_with_the_owner_task() {
+  local environment="$1" file="$2" name="$3" script output
+  script="$(role_operations . --check-script "$file")" && [[ -n "$script" ]] || return 1
+  env "$name=set" bash -euo pipefail -c "$script" || return 1
+  for output in "$(env "$name=" bash -euo pipefail -c "$script" 2>&1 && echo PASSED)" "$(env -u "$name" bash -euo pipefail -c "$script" 2>&1 && echo PASSED)"; do
+    [[ "$output" == "Owner task: set the secret $name of the GitHub environment $environment to "* && "$output" != *PASSED ]] || { echo "$file: an unset $name gives: $output" >&2; return 1; }
+  done
+}
+check "every role is assumed by a listed job, in the environment whose secrets it reads, from its secret and right after the check of that secret, and no file reads a variable that is not listed" role_operations .
+# Each defect is planted in a copy of the four role workflows, and the refusal must name it. A plant is an awk program over one file and text for its end. A new file starts empty.
+role_dir="$(mktemp -d)"
+role_copy() {
+  local row file
+  rm -rf "$role_dir/.github" && mkdir -p "$role_dir/.github/workflows" "$role_dir/.github/actions/new_role" || return 1
+  for row in "${identifying_settings[@]}"; do
+    IFS='|' read -r _ file _ <<< "$row"
+    cp "$file" "$role_dir/$file" || return 1
+  done
+}
+plant_role() {
+  role_copy && touch "$role_dir/$1" && awk "$2" "$role_dir/$1" > "$role_dir/planted" && printf '%s' "${3:-}" >> "$role_dir/planted" || return 1
+  ! cmp -s "$role_dir/planted" "$role_dir/$1" && mv "$role_dir/planted" "$role_dir/$1"
+}
+role_plant_passes() { plant_role "$@" && role_operations "$role_dir"; }
+role_plant_is_refused() {
+  local message="$1" output
+  shift
+  plant_role "$@" || return 1
+  output="$(role_operations "$role_dir" 2>&1)" && return 1
+  grep -qF -- "$message" <<< "$output" || { echo "refused for another reason: $output" >&2; return 1; }
+}
+drop_step='function flush() {if (index(step, ENVIRON["step_line"]) == 0) printf "%s", step; step = ""} /^      - / {flush()} {step = step '"$dollar"'0 "\n"} END {flush()}'
+for row in "${identifying_settings[@]}"; do
+  IFS='|' read -r environment file job names <<< "$row"
+  name="${names%% *}"
+  check "an unset $name stops ${file##*/} before the credentials action and names the owner task" unset_role_stops_with_the_owner_task "$environment" "$file" "$name"
+  step_line="          $name: ${dollar}{{ secrets.$name }}" check "the case refuses ${file##*/} without the step that checks $name" \
+    role_plant_is_refused "no step checks the secret $name right before" "$file" "$drop_step"
+  step_line='          role-to-assume: ' check "the case refuses ${file##*/} without the step that assumes the role" \
+    role_plant_is_refused "job $job assumes a role 0 times" "$file" "$drop_step"
+done
+role_file=.github/workflows/deploy_model_api.yml
+new_secret="${dollar}{{ secrets.AWS_ROLE_NEW }}"
+listed_secret="${dollar}{{ secrets.AWS_ROLE_DEPLOY }}"
+twice='job deploy assumes a role 2 times'
+unlisted='assumes a role and is not in identifying_settings'
+direct='assumes a role outside the credentials action'
+check "a second credentials step with a quoted action name is refused" role_plant_is_refused "$twice" "$role_file" 1 $'\n      - uses: "aws-actions/configure-aws-credentials@v0"\n        with:\n          role-to-assume: '"$new_secret"$'\n'
+check "a second credentials step with a quoted key is refused" role_plant_is_refused "$twice" "$role_file" 1 $'\n      - "uses": aws-actions/configure-aws-credentials@v0\n        with:\n          role-to-assume: '"$new_secret"$'\n'
+check "a second credentials step in flow style, of another owner and in another case, is refused" role_plant_is_refused "$twice" "$role_file" 1 $'\n      - {uses: Example/Configure-AWS-Credentials@v0, with: {aws-region: us-west-2}}\n'
+check "a second step that takes a role under another action name is refused" role_plant_is_refused "$twice" "$role_file" 1 $'\n      - uses: example/sign-in@v0\n        with:\n          Role-To-Assume: '"$new_secret"$'\n'
+check "a second credentials step with the listed secret and no check of its own is refused" role_plant_is_refused 'no step checks the secret AWS_ROLE_DEPLOY right before' "$role_file" 1 $'\n      - uses: "aws-actions/configure-aws-credentials@v0"\n        with:\n          role-to-assume: '"$listed_secret"$'\n'
+check "a role from a variable is refused" role_plant_is_refused 'does not assume secrets.AWS_ROLE_DEPLOY' "$role_file" '/role-to-assume:/ {sub(/secrets\./, "vars.")} {print}'
+check "a check step that another step follows is refused" role_plant_is_refused 'no step checks the secret AWS_ROLE_DEPLOY right before' "$role_file" '/^      - name: Assume the deploy role$/ {print "      - run: echo between"} {print}'
+check "a check step with a condition is refused" role_plant_is_refused 'no step checks the secret AWS_ROLE_DEPLOY right before' "$role_file" '{print} /^      - name: Check the deploy role secret$/ {print "        \"if\": false"}'
+check "a job environment written as a mapping with the listed name passes" role_plant_passes "$role_file" '/^    environment: / {print "    environment:"; print "      name: \"model-api-deploy\""; next} {print}'
+variable='reads a variable that is not listed, which GitHub prints in the public log'
+check "the Docker ID from a variable is refused" role_plant_is_refused "$variable" "$role_file" 1 $'\n      - run: "true"\n        env:\n          ID: '"${dollar}{{ vars.DHI_USERNAME }}"$'\n'
+check "the Docker ID from a variable in an expression over two lines is refused" role_plant_is_refused "$variable" "$role_file" 1 $'\n      - run: "true"\n        env:\n          ID: >-\n            '"${dollar}{{ vars["$'\n            '"'DHI_USERNAME'] }}"$'\n'
+check "a role ARN from a variable in another case and with spaces is refused" role_plant_is_refused "$variable" "$role_file" 1 $'\n      - run: "true"\n        env:\n          ID: '"${dollar}{{ VARS [ 'aws_role_deploy' ] }}"$'\n'
+check "every variable at once is refused" role_plant_is_refused "$variable" "$role_file" 1 $'\n      - run: "true"\n        env:\n          ALL: '"${dollar}{{ toJSON(vars) }}"$'\n'
+check "a variable with a computed name is refused" role_plant_is_refused "$variable" "$role_file" 1 $'\n      - run: "true"\n        env:\n          ONE: '"${dollar}{{ vars[format('{0}_USERNAME', 'DHI')] }}"$'\n'
+check "a variable in the name of an environment value is refused" role_plant_is_refused "$variable" "$role_file" 1 $'\n      - run: "true"\n        env:\n          "'"${dollar}{{ vars.DHI_USERNAME }}"$'": set\n'
+check "a variable in a condition with a key in capitals is refused" role_plant_is_refused "$variable" "$role_file" 1 $'\n      - run: "true"\n        IF: vars.DHI_USERNAME != \'\'\n'
+check "a variable name in capitals is refused" role_plant_is_refused "$variable" "$role_file" 1 $'\n      - run: "true"\n        env:\n          ID: '"${dollar}{{ VARS.DHI_USERNAME }}"$'\n'
+check "a credentials action under a key in capitals is refused" role_plant_is_refused 'names the credentials action or its role input outside a role operation' "$role_file" 1 $'\n      - USES: aws-actions/configure-aws-credentials@v5\n'
+check "a role input under a key in capitals is refused" role_plant_is_refused 'names the credentials action or its role input outside a role operation' "$role_file" 1 $'\n      - uses: other/action@v1\n        WITH:\n          role-to-assume: any\n'
+check "a credentials step that does not mask the account number is refused" role_plant_is_refused 'does not mask the account number' "$role_file" '/mask-aws-account-id:/ {sub(/true/, "false")} {print}'
+check "a variable that names nobody passes" role_plant_passes "$role_file" 1 $'\n      - run: "true"\n        env:\n          REGION: '"${dollar}{{ vars.AWS_REGION }}"$'\n'
+for condition in 'always()' 'failure()' "${dollar}{{ !cancelled() }}"; do
+  check "a credentials step with the condition $condition is refused" role_plant_is_refused 'the credentials step holds more than a name, an ID, its action and its inputs' "$role_file" "{print} /^      - name: Assume the deploy role\$/ {print \"        if: $condition\"}"
+done
+# YAML 1.1 reads each of these pairs of names as one truth value. GitHub reads two jobs.
+for names in "on yes" "yes true" "no off"; do
+  check "a role job is read when the next job is named as in $names" role_plant_is_refused "$unlisted" "$role_file" 1 $'\n  '"${names% *}"$':\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: aws-actions/configure-aws-credentials@v0\n        with:\n          role-to-assume: '"$new_secret"$'\n  '"${names#* }"$':\n    runs-on: ubuntu-24.04\n    steps:\n      - run: "true"\n'
+done
+other_job() { printf '\n  other:\n    runs-on: ubuntu-24.04\n%s    steps:\n      - %s\n' "$1" "$2"; }
+other_environment="$(other_job $'    environment: model-api-deploy\n' 'run: "true"')"
+check "a role job without its environment is refused, also when another job names it" role_plant_is_refused "job deploy runs in the environment None, not model-api-deploy" "$role_file" '!/^    environment: /' "$other_environment"
+check "a role job in another environment is refused, also when another job names the listed one" role_plant_is_refused "job deploy runs in the environment 'other', not model-api-deploy" "$role_file" '/^    environment: / {print "    environment: {name: other}"; next} {print}' "$other_environment"
+check "a job that reads the Docker ID in place of the listed job is refused" role_plant_is_refused 'job push does not read secrets.DHI_USERNAME' "$push_workflow" '!/secrets\.DHI_USERNAME/' "$(other_job '' "{run: \"true\", env: {DHI_USERNAME: \"${dollar}{{ secrets.DHI_USERNAME }}\"}}")"
+check "a credentials step that another job takes by an alias is refused" role_plant_is_refused "$unlisted" "$role_file" '/^      - name: Assume the deploy role$/ {print "      - &sign_in"; print "        name: Assume the deploy role"; next} {print}' "$(other_job '' '*sign_in')"
+check "a role that stands twice in one step is refused" role_plant_is_refused 'the key role-to-assume stands more than once in one mapping' "$role_file" "/role-to-assume:/ {print \"          role-to-assume: $new_secret\"} {print}"
+check "a workflow that does not parse is refused" role_plant_is_refused '.github/workflows/new_role.yaml: ' .github/workflows/new_role.yaml 1 $'jobs: [\n'
+check "an empty workflow file is refused" role_plant_is_refused '.github/workflows/new_role.yaml: ' .github/workflows/new_role.yaml 1 $'# nothing\n'
+check "a listed job that runs a direct command is refused" role_plant_is_refused "$direct" "$role_file" 1 $'\n      - run: aws sts assume-role --role-arn "$ROLE" --role-session-name ci\n'
+# A new file that assumes a role is refused under either file ending and as a composite action, by the credentials action and by a direct command.
+for file in workflows/new_role.yml workflows/new_role.yaml actions/new_role/action.yml actions/new_role/action.yaml; do
+  if [[ "$file" == actions/* ]]; then head=$'runs:\n  using: composite\n  steps:\n'; else head=$'on: push\njobs:\n  new:\n    steps:\n'; fi
+  check "a new role file $file without a tested check is refused" role_plant_is_refused "$unlisted" ".github/$file" 1 "$head"$'      - uses: aws-actions/configure-aws-credentials@v0\n        with:\n          role-to-assume: '"$new_secret"$'\n'
+  for command in 'aws sts assume-role --role-arn role --role-session-name ci' 'aws --region us-west-2 sts assume-role-with-web-identity' 'aws sts assume-role-with-saml' 'curl "https://sts.amazonaws.com/?Action=AssumeRole"' 'python -c "client.assume_role()"'; do
+    check "a new file $file that runs $command is refused" role_plant_is_refused "$direct" ".github/$file" 1 "$head"$'      - run: |\n          '"$command"$'\n'
+  done
+done
+rm -rf "$role_dir"
 
 # --- the headroom report of the CI Headroom Report job ---------------------------------------------------------------------------------------------
 # It is not a gating job: it fails and names each leg that used over 80% of its timeout (whole job time from the jobs API), is missing from the run or has no limit.

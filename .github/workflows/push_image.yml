@@ -4,7 +4,7 @@ name: Push image
 # the owner sets the repository variable OIDC_DELIVERY_ENABLED to true (project guide: OIDC delivery). The image-push environment holds the
 # owner's approval for each push of a new digest. Only images of kind build run here. Mirrors and source builds stay with the
 # push_images plan until that tool has a mode that reads the registry from the environment instead of an AWS profile. The build pulls hardened bases from dhi.io; the image
-# push role reads the token from Secrets Manager and the Docker ID comes from a repository variable (the sign-in step below).
+# push role reads the token from Secrets Manager. The role ARN and the Docker ID are secrets of the image-push environment, because GitHub prints a variable in the public log.
 on:
   workflow_dispatch:
     inputs:
@@ -60,26 +60,32 @@ jobs:
           python scripts/quality/install_tools.py --tool uv
           python -m scripts.quality.lock_env images
 
+      - name: Check the image push role secret
+        env:
+          AWS_ROLE_IMAGE_PUSH: ${{ secrets.AWS_ROLE_IMAGE_PUSH }}
+        run: |
+          [[ -n "${AWS_ROLE_IMAGE_PUSH:-}" ]] || { echo "Owner task: set the secret AWS_ROLE_IMAGE_PUSH of the GitHub environment image-push to the ARN of the image push role (gh_image_push of infra/iam). A variable shows the AWS account number in the public log." >&2; exit 1; }
+
       - name: Assume the image push role
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
-          role-to-assume: ${{ vars.AWS_ROLE_IMAGE_PUSH }}
+          role-to-assume: ${{ secrets.AWS_ROLE_IMAGE_PUSH }}
           aws-region: ${{ vars.AWS_REGION }}
           role-session-name: gh_image_push
           mask-aws-account-id: true
 
       # The hardened base images (dhi.io) refuse an anonymous pull, and a hosted runner starts signed out. The login is the owner's Docker ID and read-only token (project
-      # rule 35, amended Dec 15 2026). The Docker ID and the name of the token's Secrets Manager secret are two repository variables that the owner sets (neither is a
-      # secret); the owner creates the secret by hand. The image push role reads that one secret; no GitHub secret holds the token. It is masked as soon as it is read and
+      # rule 35, amended Dec 15 2026). The Docker ID is a secret of the image-push environment and the name of the token's Secrets Manager secret is a repository
+      # variable. The owner sets both and creates the Secrets Manager secret by hand. The image push role reads that one secret; no GitHub secret holds the token. It is masked as soon as it is read and
       # goes to the login on standard input, never on a command line, and it is not exported to any program. The name goes in the --secret-id=<name> form, so a name that
       # starts with a dash is not read as an option.
       - name: Sign in to the hardened image registry
         env:
           AWS_REGION: ${{ vars.AWS_REGION }}
-          DHI_USERNAME: ${{ vars.DHI_USERNAME }}
+          DHI_USERNAME: ${{ secrets.DHI_USERNAME }}
           DHI_TOKEN_SECRET_NAME: ${{ vars.DHI_TOKEN_SECRET_NAME }}
         run: |
-          [[ -n "${DHI_USERNAME:-}" ]] || { echo "Owner task: set the GitHub Actions repository variable DHI_USERNAME to your Docker ID. It is not a secret." >&2; exit 1; }
+          [[ -n "${DHI_USERNAME:-}" ]] || { echo "Owner task: set the secret DHI_USERNAME of this job's GitHub environment to your Docker ID. A variable shows it in the public log." >&2; exit 1; }
           [[ -n "${DHI_TOKEN_SECRET_NAME:-}" ]] || { echo "Owner task: set the GitHub Actions repository variable DHI_TOKEN_SECRET_NAME to the Secrets Manager name of the Docker read token. It is not a secret." >&2; exit 1; }
           # The token is one line. The decoded value is checked inside jq, before it reaches the shell: command substitution strips the line feeds at the end of its output, and
           # a value of more than one line would make its first line the text of the mask command and print the rest unmasked. jq exits 3 for a line break and 4 for a value

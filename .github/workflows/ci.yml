@@ -1478,12 +1478,16 @@ jobs:
 
   # The image checks run in a workflow file of their own, .github/workflows/image_checks.yml, because the CI image role is trusted for that file by its path. A called
   # workflow can only lower the permissions of this job, so the OIDC token is granted here. It is the one job here that may ask for one.
+  # The two secrets belong to the ci-image-checks environment of the called job. GitHub gives that job their values only when the call names them.
   orchestration_image:
     name: Orchestration Image Checks
     permissions:
       contents: read
       id-token: write
     uses: ./.github/workflows/image_checks.yml
+    secrets:
+      AWS_ROLE_CI_IMAGE: ${{ secrets.AWS_ROLE_CI_IMAGE }}
+      DHI_USERNAME: ${{ secrets.DHI_USERNAME }}
 
   # The acquisition tests run as six shards that share the work by measured time (config/acquisition/shard_weights.json). Each shard records its
   # coverage without a target. The combining job below is the "Acquisition Checks" gate: it needs every shard, merges their coverage and enforces

@@ -43,7 +43,7 @@ The install script builds every environment with one Python 3.13 interpreter, th
    | `ENVIRONMENT` | The environment name (`dev`) |
    | `S3_BUCKET` | The project data bucket |
    | `ALERT_EMAIL` | Optional. One address for every project alert topic (failed runs and cost alerts). Empty creates no subscription |
-   | `DHI_USERNAME` | Optional until an image build. The Docker ID that signs in to `dhi.io` for the hardened base images. Not a secret. The bootstrap step `scripts.infrastructure.external_secrets` asks for it |
+   | `DHI_USERNAME` | Optional until an image build. The Docker ID that signs in to `dhi.io` for the hardened base images. No password, but it names a person, so keep it out of public text. The bootstrap step `scripts.infrastructure.external_secrets` asks for it |
    | `DHI_TOKEN_SECRET_NAME`, `BLS_SECRET_NAME`, `CENSUS_SECRET_NAME`, `HUD_SECRET_NAME`, `JEV_SECRET_NAME` | Optional. The Secrets Manager names of the five shared secrets: the Docker read token and the application programming interface (API) keys of the Bureau of Labor Statistics (BLS), the Census Bureau, the U.S. Department of Housing and Urban Development (HUD) and Jev. Empty keeps the committed default name. Names only, never a value |
 
 3. Store no secret in `.env` or in any other file on the host. Project secrets live in AWS Systems Manager Parameter Store. The five shared secrets (the Docker read token `dhi_token` and the BLS, Census, HUD and Jev API keys) live in AWS Secrets Manager. Create each shared secret by hand, because several projects share them and no project's teardown may delete one. Then set up their names in this order:
@@ -60,12 +60,18 @@ The install script builds every environment with one Python 3.13 interpreter, th
    5. Apply the IAM stack (an owner step): the first time with the administrator profile, as step 2 of the data key cutover says, later with the project profile. After steps 4 and 5, the project user may read all five secrets. The image push role and the CI image role may each read only the Docker read token (`dhi_token`).
    6. Run the command of step 1 again. It checks that each secret exists and can be read. If one cannot be read, the command stops with the missing names and the steps to create them by hand. The command records the names, makes no call and repeats this order in two cases: before the render exists and when the render holds other names than `.env`.
 
-   The image push workflow and the `Orchestration Image Checks` job of the continuous integration (CI) workflow (`.github/workflows/image_checks.yml`) read two GitHub Actions repository variables that you set:
+   The GitHub Actions workflows of this public repository print every variable in their public logs. GitHub masks secrets. A role's Amazon Resource Name (ARN) holds the AWS account number and the Docker ID names a person, so set these as secrets of the GitHub environment that the job uses:
 
-   - `DHI_USERNAME`: your Docker ID.
-   - `DHI_TOKEN_SECRET_NAME`: the secret name of the token.
+   | Environment | Workflow | Secrets |
+   | --- | --- | --- |
+   | `ci-image-checks` | `image_checks.yml`, the `Orchestration Image Checks` job of the continuous integration (CI) workflow | `AWS_ROLE_CI_IMAGE`, `DHI_USERNAME` |
+   | `image-push` | `push_image.yml` | `AWS_ROLE_IMAGE_PUSH`, `DHI_USERNAME` |
+   | `model-api-deploy` | `deploy_model_api.yml` | `AWS_ROLE_DEPLOY` |
+   | `code-staging` | `stage_code.yml` | `AWS_ROLE_CODE_STAGING` |
 
-   Each workflow assumes its own IAM role from a repository variable that holds the Amazon Resource Name (ARN) of the role: `AWS_ROLE_IMAGE_PUSH` for the push workflow and `AWS_ROLE_CI_IMAGE` for the CI job. The region is in `AWS_REGION`. None of these variables is a secret. The CI job runs in the GitHub environment `ci-image-checks`, which needs no approval and must allow every branch.
+   Set each one with `gh secret set <NAME> --env <ENVIRONMENT>`. The command asks for the value. The `ci-image-checks` environment needs no approval and must allow every branch.
+
+   Two settings are repository variables: `AWS_REGION` and `DHI_TOKEN_SECRET_NAME`, the secret name of the Docker read token. Logs show both, so use a secret name that holds no account number and no person's name.
 
 ### How the install script builds environments
 
