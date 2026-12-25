@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from scripts.command_flags import Once
 from scripts.quality import case_shards
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -114,6 +115,7 @@ def snapshot(suite: str) -> dict[str, str]:
         ROOT / "data_contracts/lakehouse/gold_contract.json",
         ROOT / "uv.lock",
         ROOT / "pyproject.toml",
+        ROOT / "scripts/command_flags.py",
         ROOT / "scripts/process.py",
         ROOT / "scripts/lakehouse/pipeline_build.py",
         ROOT / "scripts/lakehouse/run_gold_e2e.py",
@@ -260,7 +262,7 @@ def combine(suite: str, count: int, directory: Path) -> dict[str, Any]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("plan", "combine", "gather"))
-    parser.add_argument("--suite", choices=SUITES)
+    parser.add_argument("--suite", action=Once, choices=SUITES)
     parser.add_argument("--count", type=int)
     parser.add_argument("--directory", type=Path)
     parser.add_argument("--downloads", type=Path, help="gather: the folder with one subfolder per downloaded shard artifact")

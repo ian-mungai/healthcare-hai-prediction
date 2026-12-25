@@ -13,6 +13,7 @@ from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
 from scripts.acquisition import registry_additions as module
+from scripts.command_flags import Once
 
 FILES = ("source_registry.json", "source_registry_lock.json", "registry_additions.json", "registry_additions_lock.json")
 
@@ -113,9 +114,9 @@ def focused_boundary(case: Path, boundary: str, call: str) -> None:
 def main() -> None:
     """Parse the closed probe interface and run a known CLI or guard call."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", required=True, type=Path)
-    parser.add_argument("--call", required=True, choices=("write_lock", "check_lock", "source_metadata", "publisher_evidence"))
-    parser.add_argument("--boundary", choices=tuple(BOUNDARY_RULES))
+    parser.add_argument("--case", action=Once, required=True, type=Path)
+    parser.add_argument("--call", action=Once, required=True, choices=("write_lock", "check_lock", "source_metadata", "publisher_evidence"))
+    parser.add_argument("--boundary", action=Once, choices=tuple(BOUNDARY_RULES))
     parser.add_argument("--mutation", action="append", choices=tuple(PROBE_REPLACEMENTS), default=[])
     args = parser.parse_args()
     if args.boundary is None:

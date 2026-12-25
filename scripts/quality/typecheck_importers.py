@@ -195,7 +195,7 @@ def main() -> int:
     refs, base = ([start, end], start) if start and end else (["--cached"], "HEAD")
     try:
         changed, importers, pending = selection(root, refs, base)
-    except (ValueError, SyntaxError, OSError, TimeoutExpired) as error:
+    except (ValueError, OSError, TimeoutExpired) as error:
         sys.stderr.write(f"typecheck-importers: {error}\n")
         return 1
     targets = [*changed, *importers]

@@ -24,6 +24,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, NoReturn
 
+from scripts.command_flags import Once
 from scripts.infrastructure.render_platform_config import NO_STATE_TEXT, made_up_empty_state
 from scripts.infrastructure.render_project_config import ConfigurationError, load_alert_email, load_configuration, storage_data_key_arn
 from scripts.process import CompletedProcess, TimeoutExpired, run_command
@@ -495,7 +496,7 @@ def parser() -> argparse.ArgumentParser:
         item.add_argument("--destroy", action="store_true")
         item.set_defaults(function=function)
     item = commands.add_parser("subscriptions")
-    item.add_argument("--expect", choices=("any", "confirmed", "none"), default="any")
+    item.add_argument("--expect", action=Once, choices=("any", "confirmed", "none"), default="any")
     item.set_defaults(function=command_subscriptions)
     for name, function in (("prepare", command_prepare), ("topics", command_topics), ("state", command_state)):
         commands.add_parser(name).set_defaults(function=function)

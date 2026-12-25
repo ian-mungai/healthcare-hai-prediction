@@ -10,6 +10,7 @@ from pathlib import Path
 
 from scripts.acquisition import source_metadata as module
 from scripts.acquisition.source_registry import load_registry
+from scripts.command_flags import Once
 
 IDS = ["acs_b16005", "acs_b25070", "svi", "acs_zz999"]
 # The one condition of the named table rule; the switched-off copy lives in the work folder and the repository source is never rewritten.
@@ -19,7 +20,7 @@ CONDITION = "if not rules and dataset_id in named_tables:"
 def main() -> int:
     """Print the placements and the unplaced IDs of IDS as JSON."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mode", choices=("real", "removed"), required=True)
+    parser.add_argument("--mode", action=Once, choices=("real", "removed"), required=True)
     parser.add_argument("--workdir", type=Path, required=True)
     arguments = parser.parse_args()
     if arguments.mode == "removed":

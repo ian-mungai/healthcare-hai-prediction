@@ -14,6 +14,7 @@ import argparse
 import json
 import sys
 
+from scripts.command_flags import Once
 from scripts.lakehouse.namespace_binding import SMOKE_NAMESPACE, namespace_name
 
 NAMESPACE = SMOKE_NAMESPACE
@@ -24,7 +25,7 @@ def main(argv: list[str] | None = None) -> int:
     from scripts.lakehouse.session import job_memory, spark_session
 
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--namespace", type=namespace_name, default=NAMESPACE)
+    parser.add_argument("--namespace", action=Once, type=namespace_name, default=NAMESPACE)
     args = parser.parse_args(argv)
     namespace = args.namespace
     table = f"{namespace}.round_trip"

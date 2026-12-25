@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Any
 
 from orchestration import launcher
+from scripts.command_flags import Once
 from scripts.lakehouse import gold_checks, package_fixture, run_gold_e2e, silver
 from scripts.process import run_command
 
@@ -813,7 +814,7 @@ def main() -> int:
     )
     parser.add_argument("--check-suites", action="store_true", help="static checks only, no Docker; fails when the suites differ from their sources")
     parser.add_argument("--build-file", type=Path, help="run the fixture stage on a finished build instead of building: an iteration run, not commit evidence")
-    parser.add_argument("--inject", choices=FAULTS, help="raise a fault in the fixture stage to show that the report is still written")
+    parser.add_argument("--inject", action=Once, choices=FAULTS, help="raise a fault in the fixture stage to show that the report is still written")
     parser.add_argument("--test-registry", help="a test registry folder (for runs before the real registry serves the launcher, and tests of this runner)")
     args = parser.parse_args()
     package_fixture.TEST_REGISTRY = args.test_registry

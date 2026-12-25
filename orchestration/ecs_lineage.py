@@ -1242,8 +1242,9 @@ def parser() -> argparse.ArgumentParser:
     )
     sub = command.add_subparsers(dest="command", required=True)
     replay_command = sub.add_parser("replay", help="print the events of one step's attempt, one JSON line each, and optionally send them")
-    for name in ("--bucket", "--job", "--run-id", "--template", "--dag-id", "--task-id", "--dag-run-id"):
-        replay_command.add_argument(name, required=True)
+    replay_command.add_argument("--job", action="append", required=True, help="one job; a second one is refused")
+    for option in ("--bucket", "--run-id", "--template", "--dag-id", "--task-id", "--dag-run-id"):
+        replay_command.add_argument(option, required=True)
     replay_command.add_argument("--attempt", type=int, required=True)
     replay_command.add_argument("--input-run", help="the input run of a pin template's invocation")
     replay_command.add_argument("--training", help="the training parameters of the invocation, as JSON")
@@ -1252,10 +1253,20 @@ def parser() -> argparse.ArgumentParser:
     return command
 
 
+def read_arguments(argv: Sequence[str]) -> argparse.Namespace:
+    """The settings of a command line. A second ``--job`` is refused here, because this module imports nothing from ``scripts``."""
+    command = parser()
+    args = command.parse_args(argv)
+    if len(args.job) != 1:
+        command.error("argument --job: given more than once")
+    args.job = args.job[0]
+    return args
+
+
 def replay(client: Any, argv: Sequence[str], *, declared: Mapping[str, Any] | None = None, send: tuple[str, str] | None = None) -> list[str]:
     """The events of one step's attempt as canonical JSON lines, rebuilt from the launch records and the evidence; nothing is written to the bucket.
     ``send`` is the receiver address and credential; each event is sent in order, so a repeat sends the same bytes again."""
-    args = parser().parse_args(["replay", *argv])
+    args = read_arguments(["replay", *argv])
     request: dict[str, Any] = {
         "request_version": 2,
         "template": args.template,
@@ -1297,7 +1308,7 @@ def s3_client() -> Any:
 
 def main(argv: Sequence[str] | None = None, client_factory: Callable[[], Any] = s3_client) -> int:
     arguments = list(sys.argv[1:] if argv is None else argv)
-    args = parser().parse_args(arguments)
+    args = read_arguments(arguments)
     if args.send and args.credential_file is None:
         sys.stderr.write("--send needs --credential-file\n")
         return 2

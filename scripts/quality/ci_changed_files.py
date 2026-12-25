@@ -28,6 +28,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+from scripts.command_flags import Once
 from scripts.process import CompletedProcess, TimeoutExpired, run_command
 from scripts.quality import typecheck, typecheck_importers
 
@@ -125,7 +126,7 @@ def run(root: Path, files: list[str], only: Sequence[str] = (), base: str = "HEA
 
     try:
         chosen = [step for step in steps(root, files, importers=importers if not only or "mypy" in only else no_importers) if not only or step["name"] in only]
-    except (ValueError, OSError, SyntaxError, TimeoutExpired) as error:
+    except (ValueError, OSError, TimeoutExpired) as error:
         sys.stdout.write(f"changed-file checks: the import graph failed: {error}\n")
         return 1
     sys.stdout.write(f"changed-file checks: {len(files)} changed files, checks {', '.join(step['name'] for step in chosen) or 'none'}\n")
@@ -146,8 +147,8 @@ def run(root: Path, files: list[str], only: Sequence[str] = (), base: str = "HEA
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--root", type=Path, default=Path.cwd())
-    parser.add_argument("--from", dest="start", default="")
-    parser.add_argument("--to", dest="end", default="")
+    parser.add_argument("--from", action=Once, dest="start", default="")
+    parser.add_argument("--to", action=Once, dest="end", default="")
     parser.add_argument("--file", action="append", default=[], help="a changed path (instead of --from and --to)")
     parser.add_argument(
         "--only", action="append", default=[], choices=("", *NAMES), help="run this check only; repeat it for more. An empty name selects every check"

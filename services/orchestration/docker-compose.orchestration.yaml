@@ -187,6 +187,7 @@ services:
       - ${HAI_ORCH_REPO}/dags:/opt/hai/repo/dags:ro
       - ${HAI_ORCH_REPO}/orchestration:/opt/hai/repo/orchestration:ro
       - ${HAI_ORCH_REPO}/scripts/orchestration:/opt/hai/repo/scripts/orchestration:ro
+      - ${HAI_ORCH_REPO}/scripts/command_flags.py:/opt/hai/repo/scripts/command_flags.py:ro
       - ${HAI_ORCH_REPO}/scripts/process.py:/opt/hai/repo/scripts/process.py:ro
       - ${HAI_ORCH_REPO}/scripts/data_key.py:/opt/hai/repo/scripts/data_key.py:ro
       - ${HAI_ORCH_REPO}/scripts/quality/lock_env.py:/opt/hai/repo/scripts/quality/lock_env.py:ro

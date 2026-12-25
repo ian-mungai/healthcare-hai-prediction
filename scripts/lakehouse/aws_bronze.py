@@ -9,6 +9,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from scripts import phase_failure
+from scripts.command_flags import Once
 from scripts.lakehouse import bronze, bronze_writer, checksums, dictionary, smoke, task_capacity
 
 WORKERS = {
@@ -28,10 +29,10 @@ def main(argv: list[str] | None = None) -> int:
     """Resolve the immutable run binding and execute or describe its one permitted command."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binding", required=True, type=Path)
-    parser.add_argument("--job", required=True, choices=tuple(bronze_writer.MUTATIONS))
+    parser.add_argument("--job", action=Once, required=True, choices=tuple(bronze_writer.MUTATIONS))
     parser.add_argument("--authority-epoch", required=True, type=int, help="current authority epoch verified independently by the worker bootstrap")
-    parser.add_argument("--tables", nargs="*", default=[])
-    parser.add_argument("--fixture-action", choices=("create", "drop"))
+    parser.add_argument("--tables", action=Once, nargs="*", default=[])
+    parser.add_argument("--fixture-action", action=Once, choices=("create", "drop"))
     parser.add_argument("--describe", action="store_true")
     args = parser.parse_args(argv)
     try:

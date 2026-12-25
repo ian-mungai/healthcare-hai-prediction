@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any
 
 from orchestration.training_contract import BASE_RUN
+from scripts.command_flags import Once
 from scripts.features import feature_schema
 from scripts.lakehouse import duckdb_bounds
 
@@ -479,10 +480,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--schema", type=Path, default=DEFAULT_SCHEMA)
     parser.add_argument("--contract", type=Path, default=DEFAULT_CONTRACT)
     parser.add_argument(
-        "--suites", type=Path, nargs="*", default=[], help="suite folders of unexpected-rows expectations (data_contracts/great_expectations/features)"
+        "--suites",
+        action=Once,
+        type=Path,
+        nargs="*",
+        default=[],
+        help="suite folders of unexpected-rows expectations (data_contracts/great_expectations/features)",
     )
     parser.add_argument("--baselines", help="ignored: the features gate has no baselines")
-    parser.add_argument("--feature-set", default="", help="validate this model set's build instead of the single path or base")
+    parser.add_argument("--feature-set", action=Once, default="", help="validate this model set's build instead of the single path or base")
     args = parser.parse_args(list(sys.argv[1:] if argv is None else argv))
     try:
         with private_copy(args.database) as (copy, digest):

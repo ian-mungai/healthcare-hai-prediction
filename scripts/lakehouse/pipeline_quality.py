@@ -8,12 +8,13 @@ import sys
 from pathlib import Path
 
 from orchestration.pipeline_protocol import read_record
+from scripts.command_flags import Once
 
 
 def main() -> int:
     """Run the fixed quality gate and emit its result digest for launcher acceptance."""
     parser = argparse.ArgumentParser(description=__doc__, add_help=False)
-    parser.add_argument("--kind", required=True, choices=("silver", "gold", "cross", "features"))
+    parser.add_argument("--kind", action=Once, required=True, choices=("silver", "gold", "cross", "features"))
     options, arguments = parser.parse_known_args()
     kind = options.kind
     original = sys.argv[1:]

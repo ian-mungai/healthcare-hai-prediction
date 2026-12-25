@@ -45,6 +45,7 @@ from monitoring import drift_check, drift_config
 from monitoring.drift_check import YEAR, CheckError, deadline
 from monitoring.live_workspace import export_run_files, place_snapshot, set_aside_incomplete_snapshots, snapshot_identities, write_bytes
 from orchestration.training_contract import HAI_LABELS, MODEL_LABELS, MODELS, RUN_ID
+from scripts.command_flags import Once
 
 RecordSink = Callable[[dict[str, Any]], None]
 RECORD_SINKS: tuple[RecordSink, ...] = ()
@@ -304,9 +305,9 @@ def run(arguments: Namespace, *, record_sinks: Sequence[RecordSink] = ()) -> Pat
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--model", choices=MODELS, required=True, help="the model whose Production baseline is checked")
-    for name in ("matrix", "manifest", "features"):
-        parser.add_argument(f"--{name}", type=Path, required=True)
+    parser.add_argument("--model", action=Once, choices=MODELS, required=True, help="the model whose Production baseline is checked")
+    for option in ("matrix", "manifest", "features"):
+        parser.add_argument(f"--{option}", type=Path, required=True)
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--out", type=Path, required=True, help="the folder that receives drift_<HAI type>.json and report_<HAI type>.html")
     parser.add_argument("--workspace", type=Path, required=True, help="the Evidently UI workspace folder that receives the snapshot")

@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from infra.iam.scripts.render_policy import PolicyRenderError, load_documents, render_template, terraform_names
+from scripts.command_flags import Once
 from scripts.infrastructure.policy_cases import DATA_KEY
 from scripts.infrastructure.policy_evaluator import Request, UnsupportedPolicyElement, decide, statement_matches
 from scripts.infrastructure.render_project_config import REPO_ROOT
@@ -576,7 +577,7 @@ def main(argv: list[str] | None = None) -> int:
     """Print the offline problems; exit non-zero when there is one. ``--infra`` names a copy of the IAM stack to check."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--infra", type=Path, default=INFRA, help="The IAM stack folder to check.")
-    parser.add_argument("--table", type=Path, default=TABLE, help="The table of role, action and resource rows.")
+    parser.add_argument("--table", action=Once, type=Path, default=TABLE, help="The table of role, action and resource rows.")
     parser.add_argument(
         "--lakehouse", type=Path, default=LAKEHOUSE, help="The folder with layer_acceptance and the publish code, the sources of the evidence files."
     )

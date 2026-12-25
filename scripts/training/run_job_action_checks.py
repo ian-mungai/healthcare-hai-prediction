@@ -8,6 +8,7 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
+from scripts.command_flags import Once
 from scripts.training import job_action_cases
 
 
@@ -15,7 +16,7 @@ def main() -> int:
     """Write the report, name every failed case and fail the process when one fails."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--case")
+    parser.add_argument("--case", action=Once)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     started = datetime.now(UTC).isoformat()

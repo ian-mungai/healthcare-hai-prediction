@@ -29,6 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from scripts.command_flags import Once
 from scripts.infrastructure.policy_workspace import require_confirmed_stop, stop_record, temporary_workspace, until_unconfirmed
 from scripts.infrastructure.terraform_eval import FILES_READ_ABOVE_STACKS, SKIPPED_FOLDERS
 from scripts.process import LaunchPool, ProcessGroupSurvived, TimeoutExpired, run_command
@@ -82,13 +83,7 @@ COPIED = (
     "scripts/infrastructure/policy_workspace.py",
     "scripts/infrastructure/role_boundary_checks.py",
     "scripts/infrastructure/role_boundary_matrix.py",
-    "scripts/data_key.py",
-    "scripts/infrastructure/data_key_cutover.py",
-    "scripts/infrastructure/data_key_policy.py",
-    "scripts/infrastructure/policy_form.py",
-    "scripts/infrastructure/render_jobs_config.py",
-    "scripts/infrastructure/state_migration.py",
-    "scripts/infrastructure/state_protection.py",
+    "scripts/command_flags.py",
 )
 MANAGE, RENDER = COPIED[1], COPIED[0]
 SECRET_STORE, VARIABLES = COPIED[4], COPIED[5]
@@ -1219,7 +1214,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
     parser.add_argument("command", choices=("run", "combine", "inventory"))
     parser.add_argument("--directory", type=Path, help="the folder of the report (run) or of the shard_<K> folders (combine)")
-    parser.add_argument("--shard", help="one-based K/N: run only the defects of this shard (run)")
+    parser.add_argument("--shard", action=Once, help="one-based K/N: run only the defects of this shard (run)")
     parser.add_argument("--count", type=int, help="the number of shards (combine)")
     parser.add_argument("--workers", type=int, default=default_workers(), help="defects run at once (run; default half the processors)")
     parser.add_argument("--deadline", type=float, default=DEFECT_SECONDS, help="seconds each defect's test may run (run)")

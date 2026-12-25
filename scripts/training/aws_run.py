@@ -63,6 +63,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from orchestration import code_digest, mlflow_service, training_contract
 from scripts import phase_failure, resource_peaks
+from scripts.command_flags import Once
 from scripts.infrastructure import startup_check
 from scripts.lakehouse import task_capacity
 from scripts.training import job, promote_lease, promote_receipt, training_metrics
@@ -613,7 +614,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m scripts.training.aws_run", description=__doc__)
     parser.add_argument("phase", choices=PHASES)
     parser.add_argument("--run", required=True)
-    parser.add_argument("--mode", choices=("fixture", "real"), default="real")
+    parser.add_argument("--mode", action=Once, choices=("fixture", "real"), default="real")
     parser.add_argument("--work", type=Path, default=Path("/workspace"))
     values = parser.parse_args(argv)
     if not re.fullmatch(training_contract.RUN_ID, values.run):

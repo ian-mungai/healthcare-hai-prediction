@@ -50,6 +50,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
+from scripts.command_flags import Once
 from scripts.features import feature_schema as schema_module
 from scripts.features import features_input, features_publish, features_publish_cases, materialize_cases, rebuild_cases
 from scripts.lakehouse import feature_columns as columns
@@ -3412,7 +3413,7 @@ def publish_offline(report: Report, report_folder: Path) -> None:
 def main() -> int:
     """Run one mode and write the report."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--mode", required=True, choices=MODES)
+    parser.add_argument("--mode", action=Once, required=True, choices=MODES)
     parser.add_argument("--output-directory", type=Path)
     args = parser.parse_args()
     report = Report()

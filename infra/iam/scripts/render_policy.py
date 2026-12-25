@@ -33,6 +33,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from scripts.command_flags import Once
 from scripts.infrastructure.render_project_config import (
     PREPARATION_PATH,
     PUBLISHER_SECRET_VARIABLES,
@@ -287,6 +288,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--stack",
+        action=Once,
         type=Path,
         help="An initialized IAM stack folder without a backend that Terraform evaluates for the boundary names (default: a scratch copy of infra/iam).",
     )

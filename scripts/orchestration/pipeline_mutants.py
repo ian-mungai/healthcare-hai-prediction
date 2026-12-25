@@ -425,7 +425,7 @@ MUTANTS = (
     Mutant(
         "the host command's parser refuses a start stage that is not a stage",
         TRIGGER,
-        '"--start-from", choices=PIPELINE_STAGES, help=',
+        '"--start-from", action=Once, choices=PIPELINE_STAGES, help=',
         '"--start-from", help=',
         "trigger",
     ),

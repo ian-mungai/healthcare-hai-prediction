@@ -35,6 +35,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
+from scripts.command_flags import Once
 from scripts.features import feast_cases, feast_job, feast_materialize, historical
 from scripts.features import online_protocol as online
 from scripts.features import publication_reads as reads
@@ -1895,7 +1896,7 @@ def cases_for(part: str) -> dict[str, tuple[Callable[[Checker], None], str]]:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
-    parser.add_argument("--part", choices=("fake", "redis", "image"), required=True)
+    parser.add_argument("--part", action=Once, choices=("fake", "redis", "image"), required=True)
     parser.add_argument("--case", action="append", default=[])
     parser.add_argument("--report-dir")
     args = parser.parse_args(list(sys.argv[1:] if argv is None else argv))

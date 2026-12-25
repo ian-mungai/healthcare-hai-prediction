@@ -979,7 +979,7 @@ def parser() -> argparse.ArgumentParser:
     steps.add_parser("check")
     steps.add_parser("inspect")
     principal = steps.add_parser("principal")
-    principal.add_argument("--identity", required=True, choices=IDENTITIES)
+    principal.add_argument("--identity", action="append", required=True, choices=IDENTITIES, help="one identity; a second one is refused")
     principal.add_argument("--namespace-approval", help="the owner's approval ID for creating this identity's absent namespaces")
     restore = steps.add_parser("restore")
     restore.add_argument("--dry-run", action="store_true", help="report what would change and write nothing")
@@ -1004,7 +1004,12 @@ def run(args: argparse.Namespace, services: Services) -> dict[str, Any]:
 
 
 def main(argv: list[str] | None = None, services: Services | None = None) -> int:
-    args = parser().parse_args(argv)
+    cli = parser()
+    args = cli.parse_args(argv)
+    if args.step == "principal":
+        if len(args.identity) != 1:  # Checked here: this module loads only the project modules that its E2E names.
+            cli.error("argument --identity: given more than once")
+        args.identity = args.identity[0]
     try:
         result = run(args, services or HostServices(os.environ))
     except (catalog_restore.RestoreError, StateError, secret_store.SecretStoreError, bronze_writer.BindingError, OSError, ValueError) as error:

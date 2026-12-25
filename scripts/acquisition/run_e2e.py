@@ -22,6 +22,7 @@ from scripts.acquisition.data_paths import current
 from scripts.acquisition.s3_store import AwsCli, approved_encryption, encoded_json, fingerprint, preflight, write_once
 from scripts.acquisition.source_registry import canonical_hash, load_registry, read_json
 from scripts.acquisition.transport import CaptureError
+from scripts.command_flags import Once
 from scripts.infrastructure.render_project_config import REPO_ROOT, load_configuration
 from scripts.process import SubprocessError
 
@@ -252,7 +253,7 @@ def main() -> None:
     """Run the command-line workflow with the supplied arguments and report its outcome."""
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     parser = argparse.ArgumentParser(description="Real publisher HTTPS, ZIP extraction and S3 E2E; --execute opts into bounded writes. No cleanup.")
-    parser.add_argument("--scenario", required=True, type=Path)
+    parser.add_argument("--scenario", action=Once, required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--execute", action="store_true")
     args = parser.parse_args()

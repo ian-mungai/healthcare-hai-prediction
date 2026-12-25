@@ -50,6 +50,7 @@ from pathlib import Path
 from typing import TypeGuard
 
 from scripts.process import run_command
+from scripts.quality.source_reads import UnreadableSource, source_lines, source_text, source_tree
 
 LAUNCHER = "orchestration/launcher.py"
 EXEMPT = {
@@ -967,15 +968,16 @@ def ctypes_finding(path: str, node: ast.Import | ast.ImportFrom) -> Finding:
     return Finding(f"{path}:{node.lineno}", "ctypes is imported. It can call the C library's process functions")
 
 
-def parse(root: Path, paths: list[str]) -> dict[str, FileModel]:
-    """Parse the Python files among the paths; an unparsable file is skipped (the Python checks report it)."""
+def parse(root: Path, paths: list[str], refused: list[Finding] | None = None) -> dict[str, FileModel]:
+    """Parse the Python files among the paths. A file that Python cannot read or parse has no model; ``refused`` receives a finding for it."""
     models = {}
     for relative in paths:
         if relative.endswith(".py") and (root / relative).is_file():
             try:
-                models[relative] = FileModel(relative, ast.parse((root / relative).read_text(errors="replace")))
-            except SyntaxError:
-                continue
+                models[relative] = FileModel(relative, source_tree((root / relative).read_bytes(), relative))
+            except UnreadableSource as error:
+                if refused is not None:
+                    refused.append(Finding(f"{relative}:{error.line}", f"the module {error.problem}, so the check cannot judge it"))
     return models
 
 
@@ -1003,7 +1005,7 @@ def dependencies(models: dict[str, FileModel], relative: str, root: Path) -> dic
 
 def site_entry(models: dict[str, FileModel], relative: str, root: Path, line: int, problem: str, occurrences: int, reason: str) -> dict[str, object]:
     """A reviewed-site entry for the current source (used by the coordinating agent to write ``REVIEWED``)."""
-    code = (root / relative).read_text(errors="replace").splitlines()[line - 1].strip()
+    code = source_lines(source_text((root / relative).read_bytes()))[line - 1].strip()
     return {
         "path": relative,
         "line": line,
@@ -1022,25 +1024,23 @@ HISTORY_VERSIONS = 200
 
 def code_lines(text: str, code_sha: str) -> list[int]:
     """The 1-based lines of a text whose stripped content has the given SHA-256."""
-    return [number for number, line in enumerate(text.splitlines(), 1) if hashlib.sha256(line.strip().encode()).hexdigest() == code_sha]
+    return [number for number, line in enumerate(source_lines(text), 1) if hashlib.sha256(line.strip().encode()).hexdigest() == code_sha]
 
 
 def reviewed_text(root: Path, relative: str, file_sha: str) -> str | None:
     """The reviewed version of a file: the working copy, the staged copy or the HEAD copy whose SHA-256 is the entry's file hash."""
     if sha256_file(root / relative) == file_sha:
-        return (root / relative).read_text(errors="replace")
+        return source_text((root / relative).read_bytes())
     revisions = [":", "HEAD:"]
     # After a rebase or a commit the reviewed copy is often only in history: look through the file's recent versions on any ref.
     listed = run_command("git", ["log", "--all", "--format=%H", f"-n{HISTORY_VERSIONS}", "--", relative], cwd=root, timeout=60)
     if listed.returncode == 0:
         revisions += [f"{commit}:" for commit in listed.stdout.split()]
     for revision in revisions:
-        try:
-            shown = run_command("git", ["show", f"{revision}{relative}"], cwd=root, timeout=60)
-        except UnicodeDecodeError:
-            continue
-        if shown.returncode == 0 and hashlib.sha256(shown.stdout.encode()).hexdigest() == file_sha:
-            return shown.stdout
+        shown = run_command("git", ["show", f"{revision}{relative}"], cwd=root, timeout=60, errors="surrogateescape", keep_newlines=True)
+        data = shown.stdout.encode(errors="surrogateescape")
+        if shown.returncode == 0 and hashlib.sha256(data).hexdigest() == file_sha:
+            return source_text(data)
     return None
 
 
@@ -1088,7 +1088,7 @@ def rebind(root: Path, reviewed_file: Path) -> tuple[list[str], list[str]]:
             failures.append(f"{relative}:{old}: the file is missing or does not parse")
             updated.append(entry)
             continue
-        text = (root / relative).read_text(errors="replace")
+        text = source_text((root / relative).read_bytes())
         line, problem = rebound_line(root, entry, text)
         if line is None:
             failures.append(f"{relative}:{old}: {problem}")
@@ -1106,9 +1106,11 @@ def rebind(root: Path, reviewed_file: Path) -> tuple[list[str], list[str]]:
                 changes.append(f"dependency {relative}: {name} {was} -> {now}")
         updated.append(new)
     for entry in updated:
-        lines = (root / str(entry["path"])).read_text(errors="replace").splitlines() if (root / str(entry["path"])).is_file() else []
+        if failures:
+            break
+        lines = source_lines(source_text((root / str(entry["path"])).read_bytes()))
         number = int(str(entry["line"]))
-        if not failures and not (0 < number <= len(lines) and hashlib.sha256(lines[number - 1].strip().encode()).hexdigest() == entry["code_sha256"]):
+        if not (0 < number <= len(lines) and hashlib.sha256(lines[number - 1].strip().encode()).hexdigest() == entry["code_sha256"]):
             failures.append(f"{entry['path']}:{number}: the pointer does not name the reviewed code after the rebind")
     if failures or not changes:
         return changes if not failures else [], failures
@@ -1122,7 +1124,7 @@ def rebind(root: Path, reviewed_file: Path) -> tuple[list[str], list[str]]:
 def reviewed_findings(entries: list[dict[str, object]], found: list[Finding], models: dict[str, FileModel], relative: str, root: Path) -> list[Finding]:
     """The findings left after the reviewed entries of one file: an entry clears its findings only while the file, its imported modules,
     its finding class and its occurrence count are exactly as reviewed; an entry that does not match is a finding itself."""
-    lines = (root / relative).read_text(errors="replace").splitlines()
+    lines = source_lines(source_text((root / relative).read_bytes()))
     left = list(found)
     for entry in entries:
         code_sha = str(entry["code_sha256"])
@@ -1148,15 +1150,16 @@ def reviewed_findings(entries: list[dict[str, object]], found: list[Finding], mo
 
 def check(paths: list[str], root: Path, reviewed_file: Path | None = None) -> list[Finding]:
     """Every finding in the named files, relative to the repository root. Wrappers are discovered over every tracked file as well, so a
-    named file's call of a wrapper defined elsewhere is judged by its arguments. The exempt files are checked for a ctypes import only. Each named path,
-    relative, absolute or with "." or ".." parts, is first made relative to the root, so the same file meets the same rules whatever form names it."""
+    named file's call of a wrapper defined elsewhere is judged by its arguments. A module that Python cannot read or parse could define a wrapper, so it is a
+    finding, named or not. The exempt files are checked for a ctypes import only. Each named path, relative, absolute or with "." or ".." parts, is first made
+    relative to the root, so the same file meets the same rules whatever form names it."""
     selected = [str((root / name).resolve().relative_to(root.resolve())) for name in paths]
     named = [relative for relative in selected if relative not in EXEMPT and (root / relative).is_file()]
     findings: list[Finding] = []
-    for relative, model in parse(root, [relative for relative in selected if relative in EXEMPT]).items():
+    for relative, model in parse(root, [relative for relative in selected if relative in EXEMPT], findings).items():
         findings += [ctypes_finding(relative, node) for node in ast.walk(model.tree) if imports_ctypes(node)]
     everything = sorted({*named, *(name for name in tracked_files(root) if name.endswith(".py") and name not in EXEMPT)})
-    models = parse(root, everything)
+    models = parse(root, everything, findings)
     checker = Checker(models)
     checker.discover_resolvers()
     checker.discover_wrappers()

@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any
 
 from orchestration import launcher
+from scripts.command_flags import Once
 from scripts.lakehouse import run_lock
 from scripts.process import run_command
 
@@ -496,7 +497,7 @@ def main() -> int:
     command.add_argument("--out", type=Path, required=True)
     command.add_argument("--fixture-lakehouse", type=Path, help="the fixture bronze database, so the staging views can be read")
     command = commands.add_parser("check", help="select, build and compare a package's patched project")
-    command.add_argument("--package", required=True)
+    command.add_argument("--package", action=Once, required=True)
     command.add_argument("--selector", type=Path, required=True, help="the frozen selector contract")
     command.add_argument("--patch", type=Path, action="append", default=[], help="a patch against dbt/ (paths a/dbt/...), applied in order")
     command.add_argument("--record", action="store_true", help="record the effective selection once")

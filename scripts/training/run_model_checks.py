@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from scripts.command_flags import Once
 from scripts.training.model_cases import scenarios, source_paths
 
 
@@ -18,7 +19,7 @@ def main() -> int:
     """Write a repeatable local report and fail visibly on a case or source-identity change."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--case")
+    parser.add_argument("--case", action=Once)
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[2]
     args.output.mkdir(parents=True, exist_ok=True)

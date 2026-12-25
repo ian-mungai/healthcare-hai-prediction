@@ -14,6 +14,7 @@ from pathlib import Path
 from types import FrameType, ModuleType
 from typing import Any
 
+from scripts.command_flags import Once
 from scripts.training.job_failure import EXIT_DEADLINE, EXIT_NOT_IMPLEMENTED, JobFailure
 from scripts.training.job_failure import EXIT_FAILED as EXIT_FAILED
 
@@ -80,10 +81,10 @@ def parser() -> argparse.ArgumentParser:
     """Describe the rendered command line: the action and the options the training renderer always passes."""
     result = argparse.ArgumentParser(prog="python -m scripts.training.job", description=__doc__)
     result.add_argument("action", choices=ACTIONS)
-    result.add_argument(OPTIONS["run"])
-    result.add_argument(OPTIONS["mode"], choices=("fixture", "real"))
+    result.add_argument(OPTIONS["run"], action=Once)
+    result.add_argument(OPTIONS["mode"], action=Once, choices=("fixture", "real"))
     for name in ("run_dir", "parameters", "snapshot_record"):
-        result.add_argument(OPTIONS[name], type=Path)
+        result.add_argument(OPTIONS[name], action=Once, type=Path)
     return result
 
 

@@ -91,7 +91,7 @@ def main() -> int:
     """Check baked verification dependencies or prepare an externally pinned job tree."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--self-check", action="store_true")
-    parser.add_argument("--job", type=Path)
+    parser.add_argument("--job", type=Path, action="append", help="one job file; a second one is refused")
     parser.add_argument("--job-sha256")
     parser.add_argument("--inputs", type=Path)
     parser.add_argument("--workspace", type=Path)
@@ -108,15 +108,16 @@ def main() -> int:
             sys.stdout.write('{"status":"verified_dependencies","scope":"archive_verification_only"}\n')
             return 0
         if (
-            any(
+            len(args.job or ()) != 1
+            or any(
                 value is None
-                for value in (args.job, args.job_sha256, args.inputs, args.workspace, args.run_id, args.generation, args.attempt_id, args.try_id, args.template)
+                for value in (args.job_sha256, args.inputs, args.workspace, args.run_id, args.generation, args.attempt_id, args.try_id, args.template)
             )
             or args.timeout_seconds <= 0
         ):
-            parser.error("a job digest, inputs, fresh workspace and every external identity are required")
+            parser.error("one job file, its digest, inputs, a fresh workspace and every external identity are required")
         expected = {"run_id": args.run_id, "generation": args.generation, "attempt_id": args.attempt_id, "try_id": args.try_id, "template": args.template}
-        result = prepare(args.job, args.job_sha256, args.inputs, args.workspace, expected, time.monotonic() + args.timeout_seconds, integrity)
+        result = prepare(args.job[0], args.job_sha256, args.inputs, args.workspace, expected, time.monotonic() + args.timeout_seconds, integrity)
         sys.stdout.write(integrity.canonical(result).decode() + "\n")
         return 0
     except (RuntimeError, ValueError, OSError, KeyError, TypeError, ImportError) as error:

@@ -45,7 +45,6 @@ one branch, the pushed commit in every checkout and a job list equal to ``config
 
 from __future__ import annotations
 
-import ast
 import base64
 import contextlib
 import copy
@@ -76,7 +75,7 @@ from scripts.quality import case_shards, ci_groups, ci_hooks, core_commands, lau
 from scripts.quality import pre_push as pre_push_module
 from scripts.quality.repo_checks import load_yaml
 from scripts.quality.scratch_worktree import ScratchWorktrees
-from scripts.quality.source_reads import source_inputs
+from scripts.quality.source_reads import source_inputs, source_tree
 
 ROOT = Path(__file__).resolve().parents[2]
 PYTHON = ROOT / ".venv" / "bin" / "python"
@@ -158,6 +157,7 @@ COPIED = (
     "scripts/lakehouse/feature_shards.py",
     "scripts/lakehouse/run_feature_sources_e2e.py",
     "scripts/lakehouse/run_feature_columns_e2e.py",
+    "scripts/command_flags.py",
     "scripts/quality/ci_hooks.py",
     "config/quality/docker_calls_reviewed.json",
     # Files that copied checks read: the Docker-call entries bind these sources, the name-order hook reads its exception list and the shard
@@ -1764,12 +1764,12 @@ def overlay_problems(tracked: set[str], committed: dict[str, Any], line: str) ->
     if anchor not in original:
         return []
     changed = original.replace(anchor, anchor + line, 1)
-    read_text = Path.read_text
+    read_bytes = Path.read_bytes
 
-    def overlay(path: Path, *args: Any, **kwargs: Any) -> str:
-        return changed if path == target else read_text(path, *args, **kwargs)
+    def overlay(path: Path) -> bytes:
+        return changed.encode() if path == target else read_bytes(path)
 
-    with mock.patch.object(Path, "read_text", overlay):
+    with mock.patch.object(Path, "read_bytes", overlay):
         return launcher_inputs.problems(ROOT, tracked, committed)
 
 
@@ -2957,7 +2957,7 @@ def state_migration_selection_case() -> dict[str, Any]:
     while waiting:
         path = waiting.pop()
         modules.add(path)
-        names = launcher_inputs.imported_modules(ast.parse((ROOT / path).read_text(encoding="utf-8")), path)
+        names = launcher_inputs.imported_modules(source_tree((ROOT / path).read_bytes(), path), path)
         waiting |= {file for name in names for file in launcher_inputs.module_files(name, tracked)} - modules
     readers = ("scripts.infrastructure.run_state_migration_e2e", "scripts.infrastructure.owner_order_case", "scripts.infrastructure.state_migration")
     named = set(reader_inputs(readers, tracked))
@@ -4539,6 +4539,7 @@ def parallel_plan_cases(scratch: Path) -> list[dict[str, Any]]:
     base = scratch / "parallel_plan_base"
     names = [
         "scripts/run_ci.sh",
+        "scripts/command_flags.py",
         "scripts/process.py",
         "scripts/quality/ci_groups.py",
         "config/quality/ci_groups.json",
@@ -6122,7 +6123,7 @@ MANUAL_FINGERPRINTS = {
     "check-jsonschema": "3b0e5a36602c",
     "typos": "61801f4f88b0",
     "osv-scanner": "6cccadc5d95b",
-    "test-checks": "dce7c585008d",
+    "test-checks": "5315f3833a1b",
     "dependency-lock": "f296b158cf5d",
     "test-lock": "54d78b27f865",
 }
@@ -6436,7 +6437,8 @@ def pre_push_repo(
         (root / f"scripts/quality/{checked}.py").write_text("raise SystemExit(0)\n")
     for package in ("scripts", "scripts/quality"):
         (root / package / "__init__.py").write_text("")
-    shutil.copy2(ROOT / "scripts/process.py", root / "scripts/process.py")
+    for module in ("scripts/command_flags.py", "scripts/process.py"):
+        shutil.copy2(ROOT / module, root / module)
     source = (ROOT / "scripts/quality/pre_push.py").read_text()
     (root / "scripts/quality/pre_push.py").write_text(mutate(source) if mutate else source)
     (root / ".pre-commit-config.yaml").write_text((ROOT / ".pre-commit-config.yaml").read_text())

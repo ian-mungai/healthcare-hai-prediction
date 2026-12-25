@@ -29,6 +29,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
+from scripts.command_flags import Once
 from scripts.process import clear_git_environment, run_command
 from scripts.quality import case_shards, repo_checks, scratch_marker
 from scripts.quality.hook_stage import hook_stage
@@ -1156,7 +1157,7 @@ LATIN1_CASES = [
         False,
         committed={**GRAPH_PENDING, "app/util.py": UTIL_FUNCTION, "tools/legacy.py": "VALUE = '\u00fc'\n".encode("latin-1")},
         files={"app/util.py": "X = 1\n"},
-        reason="removed-names: cannot read the import graph of the pending files: (unicode error)",
+        reason="removed-names: cannot read the import graph of the pending files: tools/legacy.py:1: cannot be read as Python source",
     ),
     Case(
         LATIN1_NAMES["graph_nul"],
@@ -9622,7 +9623,7 @@ def run_writing_kinds_case() -> tuple[bool, str]:
 def typecheck_fixture(repo: Path) -> None:
     repo.mkdir()
     git(repo, "init", "-q")
-    for relative in ("scripts/process.py", "scripts/quality/typecheck.py", "pyproject.toml"):
+    for relative in ("scripts/command_flags.py", "scripts/process.py", "scripts/quality/source_reads.py", "scripts/quality/typecheck.py", "pyproject.toml"):
         write(repo, {relative: (ROOT / relative).read_text()})
     write(repo, {"scripts/pending_leaf.py": "import hai_typecheck_missing_dependency\n", "scripts/clean.py": "VALUE = 1\n"})
 
@@ -9663,7 +9664,7 @@ def run_typecheck_import_case() -> tuple[bool, str]:
             "strict selection passes": code == 0 and "Success: no issues found" in output,
             "all importers name the cause": all(f"pending {path}: imports a pending module" in output for path in importers),
             "dynamic imports stay checked": all(f"pending {path}:" not in output for path in dynamic),
-            "clean source remains checked": "pending scripts/clean.py:" not in output and "MyPy runtime host: 5 source files," in output,
+            "clean source remains checked": "pending scripts/clean.py:" not in output and "MyPy runtime host: 7 source files," in output,
         }
         return all(checks.values()), json.dumps(checks) + "\n" + output
 
@@ -9758,13 +9759,15 @@ def main() -> int:
     """Run every case and report the ones whose hook did not behave as expected."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--hook-probe", action="store_true", help="run only the clean sample, for the commit-hook E2E")
-    parser.add_argument("--hook", help="iteration run: only the cases of this hook, with no extra runners (not commit evidence)")
+    parser.add_argument("--hook", action=Once, help="iteration run: only the cases of this hook, with no extra runners (not commit evidence)")
     parser.add_argument("--case", action="append", default=[], help="with --hook: only the cases whose name contains this text (repeatable)")
     parser.add_argument(
         "--list-cases", action="store_true", help="print the JSON list of the case names of a complete run (of one shard with --shard) and stop"
     )
     parser.add_argument(
-        "--shard", help="run only shard K/N of the complete run (also CHECKS_SHARD): the cases of case_shards, packed by the saved costs in shard_costs.json"
+        "--shard",
+        action=Once,
+        help="run only shard K/N of the complete run (also CHECKS_SHARD): the cases of case_shards, packed by the saved costs in shard_costs.json",
     )
     parser.add_argument("--shard-directory", type=Path, help="with --shard: the folder for the shard's manifest.json (also CHECKS_SHARD_DIRECTORY)")
     args = parser.parse_args()

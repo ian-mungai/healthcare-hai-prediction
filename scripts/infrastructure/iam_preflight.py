@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from scripts.acquisition.s3_store import AwsCli, StorageError
+from scripts.command_flags import Once
 from scripts.infrastructure.aws_answers import MalformedAnswer, member, members
 from scripts.infrastructure.iam_preflight_policies import (
     SAMPLE_USER_ID,
@@ -154,8 +155,8 @@ BASE = {
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--env-file", type=Path, default=REPO_ROOT / ".env", help="The project .env file.")
-    parser.add_argument("--table", type=Path, default=TABLE, help="The table of role, action and resource rows.")
-    parser.add_argument("--scope", choices=SCOPES, help="Check only the rows of one first run. Without it every row runs.")
+    parser.add_argument("--table", action=Once, type=Path, default=TABLE, help="The table of role, action and resource rows.")
+    parser.add_argument("--scope", action=Once, choices=SCOPES, help="Check only the rows of one first run. Without it every row runs.")
     parser.add_argument("--call-seconds", type=float, default=CALL_SECONDS, help="The deadline of one simulation call.")
     parser.add_argument("--total-seconds", type=float, default=TOTAL_SECONDS, help="The deadline of the whole run.")
     arguments = parser.parse_args(argv)

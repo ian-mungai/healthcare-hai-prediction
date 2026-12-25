@@ -59,6 +59,7 @@ from functools import partial
 from typing import Any
 
 from scripts import s3_listing
+from scripts.command_flags import Once
 from scripts.lakehouse import bronze, glue_mirror, version_listing
 from scripts.lakehouse.bronze_dispatch import NAMESPACES
 
@@ -573,7 +574,7 @@ def main(argv: Sequence[str] | None = None, *, spark: Any = None, glue: Any = No
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("command", choices=(PHASE, "acceptance-sql"))
     parser.add_argument("--run", type=bronze.bronze_run_id, help="the bronze run ID of the DAG run")
-    parser.add_argument("--namespace", choices=tuple(names[0] for names in NAMESPACES.values()), default=REAL_NAMESPACE)
+    parser.add_argument("--namespace", action=Once, choices=tuple(names[0] for names in NAMESPACES.values()), default=REAL_NAMESPACE)
     parser.add_argument("--bucket", default=os.environ.get("DATA_BUCKET_NAME", ""))
     parser.add_argument("--page-seconds", type=float, default=PAGE_SECONDS, help="the deadline of one listing page")
     parser.add_argument("--metadata-snapshot", type=metadata_snapshot_id, help="acceptance-sql: the file_metadata snapshot ID to read the frozen rows at")

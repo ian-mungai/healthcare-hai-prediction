@@ -38,6 +38,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from scripts.command_flags import Once
 from scripts.lakehouse import catalog, gold_checks, package_fixture, provenance, silver
 from scripts.lakehouse import run_staging_e2e as staging
 
@@ -798,12 +799,14 @@ def main() -> int:
     )
     parser.add_argument("--real-only", action="store_true", help="one real build and no fixture stage: an iteration run")
     parser.add_argument("--contract", type=Path, default=gold_checks.CONTRACT, help="the gold contract (a smaller one verifies the runner on stand-in models)")
-    parser.add_argument("--suites", type=Path, default=gold_checks.SUITES, help="the Great Expectations gold suites folder")
+    parser.add_argument("--suites", action=Once, type=Path, default=gold_checks.SUITES, help="the Great Expectations gold suites folder")
     parser.add_argument("--overlay", action="append", default=[], metavar="DIR", help="project-relative files copied into the fixture project before the build")
     parser.add_argument(
         "--self-test", type=Path, metavar="DIR", help="a folder of mutation overlays with expected.json: each must fail exactly the named checks"
     )
-    parser.add_argument("--inject", choices=FAULTS, help="raise a fault in the fixture stage to show that the report is still written; never with a real stage")
+    parser.add_argument(
+        "--inject", action=Once, choices=FAULTS, help="raise a fault in the fixture stage to show that the report is still written; never with a real stage"
+    )
     args = parser.parse_args()
     real = args.real or args.real_once or args.real_only
     if args.inject and real:

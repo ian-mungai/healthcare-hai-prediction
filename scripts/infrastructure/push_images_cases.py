@@ -868,6 +868,7 @@ def require_recorded() -> dict[str, bool]:
         present = run(root, *arguments, "--only", "training")
         other_missing = run(root, *arguments, "--only", "training", "analytics")
         repeated = run(root, *arguments, "--only", "analytics", "--only", "training")
+        planned = run(root, "plan", *arguments[1:], "--only", "analytics", "--only", "training")
         unknown = run(root, *arguments, "--only", "no_such_image")
         after = {relative: (root / relative).read_bytes() for relative in before}
     return {
@@ -878,6 +879,8 @@ def require_recorded() -> dict[str, bool]:
         "one image of two missing still stops, and the plan names only the missing one": other_missing[0] == 1
         and "analytics" in other_missing[1]
         and "docker push" in other_missing[1],
+        "a repeated --only plans the images of both lists": planned[0] == 0
+        and all(f"entry_check_{name}() {{" in planned[1] for name in ("analytics", "training")),
         "a repeated --only requires the images of both lists": repeated[0] == 1 and "analytics" in repeated[1] and "docker push" in repeated[1],
         "an unknown image is refused": unknown[0] == 1 and "unknown image" in said(unknown),
         "require writes no file": before == after,

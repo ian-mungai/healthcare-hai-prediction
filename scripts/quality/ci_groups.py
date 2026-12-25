@@ -49,6 +49,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from scripts.command_flags import Once
 from scripts.process import run_command
 
 CONFIG = Path("config/quality/ci_groups.json")
@@ -202,12 +203,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
     command = commands.add_parser("plan", help="print the groups to run")
-    command.add_argument("--scope", required=True)
-    command.add_argument("--part", default="all")
-    command.add_argument("--from", dest="start", default="")
-    command.add_argument("--to", dest="end", default="")
+    command.add_argument("--scope", action=Once, required=True)
+    command.add_argument("--part", action=Once, default="all")
+    command.add_argument("--from", action=Once, dest="start", default="")
+    command.add_argument("--to", action=Once, dest="end", default="")
     command.add_argument("--path", dest="paths", action="append", default=[])
-    command.add_argument("--format", choices=("json", "shell"), default="json")
+    command.add_argument("--format", action=Once, choices=("json", "shell"), default="json")
     args = parser.parse_args(argv)
     parts = valid_parts(load())
     if args.scope not in SCOPES or args.part not in parts:

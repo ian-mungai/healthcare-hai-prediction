@@ -23,6 +23,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from scripts.command_flags import Once
 from scripts.features import feast_job, feast_sets, feature_sets, historical
 from scripts.features import online_protocol as online
 from scripts.features import publication_reads as reads
@@ -191,8 +192,8 @@ def release_set(
 
     The release is refused while a Production model of the set is on another schema (``feast_sets.release``); the Production records are read from S3."""
     parser = argparse.ArgumentParser(description="Load a held model set run online and record the release.", prog="feast_materialize")
-    parser.add_argument("--release", nargs=2, metavar=("SET", "RUN_ID"), required=True)
-    parser.add_argument("--mode", choices=reads.MODES, default="real")
+    parser.add_argument("--release", action=Once, nargs=2, metavar=("SET", "RUN_ID"), required=True)
+    parser.add_argument("--mode", action=Once, choices=reads.MODES, default="real")
     args = parser.parse_args(list(argv))
     feature_set, run = args.release
     live = os.environ if environ is None else environ

@@ -7,6 +7,7 @@ from scripts.acquisition import hud_api_contract as api_contract
 from scripts.acquisition import hud_xlsx_contract as contract
 from scripts.acquisition.s3_store import encoded_json, write_once
 from scripts.acquisition.source_registry import REPO_ROOT, canonical_hash, load_registry, read_json, require
+from scripts.command_flags import Once
 
 TERMS_PATH = "config/acquisition/terms_acceptance_20260928.json"
 
@@ -62,7 +63,7 @@ def main() -> None:
     With --approve-exact-repeats, instead write the separate locked repeat decision for one quarter.
     """
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--approve-exact-repeats", nargs=3, type=int, metavar=("YEAR", "QUARTER", "ROWS"))
+    parser.add_argument("--approve-exact-repeats", action=Once, nargs=3, type=int, metavar=("YEAR", "QUARTER", "ROWS"))
     args = parser.parse_args()
     if args.approve_exact_repeats:
         plan = contract.load_plan()

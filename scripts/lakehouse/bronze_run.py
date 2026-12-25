@@ -57,6 +57,7 @@ from orchestration import archive_reader, ingestion_schedule
 from orchestration.training_contract import PIPELINE_DAG, PIPELINE_RUN, compose_run_id, run_id_parts, run_id_pattern
 from scripts import data_key, metrics_push, phase_failure, resource_peaks, s3_listing
 from scripts.acquisition import publisher_calendar
+from scripts.command_flags import Once
 from scripts.infrastructure import startup_check
 from scripts.lakehouse import bronze, bronze_mirror, bronze_notice, bronze_pin, task_capacity
 from scripts.lakehouse.bronze_dispatch import NAMESPACES, SKIPPED_REASON, DispatchError, check_dispatch, check_skipped
@@ -893,8 +894,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("phase", choices=(*PHASES, "inventory", "stage"))
     parser.add_argument("--run", required=True)
-    parser.add_argument("--tables", default="", help="comma-separated tables (also BRONZE_TABLES; with neither, the staged request names them)")
-    parser.add_argument("--target", default="", help="real or qualify (also BRONZE_TARGET)")
+    parser.add_argument("--tables", action=Once, default="", help="comma-separated tables (also BRONZE_TABLES; with neither, the staged request names them)")
+    parser.add_argument("--target", action=Once, default="", help="real or qualify (also BRONZE_TARGET)")
     parser.add_argument("--work", type=Path, default=Path("/workspace"))
     parser.add_argument("--archive", type=Path)
     parser.add_argument("--code", type=Path, default=Path("."), help="inventory: the unpacked repository that holds the table map")

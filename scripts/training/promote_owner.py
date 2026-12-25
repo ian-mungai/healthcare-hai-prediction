@@ -53,6 +53,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from scripts.command_flags import Once
 from scripts.training import mlflow_alias_read, production_record, promote_lease, promote_receipt, registry
 from scripts.training.promote_receipt import ReceiptError
 
@@ -135,7 +136,7 @@ def main(arguments: Sequence[str] | None = None, environ: Mapping[str, str] | No
     shown = commands.add_parser("show", help="print the lease of a model and the records of its holder")
     resolved = commands.add_parser("resolve", help="close the lease of a run that will never finish and fence the run")
     for command in (shown, resolved):
-        command.add_argument("--model", required=True)
+        command.add_argument("--model", action=Once, required=True)
     resolved.add_argument("--run", required=True)
     resolved.add_argument("--owner", required=True)
     resolved.add_argument("--reason", required=True)

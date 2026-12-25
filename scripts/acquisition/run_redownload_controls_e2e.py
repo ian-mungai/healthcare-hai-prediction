@@ -18,6 +18,7 @@ from scripts.acquisition import redownload as harness
 from scripts.acquisition.s3_store import encoded_json
 from scripts.acquisition.source_registry import RegistryError, read_json, require
 from scripts.acquisition.tests.test_s3_store import FakeS3, key_reader
+from scripts.process import run_command
 
 
 class StateCloud:
@@ -38,6 +39,38 @@ class StateCloud:
         return {"Body": io.BytesIO(self.objects[arguments["Key"]])}
 
 
+# Loads the runner, every collector module and, with the runner's own function, the plan loader of every collector mode. Then loads every project module that
+# a loaded file imports, also later inside a function, until nothing new is loaded. Prints the project files that are then loaded.
+LOADED_CODE = """
+import ast, importlib, importlib.util, sys
+from pathlib import Path
+root = Path.cwd().resolve()
+def loaded():
+    held = {name: getattr(module, "__file__", None) for name, module in list(sys.modules.items()) if name.partition(".")[0] == "scripts"}
+    return {name: Path(file).resolve() for name, file in held.items() if file}
+def later(name, file):
+    package = name if file.name == "__init__.py" else name.rpartition(".")[0]
+    for node in ast.walk(ast.parse(file.read_bytes())):
+        if isinstance(node, ast.Import):
+            yield from (alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            base = importlib.util.resolve_name("." * node.level + (node.module or ""), package) if node.level else node.module
+            yield base
+            yield from (f"{base}.{alias.name}" for alias in node.names if importlib.util.find_spec(base).submodule_search_locations is not None)
+runner = importlib.import_module("scripts.acquisition.redownload")
+for mode in (*runner.PLANNED, "mmd_api"):
+    runner.plan_loader(mode)
+names = {runner.__name__}
+names |= {f"scripts.acquisition.{path.stem}" for path in Path("scripts/acquisition").glob("*.py") if path.stem.startswith(("collect_", "store_"))}
+done = set()
+while names:
+    for name in sorted(names):
+        if importlib.util.find_spec(name):
+            importlib.import_module(name)
+    done |= names
+    names = {found for name, file in loaded().items() for found in later(name, file) if found.partition(".")[0] == "scripts"} - done
+print("\\n".join(sorted(str(file.relative_to(root)) for file in loaded().values())))
+"""
 TASK_SETTINGS = {
     "DATA_BUCKET_NAME": "example-project-data-dev",
     "DATA_KEY_ARN": "arn:aws:kms:us-west-2:" + "2" * 12 + ":key/00000000-0000-0000-0000-000000000000",
@@ -1244,24 +1277,78 @@ def exercise(scenario: Any, root: Path, fixture_type: Any, web_type: Any) -> Non
 
     scenario("report_cli_cannot_write_into_an_original_collection", unsafe_report_root)
 
-    def launcher_change() -> None:
-        run, unit, web = build("launcher_change")
+    def shared_code_change(name: str) -> None:
+        run, unit, web = build(f"shared_code_change_{Path(name).stem}")
         web.serve(unit["url"], (200, b"a\n1\n"))
         original_read = Path.read_bytes
-        launcher = harness.REPO_ROOT / "scripts/process.py"
+        shared = harness.REPO_ROOT / name
 
         def read_changed(path: Path) -> bytes:
-            return original_read(path) + b"\n# synthetic changed launcher\n" if path == launcher else original_read(path)
+            return original_read(path) + b"\n# synthetic change\n" if path == shared else original_read(path)
 
         with patch.object(Path, "read_bytes", read_changed):
             try:
                 harness.execute(run)
             except ValueError:
-                require(not web.requests and not run.state_root.exists(), "Changed launcher was used without a new review")
+                require(not web.requests and not run.state_root.exists(), f"Changed {name} was used without a new review")
                 return
-        raise ValueError("Changed external launcher was not bound to the review")
+        raise ValueError(f"Changed {name} was not bound to the review")
 
-    scenario("external_process_launcher_change_invalidates_review", launcher_change)
+    def loaded_code_is_bound() -> None:
+        """A new process loads the runner, every collector module and all that they import, also later. The reviewed controls hold each project module that
+        is then loaded, and no shared module that nothing loads."""
+        run, _unit, _web = build("loaded_code")
+        bound = set(harness.runtime_controls(run)["code_sha256"])
+        loaded = run_command(sys.executable, ["-c", LOADED_CODE], cwd=harness.REPO_ROOT, timeout=120, check=True).stdout.split()
+        missing = sorted(set(loaded) - bound)
+        require("scripts/acquisition/redownload.py" in loaded and not missing, f"Loaded code is not bound to the review: {missing}")
+        unused = sorted(name for name in bound - set(loaded) if name.endswith(".py") and not name.startswith("scripts/acquisition/"))
+        require(not unused, f"Reviewed shared code that nothing loads: {unused}")
+
+    def wrong_plan_loader_stops_the_check(entry: tuple[str, str], error: str) -> None:
+        """The table of the plan loaders holds names as text, so a wrong name there shows only when the runner looks it up."""
+        planted = f'from scripts.acquisition import redownload\nredownload.PLANNED["bls_api_v2"] = {(*entry, "batches", "batch_id")!r}\n'
+        result = run_command(sys.executable, ["-c", planted + LOADED_CODE], cwd=harness.REPO_ROOT, timeout=120)
+        require(result.returncode != 0 and error in result.stderr, f"A wrong plan loader was not named: {result.returncode}: {result.stderr[-300:]}")
+
+    def late_import_is_bound(statement: str) -> None:
+        """A collector function that starts to import another project module brings that module into the reviewed controls, with the import never run."""
+        run, _unit, _web = build("late_import")
+        original_read = Path.read_bytes
+        collector = harness.REPO_ROOT / "scripts/acquisition/collect_bls_api.py"
+        require("scripts/phase_failure.py" not in harness.runtime_controls(run)["code_sha256"], "The planted module is bound without the import")
+
+        def read_changed(path: Path) -> bytes:
+            return original_read(path) + f"\n\ndef late() -> None:\n    {statement}\n".encode() if path == collector else original_read(path)
+
+        with patch.object(Path, "read_bytes", read_changed):
+            require("scripts/phase_failure.py" in harness.runtime_controls(run)["code_sha256"], f"A module behind a late import is not bound: {statement}")
+
+    def package_of_a_late_import_is_bound() -> None:
+        """Python runs the initializer of each package on the way to a module, so each one is in the reviewed controls."""
+        run, _unit, _web = build("late_package")
+        original_read = Path.read_bytes
+        collector = harness.REPO_ROOT / "scripts/acquisition/collect_bls_api.py"
+
+        def read_changed(path: Path) -> bytes:
+            return original_read(path) + b"\n\ndef late() -> None:\n    import scripts.training.models.refusal\n" if path == collector else original_read(path)
+
+        packages = {"scripts/training/__init__.py", "scripts/training/models/__init__.py"}
+        with patch.object(Path, "read_bytes", read_changed):
+            missing = packages - set(harness.runtime_controls(run)["code_sha256"])
+        require(not missing, f"A package initializer is not bound: {sorted(missing)}")
+
+    scenario("package_initializers_of_a_late_import_are_bound_to_the_review", package_of_a_late_import_is_bound)
+    for part, entry, error in (
+        ("module", ("bls_api_contracts", "load_plan"), "No module named 'scripts.acquisition.bls_api_contracts'"),
+        ("function", ("bls_api_contract", "load_pln"), "has no attribute 'load_pln'"),
+    ):
+        scenario(f"a_misspelled_{part}_of_a_plan_loader_is_named", lambda entry=entry, error=error: wrong_plan_loader_stops_the_check(entry, error))
+    for form, statement in (("import", "import scripts.phase_failure"), ("from_import", "from scripts import phase_failure")):
+        scenario(f"module_behind_a_late_{form}_is_bound_to_the_review", lambda statement=statement: late_import_is_bound(statement))
+    for shared_name in ("command_flags", "data_key", "infrastructure/render_project_config", "process", "s3_listing", "sdk_logs"):
+        scenario(f"changed_{Path(shared_name).stem}_invalidates_review", lambda name=f"scripts/{shared_name}.py": shared_code_change(name))
+    scenario("every_loaded_project_module_is_bound_to_the_review", loaded_code_is_bound)
 
     def environment_change() -> None:
         run, unit, web = build("environment_change")

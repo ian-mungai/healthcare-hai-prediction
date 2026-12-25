@@ -763,7 +763,7 @@ def parser() -> argparse.ArgumentParser:
     steps = cli.add_subparsers(dest="step", required=True)
     for name in ("task", "report"):
         step = steps.add_parser(name)
-        step.add_argument("--layer", required=True, choices=LAYERS)
+        step.add_argument("--layer", action="append", required=True, choices=LAYERS, help="one layer; a second one is refused")
         if name != "task":
             step.add_argument("--run", required=True)
     steps.choices["task"].add_argument("--describe", required=True, type=Path)
@@ -776,7 +776,11 @@ def parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    arguments = parser().parse_args(argv)
+    cli = parser()
+    arguments = cli.parse_args(argv)
+    if len(arguments.layer) != 1:  # Checked here: the Airflow containers import this module and hold no scripts/command_flags.py.
+        cli.error("argument --layer: given more than once")
+    arguments.layer = arguments.layer[0]
     result: dict[str, Any]
     try:
         if arguments.step == "task":

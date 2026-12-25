@@ -15,6 +15,7 @@ import traceback
 from datetime import UTC, datetime
 from pathlib import Path
 
+from scripts.command_flags import Once
 from scripts.orchestration import dbt_artifact_cases
 from scripts.process import run_command
 
@@ -34,7 +35,7 @@ def git(*arguments: str) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--case")
+    parser.add_argument("--case", action=Once)
     args = parser.parse_args()
     results = []
     for name, case in dbt_artifact_cases.CASES.items():

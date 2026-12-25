@@ -21,6 +21,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 from orchestration.network_policy import CLASSES
+from scripts.command_flags import Once
 
 TIMEOUT = 3.0
 PROXY = "http://hai-egress:3128"
@@ -241,8 +242,8 @@ class Catalog(BaseHTTPRequestHandler):
 def main() -> int:
     """Serve the synthetic catalog or report bounded traffic and credential checks."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", required=True, choices=("traffic", "catalog"))
-    parser.add_argument("--class", required=True, dest="role", choices=(*CLASSES, "offline"))
+    parser.add_argument("--case", action=Once, required=True, choices=("traffic", "catalog"))
+    parser.add_argument("--class", action=Once, required=True, dest="role", choices=(*CLASSES, "offline"))
     args = parser.parse_args()
     if args.case == "catalog":
         servers = []

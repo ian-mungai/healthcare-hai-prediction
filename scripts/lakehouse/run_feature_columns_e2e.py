@@ -29,6 +29,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from scripts.command_flags import Once
 from scripts.lakehouse import feature_columns as columns
 from scripts.lakehouse import feature_shards
 
@@ -288,7 +289,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--output-directory", type=Path, default=None)
     parser.add_argument("--only", action="append", help="run only cases whose name contains this text (repeatable)")
-    parser.add_argument("--shard", default="", help="run every Nth case as K/N, with 1 <= K <= N")
+    parser.add_argument("--shard", action=Once, default="", help="run every Nth case as K/N, with 1 <= K <= N")
     parser.add_argument("--list-cases", action="store_true", help="print the selected case names as JSON without running them")
     feature_shards.fail_early("columns")
     args = parser.parse_args()

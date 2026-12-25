@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from scripts.process import run_command
-from scripts.quality.source_reads import fills_template, source_reads
+from scripts.quality.source_reads import fills_template, source_lines, source_reads, source_text, source_tree
 
 LIST = Path("config/quality/launcher_inputs.json")
 BODY = "scripts/ci/groups/launcher.sh"
@@ -125,12 +125,12 @@ def inventory_sites(tree: ast.AST) -> int:
     return count
 
 
-def python_inputs(text: str, path: str, tracked: set[str], ignored: set[str]) -> tuple[dict[str, tuple[str, bool]], int, dict[str, list[str]], set[str], int]:
+def python_inputs(data: bytes, path: str, tracked: set[str], ignored: set[str]) -> tuple[dict[str, tuple[str, bool]], int, dict[str, list[str]], set[str], int]:
     """The tracked files a Python file needs, each with the reason and whether the suite may run or read its contents (False for a file that only a whole-folder
     read names: it is in the list but its own imports and reads are not followed), its number of dynamic import calls, the stripped source lines of each
     text of ``ignored`` that it names (a reviewed read that the suite does not make: no file is taken from that text, but another text of the module that
     names the same file still lists it), the folders it reads whole and its number of inventory sites."""
-    tree = ast.parse(text)
+    tree, text = source_tree(data, path), source_text(data)
     found: dict[str, tuple[str, bool]] = {}
     for name in imported_modules(tree, path):
         for item in module_files(name, tracked):
@@ -156,12 +156,12 @@ def python_inputs(text: str, path: str, tracked: set[str], ignored: set[str]) ->
                         found.setdefault(f"{name.replace('.', '/')}.py", (f"f-string names module {name}", True))
     skipped: dict[str, list[str]] = {}
     folders: set[str] = set()
-    source_lines = text.splitlines()
+    lines = source_lines(text)
     for item, reads in source_reads(text, tracked, rooted=True).items():
         kept = []
         for reason, where in reads.items():
             if reason in ignored:
-                skipped[reason] = sorted(source_lines[line - 1].strip() for line in where)
+                skipped[reason] = sorted(lines[line - 1].strip() for line in where)
                 continue
             whole_file = reason.strip("/") == item or reason.startswith('f"')
             kept.append((not whole_file, reason))
@@ -226,7 +226,7 @@ def compute(
             continue
         if suffix == ".py":
             found, count, skipped, read_whole, listed = python_inputs(
-                (root / path).read_text(encoding="utf-8"), path, tracked, {text for module, text in ignored if module == path}
+                (root / path).read_bytes(), path, tracked, {text for module, text in ignored if module == path}
             )
             matched |= {(path, text): lines for text, lines in skipped.items()}
             folders |= read_whole

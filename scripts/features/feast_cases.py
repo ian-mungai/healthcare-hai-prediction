@@ -38,6 +38,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
+from scripts.command_flags import Once
 from scripts.features import feast_job, fixture_catalog, historical, online_release_cases
 from scripts.features import publication_reads as reads
 from scripts.features.feast_harness import Checker, fake_module, fake_redis_modules, run_cases, write_report
@@ -2538,7 +2539,7 @@ LOCAL_CASES: dict[str, tuple[Callable[[Checker], None], str]] = {
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
-    parser.add_argument("--part", choices=("local", "image", "aws"), required=True)
+    parser.add_argument("--part", action=Once, choices=("local", "image", "aws"), required=True)
     parser.add_argument("--case", action="append", default=[])
     parser.add_argument("--report-dir", type=Path)
     args = parser.parse_args(list(sys.argv[1:] if argv is None else argv))

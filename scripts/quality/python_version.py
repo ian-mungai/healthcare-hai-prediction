@@ -79,6 +79,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
 
+from scripts.command_flags import Once
 from scripts.process import TimeoutExpired, run_command
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -1804,26 +1805,31 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     choice = parser.add_mutually_exclusive_group()
     choice.add_argument("--environment", type=Path, help="check the version this virtual environment's python reports instead of the pins")
-    choice.add_argument("--switch", nargs=2, metavar=("LINK", "TARGET"), help="make LINK name the folder TARGET in one rename")
+    choice.add_argument("--switch", action=Once, nargs=2, metavar=("LINK", "TARGET"), help="make LINK name the folder TARGET in one rename")
     choice.add_argument("--check-builder", action="store_true", help="check the configured builder and print the banner it reports")
     choice.add_argument("--inside", type=Path, help="exit 0 when this path, or a link on the way to it, lies in .venv, .venvs or .tools")
     choice.add_argument("--contained", type=Path, help="exit 0 when this path resolves to a place inside the checkout, links followed")
-    choice.add_argument("--installed", nargs="+", metavar="ENVIRONMENT_OR_REQUIREMENTS", help="ENVIRONMENT then the requirements files: name each difference")
+    choice.add_argument(
+        "--installed", action=Once, nargs="+", metavar="ENVIRONMENT_OR_REQUIREMENTS", help="ENVIRONMENT then the requirements files: name each difference"
+    )
     choice.add_argument("--report", action="store_true", help="list what .venvs and .tools hold and which generation folders a link reaches; changes nothing")
     choice.add_argument("--snapshot", type=Path, metavar="FILE", help="write down .venv and the links directly in .tools")
     choice.add_argument("--restore", type=Path, metavar="FILE", help="put the links written by --snapshot back, and take away a link that was not there")
     choice.add_argument("--run-token", action="store_true", help="print a random run token for switch journals")
-    choice.add_argument("--check-journals", nargs="+", metavar="LINK", help="refuse if any pending switch journal exists beside LINKs")
+    choice.add_argument("--check-journals", action=Once, nargs="+", metavar="LINK", help="refuse if any pending switch journal exists beside LINKs")
     choice.add_argument(
         "--resolve-journal",
+        action=Once,
         nargs=2,
         metavar=("LINK", "CHOICE"),
         help="resolve a pending switch journal beside LINK with keep-current or keep-old without deleting any folder",
     )
-    choice.add_argument("--rollback", nargs="+", metavar="LINK", help="roll back pending switch journals for LINKs matching --token in order")
+    choice.add_argument("--rollback", action=Once, nargs="+", metavar="LINK", help="roll back pending switch journals for LINKs matching --token in order")
     choice.add_argument("--create-generation", type=Path, metavar="FOLDER", help="make this folder, which must not exist, as one the run of --token created")
     choice.add_argument("--discard", type=Path, metavar="FOLDER", help="remove a folder the run of --token created, unless a public link or alias names it")
-    choice.add_argument("--confirm", nargs="+", metavar="LINK", help="remove pending switch journals for LINKs matching --token after install succeeds")
+    choice.add_argument(
+        "--confirm", action=Once, nargs="+", metavar="LINK", help="remove pending switch journals for LINKs matching --token after install succeeds"
+    )
     parser.add_argument("--token", help="run token recorded in switch journals and generation markers")
     arguments = parser.parse_args()
     root = Path.cwd()

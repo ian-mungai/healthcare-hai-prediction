@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from orchestration.pipeline_protocol import PipelineError, check_pin, digest_file, read_record
+from scripts.command_flags import Once
 from scripts.lakehouse import gold_inputs
 from scripts.lakehouse.gold_publish import Context, remove_tree, write_record
 from scripts.lakehouse.gold_publish_record import PublishError
@@ -83,7 +84,7 @@ def main() -> int:
     """Extract accepted silver snapshots without consulting a local silver build file."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", required=True)
-    parser.add_argument("--mode", required=True, choices=("publish_fixture", "real"))
+    parser.add_argument("--mode", action=Once, required=True, choices=("publish_fixture", "real"))
     parser.add_argument("--expected-pin-sha256", required=True)
     parser.add_argument("--folder", type=Path, default=Path("/workspace/out"))
     parser.add_argument("--local-warehouse", type=Path)

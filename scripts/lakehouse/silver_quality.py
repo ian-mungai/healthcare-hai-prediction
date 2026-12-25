@@ -31,6 +31,7 @@ import great_expectations as gx
 import great_expectations.expectations as gxe
 from great_expectations.execution_engine import sqlalchemy_execution_engine as engine_module
 
+from scripts.command_flags import Once
 from scripts.lakehouse import duckdb_bounds
 from scripts.lakehouse.ecs_engine import TemporaryStorageError, duckdb_temp_settings
 
@@ -282,7 +283,7 @@ def validate(database: Path, suites: list[Path], baselines_path: Path) -> dict[s
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--database", type=Path, required=True)
-    parser.add_argument("--suites", type=Path, nargs="+", required=True, help="one or more suite folders (silver atomic, gold)")
+    parser.add_argument("--suites", action=Once, type=Path, nargs="+", required=True, help="one or more suite folders (silver atomic, gold)")
     parser.add_argument("--baselines", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()

@@ -55,6 +55,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from scripts.command_flags import Once
 from scripts.lakehouse.gold_publish import MODES, REPO_ROOT, Context, Plan, ident, load_plan, published_runs, table_exists, table_refs, write_record
 from scripts.lakehouse.gold_publish_record import READER_NAME, RUN_ID, STORED_RUN, PublishError
 
@@ -366,8 +367,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     ``--protection chain`` (the AWS gold job) takes none."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--run", required=True)
-    parser.add_argument("--mode", required=True, choices=MODES)
-    parser.add_argument("--protection", default="registry", choices=PROTECTIONS)
+    parser.add_argument("--mode", action=Once, required=True, choices=MODES)
+    parser.add_argument("--protection", action=Once, default="registry", choices=PROTECTIONS)
     parser.add_argument("--protected", help="registry: the registry's fenced protected file")
     parser.add_argument("--publish-dir", default="/workspace/out/publish")
     parser.add_argument("--local-warehouse", type=Path)

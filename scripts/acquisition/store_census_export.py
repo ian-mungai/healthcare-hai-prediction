@@ -27,6 +27,7 @@ from scripts.acquisition.source_registry import (
     validate_registry,
 )
 from scripts.acquisition.transport import Limits
+from scripts.command_flags import Once
 from scripts.infrastructure.render_project_config import REPO_ROOT, load_configuration
 
 
@@ -34,8 +35,8 @@ def main() -> None:
     """Run the command-line workflow with the supplied arguments and report its outcome."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--download", type=Path, required=True)
-    parser.add_argument("--table", required=True)
-    parser.add_argument("--years", type=int, nargs="+", required=True)
+    parser.add_argument("--table", action=Once, required=True)
+    parser.add_argument("--years", action=Once, type=int, nargs="+", required=True)
     args = parser.parse_args()
     metadata = run_argv([executable("xattr"), "-px", "com.apple.metadata:kMDItemWhereFroms", str(args.download)], check=True, capture_output=True).stdout
     origins = plistlib.loads(bytes.fromhex(metadata))

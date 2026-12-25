@@ -18,6 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from scripts.command_flags import Once
 from scripts.process import TimeoutExpired, run_command
 from scripts.training.locks import PYTHON_TAG as TAG
 
@@ -262,6 +263,7 @@ def _source_digest() -> str:
     paths.extend(
         ROOT / path
         for path in (
+            "scripts/command_flags.py",
             "scripts/process.py",
             "pyproject.toml",
             "data_contracts/features/feature_schema.json",
@@ -894,7 +896,7 @@ def _committed_feature_lists(report: Report, commit: str) -> None:
 def main() -> int:
     """Run the implemented static subset. Pending lanes are reported separately from passes."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mode", choices=("static",), required=True)
+    parser.add_argument("--mode", action=Once, choices=("static",), required=True)
     args = parser.parse_args()
     started = datetime.now(UTC)
     before = _source_digest()

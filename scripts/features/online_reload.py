@@ -37,6 +37,7 @@ import sys
 from collections.abc import Callable, Mapping, MutableMapping, Sequence
 from typing import Any
 
+from scripts.command_flags import Once
 from scripts.features import feast_sets, feature_schema, feature_sets, retired_publications
 from scripts.features import publication_reads as reads
 from scripts.features.publication_reads import ReadError
@@ -227,9 +228,9 @@ def reload_set(
 def main(argv: Sequence[str] | None = None, environ: MutableMapping[str, str] | None = None, **injected: Any) -> int:
     """Exit 0 when the set is loaded, was loaded or has nothing to load, 1 when the reload is refused or fails (the message names the cause)."""
     parser = argparse.ArgumentParser(prog="python -m scripts.features.online_reload", description="Reload the online store of a model set.")
-    parser.add_argument("--model", required=True)
+    parser.add_argument("--model", action=Once, required=True)
     parser.add_argument("--run", required=True, help="the run ID of this launch")
-    parser.add_argument("--mode", choices=reads.MODES, default="real")
+    parser.add_argument("--mode", action=Once, choices=reads.MODES, default="real")
     args = parser.parse_args(list(sys.argv[1:] if argv is None else argv))
     try:
         if not reads.RUN_ID.fullmatch(args.run):

@@ -19,6 +19,7 @@ import json
 import sys
 from typing import Any
 
+from scripts.command_flags import Once
 from scripts.lakehouse.namespace_binding import BRONZE_NAMESPACE, FIXTURE_NAMESPACE, namespace_name
 
 # Values the viewer must return unchanged: empty strings, nulls, line breaks, quotes, commas, padding, leading zeros
@@ -53,9 +54,9 @@ def main(argv: list[str] | None = None) -> int:
     from scripts.lakehouse.session import job_memory, spark_session
 
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--tables", nargs="*", default=[], type=namespace_name)
-    parser.add_argument("--fixture", choices=["create", "drop"])
-    parser.add_argument("--namespace", type=namespace_name, default=BRONZE_NAMESPACE)
+    parser.add_argument("--tables", action=Once, nargs="*", default=[], type=namespace_name)
+    parser.add_argument("--fixture", action=Once, choices=["create", "drop"])
+    parser.add_argument("--namespace", action=Once, type=namespace_name, default=BRONZE_NAMESPACE)
     parser.add_argument("--fixture-namespace", type=namespace_name, default=FIXTURE_NAMESPACE)
     args = parser.parse_args(argv)
     fixture = f"{args.fixture_namespace}.edge_values"

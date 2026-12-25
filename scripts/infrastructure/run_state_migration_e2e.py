@@ -103,6 +103,7 @@ from pathlib import Path
 from typing import Any, cast
 from unittest import mock
 
+from scripts.command_flags import Once
 from scripts.infrastructure import state_migration, state_protection
 from scripts.infrastructure.owner_order_case import (
     iam_model_probes,
@@ -4937,7 +4938,7 @@ def refused_requests_fail_the_owner_order(template: Path, work: Path, problems: 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", type=Path, required=True, help="A new folder for the report.")
-    parser.add_argument("--cases", default="", help="Comma-separated case names to run (the function names); all when omitted.")
+    parser.add_argument("--cases", action=Once, default="", help="Comma-separated case names to run (the function names); all when omitted.")
     arguments = parser.parse_args()
     chosen = {name for name in arguments.cases.split(",") if name}
     arguments.out.mkdir(parents=True, exist_ok=False)

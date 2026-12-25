@@ -17,6 +17,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from scripts.command_flags import Once
 from scripts.features import feature_schema, feature_sets
 from scripts.lakehouse import silver_publish
 from scripts.lakehouse.gold_publish import (
@@ -100,13 +101,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("step", choices=("candidates", "reconcile", "backup", "commit", "record"))
     parser.add_argument("--run", required=True)
-    parser.add_argument("--mode", required=True, choices=MODES)
+    parser.add_argument("--mode", action=Once, required=True, choices=MODES)
     parser.add_argument("--sealed-sha256", default="")
     parser.add_argument("--accepted-result-sha256", default="")
     parser.add_argument("--publish-dir", type=Path, default=Path("/workspace/out/publish"))
     parser.add_argument("--record", type=Path, default=Path("/workspace/out/features_snapshot.json"))
     parser.add_argument("--local-warehouse", type=Path)
-    parser.add_argument("--feature-set", default=os.environ.get(feature_sets.VARIABLE, ""), help="the set this job publishes (empty: the single path)")
+    parser.add_argument(
+        "--feature-set", action=Once, default=os.environ.get(feature_sets.VARIABLE, ""), help="the set this job publishes (empty: the single path)"
+    )
     parser.add_argument("--base-pin", type=Path, help="commit and record: the base pin of a model set run, which names the base run it read")
     args = parser.parse_args(list(sys.argv[1:] if argv is None else argv))
     if args.local_warehouse is not None and (args.mode != "publish_fixture" or os.environ.get("POLARIS_URI")):

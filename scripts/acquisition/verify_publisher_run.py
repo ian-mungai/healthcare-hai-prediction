@@ -106,10 +106,10 @@ def fetch_state(client: Any, scratch: str, key: str, version: str, digest: str) 
 
 def main(argv: Sequence[str] | None = None, client: Any = None, base: Path = REPO_ROOT) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    for name in ("queue", "state-key", "state-version", "state-sha256", "since", "until"):
-        parser.add_argument(f"--{name}", required=True)
-    for name in ("key", "version", "sha256"):
-        parser.add_argument(f"--prior-state-{name}")
+    for option in ("queue", "state-key", "state-version", "state-sha256", "since", "until"):
+        parser.add_argument(f"--{option}", required=True)
+    for option in ("key", "version", "sha256"):
+        parser.add_argument(f"--prior-state-{option}")
     args = parser.parse_args(argv)
     prior = [args.prior_state_key, args.prior_state_version, args.prior_state_sha256]
     if any(prior) and not all(prior):

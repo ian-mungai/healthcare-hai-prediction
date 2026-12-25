@@ -29,6 +29,7 @@ import duckdb
 
 from monitoring import drift_config
 from monitoring.drift_check import HAI_TYPES, POPULATIONS, CheckError, deadline, read_features
+from scripts.command_flags import Once
 from scripts.features import training_extract
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -127,10 +128,10 @@ def open_reader(stack: contextlib.ExitStack, root: Path, features_run: str) -> A
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--hai-type", required=True)
-    parser.add_argument("--population", required=True)
+    parser.add_argument("--hai-type", action=Once, required=True)
+    parser.add_argument("--population", action=Once, required=True)
     parser.add_argument("--features-run", required=True, help="latest or a publication run id")
-    parser.add_argument("--newest-window-year", type=int, required=True, help="the newest window year of the baseline")
+    parser.add_argument("--newest-window-year", action=Once, type=int, required=True, help="the newest window year of the baseline")
     parser.add_argument("--features", type=Path, required=True, help="the baseline's features.json")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--root", type=Path, default=ROOT)

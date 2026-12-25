@@ -13,6 +13,7 @@ from scripts.acquisition.capture import base_receipt, receipt_validator, validat
 from scripts.acquisition.cli_tools import executable, run_argv
 from scripts.acquisition.s3_store import AwsCli, encoded_json, fingerprint, upload_snapshot, write_once
 from scripts.acquisition.source_registry import canonical_hash, load_registry, read_json, require
+from scripts.command_flags import Once
 from scripts.infrastructure.render_project_config import REPO_ROOT, load_configuration
 
 
@@ -21,11 +22,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--download", type=Path, required=True)
     parser.add_argument("--template", type=Path, required=True)
-    parser.add_argument("--condition", required=True)
-    parser.add_argument("--measure-id", required=True)
-    parser.add_argument("--year", type=int, required=True)
-    parser.add_argument("--domain", required=True)
-    parser.add_argument("--geography", choices=["County", "State/Territory"], required=True)
+    parser.add_argument("--condition", action=Once, required=True)
+    parser.add_argument("--measure-id", action=Once, required=True)
+    parser.add_argument("--year", action=Once, type=int, required=True)
+    parser.add_argument("--domain", action=Once, required=True)
+    parser.add_argument("--geography", action=Once, choices=["County", "State/Territory"], required=True)
     parser.add_argument("--execute", action="store_true")
     args = parser.parse_args()
     require(2012 <= args.year <= 2023, "Year outside approved history.")

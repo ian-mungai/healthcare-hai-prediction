@@ -40,6 +40,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from scripts.command_flags import Once
 from scripts.process import run_command
 
 DOMAINS = ("acquisition", "transform", "training", "serving")
@@ -519,10 +520,10 @@ def parser() -> argparse.ArgumentParser:
     commands.add_parser("status", help="print holders, runs and readers")
     commands.add_parser("protected-sets", help="print the publish runs and snapshot sets readers hold")
     command = commands.add_parser("acquire", help="take a domain's lock for a new run; prints the token once")
-    command.add_argument("--domain", choices=DOMAINS, required=True)
+    command.add_argument("--domain", action=Once, choices=DOMAINS, required=True)
     command.add_argument("--run", required=True)
-    command.add_argument("--mode", choices=MODES, required=True)
-    command.add_argument("--holder", choices=("broker", "manual"), default="manual")
+    command.add_argument("--mode", action=Once, choices=MODES, required=True)
+    command.add_argument("--holder", action=Once, choices=("broker", "manual"), default="manual")
     command.add_argument("--pid", type=int, default=os.getppid(), help="the long-running holder process (default: the caller)")
     command.add_argument("--write-prefix", action="append", default=[], help="an S3 prefix an acquisition run writes")
     for name in ("enter", "recover"):
@@ -532,7 +533,7 @@ def parser() -> argparse.ArgumentParser:
     command.add_argument("--prefix", action="append", required=True)
     command = commands.add_parser("mark", help="move a run to finalizing or failed_retained")
     command.add_argument("--run", required=True)
-    command.add_argument("--state", choices=("finalizing", "failed_retained"), required=True)
+    command.add_argument("--state", action=Once, choices=("finalizing", "failed_retained"), required=True)
     command = commands.add_parser("release", help="release a finalizing run, or a failed one with --owner")
     command.add_argument("--run", required=True)
     command.add_argument("--record", help="the run's durable record (required after success)")
@@ -540,10 +541,10 @@ def parser() -> argparse.ArgumentParser:
     for name in ("register", "deregister"):
         command = commands.add_parser(name, help=f"{name} a run as a shared-service user")
         command.add_argument("--run", required=True)
-        command.add_argument("--kind", choices=REGISTRATION_KINDS, required=True)
+        command.add_argument("--kind", action=Once, choices=REGISTRATION_KINDS, required=True)
     command = commands.add_parser("reserve", help="reserve the publish run a reader is about to read")
     command.add_argument("--reader", required=True)
-    command.add_argument("--domain", choices=DOMAINS, required=True)
+    command.add_argument("--domain", action=Once, choices=DOMAINS, required=True)
     command.add_argument("--publish-run", required=True)
     command.add_argument("--pid", type=int, default=os.getppid())
     command = commands.add_parser("register-set", help="register the snapshot set a reader pinned")

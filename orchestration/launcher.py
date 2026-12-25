@@ -75,6 +75,7 @@ from orchestration import (
     training_render,
 )
 from scripts import data_key
+from scripts.command_flags import Once
 from scripts.infrastructure import secret_store
 from scripts.lakehouse import dbt_package_archive, gold_publish_record, manifest_source, memory_budget, pins, run_lock
 from scripts.lakehouse import provenance as build_provenance
@@ -10861,7 +10862,7 @@ def parser() -> argparse.ArgumentParser:
     commands = cli.add_subparsers(dest="command", required=True)
     commands.add_parser("serve", help="run the launcher in the foreground")
     status = commands.add_parser("status", help="print the launcher, registry or a record")
-    status.add_argument("--what", default="launcher", choices=("launcher", "registry", "catalog", "orchestration", "mlflow", "protected_sets"))
+    status.add_argument("--what", action=Once, default="launcher", choices=("launcher", "registry", "catalog", "orchestration", "mlflow", "protected_sets"))
     commands.add_parser("plan", help="print the memory plan the launcher computes now")
     commands.add_parser("catalog-up", help="start the catalog services and wait")
     commands.add_parser("catalog-down", help="stop the catalog services and wait")
@@ -10891,7 +10892,7 @@ def parser() -> argparse.ArgumentParser:
     query.add_argument("args", nargs="*", metavar="DUCKDB_ARG", help="-c SQL and the output flags above")
     commands.add_parser("ui", help="the DuckDB UI on 127.0.0.1:4213 (ui_reader)")
     run = commands.add_parser("run", help="take an allocation, run one attempt of a template and print its output")
-    run.add_argument("--template", required=True, choices=sorted(set(TEMPLATES) - {"probe", "catalog_service", "orchestration_service"}))
+    run.add_argument("--template", action=Once, required=True, choices=sorted(set(TEMPLATES) - {"probe", "catalog_service", "orchestration_service"}))
     run.add_argument("--launch-id", default=None)
     run.add_argument("--param", action="append", default=[], metavar="NAME=JSON")
     run.add_argument("--seconds", type=int)

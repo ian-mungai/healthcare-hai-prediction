@@ -16,6 +16,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from scripts.command_flags import Once
 from scripts.features import feature_sets
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -75,7 +76,7 @@ def build(job: str, values: dict[str, str], dry_run: bool = False, table: Path =
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--job", required=True)
+    parser.add_argument("--job", action=Once, required=True)
     parser.add_argument("--run", default="", help="RUN_ID: the run that this task's output belongs to")
     parser.add_argument("--code-run", default="", help="CODE_RUN_ID: the run whose staged code the task fetches (the run itself for a standalone run)")
     parser.add_argument("--code-sha256", default="", help="CODE_SHA256: the digest in code.sha256 beside the staged archive")
@@ -84,11 +85,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--features-run", default="", help="FEATURES_RUN: the features run whose chain the metadata job ingests (a run ID, never latest)")
     parser.add_argument(
         "--layer-phase",
+        action=Once,
         default="",
         help="LAYER_PHASE: release or reload runs only the feast container of the features job, as a release or reload; empty runs the build phases",
     )
-    parser.add_argument("--release-model", default="", help="RELEASE_MODEL: the model set whose held online load the release releases (m1, m2 or m4)")
-    parser.add_argument("--feature-set", default="", help="FEATURE_SET: all (the single path, the default), base or m1 to m6 for the features job")
+    parser.add_argument(
+        "--release-model", action=Once, default="", help="RELEASE_MODEL: the model set whose held online load the release releases (m1, m2 or m4)"
+    )
+    parser.add_argument("--feature-set", action=Once, default="", help="FEATURE_SET: all (the single path, the default), base or m1 to m6 for the features job")
     parser.add_argument("--mlflow-uri", default="", help="MLFLOW_TRACKING_URI: http://<host private address>:5100")
     parser.add_argument("--training-parameters", default="", help="TRAINING_PARAMETERS: the parameters of the run as one JSON string")
     parser.add_argument("--dry-run", action="store_true", help="set LAYER_DRY_RUN=1 on every container of a layer job")

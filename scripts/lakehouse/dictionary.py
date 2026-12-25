@@ -28,6 +28,7 @@ import unicodedata
 from datetime import UTC, datetime
 from typing import Any
 
+from scripts.command_flags import Once
 from scripts.lakehouse import bronze
 from scripts.lakehouse.layer_dictionary import replace_table
 from scripts.lakehouse.namespace_binding import DICTIONARY_NAMESPACE, namespace_name
@@ -375,8 +376,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     choice = parser.add_mutually_exclusive_group(required=True)
     choice.add_argument("--all", action="store_true")
-    choice.add_argument("--tables", help="comma-separated table names")
-    parser.add_argument("--namespace", type=namespace_name)
+    choice.add_argument("--tables", action=Once, help="comma-separated table names")
+    parser.add_argument("--namespace", action=Once, type=namespace_name)
     parser.add_argument("--dictionary-namespace", type=namespace_name, default=NAMESPACE)
     args = parser.parse_args(argv)
     config = bronze.load_table_map()

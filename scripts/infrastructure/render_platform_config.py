@@ -14,6 +14,7 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
+from scripts.command_flags import Once
 from scripts.infrastructure.capture_reader import CaptureError, read_capture_with_digest
 from scripts.infrastructure.render_project_config import (
     DATA_KEY_REFUSAL,
@@ -404,7 +405,7 @@ def verify_platform_plan(plan: dict, expected: Mapping[str, object], stack: str 
 def main() -> None:
     """Render or check platform or services inputs without printing private values."""
     parser = argparse.ArgumentParser(description="Render ignored platform, services or alerts Terraform inputs without printing values.")
-    parser.add_argument("--stack", choices=("platform", "services", "alerts"), default="platform")
+    parser.add_argument("--stack", action=Once, choices=("platform", "services", "alerts"), default="platform")
     parser.add_argument("--env-file", type=Path, default=REPO_ROOT / ".env")
     parser.add_argument("--check", action="store_true")
     parser.add_argument(

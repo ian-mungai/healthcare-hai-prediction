@@ -29,6 +29,7 @@ from typing import Any, NoReturn
 from orchestration.ecs_adapter import FamilyNames
 from orchestration.ecs_launch import JOB, RUN_ID, LaunchError, S3LaunchStore, launch_record_prefix
 from scripts.acquisition.s3_store import AwsCli
+from scripts.command_flags import Once
 from scripts.infrastructure.ecs_answers import TASK_ARN, is_int, is_token, matches, validated
 from scripts.infrastructure.host_launch_settle import CliS3Client
 from scripts.infrastructure.host_session import Clock, HostSessionError, Session, TerminationRequested, install_termination_handler, load_names
@@ -340,15 +341,6 @@ def job_argument(value: str) -> str:
     if not JOB.fullmatch(value) or ACCOUNT_DIGITS.search(value):
         raise argparse.ArgumentTypeError("this is no job name that the launcher accepts")
     return value
-
-
-class Once(argparse.Action):
-    """Store the value of an option that the command line gives at most once."""
-
-    def __call__(self, parser: argparse.ArgumentParser, namespace: argparse.Namespace, values: object, *_: object) -> None:
-        if getattr(namespace, self.dest) is not None:
-            raise argparse.ArgumentError(self, "given more than once")
-        setattr(namespace, self.dest, values)
 
 
 class Parser(argparse.ArgumentParser):

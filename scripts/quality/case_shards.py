@@ -31,6 +31,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from scripts.command_flags import Once
+
 ROOT = Path(__file__).resolve().parents[2]
 COSTS = ROOT / "config" / "quality" / "shard_costs.json"
 SHARD = re.compile(r"([1-9][0-9]*)/([1-9][0-9]*)")
@@ -164,19 +166,21 @@ def known_arguments(argv: Sequence[str] | None, options: Sequence[str], flags: S
     """Read the named ``options`` (each with a value) and ``flags`` of a command line before its full parse, which may refuse the line.
 
     A shard CLI uses this to learn its run folder and write its failed result first. Name every option of the full parser, so that an abbreviation means
-    the same here. Returns the values and the arguments that are left, or None for a request for help or a line that cannot be read.
+    the same here. A repeated option gives its last value, so that the failed result is still written; the full parser refuses the repeat.
+    Returns the values and the arguments that are left, or None for a request for help or a line that cannot be read.
     """
     parser = argparse.ArgumentParser(add_help=False, exit_on_error=False)
     parser.add_argument("-h", "--help", action="store_true")
     for flag in flags:
         parser.add_argument(flag, action="store_true")
     for option in options:
-        parser.add_argument(option, nargs="?")
+        parser.add_argument(option, nargs="?", action="append")
     try:
         known, rest = parser.parse_known_args(argv)
     except argparse.ArgumentError:
         return None
-    return None if known.help else (known, rest)
+    values = {name: value[-1] if isinstance(value, list) else value for name, value in vars(known).items()}
+    return None if known.help else (argparse.Namespace(**values), rest)
 
 
 def write_manifest(
@@ -299,11 +303,11 @@ def read_inventory(path: Path) -> list[str]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
     parser.add_argument("command", choices=("plan", "select", "combine"))
-    parser.add_argument("--suite", required=True)
+    parser.add_argument("--suite", action=Once, required=True)
     parser.add_argument("--inventory", type=Path, required=True, help="JSON list of the case names of the suite, in inventory order")
     parser.add_argument("--costs", type=Path, default=COSTS)
     parser.add_argument("--count", type=int, help="the number of shards (plan and combine)")
-    parser.add_argument("--shard", help="one-based K/N (select)")
+    parser.add_argument("--shard", action=Once, help="one-based K/N (select)")
     parser.add_argument("--directory", type=Path, help="the folder of the shard_<K> folders (combine)")
     read = known_arguments(None, ("--suite", "--inventory", "--costs", "--count", "--shard", "--directory"))
     if read is not None and read[0].directory is not None and next((word for word in read[1] if word in ("plan", "select", "combine")), None) == "combine":

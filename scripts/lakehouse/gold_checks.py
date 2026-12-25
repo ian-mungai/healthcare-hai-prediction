@@ -26,6 +26,7 @@ from pathlib import Path
 from string import Template
 from typing import Any, NamedTuple
 
+from scripts.command_flags import Once
 from scripts.lakehouse import gold_sql
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -1058,7 +1059,7 @@ def main() -> int:
     write.add_argument("--out", type=Path, default=SUITES)
     check = commands.add_parser("check-suites", help="fail when the suite files differ from the contract")
     check.add_argument("--contract", type=Path, default=CONTRACT)
-    check.add_argument("--suites", type=Path, default=SUITES)
+    check.add_argument("--suites", action=Once, type=Path, default=SUITES)
     commands.add_parser("check-models", help="fail when a gold model reads an unpublished silver model or model YAML lists a test dbt cannot bind")
     args = parser.parse_args()
     if args.command == "check-models":

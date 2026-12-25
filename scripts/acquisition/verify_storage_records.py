@@ -30,6 +30,7 @@ from scripts import s3_listing
 from scripts.acquisition.data_paths import current
 from scripts.acquisition.s3_store import AwsCli, encoded_json, write_once
 from scripts.acquisition.transport import CaptureError
+from scripts.command_flags import Once
 from scripts.infrastructure.render_project_config import REPO_ROOT, load_configuration, verify_project_identity
 
 RETIREMENTS = ("data/privacy_review/*/retired_objects*.json", "data/lakehouse_planning/dedup_*/retired_objects*.json")
@@ -261,8 +262,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--output", required=True, type=Path, help="folder for the run's report and saved listing")
     parser.add_argument("--evidence-root", type=Path, default=REPO_ROOT / "data")
-    parser.add_argument("--retirements", nargs="*", type=Path, help=f"default: {RETIREMENTS}")
-    parser.add_argument("--replacements", nargs="*", type=Path, help=f"default: {REPLACEMENTS}")
+    parser.add_argument("--retirements", action=Once, nargs="*", type=Path, help=f"default: {RETIREMENTS}")
+    parser.add_argument("--replacements", action=Once, nargs="*", type=Path, help=f"default: {REPLACEMENTS}")
     parser.add_argument("--empty-capture-dispositions", type=Path, help="reviewed exact paths and empty-byte hashes for failed publisher groups.json captures")
     parser.add_argument("--listing", type=Path, help="offline replay: a saved list-object-versions result instead of a live call")
     parser.add_argument("--bucket", help="bucket name for offline replay; live runs read it from .env")

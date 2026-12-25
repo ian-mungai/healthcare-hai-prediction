@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from importlib.util import resolve_name
 from pathlib import Path, PurePosixPath
 
+from scripts.quality.source_reads import source_tree
+
 
 @dataclass(frozen=True)
 class Bind:
@@ -184,10 +186,7 @@ class ImportGraph:
 
     def tree(self, path: str) -> ast.Module:
         if path not in self.trees:
-            try:
-                self.trees[path] = ast.parse((self.root / path).read_text(encoding="utf-8"), filename=path)
-            except SyntaxError as error:
-                raise ValueError(f"{path}:{error.lineno}: Python syntax cannot be checked: {error.msg}") from error
+            self.trees[path] = source_tree((self.root / path).read_bytes(), path)
         return self.trees[path]
 
     def require(self, name: str, path: str, line: int, *, entry: bool = False) -> None:

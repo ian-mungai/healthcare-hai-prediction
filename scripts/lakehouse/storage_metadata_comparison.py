@@ -13,6 +13,7 @@ from typing import Any
 
 from jinja2 import Environment, StrictUndefined, select_autoescape
 
+from scripts.command_flags import Once
 from scripts.lakehouse import bronze_metadata
 from scripts.lakehouse.duckdb_cli import duckdb_binary
 from scripts.process import run_command
@@ -182,7 +183,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--retained", type=Path, required=True)
     parser.add_argument("--report", type=Path, required=True)
-    parser.add_argument("--mutant", choices=("drop_retired",))
+    parser.add_argument("--mutant", action=Once, choices=("drop_retired",))
     args = parser.parse_args()
     args.report.parent.mkdir(parents=True, exist_ok=True)
     rows = query(args.retained, METADATA_SQL)

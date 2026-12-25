@@ -23,6 +23,7 @@ from jsonschema import Draft202012Validator
 
 from orchestration.training_contract import BASE_RUN, CODE_STAMP_RUN, HAI_TYPES, JOB_LANES, MODEL_LISTS, parameters_for, run_id_pattern
 from orchestration.training_contract import RUN_ID as RUN_ID_PATTERN
+from scripts.command_flags import Once
 from scripts.features import feature_schema
 from scripts.training.step_records import file_sha256, verify_done, write_done
 
@@ -605,7 +606,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("extract",))
     parser.add_argument("--run", required=True)
-    parser.add_argument("--mode", choices=("fixture", "real"), required=True)
+    parser.add_argument("--mode", action=Once, choices=("fixture", "real"), required=True)
     parser.add_argument("--run-dir", type=Path, required=True)
     parser.add_argument("--parameters", type=Path, required=True)
     parser.add_argument("--snapshot-record", type=Path, required=True)

@@ -22,6 +22,7 @@ from typing import Any
 
 from infra.iam.scripts.render_policy import MAX_POLICY_CHARACTERS, boundary_names, non_whitespace_length, stack_inputs, template_service
 from infra.iam.scripts.render_policy import render_template as render_with_names
+from scripts.command_flags import Once
 from scripts.infrastructure import policy_cases, role_boundary_checks, role_boundary_shards, secret_store
 from scripts.infrastructure.bronze_policy_cases import INVENTORY_COLLECTIONS
 from scripts.infrastructure.phase_timer import PhaseTimer
@@ -2124,11 +2125,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-directory", type=Path, required=True, help="New directory for the report; an existing path is refused.")
     parser.add_argument(
-        "--script-defects", choices=("all", "sharded"), default="all", help="sharded: the script defects run in their own CI shard jobs, not here"
+        "--script-defects", action=Once, choices=("all", "sharded"), default="all", help="sharded: the script defects run in their own CI shard jobs, not here"
     )
     parser.add_argument("--script-workers", type=int, default=default_workers(), help="script defects run at once (default half the processors)")
     parser.add_argument(
         "--role-boundaries",
+        action=Once,
         choices=("all", "sharded"),
         default="all",
         help="sharded: the role boundary check and its defects run in their own CI shard jobs, not here",

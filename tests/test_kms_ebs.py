@@ -800,8 +800,8 @@ class Render:
         if state is not None:
             path.write_text(json.dumps(state, indent=2), encoding="utf-8")
 
-    def run(self, *arguments: str) -> dict[str, Any]:
-        command = ["render_platform_config", "--stack", "platform", "--env-file", str(self.root / ".env"), *arguments]
+    def run(self, *arguments: str, stack: str = "platform") -> dict[str, Any]:
+        command = ["render_platform_config", "--stack", stack, "--env-file", str(self.root / ".env"), *arguments]
         self.monkeypatch.setattr(sys, "argv", command)
         platform_renderer.main()
         written: dict[str, Any] = json.loads((self.stack / "deployment.auto.tfvars.json").read_text(encoding="utf-8"))
@@ -901,11 +901,13 @@ def test_dropping_a_service_is_explicit_and_only_for_an_applied_one(render: Rend
             "both",
         ),
         ("a drop without the applied state", ["--drop-data-key-service", "volumes"], "--keep-applied-data-key-services"),
-        ("another stack", ["--stack", "services", "--keep-applied-data-key-services"], "--stack platform"),
     ):
         with pytest.raises(SystemExit):
             render.run(*arguments)
         check(message in capsys.readouterr().err.split("error:", 1)[1], f"{label} is refused by name")
+    with pytest.raises(SystemExit):
+        render.run("--keep-applied-data-key-services", stack="services")
+    check("--stack platform" in capsys.readouterr().err.split("error:", 1)[1], "another stack is refused by name")
 
 
 def test_a_state_without_its_data_volume_renders_only_with_the_snapshot(render: Render, capsys: pytest.CaptureFixture[str]) -> None:

@@ -18,6 +18,7 @@ from pathlib import Path
 from unittest import mock
 
 from scripts import data_key
+from scripts.command_flags import Once
 from scripts.orchestration import ecs_launch_fake, ecs_lineage_cases, job_lineage_cases, raw_lineage_cases
 from scripts.process import run_command
 
@@ -54,7 +55,7 @@ def git(*arguments: str) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--case")
+    parser.add_argument("--case", action=Once)
     args = parser.parse_args()
     results = []
     for name, case in {**ecs_lineage_cases.CASES, **raw_lineage_cases.CASES, **job_lineage_cases.CASES}.items():

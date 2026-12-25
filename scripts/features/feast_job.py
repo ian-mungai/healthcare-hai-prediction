@@ -36,6 +36,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
+from scripts.command_flags import Once
 from scripts.features import feature_sets, fixture_catalog
 from scripts.features import online_protocol as online
 from scripts.features import publication_reads as reads
@@ -379,8 +380,10 @@ def parse(argv: Sequence[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("step", choices=STEPS)
     parser.add_argument("--run", required=True)
-    parser.add_argument("--mode", required=True, choices=reads.MODES)
-    parser.add_argument("--feature-set", default=os.environ.get(feature_sets.VARIABLE, ""), help="the set whose run is applied (empty or all: the single path)")
+    parser.add_argument("--mode", action=Once, required=True, choices=reads.MODES)
+    parser.add_argument(
+        "--feature-set", action=Once, default=os.environ.get(feature_sets.VARIABLE, ""), help="the set whose run is applied (empty or all: the single path)"
+    )
     return parser.parse_args(list(argv))
 
 

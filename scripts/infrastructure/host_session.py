@@ -57,6 +57,7 @@ from orchestration.training_contract import CODE_RUN, MODEL_NAMES, compose_run_i
 from scripts import data_key
 from scripts.acquisition.cli_tools import run_argv
 from scripts.acquisition.s3_store import AwsCli, StorageError
+from scripts.command_flags import Once
 from scripts.infrastructure.ecs_answers import SETUP_CLOSING_LINE, closing_value, services_answer, task_page, tasks_answer, update_answer
 from scripts.infrastructure.render_platform_config import PLATFORM_DIRECTORY, made_up_empty_state, state_exists, terraform_document
 from scripts.infrastructure.render_project_config import REPO_ROOT, ConfigurationError, load_configuration, project_data_key, storage_data_key_arn
@@ -2255,7 +2256,7 @@ def build_parser() -> argparse.ArgumentParser:
         "catalog-setup", help="run one AWS catalog setup step as a one-shot task on the host (needs the host on and the services stable)"
     )
     catalog.add_argument("step", choices=CATALOG_STEPS)
-    catalog.add_argument("--identity", choices=CATALOG_IDENTITIES, help="the identity of the principal step")
+    catalog.add_argument("--identity", action=Once, choices=CATALOG_IDENTITIES, help="the identity of the principal step")
     catalog.add_argument("--namespace-approval", help="the owner's approval ID for creating the identity's absent namespaces")
     catalog.add_argument("--seconds", type=int, default=CATALOG_STEP_SECONDS, help="the deadline of the step inside the task")
     catalog.add_argument("--dry-run", action="store_true", help="the restore step only: report what would change and write nothing")

@@ -42,6 +42,7 @@ from monitoring import baseline, current_window, drift_check, drift_config, drif
 from monitoring.drift_check import HAI_TYPES, CheckError, deadline
 from orchestration.training_contract import MODELS, RUN_ID
 from scripts import data_key, metrics_push, phase_failure, resource_peaks
+from scripts.command_flags import Once
 from scripts.infrastructure import startup_check
 from scripts.lakehouse import task_capacity
 from scripts.training import dvc_baseline, run_tracking
@@ -380,10 +381,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--bucket", default=os.environ.get("DATA_BUCKET_NAME", ""))
     parser.add_argument("--features-run", default="latest")
     parser.add_argument(
-        "--model", choices=MODELS, help="gate this model: its Production baseline and feature schema decide, and the marker carries the decision"
+        "--model", action=Once, choices=MODELS, help="gate this model: its Production baseline and feature schema decide, and the marker carries the decision"
     )
     parser.add_argument("--config", type=Path, default=drift_config.CONFIG)
-    parser.add_argument("--live-type", choices=("", *HAI_TYPES), default="", help="run the on-demand live check of this one HAI type; empty runs the gate task")
+    parser.add_argument(
+        "--live-type", action=Once, choices=("", *HAI_TYPES), default="", help="run the on-demand live check of this one HAI type; empty runs the gate task"
+    )
     parser.add_argument("--workspace", type=Path, default=Path("/evidently"), help="the Evidently UI workspace of the live check")
     arguments = parser.parse_args(argv)
     prepare_environment(arguments.bucket)

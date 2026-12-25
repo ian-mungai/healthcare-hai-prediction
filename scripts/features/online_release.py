@@ -27,6 +27,7 @@ import sys
 from collections.abc import Callable, Mapping, MutableMapping, Sequence
 from typing import Any
 
+from scripts.command_flags import Once
 from scripts.features import feast_job, feast_materialize, feast_sets, feature_sets
 from scripts.features import publication_reads as reads
 from scripts.features.publication_reads import ReadError
@@ -86,9 +87,9 @@ def release_promoted(
 def main(argv: Sequence[str] | None = None, environ: MutableMapping[str, str] | None = None, **injected: Any) -> int:
     """Exit 0 when the run is released, was released or needs no release, 1 when the release is refused or fails (the message names the cause)."""
     parser = argparse.ArgumentParser(prog="python -m scripts.features.online_release", description="Release the held online load of a model set run.")
-    parser.add_argument("--model", required=True)
+    parser.add_argument("--model", action=Once, required=True)
     parser.add_argument("--features-run", required=True)
-    parser.add_argument("--mode", choices=reads.MODES, default="real")
+    parser.add_argument("--mode", action=Once, choices=reads.MODES, default="real")
     args = parser.parse_args(list(sys.argv[1:] if argv is None else argv))
     try:
         result = release_promoted(args.model, args.features_run, mode=args.mode, environ=environ, **injected)

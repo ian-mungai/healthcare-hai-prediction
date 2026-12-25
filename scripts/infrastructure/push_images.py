@@ -61,6 +61,7 @@ from urllib.parse import urlsplit
 
 from dotenv import dotenv_values
 
+from scripts.command_flags import Once
 from scripts.infrastructure import secret_store
 from scripts.infrastructure.render_project_config import ConfigurationError, load_docker_id, secret_name_inputs
 from scripts.quality import dockerfile_reader
@@ -1113,7 +1114,7 @@ def main(argv: list[str] | None = None) -> int:
     identity = repusher.add_mutually_exclusive_group(required=True)
     identity.add_argument("--terraform-plan", type=Path, help="the saved platform plan as JSON: it names every repository and its change")
     identity.add_argument("--platform-inputs", type=Path, help="the rendered platform inputs: they name every repository")
-    repusher.add_argument("--phase", choices=PHASES, default="push")
+    repusher.add_argument("--phase", action=Once, choices=PHASES, default="push")
     repusher.add_argument("--copy-dir", type=Path, help="the folder of the image archives (needed to preserve and to delete)")
     repusher.add_argument("--profile", required=True)
     repusher.add_argument("--region", required=True)

@@ -11,6 +11,7 @@ All the data is public: each raw file is stored whole as published and bronze ps
 from __future__ import annotations
 
 import argparse
+import ast
 import base64
 import copy
 import fcntl
@@ -29,10 +30,10 @@ import urllib.error
 import urllib.parse
 import zipfile
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
-from functools import partial
+from functools import lru_cache, partial
 from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree
@@ -45,6 +46,7 @@ from scripts.acquisition import redownload_controls as controls
 from scripts.acquisition import redownload_route as route
 from scripts.acquisition.archive_review import PageMember
 from scripts.acquisition.capture import artifact_record, receipt_validator, validate_receipt
+from scripts.acquisition.code_closure import module_file, parent_packages
 from scripts.acquisition.collection_layout import capture_root, load_routes
 from scripts.acquisition.data_paths import current
 from scripts.acquisition.mapped_archives import expand_tree
@@ -62,8 +64,10 @@ from scripts.acquisition.transport import (
     known_failure,
     on_raw_route,
 )
+from scripts.command_flags import Once
 
 ACTIVE = ("api", "direct_download", "approved_manual")
+COLLECTOR_PREFIXES = ("collect_", "store_")
 BYTE_CAP = 128 * 2**30
 BLS_LIMIT = 450
 MAX_ATTEMPTS = 2
@@ -191,6 +195,34 @@ def load_queue(run: Run) -> list[dict]:
     return accepted(run).units()
 
 
+@lru_cache(maxsize=512)
+def imported_names(source: bytes, package: tuple[str, ...]) -> frozenset[str]:
+    """Every dotted name that a source file imports, also inside a function, with relative names made absolute."""
+    names = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            names |= {alias.name for alias in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            module = ".".join([*(package[: len(package) - node.level + 1] if node.level else ()), *([node.module] if node.module else [])])
+            names |= {module, *(f"{module}.{alias.name}" for alias in node.names)}
+    return frozenset(names)
+
+
+def imported_code(files: Iterable[Path]) -> set[str]:
+    """The project files that the runner and its collectors can load, found through every import of ``files`` and of what they import. No list is kept by
+    hand: a new import, at the top of a file or inside a function, joins the reviewed controls with the change that adds it."""
+    found: set[str] = set()
+    pending = [path.relative_to(REPO_ROOT).as_posix() for path in files if path.name == "redownload.py" or path.name.startswith(COLLECTOR_PREFIXES)]
+    while pending:
+        current = pending.pop()
+        if current not in found:
+            found.add(current)
+            names = imported_names((REPO_ROOT / current).read_bytes(), Path(current).parent.parts)
+            pending += [file for name in names if name and (file := module_file(name.split("."), REPO_ROOT))]
+            pending += parent_packages(current, REPO_ROOT)
+    return found
+
+
 def runtime_controls(run: Run) -> dict:
     """Freeze operational inputs, including the reviewed code-version lists the collectors read, apart from status notes.
 
@@ -199,7 +231,7 @@ def runtime_controls(run: Run) -> dict:
     """
     queue = load_queue(run)
     code_paths = sorted((REPO_ROOT / "scripts/acquisition").rglob("*.py"))
-    code_paths += [REPO_ROOT / "scripts/infrastructure/render_project_config.py", REPO_ROOT / "scripts/process.py", REPO_ROOT / "uv.lock"]
+    code_paths = sorted({*code_paths, *(REPO_ROOT / path for path in imported_code(code_paths)), REPO_ROOT / "uv.lock"})
     inputs = set((run.base / "config/acquisition").rglob("*.json"))
     from scripts.acquisition.collect_mmd_api import TEMPLATE
 
@@ -1256,14 +1288,19 @@ PLANNED = {
 }
 
 
-def load_plans_of(mode: str) -> list[dict]:
-    """Load and check the locked plans of one collector mode."""
+def plan_loader(mode: str) -> Callable[[], Any]:
+    """Import the module that holds the locked plans of one collector mode and return its loader. It reads no plan, so it needs no data file."""
     if mode == "mmd_api":
         from scripts.acquisition.collect_mmd_api import task_inputs
 
-        return task_inputs()
+        return task_inputs
     module_name, loader = PLANNED[mode][:2]
-    loaded = getattr(importlib.import_module(f"scripts.acquisition.{module_name}"), loader)()
+    return getattr(importlib.import_module(f"scripts.acquisition.{module_name}"), loader)
+
+
+def load_plans_of(mode: str) -> list[dict]:
+    """Load and check the locked plans of one collector mode."""
+    loaded = plan_loader(mode)()
     return loaded if isinstance(loaded, list) else [loaded]
 
 
@@ -1948,10 +1985,10 @@ def main() -> None:
     parser.add_argument("--execute", action="store_true")
     parser.add_argument("--report", action="store_true")
     parser.add_argument("--preflight", action="store_true")
-    parser.add_argument("--resume-source")
+    parser.add_argument("--resume-source", action=Once)
     parser.add_argument("--decision")
-    for name in ("removal-plan", "removal-confirmation", "hosts", "hosts-approval"):
-        parser.add_argument(f"--{name}", type=Path, help="run 3 route file")
+    for option in ("removal-plan", "removal-confirmation", "hosts", "hosts-approval"):
+        parser.add_argument(f"--{option}", type=Path, help="run 3 route file")
     parser.add_argument("--state-parent", type=Path, help="a writable folder outside the code tree that holds the state root, for the AWS task")
     parser.add_argument("--person-lane", action="store_true", help="run only the browser saves, on the owner's Mac")
     parser.add_argument("--lane-approval", type=Path, help="the owner's approval of the person lane")

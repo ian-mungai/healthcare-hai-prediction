@@ -17,6 +17,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from scripts.command_flags import Once
 from scripts.process import run_command
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -72,7 +73,7 @@ def summary(definitions: dict[str, list[dict[str, Any]]]) -> dict[str, dict[str,
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--stack", type=Path, default=ROOT / STACK, help="the initialised jobs stack; default infra/jobs")
+    parser.add_argument("--stack", action=Once, type=Path, default=ROOT / STACK, help="the initialised jobs stack; default infra/jobs")
     arguments = parser.parse_args()
     stack = arguments.stack.resolve()
     done = run_command(

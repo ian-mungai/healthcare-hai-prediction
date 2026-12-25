@@ -40,6 +40,7 @@ from typing import Any
 
 import pytest
 
+from scripts.command_flags import Once
 from scripts.process import run_command
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -438,7 +439,7 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     sub = commands.add_parser("seal")
     sub.add_argument("--directory", type=Path, required=True)
-    sub.add_argument("--shard", required=True)
+    sub.add_argument("--shard", action=Once, required=True)
     sub.add_argument("--coverage-config", type=Path, default=COVERAGE_CONFIG)
     sub.add_argument("--coverage-source", type=Path, help="report only the files under this folder (resolved now); see bound_config")
     sub.add_argument("--pytest-exit", type=int, default=1)

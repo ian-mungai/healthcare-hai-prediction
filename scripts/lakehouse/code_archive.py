@@ -27,6 +27,7 @@ import tempfile
 from pathlib import Path
 
 from orchestration import archive_reader, run_manifest
+from scripts.command_flags import Once
 from scripts.lakehouse import manifest_source
 from scripts.process import run_command
 
@@ -224,7 +225,7 @@ def main() -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     built = commands.add_parser("build", help="write code.tar.gz and code.sha256 for a revision into a new folder")
     built.add_argument("--output", type=Path, required=True)
-    built.add_argument("--revision", default="HEAD")
+    built.add_argument("--revision", action=Once, default="HEAD")
     checked = commands.add_parser("check", help="refuse an archive the layer pin cannot use")
     checked.add_argument("archive", type=Path)
     checked.add_argument("digest", type=Path)

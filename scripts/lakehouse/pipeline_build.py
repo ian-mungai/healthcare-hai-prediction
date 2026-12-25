@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from orchestration.pipeline_protocol import PipelineError, read_record, safe_name
+from scripts.command_flags import Once
 from scripts.lakehouse import duckdb_bounds, gold_inputs
 from scripts.lakehouse.ecs_engine import TemporaryStorageError, duckdb_temp_settings, in_task, refusal_code, validate_task_credentials
 
@@ -231,8 +232,8 @@ def check_gold_inputs(folder: Path, suites: Path | None, build_passed: bool) -> 
 def main() -> int:
     """Run the fixed dbt build selection and write a receipt containing immutable input identities."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--layer", required=True, choices=("silver", "gold"))
-    parser.add_argument("--mode", required=True, choices=("publish_fixture", "real"))
+    parser.add_argument("--layer", action=Once, required=True, choices=("silver", "gold"))
+    parser.add_argument("--mode", action=Once, required=True, choices=("publish_fixture", "real"))
     parser.add_argument("--run", required=True)
     parser.add_argument("--folder", type=Path, default=Path("/workspace/out"))
     parser.add_argument("--project", type=Path, default=Path("/workspace/dbt"))
@@ -240,7 +241,10 @@ def main() -> int:
     parser.add_argument("--input-sha256", required=True)
     parser.add_argument("--extract-sha256")
     parser.add_argument(
-        "--suites", type=Path, help="the quality suites folder; a gold build that is given it also checks the tables the suites and the reconcile name"
+        "--suites",
+        action=Once,
+        type=Path,
+        help="the quality suites folder; a gold build that is given it also checks the tables the suites and the reconcile name",
     )
     args = parser.parse_args()
     try:

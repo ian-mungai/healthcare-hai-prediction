@@ -1819,8 +1819,10 @@ def exit_code(report: Mapping[str, Any]) -> int:
 
 
 def main() -> int:
+    from scripts.command_flags import Once
+
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--case", help="run one scenario by name")
+    parser.add_argument("--case", action=Once, help="run one scenario by name")
     arguments = parser.parse_args()
     report = run_all(arguments.case)
     sys.stdout.write(REPORT_PREFIX + json.dumps(report, default=str) + "\n")

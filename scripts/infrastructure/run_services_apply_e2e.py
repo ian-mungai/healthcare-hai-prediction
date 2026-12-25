@@ -29,6 +29,7 @@ from typing import Any
 from unittest import mock
 
 from orchestration.ecs_adapter import FamilyNames
+from scripts.command_flags import Once
 from scripts.process import CompletedProcess, TimeoutExpired
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -1846,7 +1847,7 @@ CASES: dict[str, Callable[[], None]] = {
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", choices=sorted(CASES))
+    parser.add_argument("--case", action=Once, choices=sorted(CASES))
     arguments = parser.parse_args()
     passed = failed = 0
     for name, case in CASES.items():

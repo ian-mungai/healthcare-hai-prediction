@@ -33,6 +33,7 @@ from scripts.acquisition.s3_store import AwsCli, StorageError, encoded_json, wri
 from scripts.acquisition.single_copy import reference_scope
 from scripts.acquisition.transport import CaptureError
 from scripts.acquisition.verify_storage_records import collect, exact_size, load_empty_captures
+from scripts.command_flags import Once
 from scripts.infrastructure.render_project_config import REPO_ROOT, ConfigurationError, load_configuration
 from scripts.process import TimeoutExpired, run_command
 
@@ -651,7 +652,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     """List the bucket read-only, cross-check the local records and write the starting index; return 0 when written and 1 when refused."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
     parser.add_argument("--records", type=Path, default=DEFAULT_RECORDS, help="folder of the local download records, used as the cross-check")
-    parser.add_argument("--retirements", nargs="*", type=Path, help=f"retirement records; default: {', '.join(DEFAULT_RETIREMENTS)}")
+    parser.add_argument("--retirements", action=Once, nargs="*", type=Path, help=f"retirement records; default: {', '.join(DEFAULT_RETIREMENTS)}")
     parser.add_argument("--dispositions", type=Path, help="reviewed acquired captures that have no storage record, bound to their path and receipt checksum")
     parser.add_argument("--evidence-root", type=Path, default=REPO_ROOT / "data", help="folder of the upload records, read as the whole-bucket check reads it")
     parser.add_argument(

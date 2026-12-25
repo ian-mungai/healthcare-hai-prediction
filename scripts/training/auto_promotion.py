@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from orchestration import owner_notice, training_contract
+from scripts.command_flags import Once
 from scripts.process import run_command
 from scripts.serving import canary as canary_split
 from scripts.serving import replay
@@ -403,10 +404,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     planned = commands.add_parser("plan")
     planned.add_argument("--research", type=Path, required=True)
     released = commands.add_parser("release")
-    released.add_argument("--model", required=True)
+    released.add_argument("--model", action=Once, required=True)
     released.add_argument("--features-run", required=True)
     told = commands.add_parser("notify")
-    told.add_argument("--hai-type", required=True)
+    told.add_argument("--hai-type", action=Once, required=True)
     told.add_argument("--outcome", required=True)
     told.add_argument("--detail", required=True)
     arguments = parser.parse_args(argv)

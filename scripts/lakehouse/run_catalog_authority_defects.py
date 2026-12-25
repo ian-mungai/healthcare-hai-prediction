@@ -24,6 +24,7 @@ COPIED = (
     "orchestration/__init__.py",
     "scripts/lakehouse/__init__.py",
     "scripts/lakehouse/catalog_authority_cases.py",
+    "scripts/command_flags.py",
     "scripts/process.py",
 )
 

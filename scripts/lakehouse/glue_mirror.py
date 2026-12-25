@@ -45,6 +45,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from scripts import s3_listing
+from scripts.command_flags import Once
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CONFIG = REPO_ROOT / "config/lakehouse/athena_mirror.json"
@@ -867,8 +868,8 @@ def main(
     """The ``check`` and ``register`` commands. ``check`` without a source and a Glue client builds them: Spark on the Polaris catalog and boto3."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("command", choices=("check", "register"))
-    parser.add_argument("--layer", required=True, choices=(*MIRRORED_LAYERS, "all"))
-    parser.add_argument("--source", choices=("s3",), help="register reads the table metadata from this source: the metadata files in S3")
+    parser.add_argument("--layer", action=Once, required=True, choices=(*MIRRORED_LAYERS, "all"))
+    parser.add_argument("--source", action=Once, choices=("s3",), help="register reads the table metadata from this source: the metadata files in S3")
     parser.add_argument("--bucket", help="register: the data bucket (default: DATA_BUCKET_NAME)")
     parser.add_argument("--dry-run", action="store_true", help="register: plan and write nothing")
     args = parser.parse_args(list(sys.argv[1:] if argv is None else argv))

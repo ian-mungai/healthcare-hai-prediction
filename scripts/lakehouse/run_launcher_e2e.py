@@ -50,6 +50,7 @@ from unittest import mock
 
 from orchestration import code_digest, launcher, mlflow_service, online_store, pipeline_session, training_contract
 from scripts import data_key
+from scripts.command_flags import Once
 from scripts.infrastructure import sts_stand_in
 from scripts.infrastructure.secret_store_stand_in import StandIn, stack_seeds
 from scripts.infrastructure.sts_stand_in import StandInSts
@@ -12185,12 +12186,12 @@ def main() -> int:
     """Parse arguments and run."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--case", action="append", default=[], choices=sorted(CASES))
-    parser.add_argument("--shard", default="", help="run every Nth case only, as K/N (1-based)")
+    parser.add_argument("--shard", action=Once, default="", help="run every Nth case only, as K/N (1-based)")
     parser.add_argument("--end-before-close", type=Path, help=argparse.SUPPRESS)  # the child runner of runner_ends_before_close
-    parser.add_argument("--child-mode", choices=("detached", "hosted"), default="detached", help=argparse.SUPPRESS)
+    parser.add_argument("--child-mode", action=Once, choices=("detached", "hosted"), default="detached", help=argparse.SUPPRESS)
     parser.add_argument("--child-scratch", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--child-nonce", default="", help=argparse.SUPPRESS)
-    parser.add_argument("--pool-signal-probe", choices=POOL_SIGNAL_SCENARIOS, help=argparse.SUPPRESS)  # the child runner of pool_signal_scenarios
+    parser.add_argument("--pool-signal-probe", action=Once, choices=POOL_SIGNAL_SCENARIOS, help=argparse.SUPPRESS)  # the child runner of pool_signal_scenarios
     args = parser.parse_args()
     if args.pool_signal_probe:
         return pool_signal_probe(args.pool_signal_probe, args.child_scratch)

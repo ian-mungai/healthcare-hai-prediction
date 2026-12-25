@@ -63,6 +63,7 @@ from orchestration.training_contract import run_id_pattern
 from scripts import s3_listing
 from scripts.acquisition.raw_root import RAW_ROOT, read_roots, strip_root
 from scripts.acquisition.source_registry import reject_constant, unique_object
+from scripts.command_flags import Once
 from scripts.lakehouse import bronze_consumer_columns, person_fields
 from scripts.lakehouse.file_readers import UTF16_MARKS, ReaderError, parse_line
 from scripts.lakehouse.namespace_binding import DICTIONARY_NAMESPACE, namespace_name
@@ -1910,25 +1911,26 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     choice = parser.add_mutually_exclusive_group(required=True)
-    choice.add_argument("--group")
-    choice.add_argument("--tables", help="comma-separated table names")
+    choice.add_argument("--group", action=Once)
+    choice.add_argument("--tables", action=Once, help="comma-separated table names")
     choice.add_argument("--bootstrap-all", action="store_true", help="publish full-map metadata without pruning. Load data only with --repair-tables")
     choice.add_argument("--drop-removed", action="store_true", help="drop the tables in config/lakehouse/removed_tables.json")
     # Moving to one copy per file: tables whose kept copy is already loaded only need their copies listed and the other
     # copies pruned; verification still compares every table with its inputs, so a missing copy fails the run [211].
     parser.add_argument("--copies-only", action="store_true", help="list copies, prune and verify without loading objects")
     parser.add_argument("--diagnose", action="store_true", help="report bootstrap metadata conflicts without writing to the catalog or S3")
-    parser.add_argument("--repair-tables", help="with --bootstrap-all, load these comma-separated tables before full-map verification")
-    parser.add_argument("--namespace", type=namespace_name)
+    parser.add_argument("--repair-tables", action=Once, help="with --bootstrap-all, load these comma-separated tables before full-map verification")
+    parser.add_argument("--namespace", action=Once, type=namespace_name)
     parser.add_argument("--run-id", type=bronze_run_id, help="the bronze run ID that the Glue mirror registrations name (a loader started by hand names none)")
     parser.add_argument("--dictionary-namespace", type=namespace_name, default=DICTIONARY_NAMESPACE)
     parser.add_argument("--bucket", help="source bucket supplied by the AWS run binding")
     parser.add_argument("--task-role", action="store_true", help="use the AWS task identity without a local profile")
-    parser.add_argument("--qualification-tables", help="comma-separated loaded tables for removal on the two test twins only")
+    parser.add_argument("--qualification-tables", action=Once, help="comma-separated loaded tables for removal on the two test twins only")
     parser.add_argument("--inventory", type=Path, help="read only the manifest and object versions of this pinned source inventory")
     parser.add_argument("--selected-metadata", action="store_true", help="bronze_e2e only: publish metadata for the selected tables instead of the full map")
     parser.add_argument(
         "--unsourced-tables",
+        action=Once,
         help="comma-separated declared tables that have no source object yet and stay out of the load; a bootstrap or repair run requests the others",
     )
     args = parser.parse_args(argv)

@@ -18,6 +18,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
+from scripts.command_flags import Once
 from scripts.process import TimeoutExpired, run_command
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -186,6 +187,7 @@ def invoke(
     package = subject / "scripts/training"
     package.mkdir(parents=True)
     (subject / "scripts/__init__.py").write_text("")
+    (subject / "scripts/command_flags.py").write_bytes((ROOT / "scripts/command_flags.py").read_bytes())
     (package / "__init__.py").write_text("")
     (package / "capstone_replication.py").write_bytes(implementation.read_bytes())
     output = folder / "run"
@@ -505,8 +507,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--implementation", type=Path, default=IMPLEMENTATION)
-    parser.add_argument("--scope", choices=("dataset", "model", "all"), default="all")
-    parser.add_argument("--case", default="all")
+    parser.add_argument("--scope", action=Once, choices=("dataset", "model", "all"), default="all")
+    parser.add_argument("--case", action=Once, default="all")
     args = parser.parse_args()
     output = args.output_dir.resolve()
     output.mkdir(parents=True, exist_ok=False)

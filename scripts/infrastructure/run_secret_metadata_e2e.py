@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
+from scripts.command_flags import Once
 from scripts.infrastructure import secret_metadata_root_cases, secret_store
 from scripts.infrastructure.case_cleanup import exit_code
 from scripts.infrastructure.secret_store_stand_in import ACCOUNT, StandIn
@@ -311,7 +312,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, required=True, help="a new folder for the run record")
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--only", action="append", help="comma-separated names of scenarios and root cases (repeatable); the default runs all of them")
-    selection.add_argument("--shard", help="one-based K/N: run only the names of this shard and write their manifest under --out")
+    selection.add_argument("--shard", action=Once, help="one-based K/N: run only the names of this shard and write their manifest under --out")
     selection.add_argument("--combine", type=int, metavar="N", help="run nothing: require the manifests of N shards under --out to hold every name once")
     parser.add_argument("--plugin-dir", type=Path, help="a folder with the pinned provider package (a filesystem mirror or a plugin cache) for every init")
     arguments = parser.parse_args(argv)

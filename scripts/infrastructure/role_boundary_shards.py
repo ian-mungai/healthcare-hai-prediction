@@ -27,6 +27,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from scripts.command_flags import Once
 from scripts.infrastructure import role_boundary_checks as checks
 from scripts.infrastructure import role_boundary_matrix as matrix
 from scripts.infrastructure import terraform_eval as terraform
@@ -525,15 +526,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Run the items of a suite (all, or one CI shard), combine the shard manifests or list the items."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
     parser.add_argument("command", choices=("run", "combine", "inventory", "item"))
-    parser.add_argument("--suite", choices=SUITES, required=True)
+    parser.add_argument("--suite", action=Once, choices=SUITES, required=True)
     parser.add_argument("--directory", type=Path, help="the folder of the report (run) or of the shard_<K> folders (combine)")
-    parser.add_argument("--shard", help="one-based K/N: run only the items of this shard (run)")
+    parser.add_argument("--shard", action=Once, help="one-based K/N: run only the items of this shard (run)")
     parser.add_argument("--count", type=int, help="the number of shards (combine)")
     parser.add_argument("--workers", type=int, default=default_workers(), help="items run at once (run; default half the processors)")
     parser.add_argument("--deadline", type=float, default=ITEM_SECONDS, help="seconds each item may run (run)")
-    parser.add_argument("--name", help="the item (item)")
+    parser.add_argument("--name", action=Once, help="the item (item)")
     parser.add_argument("--workspace", help="the workspace of the item (item)")
-    parser.add_argument("--roots", help="the roots of the workspace, joined by | (item)")
+    parser.add_argument("--roots", action=Once, help="the roots of the workspace, joined by | (item)")
     fail_early(argv)
     args = parser.parse_args(argv)
     if args.command == "inventory":

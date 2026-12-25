@@ -9,6 +9,7 @@ from scripts.acquisition.bls_api_contract import PLAN_PATH, batch_id, digest
 from scripts.acquisition.capture import receipt_validator, validate_receipt
 from scripts.acquisition.s3_store import encoded_json, write_once
 from scripts.acquisition.source_registry import REPO_ROOT, canonical_hash, load_registry, read_json, require
+from scripts.command_flags import Once
 
 
 def build(references: list[Path], vintage: str) -> dict:
@@ -62,7 +63,7 @@ def main() -> None:
     """Write immutable plan and lock; identical inputs reproduce identical bytes."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--reference", type=Path, action="append", required=True)
-    parser.add_argument("--vintage", required=True)
+    parser.add_argument("--vintage", action=Once, required=True)
     args = parser.parse_args()
     plan = build([p.resolve() for p in args.reference], args.vintage)
     write_once(PLAN_PATH, encoded_json(plan))

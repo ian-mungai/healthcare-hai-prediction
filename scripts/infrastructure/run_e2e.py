@@ -74,6 +74,7 @@ KEY_PLAN_ARGUMENTS_REFUSED: tuple[tuple[str, ...], ...] = (
 DISCLOSURE_SENTINEL = "example_e2e_value_do_not_print"
 # Production entry points copied unmodified into each synthetic workspace, including the process launcher they import.
 SOURCE_PATHS = (
+    "scripts/command_flags.py",
     "scripts/process.py",
     "scripts/data_key.py",
     "scripts/sdk_logs.py",

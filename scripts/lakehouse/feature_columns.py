@@ -43,6 +43,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from scripts.command_flags import Once
 from scripts.features.feature_schema import FILTER_NAME
 from scripts.lakehouse import duckdb_bounds
 from scripts.process import TimeoutExpired, run_command
@@ -685,7 +686,10 @@ def main() -> int:
     parser.add_argument("--root", type=Path, default=REPO_ROOT)
     parser.add_argument("--database", type=Path, help="a database built by this check's steps, read instead of building one")
     parser.add_argument(
-        "--worker", choices=["shell", "fill", "restrict", "stage_two", "relations", "bind", "describe"], help="one DuckDB step (used by the check itself)"
+        "--worker",
+        action=Once,
+        choices=["shell", "fill", "restrict", "stage_two", "relations", "bind", "describe"],
+        help="one DuckDB step (used by the check itself)",
     )
     parser.add_argument("arguments", nargs="*")
     args = parser.parse_args()

@@ -52,6 +52,7 @@ from pathlib import Path
 from typing import Any
 
 from scripts.acquisition import transport
+from scripts.command_flags import Once
 from scripts.process import CompletedProcess, LaunchPool, TimeoutExpired, run_command
 
 CONFIG = Path("config")
@@ -406,7 +407,7 @@ def main(
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     task = parser.add_mutually_exclusive_group(required=True)
     task.add_argument("--output", type=Path, help="the report to write, outside the config folder")
-    task.add_argument("--page", help="do the work on one page of the glossary and print the answer: the script starts itself with it")
+    task.add_argument("--page", action=Once, help="do the work on one page of the glossary and print the answer: the script starts itself with it")
     parser.add_argument("--page-seconds", type=float, default=120.0, help="the deadline of all the work on one page")
     parser.add_argument("--seconds", type=float, default=900.0, help="the deadline of all the pages together")
     args = parser.parse_args(argv)

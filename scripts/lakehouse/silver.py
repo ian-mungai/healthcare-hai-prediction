@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from orchestration import launcher
+from scripts.command_flags import Once
 from scripts.lakehouse import provenance
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -145,7 +146,9 @@ def main() -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     check = commands.add_parser("validate", help="validate a build file with Great Expectations (silver step 6)")
     check.add_argument("--database", type=Path, default=BUILD / "staging.duckdb")
-    check.add_argument("--suites", type=Path, nargs="+", default=DEFAULT_SUITES, help="suite folders: the silver atomic suites and the gold suites")
+    check.add_argument(
+        "--suites", action=Once, type=Path, nargs="+", default=DEFAULT_SUITES, help="suite folders: the silver atomic suites and the gold suites"
+    )
     check.add_argument("--baselines", type=Path, default=CONTRACTS / "baselines.json")
     check.add_argument("--manifest", type=Path, default=MANIFEST, help="manifest.json of the dbt build that wrote the build file")
     args = parser.parse_args()

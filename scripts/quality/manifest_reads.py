@@ -33,15 +33,14 @@ silently.
 from __future__ import annotations
 
 import ast
-import codecs
 import functools
-import io
 import symtable
-import tokenize
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from pathlib import Path
 from typing import NamedTuple
+
+from scripts.quality.source_reads import UnreadableSource, source_bytes
 
 ROOT = Path(__file__).resolve().parents[2]
 Source = str | bytes
@@ -746,29 +745,6 @@ def path_aliases(sources: Mapping[str, Source]) -> dict[str, dict[str, str]]:
                         own[target.id] = hit
                         changed = True
     return aliases
-
-
-class UnreadableSource(ValueError):
-    """Python itself cannot read the file as source: its byte order mark, coding declaration and bytes disagree, or the declared encoding is unknown."""
-
-
-def declared_encoding(data: bytes) -> str:
-    """The encoding CPython gives the source ``data`` (PEP 263): a byte order mark or a coding declaration in one of the first two lines, else UTF-8."""
-    body = data.removeprefix(codecs.BOM_UTF8)
-    # CPython ends a line at a lone CR too and reads the declaration without decoding the rest of its line; ``tokenize`` does neither.
-    head = b"\n".join(line.decode("ascii", "replace").encode("ascii", "replace") for line in body.splitlines()[:2])
-    return tokenize.detect_encoding(io.BytesIO(data[: len(data) - len(body)] + head).readline)[0]
-
-
-def source_bytes(path: Path) -> bytes:
-    """The bytes of the Python module at ``path``, for CPython to parse as an import does. Refused when they do not decode with the encoding they declare.
-    The error names no value of the file."""
-    data = path.read_bytes()
-    try:
-        data.decode(declared_encoding(data))
-    except (SyntaxError, LookupError, ValueError) as error:
-        raise UnreadableSource("cannot be read as Python source") from error
-    return data
 
 
 def read_modules(root: Path = ROOT) -> tuple[dict[str, bytes], list[str]]:

@@ -36,6 +36,7 @@ from scripts.process import run_command
 ROOT = Path(__file__).resolve().parents[2]
 SOURCES = (
     "scripts/__init__.py",
+    "scripts/command_flags.py",
     "scripts/process.py",
     "scripts/data_key.py",
     "scripts/sdk_logs.py",

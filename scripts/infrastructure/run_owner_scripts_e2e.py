@@ -25,6 +25,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from scripts.command_flags import Once
 from scripts.infrastructure import alert_email_block_cases, data_volume_swap_cases, ecr_recreate_cases, owner_commands, services_code_inputs, state_reader_cases
 from scripts.infrastructure.run_activation_inputs_e2e import ADMIN, ROOT, Workspace
 from scripts.process import run_command
@@ -1039,7 +1040,7 @@ def run(output: Path, part: str = "all") -> dict[str, dict[str, bool]]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("--out", type=Path, required=True, help="a new folder for the report")
-    parser.add_argument("--part", choices=[*PARTS, "all"], default="all", help="the checks of one hosted job or every check")
+    parser.add_argument("--part", action=Once, choices=[*PARTS, "all"], default="all", help="the checks of one hosted job or every check")
     arguments = parser.parse_args()
     results = run(arguments.out, arguments.part)
     failed = [f"{group}: {name}" for group, checks in results.items() for name, ok in checks.items() if not ok]

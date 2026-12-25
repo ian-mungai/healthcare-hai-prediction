@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from scripts.process import run_command
+from scripts.quality.source_reads import source_text
 
 RULE = "scripts/quality/entry_copies.py: a module run with python -m must not catch classes that a second copy of itself defines"
 FIX = "in the __main__ block run the package copy: from <package>.<module> import main as packaged_main, then raise SystemExit(packaged_main())"
@@ -624,7 +625,7 @@ def planted() -> dict[str, bool]:
 
 def tracked(root: Path) -> dict[str, str]:
     listed = run_command("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "*.py"], cwd=root, timeout=30, check=True).stdout
-    return {name: (root / name).read_text(encoding="utf-8") for name in sorted(set(listed.split("\0")) - {""})}
+    return {name: source_text((root / name).read_bytes(), name) for name in sorted(set(listed.split("\0")) - {""})}
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -16,6 +16,7 @@ from scripts.acquisition.cli_tools import executable, run_argv
 from scripts.acquisition.s3_store import AwsCli, encoded_json, fingerprint, preflight, upload_snapshot, write_once
 from scripts.acquisition.source_registry import canonical_hash, load_registry, read_json
 from scripts.acquisition.transport import CaptureError, Limits
+from scripts.command_flags import Once
 from scripts.infrastructure.render_project_config import REPO_ROOT, load_configuration
 from scripts.process import LaunchPool
 
@@ -64,7 +65,7 @@ def main() -> None:
     parser.add_argument("--plan-register", type=Path, required=True)
     parser.add_argument("--state-root", type=Path, default=REPO_ROOT / "data/datasets/historical_acquisition/reviewed_archives")
     parser.add_argument("--execute", action="store_true")
-    parser.add_argument("--workers", type=int, default=3, choices=range(1, 5))
+    parser.add_argument("--workers", action=Once, type=int, default=3, choices=range(1, 5))
     args = parser.parse_args()
     registry, validator = load_registry(), receipt_validator()
     maps, register = read_json(args.archive_maps), read_json(args.plan_register)

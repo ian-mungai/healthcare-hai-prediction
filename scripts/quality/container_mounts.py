@@ -20,6 +20,7 @@ from scripts.process import run_command
 from scripts.quality import dockerfile_reader
 from scripts.quality.container_imports import Bind, Container, Entry, ImportGraph, dotted, locations, modules_at
 from scripts.quality.repo_checks import load_yaml
+from scripts.quality.source_reads import source_tree
 
 LAUNCHER = "orchestration/launcher.py"
 PIPELINE = "orchestration/pipeline_render.py"
@@ -108,7 +109,7 @@ class Declarations:
             context = build if isinstance(build, str) else build.get("context") if isinstance(build, dict) else None
             if context:
                 self.images[str(spec["image"])] = tuple(self.image_binds(str(context)))
-        self.trees = {name: ast.parse((root / name).read_text(encoding="utf-8"), filename=name) for name in (LAUNCHER, PIPELINE, TRAINING, CODE_DIGEST)}
+        self.trees = {name: source_tree((root / name).read_bytes(), name) for name in (LAUNCHER, PIPELINE, TRAINING, CODE_DIGEST)}
         self.functions = {name: {node.name: node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)} for name, tree in self.trees.items()}
         self.constants: dict[str, dict[str, Any]] = {}
         for name, tree in self.trees.items():

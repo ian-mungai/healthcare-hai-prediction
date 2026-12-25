@@ -761,6 +761,11 @@ def replay_rebuilds_the_same_events() -> None:
     evidence_bucket(unended)
     error = refuses(ecs_lineage.LineageRefused, lambda: ecs_lineage.replay(unended.bucket, arguments, declared=DECLARED["gold"]))
     require("nothing to rebuild yet" in str(error), f"a launch that has not ended has nothing to replay: {error}")
+    printed = io.StringIO()
+    with contextlib.redirect_stderr(printed):
+        refuses(SystemExit, lambda: ecs_lineage.main(["replay", *arguments, "--job", "silver"], client_factory=lambda: rig.bucket))
+        refuses(SystemExit, lambda: ecs_lineage.replay(rig.bucket, [*arguments, "--job", "silver"], declared=DECLARED["gold"]))
+    require(printed.getvalue().count("argument --job: given more than once") == 2, f"a second job is refused by name: {printed.getvalue()[-300:]}")
 
 
 PINS_CODE = manifest_source.PINS_CODE

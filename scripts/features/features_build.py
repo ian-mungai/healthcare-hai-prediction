@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any
 
 from orchestration.pipeline_protocol import PipelineError, read_record, safe_name
+from scripts.command_flags import Once
 from scripts.features import feature_schema, feature_sets
 from scripts.features.features_input import BASE_INPUT_NAME, BASE_PIN_NAME, INPUT_NAME, PIN_NAME, base_tables, check_base_pin, check_gold_pin
 from scripts.lakehouse import duckdb_bounds
@@ -482,15 +483,17 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the features build and print one JSON line with the node count and the receipt's digest."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--layer", default="features", choices=("features",))
-    parser.add_argument("--mode", required=True, choices=("publish_fixture", "real"))
+    parser.add_argument("--layer", action=Once, default="features", choices=("features",))
+    parser.add_argument("--mode", action=Once, required=True, choices=("publish_fixture", "real"))
     parser.add_argument("--run", required=True)
     parser.add_argument("--folder", type=Path, default=Path("/workspace/out"))
     parser.add_argument("--project", type=Path, default=Path("/workspace/dbt"))
     parser.add_argument("--source-sha256", required=True)
     parser.add_argument("--input-sha256", required=True)
     parser.add_argument("--extract-sha256", required=True)
-    parser.add_argument("--feature-set", default=os.environ.get(feature_sets.VARIABLE, ""), help="the set this job builds (empty: the single path)")
+    parser.add_argument(
+        "--feature-set", action=Once, default=os.environ.get(feature_sets.VARIABLE, ""), help="the set this job builds (empty: the single path)"
+    )
     args = parser.parse_args(list(sys.argv[1:] if argv is None else argv))
     try:
         if args.folder.joinpath("staging.duckdb").is_symlink():

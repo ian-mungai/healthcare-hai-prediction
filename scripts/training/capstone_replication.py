@@ -28,6 +28,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from scripts.command_flags import Once
+
 JOIN_TABLES = ("hai", "hospital_characteristics", "patient_experience", "patient_safety", "timely_effective_care")
 TABLES = (*JOIN_TABLES, "infection_prevention")
 CATEGORICAL_COLUMNS = ("emergency_services", "region", "hospital_ownership", "ed_volume")
@@ -549,7 +551,7 @@ def main() -> int:
     parser.add_argument("--manifest-sha256", required=True)
     parser.add_argument("--run-dir", type=Path, required=True)
     parser.add_argument("--run-set", type=Path, help="JSON object naming exactly one Glue run for each joined table")
-    parser.add_argument("--classification", choices=("Public", "Synthetic"), default="Public")
+    parser.add_argument("--classification", action=Once, choices=("Public", "Synthetic"), default="Public")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--enumerate-run-sets", action="store_true")
     mode.add_argument("--inspect-only", action="store_true")

@@ -17,7 +17,9 @@ from importlib.util import resolve_name
 from pathlib import Path
 from typing import Any
 
+from scripts.command_flags import Once
 from scripts.process import run_command
+from scripts.quality.source_reads import source_tree
 
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG = ROOT / "config/quality/mypy_runtimes.json"
@@ -42,11 +44,11 @@ def imported_modules(tree: ast.AST, package: str) -> set[str]:
     return modules
 
 
-def read_source(path: str) -> str | bytes | None:
-    return (ROOT / path).read_text()
+def read_source(path: str) -> bytes | None:
+    return (ROOT / path).read_bytes()
 
 
-def pending_by_import(files: set[str], pending: dict[str, dict[str, str]], read: Callable[[str], str | bytes | None] = read_source) -> dict[str, str]:
+def pending_by_import(files: set[str], pending: dict[str, dict[str, str]], read: Callable[[str], bytes | None] = read_source) -> dict[str, str]:
     """Return the pending files and every file that imports one. ``read`` returns a file's source, or None for a file with no imports to read."""
     modules = {path.removesuffix(".py").replace("/", ".").removesuffix(".__init__"): path for path in files}
     dependencies: dict[str, set[str]] = {}
@@ -56,7 +58,7 @@ def pending_by_import(files: set[str], pending: dict[str, dict[str, str]], read:
         if source is None:
             dependencies[path] = set()
             continue
-        imports = imported_modules(ast.parse(source, filename=path), package)
+        imports = imported_modules(source_tree(source, path), package)
         prefixes = {".".join(parts[:length]) for name in imports for parts in [name.split(".")] for length in range(1, len(parts) + 1)}
         dependencies[path] = {modules[name] for name in prefixes if name in modules}
     deferred = {path: entry["reason"] for path, entry in pending.items()}
@@ -123,7 +125,7 @@ def main() -> int:
     pending: dict[str, dict[str, str]] = json.loads(CONFIG.read_text())["pending"]
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
-        "--runtime", choices=sorted({"host", "acquisition", "orchestration"} | {entry["runtime"] for entry in pending.values()}), default="host"
+        "--runtime", action=Once, choices=sorted({"host", "acquisition", "orchestration"} | {entry["runtime"] for entry in pending.values()}), default="host"
     )
     parser.add_argument("--check-untyped-defs", action="store_true", required=True)
     parser.add_argument("--disallow-untyped-defs", action="store_true", required=True)
@@ -142,7 +144,7 @@ def main() -> int:
         sys.stderr.write(result.stderr)
         if args.runtime == "host" and not check_pending(pending):
             return 1
-    except (ValueError, SyntaxError) as error:
+    except ValueError as error:
         parser.exit(1, f"typecheck: {error}\n")
     return result.returncode
 

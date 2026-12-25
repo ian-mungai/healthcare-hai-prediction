@@ -20,6 +20,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from scripts.command_flags import Once
 from scripts.lakehouse import gold_publish
 from scripts.lakehouse.gold_publish import Context, PublishError
 
@@ -78,9 +79,9 @@ def plan_state(ctx: Context) -> dict[str, Any]:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--layer", required=True, choices=("silver", "gold", "features"))
+    parser.add_argument("--layer", action=Once, required=True, choices=("silver", "gold", "features"))
     parser.add_argument("--run", required=True)
-    parser.add_argument("--mode", required=True, choices=gold_publish.MODES)
+    parser.add_argument("--mode", action=Once, required=True, choices=gold_publish.MODES)
     parser.add_argument("--sealed-sha256", required=True)
     parser.add_argument("--accepted-result-sha256", required=True)
     parser.add_argument("--publish-dir", type=Path, required=True)

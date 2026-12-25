@@ -9,6 +9,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from scripts.command_flags import Once
 from scripts.features import feature_schema, feature_sets
 from scripts.lakehouse.gold_export import DEFAULT_SEALED, export_sealed
 from scripts.lakehouse.gold_publish import DEFAULT_PUBLISH_DIR, load_plan
@@ -24,7 +25,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--sealed-sha256", required=True)
     parser.add_argument("--publish-dir", default=DEFAULT_PUBLISH_DIR)
     parser.add_argument("--sealed", default=DEFAULT_SEALED)
-    parser.add_argument("--feature-set", default=os.environ.get(feature_sets.VARIABLE, ""), help="the set this job exports (empty: the single path)")
+    parser.add_argument(
+        "--feature-set", action=Once, default=os.environ.get(feature_sets.VARIABLE, ""), help="the set this job exports (empty: the single path)"
+    )
     args = parser.parse_args(argv)
     try:
         plan = feature_sets.scoped_plan(load_plan(CONTRACT), args.feature_set, feature_schema.load_schema(CONTRACT.parents[2]))

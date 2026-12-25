@@ -159,6 +159,7 @@ from orchestration.training_contract import (
     training_family,
 )
 from orchestration.training_contract import RUN_ID as RUN_ID_PATTERN
+from scripts.command_flags import Once
 from scripts.infrastructure import secret_store
 from scripts.orchestration.airflow_api import TERMINAL_RUN_STATES, AirflowApi, AirflowApiError, PartialListing
 
@@ -889,15 +890,19 @@ def read_token_secret(deadline: float) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     cli = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    cli.add_argument("--dag", choices=(*DAGS, DRIFT_DAG), required=True)
-    cli.add_argument("--mode", help="the mode of a new run: real for every workflow here; required for a trigger, refused with --status or --settle")
+    cli.add_argument("--dag", action=Once, choices=(*DAGS, DRIFT_DAG), required=True)
+    cli.add_argument(
+        "--mode", action=Once, help="the mode of a new run: real for every workflow here; required for a trigger, refused with --status or --settle"
+    )
     cli.add_argument("--run-id", help="a run ID to use; a new one is made when absent")
     cli.add_argument("--silver-snapshot-run", help="gold only, required: the committed silver run (a run ID) it publishes from")
-    cli.add_argument("--start-from", choices=PIPELINE_STAGES, help=f"{PIPELINE_DAG} only: the first stage to run (the form's default is ingestion)")
-    cli.add_argument("--run-kind", help="ingestion_dag and the first DAG only: bootstrap (the form's default) or monthly")
+    cli.add_argument(
+        "--start-from", action=Once, choices=PIPELINE_STAGES, help=f"{PIPELINE_DAG} only: the first stage to run (the form's default is ingestion)"
+    )
+    cli.add_argument("--run-kind", action=Once, help="ingestion_dag and the first DAG only: bootstrap (the form's default) or monthly")
     cli.add_argument("--capture-root", help=f"ingestion_dag, the first DAG and {RETRY_DAG} only: raw/ (the form's default) or ingestion_test/<run id>/")
     cli.add_argument("--original-run", help=f"{RETRY_DAG} only, required: the ingestion run ID of the monthly run whose missing files it retries")
-    cli.add_argument("--day", type=int, help=f"{RETRY_DAG} only, required: the retry day, day {RETRY_FIRST_DAY} or {RETRY_LAST_DAY} of the month")
+    cli.add_argument("--day", action=Once, type=int, help=f"{RETRY_DAG} only, required: the retry day, day {RETRY_FIRST_DAY} or {RETRY_LAST_DAY} of the month")
     cli.add_argument("--gold-snapshot-run", help="features and feature store only, required: the committed gold run (a run ID) they publish from")
     cli.add_argument(
         "--base-run", help="training_dag and research_dag: the features_base_dag run whose model set is trained or researched; derives the run IDs"
@@ -916,17 +921,20 @@ def main(argv: list[str] | None = None) -> int:
         type=int,
         help="drift_monitoring_dag only, with --model and --features-run: the attempt (2 to 99) of the drift check of a model run, after a check that failed",
     )
-    cli.add_argument("--population", choices=("primary", "sensitivity"))
-    cli.add_argument("--hai-types", choices=HAI_TYPES, nargs="+")
+    cli.add_argument("--population", action=Once, choices=("primary", "sensitivity"))
+    cli.add_argument("--hai-types", action=Once, choices=HAI_TYPES, nargs="+")
     cli.add_argument("--trigger")
-    cli.add_argument("--mlflow", choices=("local", "aws"))
+    cli.add_argument("--mlflow", action=Once, choices=("local", "aws"))
     cli.add_argument(
-        "--model", choices=MODELS, help="the model a training run fits (required for training_dag), a drift attempt checks or the live drift check covers"
+        "--model",
+        action=Once,
+        choices=MODELS,
+        help="the model a training run fits (required for training_dag), a drift attempt checks or the live drift check covers",
     )
-    cli.add_argument("--hai-type", choices=HAI_TYPES)
-    cli.add_argument("--model-version")
-    cli.add_argument("--promotion-mode", choices=("promote", "rollback"))
-    cli.add_argument("--deploy-mode", help="serving_deploy_dag only, required: canary or stable")
+    cli.add_argument("--hai-type", action=Once, choices=HAI_TYPES)
+    cli.add_argument("--model-version", action=Once)
+    cli.add_argument("--promotion-mode", action=Once, choices=("promote", "rollback"))
+    cli.add_argument("--deploy-mode", action=Once, help="serving_deploy_dag only, required: canary or stable")
     cli.add_argument("--research-run", help="serving_deploy_dag canary only, required: the research run (a run ID) whose record names the challenger")
     cli.add_argument("--marker", help="a trigger only: a note stored on the new run, which a run read returns (letters, digits and _ : . -, at most 200)")
     cli.add_argument("--require-active", action="store_true", help="a trigger only: refuse when a DAG that the start needs reads paused, and never unpause one")

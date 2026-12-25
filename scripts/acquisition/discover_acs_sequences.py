@@ -15,6 +15,7 @@ from scripts.acquisition.discover_history import index as publisher_index
 from scripts.acquisition.s3_store import encoded_json, fingerprint, write_once
 from scripts.acquisition.source_registry import canonical_hash, load_registry, read_json
 from scripts.acquisition.transport import Limits, download
+from scripts.command_flags import Once
 
 ROOT = Path("data/datasets/historical_acquisition/acs_sequence_discovery")
 
@@ -138,7 +139,7 @@ def discover_year(year: int) -> dict:
 def main() -> None:
     """Run the command-line workflow with the supplied arguments and report its outcome."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--years", nargs="+", type=int, choices=range(2009, 2018), default=list(range(2009, 2018)))
+    parser.add_argument("--years", action=Once, nargs="+", type=int, choices=range(2009, 2018), default=list(range(2009, 2018)))
     args = parser.parse_args()
     years = []
     for year in args.years:

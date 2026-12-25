@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from scripts.command_flags import Once
 from scripts.process import TimeoutExpired, run_command
 
 REPO = Path(__file__).resolve().parents[2]
@@ -707,7 +708,7 @@ def main() -> int:
     parser.add_argument("--output", type=Path)
     parser.add_argument("--subject-root", type=Path, default=REPO)
     parser.add_argument("--case", choices=tuple(CASES), action="append")
-    parser.add_argument("--transition-source", choices=STATES)
+    parser.add_argument("--transition-source", action=Once, choices=STATES)
     parser.add_argument("--driver-root", type=Path)
     parser.add_argument("--request", type=Path)
     parser.add_argument("--response", type=Path)

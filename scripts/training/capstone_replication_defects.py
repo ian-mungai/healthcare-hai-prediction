@@ -14,6 +14,7 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
+from scripts.command_flags import Once
 from scripts.process import TimeoutExpired, run_command
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -107,7 +108,7 @@ def main() -> int:
     """Return success only when every defect is caught after a passing baseline and the source is unchanged."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--output-dir", type=Path, required=True)
-    parser.add_argument("--scope", choices=("dataset", "all"), default="all")
+    parser.add_argument("--scope", action=Once, choices=("dataset", "all"), default="all")
     args = parser.parse_args()
     output = args.output_dir.resolve()
     output.mkdir(parents=True, exist_ok=False)

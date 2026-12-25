@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any, NamedTuple, Protocol
 
 from scripts import data_key
+from scripts.command_flags import Once
 from scripts.lakehouse import glue_mirror
 from scripts.lakehouse.gold_publish_record import (
     IDENT_MAX,
@@ -1536,7 +1537,7 @@ def parse(argv: Sequence[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("step", choices=STEPS)
     parser.add_argument("--run", required=True)
-    parser.add_argument("--mode", required=True, choices=MODES, help="the run's publish mode")
+    parser.add_argument("--mode", action=Once, required=True, choices=MODES, help="the run's publish mode")
     parser.add_argument("--sealed-sha256", required=True)
     parser.add_argument("--accepted-result-sha256", required=True, help="the digest of the consumer result that the launcher accepted")
     parser.add_argument("--publish-dir", default=DEFAULT_PUBLISH_DIR)

@@ -32,6 +32,7 @@ from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 from xlrd.biffh import XLRDError
 
+from scripts.command_flags import Once
 from scripts.review.inspect_hai_archives import MEMBER_LIMIT, is_resource_fork, normalize, safe_text, sha256
 from scripts.review.review_remaining import digest, safe_path, value_counts, write_json
 
@@ -371,7 +372,7 @@ def main() -> int:
     parser.add_argument("--source-root", type=Path, required=True)
     parser.add_argument("--inventory", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--sources", nargs="+", default=list(SOURCES))
+    parser.add_argument("--sources", action=Once, nargs="+", default=list(SOURCES))
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     csv.field_size_limit(64 << 20)

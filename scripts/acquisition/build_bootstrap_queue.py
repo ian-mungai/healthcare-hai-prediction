@@ -228,8 +228,8 @@ def build(source: Path, hosts: Path, approval: Path, output: Path, acs_plan: dic
 def main() -> None:
     """Build the bootstrap queue, lock, hosts file and approval into a new OUTPUT folder and print their digests."""
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("source", "hosts", "approval", "output"):
-        parser.add_argument(name, type=Path)
+    for option in ("source", "hosts", "approval", "output"):
+        parser.add_argument(option, type=Path)
     args = parser.parse_args()
     plan = tables_contract.load_plan()
     sys.stdout.write(json.dumps(build(args.source, args.hosts, args.approval, args.output, plan), indent=2, sort_keys=True) + "\n")

@@ -43,6 +43,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
+from scripts.command_flags import Once
 from scripts.infrastructure import secret_store
 from scripts.infrastructure.capture_reader import CaptureError, read_capture_with_digest
 from scripts.sdk_logs import quiet_sdk_logs
@@ -277,7 +278,7 @@ def parser() -> argparse.ArgumentParser:
     command.add_argument(
         "--root", type=Path, default=REPO_ROOT, help="the repository folder that holds the rendered deployment variables and the account check"
     )
-    command.add_argument("--hai-types", help="the served HAI types as the MODEL_API_HAI_TYPES text, for example HAI_1,HAI_2")
+    command.add_argument("--hai-types", action=Once, help="the served HAI types as the MODEL_API_HAI_TYPES text, for example HAI_1,HAI_2")
     command.add_argument("--preparation-inputs", type=Path, help="the reviewed services input file; its variables.model_api_hai_types names the served types")
     command.add_argument("--mlflow-url", help="a loopback address of the MLflow tracking server (a port forward): run the model API account check")
     return command

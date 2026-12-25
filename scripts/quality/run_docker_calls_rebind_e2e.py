@@ -3,7 +3,8 @@
 Run ``.venv/bin/python -m scripts.quality.run_docker_calls_rebind_e2e``. Each case builds a scratch repository with a copy of
 ``scripts/quality/docker_calls.py``, ``scripts/process.py`` and a fixture, commits it with reviewed entries the case writes itself, edits the
 working tree and runs ``python -m scripts.quality.docker_calls rebind`` there. Expected lines, hashes and messages are computed here, not by
-the module under test. No container, AWS, install or network operation runs. Evidence stays under ``data/e2e/docker_calls_rebind``.
+the module under test. One case reads the repository's own reviewed list. No container, AWS, install or network operation runs.
+Evidence stays under ``data/e2e/docker_calls_rebind``.
 """
 
 from __future__ import annotations
@@ -16,12 +17,14 @@ import shutil
 import sys
 import tempfile
 import time
+import tokenize
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
 from scripts.process import clear_git_environment, run_command
+from scripts.quality.source_reads import LINE_END
 
 ROOT = Path(__file__).resolve().parents[2]
 REVIEWED = "config/quality/docker_calls_reviewed.json"
@@ -34,6 +37,7 @@ GROUPS_DEPENDENCIES = (
     "scripts/quality/pre_push.py",
     "scripts/quality/repo_checks.py",
     "scripts/quality/scratch_worktree.py",
+    "scripts/quality/source_reads.py",
 )
 RECORDED = 'recorded = run_command("bash", ["-c", job["steps"][0].get("run", "")], cwd=root, env={**os.environ, "GITHUB_ENV": str(marker)}, timeout=10)'
 DEADLINE_RUN = "run = run_command("
@@ -75,12 +79,13 @@ class Repository:
     entries: list[dict[str, object]] = field(default_factory=list)
 
     def text(self, relative: str) -> str:
-        return (self.folder / relative).read_text()
+        with tokenize.open(self.folder / relative) as file:
+            return file.read()
 
-    def write(self, relative: str, text: str) -> None:
+    def write(self, relative: str, text: str, encoding: str = "utf-8") -> None:
         path = self.folder / relative
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text)
+        path.write_text(text, encoding=encoding)
 
     def reviewed_bytes(self) -> bytes:
         return (self.folder / REVIEWED).read_bytes()
@@ -117,13 +122,13 @@ def git(folder: Path, *arguments: str) -> None:
     run_command("git", list(arguments), cwd=folder, timeout=60, check=True)
 
 
-def build(workspace: Path, name: str, files: dict[str, str], entries: Callable[[Repository], list[dict[str, object]]]) -> Repository:
+def build(workspace: Path, name: str, files: dict[str, str], entries: Callable[[Repository], list[dict[str, object]]], encoding: str = "utf-8") -> Repository:
     """Copy the guard into a new repository, add the fixture files, write the reviewed entries and commit them."""
     repository = Repository(workspace / name)
-    for relative in ("scripts/quality/docker_calls.py", "scripts/process.py"):
+    for relative in ("scripts/quality/docker_calls.py", "scripts/quality/source_reads.py", "scripts/process.py"):
         repository.write(relative, (ROOT / relative).read_text())
     for relative, text in files.items():
-        repository.write(relative, text)
+        repository.write(relative, text, encoding)
     repository.entries = entries(repository)
     repository.write(REVIEWED, json.dumps({"note": "fixture", "sites": repository.entries}, indent=2, ensure_ascii=False) + "\n")
     git(repository.folder, "init", "--quiet")
@@ -258,6 +263,39 @@ def committed_edit(workspace: Path, *, amend: bool) -> dict[str, bool]:
     return refused(repository, (f"{RUNNER}:{line}: {message}",), {"one twin is left": len(lines_of(repository.text(RUNNER), TWIN)) == 1})
 
 
+def latin1_source(note: str) -> str:
+    """The fixture in Latin-1: its reviewed call carries ``note``, and U+0085 ends a line of a decoded text but no line of Python source."""
+    return "# coding: latin-1\n# one\u0085two\n" + RUNNER_SOURCE.replace(CALL, f"{CALL}  # {note}")
+
+
+def latin1_entries(repository: Repository) -> list[dict[str, object]]:
+    text = repository.text(RUNNER)
+    line = next(number for number, code in enumerate(text.split("\n"), 1) if CALL in code)
+    twins = [number for number, code in enumerate(text.split("\n"), 1) if TWIN in code]
+    dependencies = (HELPER, "scripts/process.py")
+    call = {**entry(repository, RUNNER, 1, 1, dependencies), "line": line, "code_sha256": digest(text.split("\n")[line - 1].strip())}
+    return [call, {**entry(repository, RUNNER, 1, 2, dependencies), "line": twins[1], "code_sha256": digest(TWIN)}]
+
+
+def latin1_module(workspace: Path, *, edited: bool) -> dict[str, bool]:
+    """A reviewed module in Latin-1 is read as Python reads it: its moved line is found again, also when the reviewed copy is only in history, and an edit of
+    one Latin-1 byte of the line is an edit."""
+    name = "latin1_edited_byte" if edited else "latin1_moved_line"
+    repository = build(workspace, name, {RUNNER: latin1_source("\u00e9"), HELPER: HELPER_SOURCE}, latin1_entries, "latin-1")
+    checks = {"guard passes on the fixture": guard(repository)[0] == 0}
+    before = repository.sites()
+    source = latin1_source("\u00e8" if edited else "\u00e9").replace("import os\n", "import os\n# moves every call\n", 1)
+    repository.write(RUNNER, source, "latin-1")
+    git(repository.folder, "add", RUNNER)
+    git(repository.folder, "-c", "user.name=fixture", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "move")
+    if edited:
+        return refused(repository, (f"{RUNNER}:{before[0]['line']}: the reviewed line no longer exists",), checks)
+    checks["rebind exits 0"] = guard(repository, "rebind")[0] == 0
+    checks["pointers"] = [item["line"] for item in repository.sites()] == [int(str(item["line"])) + 1 for item in before]
+    checks["guard passes after rebind"] = guard(repository)[0] == 0
+    return checks
+
+
 def dependency_change(workspace: Path) -> dict[str, bool]:
     repository = fixture(workspace, "dependency_change")
     repository.write(HELPER, 'VALUE = "two"\n')
@@ -299,6 +337,19 @@ def ci_groups_pointers(workspace: Path) -> dict[str, bool]:
     return checks
 
 
+def committed_line_numbers(_workspace: Path) -> dict[str, bool]:
+    """Every line number that an entry of the repository's own list holds, in any field, is a current line of the entry's code. ``rebind`` refreshes ``line``
+    only, so a line number in another field goes stale."""
+    stale = []
+    for item in Repository(ROOT).sites():
+        code = [digest(line.strip()) for line in LINE_END.split(Repository(ROOT).text(str(item["path"])))]
+        for name, value in item.items():
+            numbers = [number for number in (value if isinstance(value, list) else [value]) if isinstance(number, int)]
+            if name != "occurrences" and any(not 0 < number <= len(code) or code[number - 1] != item["code_sha256"] for number in numbers):
+                stale.append(f"{item['path']}:{item['line']} {name}")
+    return {f"no stale line number, found {len(stale)}: {stale[:5]}": not stale}
+
+
 CASES: dict[str, Callable[[Path], dict[str, bool]]] = {
     "moved_line": moved_line,
     "duplicate_ordinal": duplicate_ordinal,
@@ -306,9 +357,12 @@ CASES: dict[str, Callable[[Path], dict[str, bool]]] = {
     "edited_line": edited_line,
     "committed_edit": functools.partial(committed_edit, amend=False),
     "committed_edit_amend": functools.partial(committed_edit, amend=True),
+    "latin1_moved_line": functools.partial(latin1_module, edited=False),
+    "latin1_edited_byte": functools.partial(latin1_module, edited=True),
     "dependency_change": dependency_change,
     "noop_rerun": noop_rerun,
     "ci_groups_pointers": ci_groups_pointers,
+    "committed_line_numbers": committed_line_numbers,
 }
 
 

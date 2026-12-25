@@ -105,11 +105,11 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--mirror-output", required=True, type=Path)
     parser.add_argument("--queue", required=True)
-    for name in ("removal-plan", "removal-confirmation", "hosts", "hosts-approval", "output"):
-        parser.add_argument(f"--{name}", required=True, type=Path)
+    for option in ("removal-plan", "removal-confirmation", "hosts", "hosts-approval", "output"):
+        parser.add_argument(f"--{option}", required=True, type=Path)
     parser.add_argument("--resume-source", action="append", default=[])
-    for name in ("prior-state-key", "prior-state-version", "prior-state-sha256"):
-        parser.add_argument(f"--{name}", help="the state line of the last task, which the owner approves for the next one")
+    for option in ("prior-state-key", "prior-state-version", "prior-state-sha256"):
+        parser.add_argument(f"--{option}", help="the state line of the last task, which the owner approves for the next one")
     args = parser.parse_args(argv)
     named = {"key": args.prior_state_key, "version_id": args.prior_state_version, "sha256": args.prior_state_sha256}
     if any(named.values()) and not all(named.values()):

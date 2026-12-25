@@ -37,6 +37,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from scripts.command_flags import Once
 from scripts.serving import canary as canary_split
 from scripts.serving import compare
 
@@ -401,7 +402,7 @@ def http_health(url: str) -> Health:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--url", required=True)
-    parser.add_argument("--hai-type", required=True)
+    parser.add_argument("--hai-type", action=Once, required=True)
     parser.add_argument("--corpus", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--deadline-seconds", type=float, default=900.0)

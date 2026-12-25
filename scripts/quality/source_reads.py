@@ -1,11 +1,83 @@
-"""Find the tracked files a Python module names: the paths its strings, ``/`` joins and f-strings build.
+"""Read a Python module as Python does, in the encoding it declares, and find the tracked files it names: the paths its strings, ``/`` joins and f-strings
+build.
 
-Used by the CI-groups end-to-end suite (the reader scans) and by scripts/quality/launcher_inputs.py (the files the launcher suite reads).
+The checks of scripts/quality that parse modules read them here. The file search is used by the CI-groups end-to-end suite (the reader scans) and by
+scripts/quality/launcher_inputs.py (the files the launcher suite reads).
 """
 
 from __future__ import annotations
 
 import ast
+import codecs
+import io
+import re
+import tokenize
+from pathlib import Path
+
+LINE_END = re.compile(r"\r\n|\r|\n")
+# A coding declaration of a line (PEP 263).
+CODING = re.compile(rb"[ \t\f]*#.*?coding[:=][ \t]*[-\w.]+")
+
+
+class UnreadableSource(ValueError):
+    """Python itself cannot read the file as source: its byte order mark, coding declaration and bytes disagree, the declared encoding is unknown or the text
+    does not parse. The message names the file, when the reader knows it, and the ``line`` that Python cannot read."""
+
+    def __init__(self, problem: str, line: int = 1, path: str = "") -> None:
+        super().__init__(f"{path}:{line}: {problem}" if path else problem)
+        self.problem, self.line = problem, line
+
+
+def line_at(data: bytes, position: int) -> int:
+    """The number of the line that holds the byte at ``position``."""
+    return len(re.findall(rb"\r\n|\r|\n", data[:position])) + 1
+
+
+def declaration_line(data: bytes) -> int:
+    """The line of the coding declaration of the source ``data``: the second when only that one declares an encoding, else the first."""
+    lines = data.removeprefix(codecs.BOM_UTF8).splitlines()[:2]
+    return 2 if len(lines) == 2 and CODING.match(lines[1]) and not CODING.match(lines[0]) else 1
+
+
+def declared_encoding(data: bytes) -> str:
+    """The encoding CPython gives the source ``data`` (PEP 263): a byte order mark or a coding declaration in one of the first two lines, else UTF-8."""
+    body = data.removeprefix(codecs.BOM_UTF8)
+    # CPython ends a line at a lone CR too and reads the declaration without decoding the rest of its line; ``tokenize`` does neither.
+    head = b"\n".join(line.decode("ascii", "replace").encode("ascii", "replace") for line in body.splitlines()[:2])
+    return tokenize.detect_encoding(io.BytesIO(data[: len(data) - len(body)] + head).readline)[0]
+
+
+def source_bytes(path: Path) -> bytes:
+    """The bytes of the Python module at ``path``, for CPython to parse as an import does. Refused when they do not decode with the encoding they declare.
+    The error names no value of the file."""
+    data = path.read_bytes()
+    source_text(data)
+    return data
+
+
+def source_text(data: bytes, path: str = "") -> str:
+    """The text of the Python source ``data`` in the encoding it declares. Refused like ``source_bytes``."""
+    try:
+        return data.decode(declared_encoding(data))
+    except (SyntaxError, LookupError, ValueError) as error:
+        line = line_at(error.object, error.start) if isinstance(error, UnicodeDecodeError) else declaration_line(data)
+        raise UnreadableSource("cannot be read as Python source", line, path) from error
+
+
+def source_tree(data: bytes, path: str) -> ast.Module:
+    """The syntax tree of the Python source ``data`` of the file ``path``. Refused when Python cannot read or parse it."""
+    source_text(data, path)
+    try:
+        return ast.parse(data, filename=path)
+    except SyntaxError as error:
+        # Python gives no line for a null byte.
+        line = error.lineno or (line_at(data, data.index(b"\0")) if b"\0" in data else 1)
+        raise UnreadableSource(f"does not parse: {error.msg}", line, path) from error
+
+
+def source_lines(text: str) -> list[str]:
+    """The lines of Python source text, numbered as a syntax tree numbers them: only CR, LF and CRLF end one (``str.splitlines`` ends more)."""
+    return LINE_END.split(text)
 
 
 def fills_template(template: list[str | None], path: str, names: set[str]) -> bool:

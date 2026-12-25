@@ -17,6 +17,7 @@ from pathlib import Path
 from types import FrameType
 from typing import Any
 
+from scripts.command_flags import Once
 from scripts.process import LaunchesNotStopped, LaunchPool, ProcessGroupSurvived, TimeoutExpired, run_command
 from scripts.quality import case_shards, ci_groups, core_commands
 from scripts.quality.repo_checks import load_yaml
@@ -293,13 +294,15 @@ def run_shards(root: Path, group: str, hooks: list[str], output: Path, start: st
 def cli() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path.cwd())
-    parser.add_argument("--group", required=True)
+    parser.add_argument("--group", action=Once, required=True)
     parser.add_argument("--list", action="store_true")
-    parser.add_argument("--from", dest="start", default="")
-    parser.add_argument("--to", dest="end", default="")
+    parser.add_argument("--from", action=Once, dest="start", default="")
+    parser.add_argument("--to", action=Once, dest="end", default="")
     parser.add_argument("--output-directory", type=Path)
     parser.add_argument(
-        "--shard", help="run only shard K/N of a sharded group (hook_shards in config/quality/ci_groups.json); its folder is shard_K under the output directory"
+        "--shard",
+        action=Once,
+        help="run only shard K/N of a sharded group (hook_shards in config/quality/ci_groups.json); its folder is shard_K under the output directory",
     )
     parser.add_argument("--combine", action="store_true", help="check the shard folders under the output directory of a sharded group instead of running it")
     parser.add_argument("--count", type=int, help="with --combine: the number of shards that the workflow ran")

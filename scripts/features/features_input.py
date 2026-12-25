@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from orchestration.pipeline_protocol import PipelineError, digest_file, read_record
+from scripts.command_flags import Once
 from scripts.features import feature_schema, feature_sets, features_publish
 from scripts.lakehouse import silver_publish
 from scripts.lakehouse.gold_publish import MODES, Context, Plan, load_plan, published_head, published_runs, remove_tree, write_record
@@ -234,7 +235,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("step", choices=("pin", "read"))
     parser.add_argument("--run", required=True)
-    parser.add_argument("--mode", required=True, choices=MODES)
+    parser.add_argument("--mode", action=Once, required=True, choices=MODES)
     parser.add_argument("--source-run", help="pin: the gold run to pin instead of the newest committed one")
     parser.add_argument("--newest-only", action="store_true", help="pin: refuse a --source-run that is not the newest committed gold run (the AWS chain)")
     parser.add_argument("--expected-pin-sha256", default="", help="read: the digest of the pin record that the launcher accepted")
@@ -243,7 +244,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--record", type=Path, help="pin: the pin record to write (default: gold_pins.json in the folder); read: the same file, which must be the folder's"
     )
     parser.add_argument("--local-warehouse", type=Path)
-    parser.add_argument("--feature-set", default=os.environ.get(feature_sets.VARIABLE, ""), help="a model set pins the newest base run instead of a gold run")
+    parser.add_argument(
+        "--feature-set", action=Once, default=os.environ.get(feature_sets.VARIABLE, ""), help="a model set pins the newest base run instead of a gold run"
+    )
     args = parser.parse_args(list(sys.argv[1:] if argv is None else argv))
     model_set = feature_sets.checked(args.feature_set) in feature_sets.MODEL_SETS
     pin_name = BASE_PIN_NAME if model_set else PIN_NAME

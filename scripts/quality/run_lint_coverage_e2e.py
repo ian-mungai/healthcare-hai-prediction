@@ -36,8 +36,10 @@ COPIED = (
     "scripts/quality/docker_calls.py",
     "scripts/quality/dockerfile_reader.py",
     "scripts/quality/markdown_links.py",
+    "scripts/command_flags.py",
     "scripts/quality/python_version.py",
     "scripts/quality/scan_secrets.py",
+    "scripts/quality/source_reads.py",
     "scripts/quality/lint_sources.py",
 )
 SNAPSHOT = (*COPIED, "scripts/quality/run_lint_coverage_e2e.py")

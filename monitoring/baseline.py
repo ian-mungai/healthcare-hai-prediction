@@ -26,6 +26,7 @@ from typing import Any
 
 from monitoring import drift_config
 from monitoring.drift_check import HAI_TYPES, POPULATIONS, CheckError, deadline
+from scripts.command_flags import Once
 from scripts.training import dvc_baseline, registry, run_tracking
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -127,7 +128,7 @@ def fetch(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--hai-type", required=True)
+    parser.add_argument("--hai-type", action=Once, required=True)
     parser.add_argument("--tracking-uri", required=True, help="the MLflow tracking and registry address")
     parser.add_argument("--out", type=Path, required=True, help="the folder that receives the three inputs of the drift check")
     parser.add_argument("--config", type=Path, default=drift_config.CONFIG)

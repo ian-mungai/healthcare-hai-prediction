@@ -26,6 +26,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
+from scripts.command_flags import Once
+
 ROOT = Path(__file__).resolve().parents[2]
 HISTORY = ROOT / "data" / "historical_acquisition"
 NUMERIC = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$")
@@ -246,7 +248,7 @@ def write_atomic(path: Path, text: str) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--source", required=True, choices=sorted(SOURCES))
+    parser.add_argument("--source", action=Once, required=True, choices=sorted(SOURCES))
     parser.add_argument("--output", required=True, type=Path, help="Directory for profile.json and run.json; rerunning replaces both")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", stream=sys.stderr)

@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from orchestration import run_manifest
+from scripts.command_flags import Once
 from scripts.lakehouse import provenance, silver_carry
 from scripts.lakehouse.gold_publish import (
     MERGE_RUN,
@@ -267,7 +268,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("step", choices=("candidates", "reconcile", "backup", "commit", "pin", "record", "head", "carry"))
     parser.add_argument("--run", required=True)
-    parser.add_argument("--mode", required=True, choices=MODES)
+    parser.add_argument("--mode", action=Once, required=True, choices=MODES)
     parser.add_argument("--sealed-sha256", default="")
     parser.add_argument("--accepted-result-sha256", default="")
     parser.add_argument("--publish-dir", type=Path, default=Path("/workspace/out/publish"))

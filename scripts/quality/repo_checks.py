@@ -50,6 +50,7 @@ from scripts.process import run_command
 from scripts.quality import docker_calls, document_paths, python_version
 from scripts.quality.markdown_links import check_links, front_matter_length
 from scripts.quality.scan_secrets import scan_environment
+from scripts.quality.source_reads import UnreadableSource, source_tree
 
 POLICY = "scripts/quality/repo_checks.py"
 ASK = "if the rule seems wrong here, stop and ask the repository owner. There are no bypasses (no SKIP= or --no-verify)"
@@ -866,7 +867,7 @@ def mypy_commands() -> list[Finding]:
                 if re.search(r"\b(?:mypy|scripts\.quality\.typecheck)\b", line) and not line.lstrip().startswith("#"):
                     findings.extend(mypy_command(path, number, shlex.split(line.rstrip("\\"), comments=True), files))
         elif path.endswith(".py"):
-            for node in ast.walk(ast.parse(Path(path).read_text())):
+            for node in ast.walk(source_tree(Path(path).read_bytes(), path)):
                 if isinstance(node, (ast.List, ast.Tuple)):
                     arguments = [item.value if isinstance(item, ast.Constant) and isinstance(item.value, str) else None for item in node.elts]
                     if "mypy" in arguments or "scripts.quality.typecheck" in arguments:
@@ -3261,7 +3262,7 @@ def mypy_uncovered_files() -> set[str]:
     from scripts.quality import typecheck  # Loaded only here: the other runners that copy this check do not copy MyPy's selector.
 
     def python_source(path: str) -> bytes | None:
-        # Bytes, not text: ast.parse then reads the file as the interpreter does (UTF-8 or the codec the file declares).
+        # Bytes, not text: the parser then reads the file as the interpreter does (UTF-8 or the codec the file declares).
         data = (typecheck.ROOT / path).read_bytes()
         return None if text_codec(data) is None else data
 
@@ -3269,7 +3270,7 @@ def mypy_uncovered_files() -> set[str]:
     pending = json.loads(config.read_text())["pending"] if config.is_file() else {}
     try:
         return set(typecheck.pending_by_import(typecheck.source_files(), pending, python_source))
-    except SyntaxError as error:
+    except UnreadableSource as error:
         raise SystemExit(f"removed-names: cannot read the import graph of the pending files: {error}") from error
 
 

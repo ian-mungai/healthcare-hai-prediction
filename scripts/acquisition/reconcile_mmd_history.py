@@ -9,13 +9,14 @@ from pathlib import Path
 from scripts.acquisition.capture import receipt_validator, validate_receipt
 from scripts.acquisition.s3_store import encoded_json, fingerprint, write_once
 from scripts.acquisition.source_registry import read_json, require
+from scripts.command_flags import Once
 
 
 def main() -> None:
     """Emit immutable coverage evidence; no network requests or eligibility promotion."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--measure-id", required=True)
-    parser.add_argument("--years", nargs="+", type=int, required=True)
+    parser.add_argument("--measure-id", action=Once, required=True)
+    parser.add_argument("--years", action=Once, nargs="+", type=int, required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     root = Path("data/datasets/historical_acquisition/mmd_browser_history")

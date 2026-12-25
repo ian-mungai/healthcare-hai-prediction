@@ -32,6 +32,7 @@ from scripts import model_code
 from scripts import model_data_matrix as data_rule_matrix
 from scripts.process import run_command
 from scripts.quality import ci_groups, dockerfile_layouts, dockerfile_reader, model_code_behavior
+from scripts.quality.source_reads import source_tree
 
 ROOT = Path(__file__).resolve().parents[2]
 CONTRACT = "data_contracts/training/model_contract.json"
@@ -278,7 +279,7 @@ def case_shared_data_rules_name_the_rule_each_matrix_document_breaks() -> list[s
 def case_shared_data_rules_import_only_the_standard_library() -> list[str]:
     """``scripts/model_code.py`` runs in the model API image and in the training code root as it is: its imports are all standard library, and it is not one of
     the files of the closure record, so changing it does not change the closure digest."""
-    tree = ast.parse((ROOT / "scripts/model_code.py").read_text())
+    tree = source_tree((ROOT / "scripts/model_code.py").read_bytes(), "scripts/model_code.py")
     imported = {alias.name.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
     imported |= {(node.module or "").split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.level == 0}
     problems = [f"scripts/model_code.py imports {name}, which is not in the standard library" for name in sorted(imported - set(sys.stdlib_module_names))]
@@ -294,7 +295,7 @@ def case_one_home_for_the_bounded_fetch_and_the_data_only_read() -> list[str]:
     names = ("write_limited", "mlflow_fetch", "fetch_regular_file", "load_data_only")
     homes: dict[str, list[str]] = {name: [] for name in names}
     for path in sorted(Path(model_code.__file__).resolve().parent.rglob("*.py")):
-        tree = ast.parse(path.read_text())
+        tree = source_tree(path.read_bytes(), str(path.relative_to(ROOT)))
         for node in ast.walk(tree):
             if isinstance(node, ast.FunctionDef) and node.name in homes:
                 homes[node.name].append(str(path.relative_to(ROOT)))

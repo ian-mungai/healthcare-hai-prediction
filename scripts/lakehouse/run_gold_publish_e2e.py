@@ -46,6 +46,7 @@ from unittest import mock
 
 from orchestration import launcher
 from orchestration.pipeline_protocol import PipelineError, safe_name
+from scripts.command_flags import Once
 from scripts.infrastructure import secret_store
 from scripts.infrastructure.secret_store_stand_in import StandIn
 from scripts.lakehouse import (
@@ -1274,7 +1275,7 @@ def seal_report(summary: dict[str, Any], values: dict[str, str]) -> dict[str, An
 def main() -> int:
     """Run one mode and write its report."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--mode", required=True, choices=MODES)
+    parser.add_argument("--mode", action=Once, required=True, choices=MODES)
     parser.add_argument("--case", action="extend", nargs="+", default=[], help="suite and launcher modes: run these cases only")
     args = parser.parse_args()
     if args.case and args.mode not in ("suite", "launcher"):

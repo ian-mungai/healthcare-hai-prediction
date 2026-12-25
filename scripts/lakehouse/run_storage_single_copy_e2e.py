@@ -25,6 +25,7 @@ from scripts.acquisition.source_registry import canonical_hash
 from scripts.acquisition.tests.test_capture import Opener, Response, setup_capture
 from scripts.acquisition.tests.test_s3_store import OUTPUTS, FakeS3
 from scripts.acquisition.transport import CaptureError
+from scripts.command_flags import Once
 from scripts.lakehouse import bronze, bronze_metadata, ipps_file_labels, manifest_source, pins, storage_metadata_comparison
 from scripts.lakehouse.duckdb_cli import duckdb_binary
 from scripts.process import run_command
@@ -1447,7 +1448,9 @@ def main() -> int:
     """Write a bounded synthetic check report and return failure when any named assertion fails."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--report", required=True, type=Path)
-    parser.add_argument("--mutant", choices=("legacy_storage", "legacy_metadata", "missing_metadata_pin", "lost_table_allowed", "frozen_family_map"))
+    parser.add_argument(
+        "--mutant", action=Once, choices=("legacy_storage", "legacy_metadata", "missing_metadata_pin", "lost_table_allowed", "frozen_family_map")
+    )
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="storage_single_copy_") as temporary:
         root = Path(temporary)

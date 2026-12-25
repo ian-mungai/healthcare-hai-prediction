@@ -59,6 +59,7 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
+from scripts.command_flags import Once
 from scripts.process import CompletedProcess, LaunchesNotStopped, LaunchPool, ProcessGroupSurvived, TimeoutExpired, run_command
 
 CONFIG = Path("config/quality/ci_groups.json")
@@ -547,8 +548,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("command", choices=("plan", "run", "check-shim", "install-shim"))
     parser.add_argument("remote", nargs="*", help="remote name and URL that Git passes to the hook")
     parser.add_argument("--root", type=Path, default=Path.cwd())
-    parser.add_argument("--base", default="")
-    parser.add_argument("--head", default="")
+    parser.add_argument("--base", action=Once, default="")
+    parser.add_argument("--head", action=Once, default="")
     parser.add_argument("--hook", action="store_true", help="read the push input from standard input and judge every updated reference")
     args = parser.parse_args(argv)
     root = args.root.resolve()

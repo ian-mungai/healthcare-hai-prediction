@@ -18,6 +18,7 @@ from pathlib import Path
 from unittest import mock
 
 from scripts import data_key
+from scripts.command_flags import Once
 from scripts.orchestration import airflow_mode_cases, ecs_launch_fake, ingestion_schedule_cases, research_chain_cases
 from scripts.process import run_command
 
@@ -52,7 +53,7 @@ def git(*arguments: str) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--case")
+    parser.add_argument("--case", action=Once)
     args = parser.parse_args()
     results = []
     for name, case in {**airflow_mode_cases.CASES, **research_chain_cases.CASES, **ingestion_schedule_cases.CASES}.items():

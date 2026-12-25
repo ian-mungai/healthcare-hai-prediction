@@ -92,6 +92,7 @@ from orchestration import archive_reader, run_manifest
 from orchestration.pipeline_protocol import PipelineError, digest_file, read_record, seal_copy
 from orchestration.training_contract import CODE_RUN
 from scripts import data_key, phase_failure, resource_peaks, s3_listing
+from scripts.command_flags import Once
 from scripts.features import feature_metrics, feature_sets
 from scripts.infrastructure import startup_check
 from scripts.lakehouse import code_archive, duckdb_bounds, layer_metrics, object_lease, provenance, silver_carry, task_capacity, version_listing
@@ -1849,15 +1850,16 @@ def begin(job: Job, phase: str, profile: str) -> None:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("phase", choices=sorted({phase for phases in PHASES.values() for phase in phases}))
-    parser.add_argument("--layer", required=True, choices=sorted(PHASES))
+    parser.add_argument("--layer", action=Once, required=True, choices=sorted(PHASES))
     parser.add_argument("--run", required=True)
     parser.add_argument("--input-run", default=os.environ.get("INPUT_RUN_ID", ""), help="gold and features: the committed silver or gold run to pin")
     parser.add_argument(
         "--feature-set",
+        action=Once,
         default=os.environ.get(feature_sets.VARIABLE, ""),
         help="features only: empty is the single path, base or m1 to m6 is a set (FEATURE_SET)",
     )
-    parser.add_argument("--mode", default="real", choices=("real", "publish_fixture"))
+    parser.add_argument("--mode", action=Once, default="real", choices=("real", "publish_fixture"))
     parser.add_argument("--work", type=Path, default=Path("/workspace"))
     parser.add_argument("--local-warehouse", type=Path)
     parser.add_argument("--archive", type=Path)

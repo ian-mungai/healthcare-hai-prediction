@@ -17,6 +17,7 @@ from typing import Any
 
 import duckdb
 
+from scripts.command_flags import Once
 from scripts.lakehouse import duckdb_bounds, gold_checks, silver_quality
 
 
@@ -42,7 +43,7 @@ def reconcile(database: Path) -> dict[str, Any]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--database", type=Path, required=True)
-    parser.add_argument("--suites", type=Path, nargs="+", required=True, help="one or more suite folders (silver atomic, gold)")
+    parser.add_argument("--suites", action=Once, type=Path, nargs="+", required=True, help="one or more suite folders (silver atomic, gold)")
     parser.add_argument("--baselines", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
