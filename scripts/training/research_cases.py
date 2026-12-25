@@ -256,7 +256,7 @@ def research_cases(cases: Any, folder: Path) -> None:
         planned, regularized = document["rq4"], document["rq4_regularized"]
         planned_fields = ["bootstrap", "extra_degrees_of_freedom", "f_p_value", "f_statistic", "full_rmse", "holdout_rows", "interval"]
         planned_fields += ["likelihood_ratio", "likelihood_ratio_p_value", "reduced_rmse", "rmse_improvement", "status", "training_rows"]
-        planned_fields += ["main_test", "clusters", "clustered_status", "clustered_reason", "clustered_reason_code", "clustered_numerator_degrees_of_freedom"]
+        planned_fields += ["main_test", "improvement_p_value", "clustered_status", "clustered_reason", "clustered_reason_code"]
         require(sorted(planned) == sorted(planned_fields), f"the planned RQ4 result changed its fields: {sorted(planned)}")
         fit = {model: fixtures[model].folder / "in/fit" / BUNDLE for model in ("m1", "m2")}
         reduced_side = json.loads((fit["m1"] / "rq4_side.json").read_text())["rq4_reduced"]
@@ -336,24 +336,23 @@ def research_cases(cases: Any, folder: Path) -> None:
             "a rerun differs",
         )
 
-    def records_the_clustered_tests_as_the_main_ones() -> None:
-        """RQ1 and RQ4 name the clustered test as the main one, with its numbers. Model runs from before the test keep the classic one and say so."""
+    def records_the_main_test_of_rq1_and_rq4() -> None:
+        """RQ1 names the clustered bootstrap test and RQ4 the held-out one, with their numbers. An older m1 run keeps the classic one and says so."""
         tracking, fixtures = finished_models(folder / "clustered", m1={"hospitals": 60}, m2={"hospitals": 60}, m4={"hospitals": 60})
         code, _, error, output = research(folder / "clustered_research", fixtures["m2"])
         require(code == 0, f"research failed: {error}")
         document = json.loads((output / f"research_{HAI_TYPE}.json").read_text())
-        for question, record, classic in (("rq1", document["rq1"]["joint_process"], "p_value"), ("rq4", document["rq4"], "f_p_value")):
-            require(record["main_test"] == "hospital_clustered_f" and record["clustered_status"] == "fitted", f"{question}: {record}")
-            require(0 <= record["clustered_p_value"] <= 1 and classic in record and record["clusters"] == 60, f"{question}: {record}")
-            require(record["clustered_denominator_degrees_of_freedom"] == 59, f"{question}: {record}")
+        joint, planned = document["rq1"]["joint_process"], document["rq4"]
+        require(joint["main_test"] == "hospital_wild_cluster_bootstrap" and joint["clustered_status"] == "fitted", f"rq1: {joint}")
+        require(0 < joint["clustered_p_value"] <= 1 and "p_value" in joint and joint["clusters"] == 60, f"rq1: {joint}")
+        require(joint["clustered_p_value"] == (1 + joint["clustered_bootstrap_exceeding"]) / (1 + joint["clustered_bootstrap_draws"]), f"rq1: {joint}")
+        require(joint["clustered_p_value_method"] == "wild_cluster_bootstrap_null_imposed", f"rq1: {joint}")
+        require(planned["main_test"] == "holdout_rmse_hospital_bootstrap" and 0 < planned["improvement_p_value"] <= 1, f"rq4: {planned}")
+        require(planned["clustered_status"] == "not_given" and "f_p_value" in planned and "clustered_p_value" not in planned, f"rq4: {planned}")
         logged = next(run for run in tracking.active().values() if run["tags"].get("step_key") == "research")["metrics"]
-        require({"rq1.joint_process.clustered_p_value", "rq4.clustered_p_value"} <= set(logged), f"the research run lacks the main p-values: {sorted(logged)}")
-        for run_id, run in tracking.parents().items():
-            if run["tags"]["model"] == "m2":
-                side = tracking.root / run_id / "bundle/rq4_side.json"
-                sides = json.loads(side.read_text())
-                sides["rq4_full"] = {key: value for key, value in sides["rq4_full"].items() if not key.startswith("cluster") and key != "main_test"}
-                side.write_text(json.dumps(sides))
+        require(
+            {"rq1.joint_process.clustered_p_value", "rq4.improvement_p_value"} <= set(logged), f"the research run lacks the main p-values: {sorted(logged)}"
+        )
         for run in tracking.active().values():
             if run["tags"].get("step_key") == "rq1_joint":
                 for held in (run["params"], run["metrics"]):
@@ -362,10 +361,10 @@ def research_cases(cases: Any, folder: Path) -> None:
         code, _, error, output = research(folder / "clustered_legacy", fixtures["m2"], run="research_1234abe2")
         require(code == 0, f"model runs from before the clustered test stopped the research: {error}")
         older = json.loads((output / f"research_{HAI_TYPE}.json").read_text())
-        for question, record, classic in (("rq1", older["rq1"]["joint_process"], "p_value"), ("rq4", older["rq4"], "f_p_value")):
-            require(classic in record and "clustered_p_value" not in record, f"older {question}: {record}")
-            require(record["main_test"] == "hospital_clustered_f" and record["clustered_status"] == "not_run", f"older {question}: {record}")
-            require(bool(record["clustered_reason"]), f"older {question} gives no reason")
+        joint = older["rq1"]["joint_process"]
+        require("p_value" in joint and "clustered_p_value" not in joint, f"older rq1: {joint}")
+        require(joint["main_test"] == "hospital_wild_cluster_bootstrap" and joint["clustered_status"] == "not_run", f"older rq1: {joint}")
+        require(bool(joint["clustered_reason"]) and older["rq4"] == planned, f"older rq1 gives no reason or rq4 changed: {older}")
 
     def records_the_joint_h3_test() -> None:
         """RQ3 holds the joint test through PSI-90 as its answer and the one through PSI-13 as exploratory, or the reason that the model run holds none."""
@@ -700,7 +699,7 @@ def research_cases(cases: Any, folder: Path) -> None:
     cases.check("research_records_a_labeled_regularized_rq4_beside_the_planned_one", records_a_labeled_regularized_rq4_beside_the_planned_one)
     cases.check("research_refuses_a_regularized_side_with_another_grid", refuses_a_regularized_side_with_another_grid)
     cases.check("research_records_a_legacy_run_without_regularized_sides_as_not_run", records_a_legacy_run_without_regularized_sides_as_not_run)
-    cases.check("research_records_the_clustered_tests_as_the_main_ones", records_the_clustered_tests_as_the_main_ones)
+    cases.check("research_records_the_main_test_of_rq1_and_rq4", records_the_main_test_of_rq1_and_rq4)
     cases.check("research_records_the_joint_h3_test", records_the_joint_h3_test)
     cases.check("research_refuses_a_partial_regularized_pair", refuses_a_partial_regularized_pair)
     cases.check("research_refuses_other_hospital_ids_on_the_same_keys", refuses_other_hospital_ids_on_the_same_keys)

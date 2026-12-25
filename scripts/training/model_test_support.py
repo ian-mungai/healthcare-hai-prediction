@@ -370,29 +370,10 @@ def upper_f_tail(statistic: float, numerator: float, denominator: float) -> floa
 
 
 class ExactF:
-    """Exact F upper tail computed with the standard library, recording every request."""
-
-    def __init__(self) -> None:
-        self.calls: list[tuple[float, float, float]] = []
+    """Exact F upper tail computed with the standard library."""
 
     def sf(self, statistic: float, numerator: float, denominator: float) -> float:
-        self.calls.append((float(statistic), float(numerator), float(denominator)))
         return upper_f_tail(float(statistic), float(numerator), float(denominator))
-
-
-class ForbiddenTail:
-    """A tail that fails the case when read, for a statistic that must not use this reference distribution."""
-
-    def sf(self, statistic: float, *degrees: float) -> float:
-        raise AssertionError(f"a chi-square tail was read with statistic {statistic} and degrees {degrees}")
-
-
-@contextmanager
-def exact_f() -> Any:
-    """Replace only the scipy tail with the exact standard-library F tail, for statistics whose size and power are checked."""
-    tail = ExactF()
-    with patch.dict(sys.modules, {"scipy.stats": SimpleNamespace(f=tail, chi2=ForbiddenTail())}):
-        yield tail
 
 
 def _pivoted_qr(matrix: Any, mode: str = "r", pivoting: bool = False) -> Any:

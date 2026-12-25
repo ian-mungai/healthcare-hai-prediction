@@ -5,6 +5,38 @@
     "bootstrap": {
       "additionalProperties": false,
       "properties": {
+        "clustered_test": {
+          "additionalProperties": false,
+          "properties": {
+            "draws": {
+              "const": 1999
+            },
+            "generator": {
+              "const": "numpy.random.default_rng"
+            },
+            "maximum_tested_per_cluster": {
+              "const": 0.2
+            },
+            "null_imposed": {
+              "const": true
+            },
+            "unit": {
+              "const": "hospital"
+            },
+            "weights": {
+              "const": "rademacher"
+            }
+          },
+          "required": [
+            "draws",
+            "generator",
+            "maximum_tested_per_cluster",
+            "null_imposed",
+            "unit",
+            "weights"
+          ],
+          "type": "object"
+        },
         "mediation": {
           "additionalProperties": false,
           "properties": {
@@ -71,6 +103,7 @@
         }
       },
       "required": [
+        "clustered_test",
         "mediation",
         "nested_comparison"
       ],

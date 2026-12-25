@@ -431,8 +431,17 @@ def run_tags(
 
 
 CLIPPING = "cmi_clipping"
-# The text of a test record that says which test decides the question and why the clustered test has no value. Metrics hold numbers only.
-MAIN_TEST_TEXT = ("main_test", "clustered_status", "clustered_reason", "clustered_reason_code", "clustered_covariance")
+# The text of a test record that names the main test, the source of its p-value and why the clustered test has none. Metrics hold numbers only.
+MAIN_TEST_TEXT = (
+    "main_test",
+    "clustered_status",
+    "clustered_reason",
+    "clustered_reason_code",
+    "clustered_covariance",
+    "clustered_p_value_method",
+    "clustered_bootstrap_weights",
+    "reference_distribution",
+)
 # The joint tests of a mediation result: the one that decides H3 and the exploratory one, with the text that each gives its child run.
 JOINT_TESTS = ("joint", "joint_exploratory")
 JOINT_TEST_TEXT = ("status", "reason_code", "hypothesis", "mediator", "family", "largest_effect")

@@ -6,8 +6,9 @@ it is. The action refuses by name when a run is missing (``research_models_missi
 (``research_holdouts_differ``, ``research_rows_differ``). It then
 
 - assembles RQ1 from the joint test that the m1 run logged and the Elastic Net comparison that the m2 run logged,
-- names the hospital-clustered test as the main in-sample test of RQ1 and RQ4 (``main_test``), beside the classic one. A model run that finished before the
-  clustered test existed holds none, and its ``clustered_status`` is ``not_run`` with the reason,
+- names the main test of RQ1 and RQ4 (``main_test``), beside the classic ones: the hospital-clustered test with its bootstrap p-value for RQ1 and the holdout
+  RMSE difference with its hospital bootstrap p-value (``improvement_p_value``) for RQ4. An m1 run that finished before the clustered test existed holds
+  none, and its ``clustered_status`` is ``not_run`` with the reason,
 - assembles RQ3 from the joint mediation tests that the m2 run logged: ``joint`` is the test through PSI-90, which decides H3, and ``joint_exploratory`` is the
   one through PSI-13, which decides nothing. A run without a mediation run, or with one from before the joint tests, is named with the reason,
 - runs RQ4 on the reduced fit of the m1 run and the full fit of the m2 run (``research_tests.rq4_compare``), and, labeled ``rq4_regularized`` beside it,

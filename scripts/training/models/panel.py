@@ -7,12 +7,15 @@ import math
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from scripts.training.models.common import Array, ModelError, NotEstimable, Prepared, Regressor, dependent_positions, full_rank, with_intercept
 from scripts.training.models.preprocessing import column_kind, missing
+
+if TYPE_CHECKING:
+    from scripts.training.research_tests import ClusterBootstrap
 
 MINIMUM_FITTING_YEARS = 3
 # Fixed effects fits complete cases without missing flags, so each predictor that is not forced takes a much lower missing share than the shared rule allows.
@@ -62,15 +65,13 @@ def complete_case_positions(rows: tuple[Mapping[str, Any], ...], names: tuple[st
 
 
 class PanelRegressor(Regressor):
-    """Fit time-varying hospital effects and test them with the Mundlak test."""
+    """Fit time-varying hospital effects and test them with the Mundlak test, whose p-value takes ``bootstrap``. Without one the fit runs no test."""
 
-    def __init__(self) -> None:
-        pass
+    def __init__(self, bootstrap: ClusterBootstrap | None = None) -> None:
+        self.bootstrap = bootstrap
 
     def fit(self, design: Prepared, y: Array) -> PanelRegressor:
         """Identify absorbed columns, estimate the fixed-effects panel and run the Mundlak test on its time-varying slopes."""
-        from scripts.training.research_tests import mundlak
-
         entities = tuple(row["ccn"] for row in design.rows)
         years = tuple(row["window_year"] for row in design.rows)
         unique = sorted(set(entities))
@@ -106,7 +107,6 @@ class PanelRegressor(Regressor):
         self.effects_ = dict(result.effects)
         if not np.isfinite(self.coefficients_).all() or not all(math.isfinite(effect) for effect in self.effects_.values()):
             raise NotEstimable("panel estimates are not finite")
-        comparison = mundlak(y, design.matrix[:, self.kept_indices_], names[1:], entities, years)
         self.details_ = {
             "coefficients": {name: float(result.fixed[name]) for name in names},
             "absorbed_columns": absorbed,
@@ -114,11 +114,14 @@ class PanelRegressor(Regressor):
             "within_dependent_column_count": len(self.within_dependent_),
             "training_hospitals": len(unique),
             "training_hospitals_by_window_count": {str(windows): count for windows, count in sorted(Counter(Counter(entities).values()).items())},
-            "mundlak": comparison,
             "covariance": "unadjusted",
             "debiased": True,
             "effect_definition": "mean_outcome_minus_intercept_and_slopes",
         }
+        if self.bootstrap is not None:
+            from scripts.training.research_tests import mundlak
+
+            self.details_["mundlak"] = mundlak(y, design.matrix[:, self.kept_indices_], names[1:], entities, years, self.bootstrap)
         if result.log_likelihood is not None:
             parameter_count = len(names) + len(unique) - 1
             self.details_.update(aic=-2 * result.log_likelihood + 2 * parameter_count, bic=-2 * result.log_likelihood + math.log(len(y)) * parameter_count)

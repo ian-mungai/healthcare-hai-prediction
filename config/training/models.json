@@ -1,5 +1,13 @@
 {
   "bootstrap": {
+    "clustered_test": {
+      "draws": 1999,
+      "generator": "numpy.random.default_rng",
+      "maximum_tested_per_cluster": 0.2,
+      "null_imposed": true,
+      "unit": "hospital",
+      "weights": "rademacher"
+    },
     "mediation": {
       "confidence_level": 0.95,
       "draws": 5000,

@@ -175,6 +175,8 @@ def _fit_pipeline(request: ModelRequest, slot: str, parameters: Mapping[str, Any
         training, features = sample.data, sample.features
     request.deadline.check()
     pipeline = _pipeline(request, slot, parameters, forest, features)
+    if slot == "m6_fixed_effects":
+        pipeline.named_steps["model"].set_params(bootstrap=research_tests.ClusterBootstrap.of(request, "mundlak_bootstrap"))
     pipeline.fit(training.rows, training.y)
     request.deadline.check()
     return pipeline, sample
@@ -686,7 +688,7 @@ class ModelSuite:
             "counts": {"training": len(training.rows), "holdout": len(holdout.rows), "training_hospitals": len({row["ccn"] for row in training.rows})},
             "seeds": {
                 purpose: seed_for(self.request.config["master_seed"], self.request.data.hai_type, purpose)
-                for purpose in (*SLOTS, "folds", "forest", "moran", "shap", "nested_bootstrap")
+                for purpose in (*SLOTS, "folds", "forest", "moran", "shap", "nested_bootstrap", "joint_process_bootstrap", "mundlak_bootstrap")
             },
             "input_hashes": {"feature_lists_sha256": hashlib.sha256(json.dumps(dict(self.request.feature_lists), sort_keys=True).encode()).hexdigest()},
             "holdout_predictions_content_sha256": digest.hexdigest(),
@@ -755,7 +757,9 @@ def fit_models(request: ModelRequest) -> ModelSuite:
             )
     if result["m1_ols"].status == "fitted":
         research["joint_process"] = _optional_analysis(
-            lambda: research_tests.joint_significance(result["m1_ols"].pipeline, request.process_references, training)
+            lambda: research_tests.joint_significance(
+                result["m1_ols"].pipeline, request.process_references, training, research_tests.ClusterBootstrap.of(request, "joint_process_bootstrap")
+            )
         )
     else:
         research["joint_process"] = {"status": "not_estimable", "reason": result["m1_ols"].reason}
@@ -838,7 +842,11 @@ def fit_model(request: ModelRequest, model: str) -> ModelSuite:
     unfitted = {"status": "not_estimable", "reason": fitted.reason}
     if model == "m1":
         research["joint_process"] = (
-            _optional_analysis(lambda: research_tests.joint_significance(fitted.pipeline, request.process_references, training))
+            _optional_analysis(
+                lambda: research_tests.joint_significance(
+                    fitted.pipeline, request.process_references, training, research_tests.ClusterBootstrap.of(request, "joint_process_bootstrap")
+                )
+            )
             if fitted.status == "fitted"
             else unfitted
         )

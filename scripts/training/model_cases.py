@@ -28,7 +28,6 @@ from scripts.training.model_test_support import (
     SpatialLag,
     SpatialOLS,
     dense_profile_peak,
-    exact_f,
     libraries,
     near_boundary_fit,
     upper_f_tail,
@@ -87,7 +86,11 @@ def request(years: Sequence[int] = range(2020, 2024), hospitals: int = 48) -> An
         "thresholds": {"max_missing_fraction": 0.5, "significance_level": 0.05},
         "cross_validation": {"folds": 3, "shuffle": True},
         "moran": {"permutations": 99, "p_value": "p_sim"},
-        "bootstrap": {"nested_comparison": {"draws": 99, "confidence_level": 0.95}, "mediation": {"draws": 99, "confidence_level": 0.95}},
+        "bootstrap": {
+            "clustered_test": {"draws": 199, "maximum_tested_per_cluster": 0.2, "weights": "rademacher"},
+            "nested_comparison": {"draws": 99, "confidence_level": 0.95},
+            "mediation": {"draws": 99, "confidence_level": 0.95},
+        },
         "budgets": {"fit_seconds": 60, "bootstrap_seconds": 20, "shap_seconds": 10},
         "shap": {"sample_cap": 128},
         "slots": {slot: {"grid": {}, "budget_seconds": 10} for slot in SLOTS},
@@ -263,6 +266,30 @@ def hospital_panel_request(seed: int, effect: float, slope: float = 0.0, hospita
         outcome = 1 + slope * (found["process"] + found["extra"]) + effect * own[3] + 0.5 * rng.normal()
         rows.append({**row, **found, "hai_1__sir__number": float(outcome)})
     return replace(base, data=Dataset(tuple(rows), base.data.features, "HAI_1"))
+
+
+def wide_panel_request(seed: int, tested: int, slope: float = 0.0, hospitals: int = 100, columns: int = 25) -> Any:
+    """Five window years of hospitals whose outcome holds a hospital effect that no predictor carries, with ``columns`` care measures that last in a hospital.
+
+    The joint test of RQ1 tests the first ``tested`` measures beside the rest. The Mundlak test of RQ6 tests ``tested`` slopes: CMI and all but one of those
+    measures. ``slope`` is the true effect of the first measure. With a slope of zero every column is null in both tests."""
+    from scripts.training.models.common import Dataset, Feature
+
+    base = request(years=range(2019, 2024), hospitals=hospitals)
+    rng = np.random.default_rng(seed)
+    names = [f"measure_{index:02d}" for index in range(columns)]
+    features = tuple(Feature(f"feature_matrix_care_compare:{name}", "number", f"M{index:02d}", "care_compare") for index, name in enumerate(names))
+    level, effect = rng.normal(size=(hospitals, columns)), rng.normal(size=hospitals)
+    rows = []
+    for row in base.data.rows:
+        own = int(row["ccn"]) - 990000
+        values = np.sqrt(0.7) * level[own] + np.sqrt(0.3) * rng.normal(size=columns)
+        outcome = 1 + slope * values[0] + effect[own] + 0.5 * rng.normal()
+        rows.append({**row, **dict(zip(names, map(float, values), strict=True)), "hai_1__sir__number": float(outcome)})
+    references = tuple(feature.reference for feature in features)
+    lists = {**base.feature_lists, "m1_ols": references, "m6_fixed_effects": (*references[: tested - 1], base.cmi_reference)}
+    data = Dataset(tuple(rows), (*features, *base.data.features), "HAI_1")
+    return replace(base, data=data, feature_lists=lists, process_references=references[:tested])
 
 
 def noise_process_request() -> Any:
@@ -639,7 +666,7 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
     from scripts.training.models.preprocessing import FeatureBatch, FoldPreprocessor
     from scripts.training.models.trees import shap_values
 
-    req = request()
+    req = replace(request(), deadline=Deadline.after(1800))  # every case shares this request, so its limit covers the whole run
     prepared = FoldPreprocessor(req.data.features, forced=(req.cmi_reference,))
 
     def preprocessing() -> None:
@@ -1516,88 +1543,670 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
         gamma, index = beta[list(tested)], np.ix_(list(tested), list(tested))
         return float(gamma @ np.linalg.solve(clustered[index], gamma)), float(gamma @ np.linalg.solve(unadjusted[index], gamma))
 
+    def bootstrap_of(operation: Any = None, **settings: Any) -> Any:
+        """The wild cluster bootstrap of a request, with any of its settings changed."""
+        operation = req if operation is None else operation
+        found = research_tests.ClusterBootstrap.of(replace(operation, deadline=Deadline.after(60)), "mundlak_bootstrap")
+        return replace(found, settings={**found.settings, **settings})
+
+    def joint_test(operation: Any, fitted: Any, references: Sequence[str]) -> dict[str, Any]:
+        """The H1 record of one fitted m1 pipeline."""
+        bootstrap = research_tests.ClusterBootstrap.of(operation, "joint_process_bootstrap")
+        return dict(research_tests.joint_significance(fitted.pipeline, references, operation.data.split()[0], bootstrap))
+
     def pooled_tests(operation: Any) -> tuple[Any, Any]:
-        """The H1 record of the m1 fit and the H4 record of the two saved sides, with the exact F tail."""
+        """The H1 record of the m1 fit and the H4 record of the two saved sides, with the exact F tail of the classic tests."""
         with libraries() as replacements:
             replacements["scipy.stats"].f = ExactF()
             fitted = suite.fit_slot(operation, "m1_ols")
             require(fitted.status == "fitted", f"m1 did not fit: {fitted.reason}")
-            joint = research_tests.joint_significance(fitted.pipeline, operation.process_references, operation.data.split()[0])
+            joint = joint_test(operation, fitted, operation.process_references)
             reduced, full = (research_tests.rq4_side(operation, side) for side in ("reduced", "full"))
-            nested = research_tests.rq4_compare(reduced, full, {"draws": 2, "confidence_level": 0.95}, 7, Deadline.after(20))
+            nested = research_tests.rq4_compare(reduced, full, {"draws": 199, "confidence_level": 0.95}, 7, Deadline.after(20))
         return joint, nested
 
-    def clustered_tests_keep_their_size_under_a_hospital_effect() -> None:
+    def main_tests_keep_their_size_under_a_hospital_effect() -> None:
+        """In panels without a true effect the main tests of H1 and H4 reject near their level, while the classic tests reject far too often."""
         records = [pooled_tests(hospital_panel_request(seed, effect=1.0, years=range(2016, 2024))) for seed in range(300, 360)]
         for question, position, classic in (("H1", 0, "p_value"), ("H4", 1, "f_p_value")):
             wrong = sum(pair[position][classic] < 0.05 for pair in records)
             require(wrong >= 15, f"the panel does not show the {question} problem: the classic test rejects {wrong} of 60 null panels")
-            require(all("clustered_p_value" in pair[position] for pair in records), f"{question} has no hospital-clustered p-value")
-            found = sum(pair[position]["clustered_p_value"] < 0.05 for pair in records)
-            require(found <= 9, f"the clustered {question} test rejects {found} of 60 null panels at the 0.05 level (limit 9 for a size near 0.05)")
+        found = sum(pair[0]["clustered_p_value"] <= 0.05 for pair in records)
+        require(found <= 9, f"the clustered H1 test rejects {found} of 60 null panels at the 0.05 level (limit 9 for a size near 0.05)")
+        require(all("improvement_p_value" in pair[1] for pair in records), "H4 has no held-out p-value")
+        found = sum(pair[1]["improvement_p_value"] <= 0.05 and pair[1]["rmse_improvement"] > 0 for pair in records)
+        require(found <= 6, f"the held-out H4 test finds a gain in {found} of 60 null panels")
 
-    def clustered_tests_find_a_true_effect() -> None:
-        for question, record, classic in zip(("H1", "H4"), pooled_tests(hospital_panel_request(5, 1.0, slope=0.8)), ("p_value", "f_p_value"), strict=True):
-            require(record[classic] < 1e-3 and record["clustered_p_value"] < 1e-3, f"{question} missed a true effect: {record}")
+    def clustered_tests_keep_their_size_at_the_limit_of_tested_columns() -> None:
+        """Twenty tested columns on 100 hospitals, the largest share that gets a p-value: 40 null panels through the m1 and the m6 run reject near the level."""
+        for question, model, name, key in (("H1", "m1", "joint_process", "clustered_p_value"), ("RQ6", "m6", "hospital_effects", "p_value")):
+            values = []
+            for seed in range(40):
+                with libraries() as replacements, patch.object(panel, "native_fits", side_effect=panel_standin):
+                    replacements["scipy.stats"].f = ExactF()
+                    record = suite.fit_model(wide_panel_request(seed, 20), model).research[name]
+                require(key in record, f"{question} has no p-value at 20 tested columns on 100 hospitals: {record}")
+                values.append(record[key])
+            found = sum(value <= 0.05 for value in values)
+            require(found <= 6, f"the clustered {question} test rejects {found} of 40 null panels at the 0.05 level (limit 6)")
 
-    def clustered_tests_agree_with_the_classic_ones_for_one_row_per_hospital() -> None:
-        joint, nested = pooled_tests(hospital_panel_request(8, 1.0, slope=0.1, hospitals=800, years=(2022, 2023)))
-        for question, record, classic in (("H1", joint, "p_value"), ("H4", nested, "f_p_value")):
-            ratio = record["clustered_f_statistic"] / record["f_statistic"]
-            require(0.85 < ratio < 1.15, f"{question}: the clustered F is {ratio:.3f} times the classic one with one row for each hospital")
-            require(abs(record["clustered_p_value"] - record[classic]) < 0.05, f"{question}: the p-values differ: {record}")
+    def one_draw_equals_the_wald_of_its_sample() -> None:
+        """The fast statistic of a draw is the clustered Wald statistic of the outcome that the draw makes: the fit without the tested columns plus its
+        residuals, with one sign for each hospital. Hospitals have one to five rows, and their rows are mixed."""
+        rng = np.random.default_rng(77)
+        entities = np.repeat([f"H{index:02d}" for index in range(60)], rng.integers(1, 6, size=60))
+        entities = entities[rng.permutation(len(entities))]
+        labels = sorted(set(entities.tolist()))
+        design = rng.normal(size=(len(entities), 14))
+        design[:, 0], design[:, 3] = 1.0, design[:, 3] > 1
+        y = np.exp(rng.normal(size=len(entities))) + 0.5 * design[:, 5]
+        tested = [2, 3, 5, 7, 8, 11]
+        rest = np.delete(design, tested, axis=1)
+        fitted = rest @ np.linalg.lstsq(rest, y, rcond=None)[0]
+        signs = np.vstack([np.ones(60), rng.choice([-1.0, 1.0], size=(3, 60))])
+        found, _ = research_tests.null_imposed_wald(y, design, tested, entities.tolist())(signs)
+        require(found.shape == (4,), f"one statistic for each draw: {found.shape}")
+        for row, statistic in zip(signs, found, strict=True):
+            own = np.asarray([row[labels.index(entity)] for entity in entities])
+            sample = fitted + own * (y - fitted)
+            require(math.isclose(statistic, hand_wald(sample, design, entities, tested)[0], rel_tol=1e-8), "a draw is not the Wald statistic of its sample")
+            require(math.isclose(statistic, research_tests.clustered_wald(sample, design, tested, entities.tolist())[0], rel_tol=1e-8), "a draw is not W")
 
-    def clustered_tests_follow_the_rules_of_the_mundlak_test() -> None:
+    def bootstrap_p_value_counts_every_draw() -> None:
+        """The p-value is (1 + draws at or above W) / (draws + 1), and a draw whose covariance is singular counts."""
+        rng = np.random.default_rng(78)
+        entities = np.repeat([f"H{index:02d}" for index in range(50)], 4)
+        design = np.column_stack((np.ones(200), rng.normal(size=(200, 4))))
+        y = design @ np.asarray([1.0, 0.5, 0.0, 0.3, 0.0]) + np.repeat(rng.normal(size=50), 4) + rng.normal(size=200)
+        settings = bootstrap_of(draws=299)
+        held: list[Any] = []
+        original = research_tests.null_imposed_wald
+
+        def kept(*args: Any) -> Any:
+            draw = original(*args)
+
+            def recorded(signs: Any) -> Any:
+                found, bounds = draw(signs)
+                held.append(found)
+                return found, bounds
+
+            return recorded
+
+        with patch.object(research_tests, "null_imposed_wald", side_effect=kept):
+            research_tests.wild_cluster_test((1.0, 0.0), y, design, [1, 2], entities.tolist(), settings)
+        draws = np.sort(np.concatenate(held))
+        require(len(draws) == 299 and len(held) == 2, f"299 draws came in {len(held)} blocks of {[len(part) for part in held]}")
+        for count in (1, 2, 15, 298, 299):
+            between = float(draws[-count] + (draws[-count - 1] if count < 299 else 0.0)) / 2
+            record = research_tests.wild_cluster_test((between, 0.0), y, design, [1, 2], entities.tolist(), settings)
+            require(record["bootstrap"]["exceeding"] == count, f"W just below {count} draws counts {record['bootstrap']['exceeding']}")
+            require(record["p_value"] == (1 + count) / 300, f"{count} draws above W give p {record['p_value']}")
+        above = research_tests.wild_cluster_test((float(draws[-1]) * 2, 0.0), y, design, [1, 2], entities.tolist(), settings)
+        require(above["p_value"] == 1 / 300, f"a statistic above every draw has p {above['p_value']}")
+
+        # Two hospitals alone hold the first tested column. When their signs differ, it fits both without error and the covariance loses its rank.
+        flag = np.isin(np.arange(200), (0, 4)).astype(float)
+        other = np.where(flag == 1, 0.0, rng.normal(size=200))
+        design = np.column_stack((1 - flag, flag, other))
+        y = np.where(flag == 1, 0.0, rng.normal(size=200))
+        y[0], y[4] = 1.0, -1.0
+        signs = np.ones((3, 50))
+        signs[1, 0] = signs[2, 7] = -1.0
+        statistics, _ = research_tests.null_imposed_wald(y, design, [1, 2], entities.tolist())(signs)
+        require(np.isinf(statistics).tolist() == [False, True, False], f"the draw without a full-rank covariance: {statistics}")
+        with patch.object(research_tests, "null_imposed_wald", side_effect=kept):
+            held.clear()
+            record = research_tests.wild_cluster_test((1e6, 0.0), y, design, [1, 2], entities.tolist(), settings)
+        lost = int(sum(np.isinf(part).sum() for part in held))
+        require(100 < lost < 200, f"{lost} of 299 draws have a singular covariance, not about half")
+        require(record["bootstrap"]["singular_draws"] == record["bootstrap"]["exceeding"] == lost, f"singular draws are not counted: {record}")
+        require(record["p_value"] == (1 + lost) / 300, f"singular draws do not count as at or above W: {record}")
+
+    def sign_blocks(seed: int, draws: int, clusters: int) -> Any:
+        """The signs of the wild cluster bootstrap in the order it draws them: blocks of at most 256 draws from one seeded generator."""
+        rng = np.random.default_rng(seed)
+        return np.vstack([2.0 * rng.integers(0, 2, size=(min(256, draws - start), clusters)) - 1 for start in range(0, draws, 256)])
+
+    def reached_by_hand(y: Any, design: Any, tested: Sequence[int], entities: Any, signs: Any, informative: int) -> tuple[int, int]:
+        """The draws at or above W, counted with one hand-computed Wald statistic for each sign pattern of the first ``informative`` hospitals, which alone
+        carry the tested columns. A draw that gives them one sign is the observed sample or its mirror image and is reached without a calculation. Returns
+        the count and how many of its draws are such copies."""
+        rest = np.delete(design, list(tested), axis=1)
+        fitted = rest @ np.linalg.lstsq(rest, y, rcond=None)[0]
+        position = np.unique(entities, return_inverse=True)[1]
+        wald = hand_wald(y, design, entities, tested)[0]
+        reached = copies = 0
+        patterns: dict[tuple[float, ...], bool] = {}
+        for row in signs:
+            pattern = tuple(row[:informative])
+            if len(set(pattern)) == 1:
+                copies += 1
+            elif pattern not in patterns:
+                ratio = hand_wald(fitted + row[position] * (y - fitted), design, entities, tested)[0] / wald
+                require(abs(ratio - 1) > 1e-6, f"the pattern {pattern} is no copy of the sample and has {ratio} times its W, too near to decide by hand")
+                patterns[pattern] = ratio > 1
+            reached += len(set(pattern)) == 1 or patterns[pattern]
+        return reached, copies
+
+    def draws_equal_to_the_statistic_count_as_reached() -> None:
+        """Few hospitals carry the tested columns, so a draw that gives them one sign is the observed sample again, or its mirror image, and has the
+        observed W. Rounding puts such a draw a few last digits above or below W, and each one counts as reached, in a test of one column and of three. The
+        three columns are once whole numbers that sum to zero in each hospital, so the ties are exact for the numbers that the test gets, and once values near
+        60,000 with their hospital mean taken out, whose rounding puts the ties about 1e-14 of W apart."""
+        entities = np.repeat([f"H{index:02d}" for index in range(50)], 2)
+        column = np.zeros(100)
+        column[:8] = np.tile([-1.0, 1.0], 4)
+        design = np.column_stack((np.ones(100), column))
+        signs = sign_blocks(42, 1999, 50)
+        mixed = signs[:6].copy()
+        mixed[:3, :4], mixed[3:, :4] = 1.0, -1.0
+        copies = np.vstack([np.ones(50), -np.ones(50), mixed])
+        for direction in (1.0, -1.0):
+            y = 2 + direction * column * (np.repeat(np.arange(50), 2) + 1) / 10
+            expected, same = reached_by_hand(y, design, (1,), entities, signs, 4)
+            require((expected, same) == (238, 238), f"the panel has {same} copies of the sample among {expected} reached draws, not 238 of each")
+            record = research_tests.clustered_test(y, design, [1], entities.tolist(), replace(bootstrap_of(draws=1999), seed=42))
+            wald = record["clustered_statistic"]
+            require(math.isclose(wald, hand_wald(y, design, entities, (1,))[0], rel_tol=1e-9), f"direction {direction}: W {wald} is not the hand value")
+            found = (record["clustered_bootstrap_exceeding"], record["clustered_p_value"], record["clustered_bootstrap_singular_draws"])
+            require(found == (238, 0.1195, 0), f"direction {direction}: 238 draws equal W, so p is 0.1195: found {found}")
+            drawn, _ = research_tests.null_imposed_wald(y, design, [1], entities.tolist())(copies)
+            require(bool(np.all(np.abs(drawn / wald - 1) < 1e-9)), f"direction {direction}: copies of the sample have {drawn / wald - 1} beside W")
+            # Two nearly equal columns that are not tested make the copies differ from W by much more than on a good design.
+            nuisance = np.where(np.arange(100) < 8, 0.0, np.random.default_rng(2).normal(size=(3, 100)))
+            noisy = y + nuisance[2]
+            apart, near = (np.column_stack((np.ones(100), nuisance[0], second, column)) for second in (nuisance[1], nuisance[0] + 1e-7 * nuisance[1]))
+            expected, same = reached_by_hand(noisy, apart, (3,), entities, signs, 4)
+            require((expected, same) == (238, 238), f"beside other columns the panel has {same} copies among {expected} reached draws")
+            record = research_tests.clustered_test(noisy, near, [3], entities.tolist(), replace(bootstrap_of(draws=1999), seed=42))
+            require(record["clustered_p_value"] == 0.1195, f"direction {direction}, beside two nearly equal columns: {record}")
+        rng = np.random.default_rng(79)
+        entities = np.repeat([f"H{index:02d}" for index in range(60)], 3)
+        whole = np.zeros((180, 3))
+        whole[:18] = rng.integers(-50, 51, size=(18, 3))
+        whole[2:18:3] = -(whole[:18:3] + whole[1:18:3])
+        level = 60000 + 30 * rng.normal(size=(18, 3))
+        centred = np.zeros((180, 3))
+        centred[:18] = level - np.repeat(level.reshape(6, 3, 3).mean(axis=1), 3, axis=0)
+        noise = np.repeat(rng.normal(size=60), 3) + rng.normal(size=180)
+        for columns, constant in ((whole, 0), (whole, 1), (centred, 0), (centred, 1)):
+            design = np.column_stack((np.ones(180), columns))
+            y = constant + 0.01 * columns[:, 0] + noise
+            expected, same = reached_by_hand(y, design, (1, 2, 3), entities, sign_blocks(42, 1999, 60), 6)
+            require(same >= 40 and expected > same, f"the three-column panel has {same} copies among {expected} reached draws, too few to show a lost draw")
+            record = research_tests.clustered_test(y, design, [1, 2, 3], entities.tolist(), replace(bootstrap_of(draws=1999), seed=42))
+            count, p_value = record["clustered_bootstrap_exceeding"], record["clustered_p_value"]
+            require(count == expected, f"three tested columns with a constant of {constant}: {count} draws, by hand {expected}")
+            require(p_value == (1 + expected) / 2000, f"three tested columns with a constant of {constant}: p {p_value}, by hand {(1 + expected) / 2000}")
+
+    def a_draw_that_is_truly_below_the_statistic_does_not_count() -> None:
+        """Six hospitals carry the tested column, the last one with a slope of 1e-9. W rises strictly with the size of the signed sum of the slopes, so only a
+        draw that gives the six one sign reaches it. A draw that turns the last one alone is below W by 8e-9 of W, a true difference and not rounding."""
+        entities = np.repeat([f"H{index:02d}" for index in range(50)], 2)
+        column = np.zeros(100)
+        column[:12] = np.tile([-1.0, 1.0], 6)
+        slopes = np.zeros(50)
+        slopes[:6] = (0.1, 0.2, 0.3, 0.4, 0.5, 1e-9)
+        design = np.column_stack((np.ones(100), column))
+        signs = sign_blocks(42, 1999, 50)
+        expected = int(np.sum(np.all(signs[:, :6] == signs[:, :1], axis=1)))
+        turned = int(np.sum(np.all(signs[:, :5] == signs[:, :1], axis=1))) - expected
+        require((expected, turned) == (56, 59), f"{expected} draws give the six hospitals one sign and {turned} turn the last one alone, not 56 and 59")
+        for direction in (1.0, -1.0):
+            y = 2 + direction * column * np.repeat(slopes, 2)
+            record = research_tests.clustered_test(y, design, [1], entities.tolist(), replace(bootstrap_of(draws=1999), seed=42))
+            require(math.isclose(record["clustered_statistic"], 12.472727324993983, rel_tol=1e-12), f"direction {direction}: W {record}")
+            found = (record["clustered_bootstrap_exceeding"], record["clustered_p_value"])
+            require(found == (56, 0.0285), f"direction {direction}: 56 draws reach W, so p is 0.0285: found {found}")
+
+    def nearly_equal_tested_columns_give_the_test_of_their_space() -> None:
+        """A flag beside the flag plus a small part of a second column spans the space of the two columns, so W and the p-value are theirs, however small the
+        part is. Only a tested column that others give again in double precision is refused, for the rank of the design and not for the covariance."""
+        rng = np.random.default_rng(17)
+        entities = np.repeat([f"H{index:02d}" for index in range(50)], rng.integers(1, 6, size=50))
+        entities = entities[rng.permutation(len(entities))]
+        z, u, y = (rng.standard_normal(len(entities)) for _ in range(3))
+        flag, one = (u > 1).astype(float), np.ones(len(entities))
+        settings = replace(bootstrap_of(draws=1999), seed=42)
+        by_hand = hand_wald(y, np.column_stack((one, z, flag, u)), entities, (2, 3))[0]
+        for direction in (1.0, -1.0):
+            for part in (1.0, 1 / 60000, 1 / 1000000, 1 / 100000000):
+                design = np.column_stack((one, z, flag, flag + u * part))
+                record = research_tests.clustered_test(direction * y, design, [2, 3], entities.tolist(), settings)
+                require(record["clustered_status"] == "fitted", f"a part of {part} in direction {direction}: {record}")
+                require(math.isclose(record["clustered_statistic"], by_hand, rel_tol=1e-15 / part + 1e-9), f"a part of {part}: {record}, by hand {by_hand}")
+                found = (record["clustered_bootstrap_exceeding"], record["clustered_p_value"], record["clustered_bootstrap_singular_draws"])
+                require(found == (636, 0.3185, 0), f"a part of {part} in direction {direction}: {found}")
+        units = research_tests.clustered_test(y, np.column_stack((one, z, flag * 1e-9, u * 1e6)), [2, 3], entities.tolist(), settings)
+        require(units.get("clustered_p_value") == 0.3185, f"columns in far different units: {units}")
+        copies = (
+            ("an exact copy", (flag, flag)),
+            ("a copy in other units", (u, u * 1e6)),
+            ("a copy but for the last digits", (u, np.nextafter(u, math.inf))),
+            ("a copy of a column that is not tested", (u, z)),
+            ("a sum of the other columns", (u, 2 * u - 3 * z + 1)),
+            ("a column of zeros", (u, 0 * u)),
+        )
+        for name, columns in copies:
+            record = research_tests.clustered_test(y, np.column_stack((one, z, *columns)), [2, 3], entities.tolist(), settings)
+            require(record.get("clustered_reason_code") == "rank_deficient_design" and "rank" in record["clustered_reason"], f"{name}: {record}")
+            require("clustered_statistic" not in record and "clustered_p_value" not in record, f"{name} has a result: {record}")
+
+    def a_statistic_without_an_exact_digit_is_refused() -> None:
+        """When the bound of the rounding error reaches W, every draw would count and p would be 1.0, which reads as no effect. The test has no value then."""
+        rng = np.random.default_rng(17)
+        entities = np.repeat([f"H{index:02d}" for index in range(50)], 4)
+        z, u, noise = (rng.standard_normal(200) for _ in range(3))
+        one, settings = np.ones(200), replace(bootstrap_of(draws=1999), seed=42)
+        panels = {
+            "an outcome that the columns explain but for the last digits": lambda part: (1 + u + noise * part, np.column_stack((one, z, u)), [2]),
+            "two tested columns that are equal but for the last digits": lambda part: (noise, np.column_stack((one, z, u, u + z**2 * part)), [2, 3]),
+        }
+        for name, made in panels.items():
+            for part, exact in ((1e-6, True), (2e-13, False)):
+                y, design, tested = made(part)
+                record = research_tests.clustered_test(y, design, tested, entities.tolist(), settings)
+                if exact:
+                    require(record["clustered_status"] == "fitted" and record["clustered_p_value"] < 1, f"{name}, a part of {part}: {record}")
+                    continue
+                require(record.get("clustered_reason_code") == "inexact_clustered_statistic", f"{name}, a part of {part}: {record}")
+                require(record["clustered_status"] == "not_estimable" and "clustered_p_value" not in record, f"{name} has a p-value: {record}")
+
+    def copies_of_the_sample_are_reached_up_to_the_singular_limit() -> None:
+        """Three hospitals carry two tested columns, the third at a small scale, so the hospital scores are nearly of rank one. Just inside the limit where
+        the covariance counts as singular, W keeps enough digits that every copy of the sample is reached. Just past it, one rule refuses the statistic
+        and counts those draws as singular."""
+        rng = np.random.default_rng(84)
+        entities = np.repeat([f"H{index:02d}" for index in range(60)], 4)
+        columns = np.where(np.arange(240)[:, None] < 12, rng.normal(size=(240, 2)), 0.0)
+        columns[:12] -= np.repeat(columns[:12].reshape(3, 4, 2).mean(axis=1), 4, axis=0)
+        y = 2 + np.repeat(rng.normal(size=60), 4) + rng.normal(size=240)
+        signs = sign_blocks(42, 1999, 60)
+        copies = signs[np.all(signs[:, :3] == signs[:, :1], axis=1)]
+        require(len(copies) > 400, f"{len(copies)} of 1,999 draws give the three hospitals one sign, not about a quarter")
+        for scale, singular in ((4e-5, False), (3e-5, True)):
+            design = np.column_stack((np.ones(240), columns))
+            design[8:12, 1:] *= scale
+            record = research_tests.clustered_test(y, design, [1, 2], entities.tolist(), replace(bootstrap_of(draws=1999), seed=42))
+            drawn, bounds = research_tests.null_imposed_wald(y, design, [1, 2], entities.tolist())(copies)
+            if singular:
+                require(record.get("clustered_reason_code") == "singular_cluster_covariance", f"a third hospital at {scale} is past the limit: {record}")
+                require(bool(np.isinf(drawn).all()), f"past the limit {int(np.isfinite(drawn).sum())} copies of the sample have a statistic")
+                continue
+            require(record["clustered_status"] == "fitted", f"a third hospital at {scale} is inside the limit: {record}")
+            wald = record["clustered_statistic"]
+            require(math.isclose(wald, hand_wald(y, design, entities, (1, 2))[0], rel_tol=1e-4), f"W {wald} near the limit is not the hand value")
+            lost = int(np.sum(drawn < wald - 2 * bounds))
+            require(lost == 0, f"{lost} of {len(copies)} copies of the sample are below W near the limit, by up to {np.max(1 - drawn / wald)} of W")
+            require(record["clustered_bootstrap_exceeding"] >= len(copies), f"the test counts fewer draws than the {len(copies)} copies: {record}")
+
+    def informative_panel(hospitals: int, slopes: Sequence[int], unit: int) -> tuple[Any, Any, int, int]:
+        """Two rows for each hospital and a tested column of (-1, 1) in the first hospitals, one for each of ``slopes`` in parts of ``unit``, and zero in the
+        rest. Beside an intercept and other columns that are constant in each hospital, W rises strictly with the size of the signed sum of the slopes, so
+        whole numbers tell which of 1,999 draws reach it. Returns the column, the column times its slopes, the draws that reach W and those that give the
+        slopes but the last one, which is too small to change the order otherwise, one sign."""
+        column = np.zeros(2 * hospitals)
+        column[: 2 * len(slopes)] = np.tile([-1.0, 1.0], len(slopes))
+        effect = column.copy()
+        effect[: 2 * len(slopes)] *= np.repeat([slope / unit for slope in slopes], 2)
+        signs = sign_blocks(42, 1999, hospitals)[:, : len(slopes)].astype(int).tolist()
+        sums = [abs(sum(sign * slope for sign, slope in zip(row, slopes, strict=True))) for row in signs]
+        return column, effect, sum(value >= abs(sum(slopes)) for value in sums), sum(len(set(row[:-1])) == 1 for row in signs)
+
+    def a_constant_in_the_outcome_keeps_the_p_value() -> None:
+        """1,600 hospitals and 70 columns. One draw pattern is below W by a true difference of 6e-9 of W, and a constant in the outcome makes the bound of the
+        rounding error wider than that. The constant changes no exact statistic, so the count stays."""
+        slopes, unit = (*(value * 2**27 for value in range(1, 6)), 1), 2**37
+        column, effect, reached, near = informative_panel(1600, slopes, unit)
+        require((reached, near) == (58, 123), f"{reached} draws reach W and {near} are near it, not 58 and 123")
+        others = np.repeat(np.random.default_rng(7).normal(size=(1600, 68)), 2, axis=0)
+        design, entities = np.column_stack((np.ones(3200), others, column)), np.repeat([f"H{index:04d}" for index in range(1600)], 2)
+        patient = replace(bootstrap_of(draws=1999), seed=42, seconds=600.0, deadline=Deadline.after(1200))  # a busy machine decides no count
+        for constant in (0, 2):
+            record = research_tests.clustered_test(constant + effect, design, [69], entities.tolist(), patient)
+            require(math.isclose(record["clustered_statistic"], 12.571961701378083, rel_tol=1e-9), f"a constant of {constant}: W {record}")
+            found = (record["clustered_bootstrap_exceeding"], record["clustered_p_value"])
+            require(found == (58, 0.0295), f"a constant of {constant}: 58 draws reach W, so p is 0.0295: found {found}")
+
+    def one_limit_decides_a_draw_in_doubles_and_in_high_precision() -> None:
+        """The last of six slopes moves W by 7.6e-13 of W, less than the share within which a draw reaches W. Without a constant the bounds of the rounding
+        error are narrower than that, so doubles decide the draw. A constant widens them, so high precision decides it. Both count the same draws."""
+        entities = np.repeat([f"H{index:02d}" for index in range(50)], 2)
+        column, effect, reached, near = informative_panel(50, (*(value * 2**40 for value in range(1, 6)), 1), 2**50)
+        require((reached, near) == (56, 115), f"{reached} draws are at or above W and {near} are near it, not 56 and 115")
+        design = np.column_stack((np.ones(100), column))
+        for constant in (0, 2):
+            record = research_tests.clustered_test(constant + effect, design, [1], entities.tolist(), replace(bootstrap_of(draws=1999), seed=42))
+            found = (record["clustered_bootstrap_exceeding"], record["clustered_p_value"])
+            require(found == (115, 0.058), f"a constant of {constant}: 115 draws reach W, so p is 0.058: found {found}")
+
+    def a_true_difference_inside_the_bound_decides_a_draw() -> None:
+        """The last of six slopes is so small that turning it moves W by less than the bound of the rounding error. Turning a positive one puts the draw below
+        W and turning a negative one puts it above. Each is decided by the true difference, and only the draws near W are computed again."""
+        entities = np.repeat([f"H{index:02d}" for index in range(50)], 2)
+        for last, count in ((1, 56), (-1, 115)):
+            column, effect, reached, near = informative_panel(50, (*(value * 2**36 for value in range(1, 6)), last), 2**46)
+            require((reached, near) == (count, 115), f"a last slope of {last}: {reached} draws reach W and {near} are near it")
+            for direction in (1.0, -1.0):
+                design = np.column_stack((np.ones(100), column))
+                record = research_tests.clustered_test(2 + direction * effect, design, [1], entities.tolist(), replace(bootstrap_of(draws=1999), seed=42))
+                found = (record["clustered_bootstrap_exceeding"], record["clustered_p_value"])
+                require(found == (count, (1 + count) / 2000), f"a last slope of {last} in direction {direction}: {count} draws reach W: found {found}")
+                again = record["clustered_bootstrap_recomputed_draws"]
+                require(again == near, f"a last slope of {last} in direction {direction}: {again} draws computed again, not the {near} near W")
+
+    def only_a_draw_inside_the_bounds_is_computed_again() -> None:
+        """The limit is W less one part in 10 to the power 12. Doubles decide a draw that differs from it by more than the bounds of the rounding error of the
+        two together. Every other draw gets the answer of the high precision comparison, whatever the doubles say. A singular covariance is never compared."""
+        rng = np.random.default_rng(80)
+        entities = np.repeat([f"H{index:02d}" for index in range(50)], 4)
+        design = np.column_stack((np.ones(200), rng.normal(size=(200, 2))))
+        y, statistic = rng.normal(size=200), 8.0
+        limit = statistic * (1 - 1e-12)
+        low, high = limit - 0.75, limit + 0.75
+        values: tuple[tuple[float, float, float, bool | None, str], ...] = (
+            (0.25, 0.5, low, None, "both bounds below the limit"),
+            (0.25, 0.5, float(np.nextafter(low, 0.0)), False, "the next number below both bounds"),
+            (0.25, 0.5, high, None, "both bounds above the limit"),
+            (0.25, 0.5, float(np.nextafter(high, 9.0)), True, "the next number above both bounds"),
+            (0.5, 0.0, limit - 0.5, None, "the bound of W below the limit"),
+            (0.0, 0.5, limit - 0.5, None, "its own bound below the limit"),
+            (0.0, 0.0, limit, None, "the limit"),
+            (0.0, 0.0, float(np.nextafter(limit, 0.0)), False, "the next number below the limit, both without an error"),
+            (0.0, 0.0, float(np.nextafter(limit, 9.0)), True, "the next number above the limit, both without an error"),
+            (0.0, 0.0, statistic, True, "W, both without an error"),
+            (0.0, 0.0, math.inf, True, "a singular covariance"),
+        )
+        for error, bound, value, decided, name in values:
+            drawn = (np.full(5, value), np.full(5, bound))
+            for answer in (True, False):
+                with (
+                    patch.object(research_tests, "null_imposed_wald", return_value=lambda signs, drawn=drawn: drawn),
+                    patch.object(research_tests, "null_imposed_comparison", return_value=lambda signs, answer=answer: answer) as setup,
+                ):
+                    record = research_tests.wild_cluster_test((statistic, error), y, design, [1, 2], entities.tolist(), bootstrap_of(draws=5))
+                counts = answer if decided is None else decided
+                found = (record["bootstrap"]["exceeding"], record["bootstrap"]["recomputed_draws"], record["p_value"], setup.call_count)
+                expected = (5 * counts, 5 * (decided is None), (1 + 5 * counts) / 6, int(decided is None))
+                require(found == expected, f"draws at {name} with the answer {answer}: {found}, not {expected}")
+
+    def the_high_precision_comparison_agrees_with_the_hand_calculation() -> None:
+        """Hospitals of one to five mixed rows, three tested columns between others and no draw near W: each answer is that of the hand-computed statistic."""
+        rng = np.random.default_rng(81)
+        entities = np.repeat([f"H{index:02d}" for index in range(30)], rng.integers(1, 6, size=30))
+        entities = entities[rng.permutation(len(entities))]
+        design, tested = np.column_stack((np.ones(len(entities)), rng.normal(size=(len(entities), 6)))), [4, 1, 5]
+        y = 2 + design @ rng.normal(scale=0.3, size=7) + rng.normal(size=30)[np.unique(entities, return_inverse=True)[1]] + rng.normal(size=len(entities))
+        rest, position = np.delete(design, tested, axis=1), np.unique(entities, return_inverse=True)[1]
+        fitted, wald = rest @ np.linalg.lstsq(rest, y, rcond=None)[0], hand_wald(y, design, entities, tested)[0]
+        reaches = research_tests.null_imposed_comparison(y, design, tested, entities.tolist(), Deadline.after(30))
+        answers = []
+        for signs in sign_blocks(5, 120, 30):
+            ratio = hand_wald(fitted + signs[position] * (y - fitted), design, entities, tested)[0] / wald
+            require(abs(ratio - 1) > 1e-9, f"a draw has {ratio} times W, too near to decide by hand")
+            answers.append(reaches(signs))
+            require(answers[-1] == (ratio > 1), f"a draw with {ratio} times W gets the answer {answers[-1]}")
+        require(20 < sum(answers) < 100, f"{sum(answers)} of 120 draws reach W, too few on one side to show a wrong answer")
+
+    def a_panel_of_full_size_needs_no_high_precision() -> None:
+        """On 800 hospitals with 3,360 rows and 70 columns no draw is near W, so the slow comparison never starts."""
+        rng = np.random.default_rng(3)
+        entities = np.concatenate([np.arange(800), rng.integers(0, 800, size=2560)])
+        design = np.column_stack((np.ones(3360), rng.normal(size=(3360, 69))))
+        y = 3 + rng.normal(size=3360) + rng.normal(size=800)[entities]
+        with patch.object(research_tests, "null_imposed_comparison", side_effect=AssertionError("the high precision comparison started")) as setup:
+            record = research_tests.clustered_test(y, design, list(range(30, 70)), entities.tolist(), replace(bootstrap_of(draws=1999), seed=42))
+        require(setup.call_count == 0 and record["clustered_status"] == "fitted", f"{setup.call_count} starts: {record}")
+        require(record["clustered_bootstrap_recomputed_draws"] == 0 < record["clustered_bootstrap_exceeding"], f"{record}")
+
+    def the_high_precision_part_ends_with_its_allowance() -> None:
+        """On a clock that the case moves, the time runs out in the setup of the high precision comparison or after its third draw. No other draw is compared,
+        and the test has no p-value but the reason of an expired time."""
+        import time
+
+        column, effect, _, near = informative_panel(50, (1, 2, 3, 4, 5, 6), 1024)
+        require(near > 3, f"only {near} draws are near W")
+        entities, design = [f"H{index:02d}" for index in range(50) for _ in range(2)], np.column_stack((np.ones(100), column))
+        built, clock, compared = research_tests.null_imposed_comparison, [1000.0], [0]
+
+        def slow(setup: float, draw: float) -> Any:
+            def build(*args: Any) -> Any:
+                clock[0] += setup
+                reaches = built(*args)
+
+                def compare(signs: Any) -> bool:
+                    compared[0] += 1
+                    answer = bool(reaches(signs))
+                    clock[0] += draw
+                    return answer
+
+                return compare
+
+            return build
+
+        with patch.object(time, "monotonic", side_effect=lambda: clock[0]):
+            for setup, draw, count in ((11.0, 0.0, 0), (0.0, 4.0, 3), (0.0, 0.0, None)):
+                clock[0], compared[0] = 1000.0, 0
+                settings = replace(bootstrap_of(draws=1999), seconds=10, deadline=Deadline(2000.0))
+                with patch.object(research_tests, "null_imposed_comparison", side_effect=slow(setup, draw)):
+                    record = research_tests.clustered_test(2 + effect, design, [1], entities, settings)
+                if count is None:
+                    require(record["clustered_status"] == "fitted" and compared[0] > 3, f"a comparison in time has no result: {record}")
+                    continue
+                require(compared[0] == count, f"{setup} seconds of setup and {draw} for each draw with 10 allowed: {compared[0]} draws, not {count}")
+                require(record.get("clustered_reason_code") == "deadline" and "clustered_p_value" not in record, f"{setup}, {draw}: {record}")
+
+    def draws_share_the_rule_of_the_statistic_for_a_singular_covariance() -> None:
+        """Two tested columns that are nearly one column: the fast draws give the singular count and the p-value of a direct fit without the tested columns
+        and one full statistic for each draw. The same two columns written apart, also in other units, span the same space and give the same test."""
+        from scripts.training.models.refusal import Refusal
+
+        rng = np.random.default_rng(17)
+        entities = np.repeat([f"H{index:02d}" for index in range(50)], rng.integers(1, 6, size=50))
+        entities = entities[rng.permutation(len(entities))]
+        z, u, y = (rng.standard_normal(len(entities)) for _ in range(3))
+        flag = (u > 1).astype(float)
+        joined = flag + u / 60000
+        near = np.column_stack((np.ones(len(y)), z, (joined - joined.mean()) / joined.std(), flag))
+        apart = np.column_stack((np.ones(len(y)), z, u, flag))
+        units = apart * np.asarray([1.0, 1.0, 1e-7, 1e5])
+        labels, position = entities.tolist(), np.unique(entities, return_inverse=True)[1]
+        signs = sign_blocks(42, 1999, 50)
+        fitted = near[:, :2] @ np.linalg.lstsq(near[:, :2], y, rcond=None)[0]
+
+        def refit(sample: Any, design: Any) -> float:
+            try:
+                return float(research_tests.clustered_wald(sample, design, [2, 3], labels)[0])
+            except Refusal as error:
+                require(error.code == "singular_cluster_covariance", f"a refit of a draw was refused for {error.code}")
+                return math.inf
+
+        by_hand = hand_wald(y, apart, entities, (2, 3))[0]
+        reached = sum(hand_wald(fitted + row[position] * (y - fitted), apart, entities, (2, 3))[0] >= by_hand for row in signs)
+        records = []
+        for name, design in (("nearly one column", near), ("written apart", apart), ("written apart in other units", units)):
+            record = research_tests.clustered_test(y, design, [2, 3], labels, replace(bootstrap_of(draws=1999), seed=42))
+            require(record["clustered_status"] == "fitted", f"{name}: {record}")
+            direct = np.asarray([refit(fitted + row[position] * (y - fitted), design) for row in signs])
+            found = (record["clustered_bootstrap_singular_draws"], record["clustered_bootstrap_exceeding"])
+            refits = (int(np.isinf(direct).sum()), int((direct >= refit(y, design)).sum()))
+            require(found == refits, f"{name}: the draws have (singular, reached) {found} and one full statistic for each draw has {refits}")
+            require(found == (0, reached), f"{name}: (singular, reached) is {found}, and by hand on the columns written apart (0, {reached})")
+            require(math.isclose(record["clustered_statistic"], by_hand, rel_tol=1e-9), f"{name}: W {record['clustered_statistic']}, by hand {by_hand}")
+            records.append(record["clustered_p_value"])
+        require(set(records) == {(1 + reached) / 2000}, f"one space has the p-values {records}, by hand {(1 + reached) / 2000}")
+
+    def bootstrap_checks_its_allowance_after_every_block() -> None:
+        """Eight blocks of one second each on a clock that the case moves: with 7.5 seconds allowed, the last block ends too late and no p-value is given.
+        The statistic stays. When the time of the whole operation ends inside a block, the run ends."""
+        import time
+
+        from scripts.training.models.common import DeadlineExceeded
+
+        data, clock = mundlak_panel(12, hospitals=60), [1000.0]
+        built = research_tests.null_imposed_wald
+
+        def slow(seconds: float) -> Any:
+            def build(*args: Any) -> Any:
+                real = built(*args)
+
+                def statistics(signs: Any) -> Any:
+                    clock[0] += seconds if len(signs) > 1 else 0.0
+                    return real(signs)
+
+                return statistics
+
+            return build
+
+        with patch.object(time, "monotonic", side_effect=lambda: clock[0]):
+            for seconds, left, ends in ((1.0, 15.0, False), (0.9, 15.0, False), (1.0, 16.5, False), (20.0, 15.0, True)):
+                clock[0] = 1000.0
+                over = replace(bootstrap_of(draws=1999), seconds=1200, deadline=Deadline(1000.0 + left))
+                try:
+                    with patch.object(research_tests, "null_imposed_wald", side_effect=slow(seconds)):
+                        record = research_tests.mundlak(*data, over)
+                except DeadlineExceeded:
+                    require(ends, f"blocks of {seconds} seconds with {left} seconds left ended the run")
+                    continue
+                require(not ends, f"the time of the whole operation ended inside a block and a result was given: {record}")
+                late = 8 * seconds > left / 2
+                require(("p_value" not in record) == late, f"blocks of {seconds} seconds with {left} seconds left, of which half is allowed: {record}")
+                require(record["statistic"] > 0 and record.get("reason_code") == ("deadline" if late else None), f"{seconds} of {left}: {record}")
+
+    def main_tests_find_a_true_effect() -> None:
+        joint, nested = pooled_tests(hospital_panel_request(5, 1.0, slope=0.8))
+        require(joint["p_value"] < 1e-3 and joint["clustered_p_value"] <= 0.01, f"H1 missed a true effect: {joint}")
+        require(nested["f_p_value"] < 1e-3 and nested["improvement_p_value"] <= 0.01 and nested["rmse_improvement"] > 0, f"H4 missed a true effect: {nested}")
+        with libraries():
+            wide = suite.fit_model(wide_panel_request(3, 20, slope=0.8), "m1").research["joint_process"]
+        require(wide.get("clustered_p_value", 1) <= 0.01, f"H1 missed one true effect among 20 tested columns: {wide}")
+
+    def clustered_test_agrees_with_the_classic_one_for_one_row_per_hospital() -> None:
+        operation = hospital_panel_request(8, 1.0, slope=0.1, hospitals=800, years=(2022, 2023))
+        clustered = {**operation.config["bootstrap"]["clustered_test"], "draws": 1999}
+        operation = replace(operation, config={**operation.config, "bootstrap": {**operation.config["bootstrap"], "clustered_test": clustered}})
+        record, _ = pooled_tests(operation)
+        ratio = record["clustered_statistic"] / record["numerator_degrees_of_freedom"] / record["f_statistic"]
+        require(0.85 < ratio < 1.15, f"the clustered statistic is {ratio:.3f} times the classic one with one row for each hospital")
+        require(abs(record["clustered_p_value"] - record["p_value"]) < 0.05, f"the p-values differ: {record}")
+
+    def clustered_h1_record_can_be_computed_again_from_its_fields() -> None:
+        """The recorded seed, draws and count give the p-value again with one full Wald statistic for each draw, computed by hand."""
         operation = hospital_panel_request(9, 1.0, slope=0.05)
         training, _ = operation.data.split()
         entities = np.asarray([row["ccn"] for row in training.rows])
-        columns = {name: np.asarray([row[name] for row in training.rows]) for name in ("process", "cmi", "extra")}
-        joint, nested = pooled_tests(operation)
-        for question, record, names, tested in (("H1", joint, ("process",), (1,)), ("H4", nested, ("process", "cmi", "extra"), (2, 3))):
-            wald, _ = hand_wald(training.y, np.column_stack([np.ones(len(entities)), *(columns[name] for name in names)]), entities, tested)
-            q = len(tested)
-            expected = {
-                "main_test": "hospital_clustered_f",
-                "clustered_status": "fitted",
-                "clustered_covariance": "cluster_robust_cr1",
-                "clustered_numerator_degrees_of_freedom": q,
-                "clustered_denominator_degrees_of_freedom": 99,
-                "clusters": 100,
-            }
-            require({key: record.get(key) for key in expected} == expected, f"{question} clustered fields: {record}")
-            require(math.isclose(record["clustered_statistic"], wald, rel_tol=1e-8), f"{question}: the statistic is not the hand-computed Wald statistic")
-            require(math.isclose(record["clustered_f_statistic"], wald / q, rel_tol=1e-8), f"{question}: F is not W over q")
-            require(math.isclose(record["clustered_p_value"], upper_f_tail(wald / q, q, 99), rel_tol=1e-7), f"{question}: p is not the F({q}, 99) tail")
-        with libraries() as replacements:
-            replacements["scipy.stats"].f = ExactF()
-            together = research_tests.nested_comparison(operation)
-        for key in (name for name in nested if name.startswith("cluster") or name == "main_test"):
-            same = together[key] == nested[key] or math.isclose(together[key], nested[key], rel_tol=1e-9)
-            require(same, f"the one-run H4 comparison gives another {key}")
+        design = np.column_stack((np.ones(len(entities)), [row["process"] for row in training.rows]))
+        joint, _ = pooled_tests(operation)
+        again, _ = pooled_tests(operation)
+        require(joint == again, f"the same data and seed gave another record: {joint} {again}")
+        wald, _ = hand_wald(training.y, design, entities, (1,))
+        seed = seed_for(42, "HAI_1", "joint_process_bootstrap")
+        signs = 2 * np.random.default_rng(seed).integers(0, 2, size=(199, 100)) - 1
+        rest = training.y - np.mean(training.y)
+        position = np.unique(entities, return_inverse=True)[1]
+        exceeding = sum(hand_wald(np.mean(training.y) + own[position] * rest, design, entities, (1,))[0] >= wald for own in signs)
+        expected = {
+            "main_test": "hospital_wild_cluster_bootstrap",
+            "clustered_status": "fitted",
+            "clustered_covariance": "cluster_robust_cr1",
+            "clustered_numerator_degrees_of_freedom": 1,
+            "clustered_tested_per_cluster": 0.01,
+            "clustered_tested_per_cluster_limit": 0.2,
+            "clustered_p_value": (1 + exceeding) / 200,
+            "clustered_p_value_method": "wild_cluster_bootstrap_null_imposed",
+            "clustered_bootstrap_draws": 199,
+            "clustered_bootstrap_seed": seed,
+            "clustered_bootstrap_weights": "rademacher",
+            "clustered_bootstrap_exceeding": exceeding,
+            "clustered_bootstrap_singular_draws": 0,
+            "clustered_bootstrap_recomputed_draws": 0,
+            "clusters": 100,
+        }
+        found = {key: value for key, value in joint.items() if key.startswith("cluster") or key == "main_test"}
+        require(math.isclose(found.pop("clustered_statistic"), wald, rel_tol=1e-8), "the statistic is not the hand-computed Wald statistic")
+        require(found == expected, f"clustered fields: {found}, expected {expected}")
+        other = replace(operation, config={**operation.config, "master_seed": 43})
+        require(pooled_tests(other)[0]["clustered_bootstrap_seed"] == seed_for(43, "HAI_1", "joint_process_bootstrap"), "the master seed does not reach it")
+        with libraries():
+            seeds = suite.fit_model(operation, "m1").to_result()["seeds"]
+        require(seeds["joint_process_bootstrap"] == seed and "mundlak_bootstrap" in seeds, f"the run result does not list the bootstrap seeds: {seeds}")
 
-    def clustered_tests_without_a_value_keep_the_classic_one() -> None:
-        for record, classic in zip(pooled_tests(req), ("p_value", "f_p_value"), strict=True):
-            require(record["status"] == "fitted" and 0 <= record[classic] <= 1, f"48 hospitals stopped the classic test: {record}")
-            require(
-                record["main_test"] == "hospital_clustered_f"
-                and record["clustered_status"] == "not_estimable"
-                and record["clustered_reason_code"] == "too_few_clusters"
-                and "at least 50 hospital clusters, found 48" in record["clustered_reason"]
-                and record["clusters"] == 48
-                and "clustered_p_value" not in record,
-                f"48 hospitals: {record}",
-            )
-        operation = hospital_panel_request(9, 1.0)
+    def clustered_tests_give_no_p_value_above_the_limit() -> None:
+        """At 0.20 tested columns for each hospital the tests have a p-value. Above it they keep the statistic, say why and give none."""
+        for tested in (25, 21, 20):
+            operation = wide_panel_request(4, tested)
+            training, _ = operation.data.split()
+            entities = np.asarray([row["ccn"] for row in training.rows])
+            values = np.asarray([[row[name.split(":")[1]] for name in operation.feature_lists["m1_ols"]] for row in training.rows])
+            wald, _ = hand_wald(training.y, np.column_stack((np.ones(len(values)), values)), entities, range(1, tested + 1))
+            with libraries(), patch.object(panel, "native_fits", side_effect=panel_standin):
+                joint = suite.fit_model(operation, "m1").research["joint_process"]
+                output = suite.fit_model(operation, "m6")
+            effects = output.research["hospital_effects"]
+            require(output.slots["m6_fixed_effects"].status == "fitted" and effects["numerator_degrees_of_freedom"] == tested, f"RQ6 tests {effects}")
+            held = [record[key] for record, key in ((joint, "clustered_p_value"), (effects, "p_value")) if key in record]
+            require(len(held) == (2 if tested == 20 else 0), f"{tested} tested columns on 100 hospitals have the p-values {held}")
+            require(math.isclose(joint["clustered_statistic"], wald, rel_tol=1e-8), f"H1 lost its statistic at {tested} tested columns: {joint}")
+            require(joint["clustered_tested_per_cluster"] == effects["tested_per_cluster"] == tested / 100, f"the share of {tested}: {joint} {effects}")
+            require(joint["clustered_tested_per_cluster_limit"] == effects["tested_per_cluster_limit"] == 0.2, f"the limit: {joint} {effects}")
+            require(joint["status"] == "fitted" and 0 <= joint["p_value"] <= 1 and effects["statistic"] > 0, f"{tested}: {joint} {effects}")
+            if tested == 20:
+                require(joint["clustered_status"] == effects["status"] == "fitted", f"0.20 is within the limit: {joint} {effects}")
+                require(0 < joint["clustered_p_value"] <= 1 and 0 < effects["p_value"] <= 1, f"0.20 has no p-value: {joint} {effects}")
+                continue
+            require(joint["clustered_status"] == "not_given" and effects["status"] == "not_estimable", f"above the limit: {joint} {effects}")
+            require(joint["clustered_reason_code"] == effects["reason_code"] == "too_many_tested_coefficients", f"the reason: {joint} {effects}")
+            require(str(tested) in joint["clustered_reason"] and joint["clustered_reason"] == effects["reason"], f"the reason: {joint} {effects}")
+            left = [key for key in (*joint, *effects) if "bootstrap" in key or key in ("clustered_p_value_method", "reference_distribution")]
+            require(not left, f"a test above the limit still holds {left}: {joint} {effects}")
+
+    def h4_is_decided_by_the_held_out_difference() -> None:
+        """H4's p-value is the two-sided share of the hospital bootstrap draws, counted by hand, and no in-sample clustered p-value stands beside it."""
+        operation = hospital_panel_request(9, 1.0, slope=0.05)
+        settings = {"draws": 199, "confidence_level": 0.95}
         with libraries():
             reduced, full = (research_tests.rq4_side(operation, side) for side in ("reduced", "full"))
-            older = {key: value for key, value in full.items() if not key.startswith("cluster") and key != "main_test"}
-            settings = {"draws": 2, "confidence_level": 0.95}
-            legacy = research_tests.rq4_compare(reduced, older, settings, 7, Deadline.after(20))
-            other = research_tests.rq4_compare(reduced, {**full, "clustered_numerator_degrees_of_freedom": 3}, settings, 7, Deadline.after(20))
-        require(legacy["status"] == "fitted" and legacy["clustered_status"] == "not_run" and legacy["clustered_reason"], f"an older full side: {legacy}")
+            require(not [key for key in full if key.startswith("cluster") or key == "main_test"], f"the full side holds a clustered field: {sorted(full)}")
+            forward = research_tests.rq4_compare(reduced, full, settings, 7, Deadline.after(20))
+            swapped = [{**row, "predicted": other["predicted"]} for row, other in zip(reduced["holdout"], full["holdout"], strict=True)]
+            back = [{**row, "predicted": other["predicted"]} for row, other in zip(full["holdout"], reduced["holdout"], strict=True)]
+            backward = research_tests.rq4_compare({**reduced, "holdout": swapped}, {**full, "holdout": back}, settings, 7, Deadline.after(20))
+            equal = research_tests.rq4_compare(reduced, {**full, "holdout": reduced["holdout"]}, settings, 7, Deadline.after(20))
+            together = research_tests.nested_comparison(operation)
+        pairs = [
+            (row["ccn"], (row["observed"] - row["predicted"]) ** 2, (row["observed"] - other["predicted"]) ** 2)
+            for row, other in zip(reduced["holdout"], full["holdout"], strict=True)
+        ]
+        by_hospital = {ccn: (left, right) for ccn, left, right in pairs}
+        labels, rng, differences = sorted(by_hospital), np.random.default_rng(7), []
+        for _ in range(199):
+            drawn = [by_hospital[labels[index]] for index in rng.integers(0, len(labels), size=len(labels))]
+            differences.append(math.sqrt(sum(left for left, _ in drawn) / len(drawn)) - math.sqrt(sum(right for _, right in drawn) / len(drawn)))
+        low, high = sum(value <= 0 for value in differences), sum(value >= 0 for value in differences)
+        expected = min(1.0, 2 * min((1 + low) / 200, (1 + high) / 200))
+        require(0.01 < expected < 1, f"the panel does not separate a one-sided p-value from a two-sided one: {expected}")
+        require(forward.get("improvement_p_value") == expected, f"H4 p-value {forward.get('improvement_p_value')}, by hand {expected}")
+        require(backward["improvement_p_value"] == expected, f"the other direction has p {backward['improvement_p_value']}, not {expected}")
+        require(equal["improvement_p_value"] == 1.0, f"two equal predictions have p {equal['improvement_p_value']}")
+        for record in (forward, backward, equal, together):
+            named = {key: record.get(key) for key in ("main_test", "clustered_status", "clustered_reason_code")}
+            decided = {"main_test": "holdout_rmse_hospital_bootstrap", "clustered_status": "not_given", "clustered_reason_code": "too_many_tested_coefficients"}
+            require(named == decided and record["clustered_reason"], f"H4 names {named}")
+            left = {key for key in record if key.startswith("cluster")} - {"clustered_status", "clustered_reason", "clustered_reason_code"}
+            require(not left and 0 <= record["f_p_value"] <= 1 and 0 <= record["likelihood_ratio_p_value"] <= 1, f"H4 fields {left}: {record}")
+            require(record["bootstrap"]["p_value_method"] == "two_sided_share_of_draws", f"the method of the p-value: {record['bootstrap']}")
+
+    def clustered_test_without_a_value_keeps_the_classic_one() -> None:
+        record, _ = pooled_tests(req)
+        require(record["status"] == "fitted" and 0 <= record["p_value"] <= 1, f"48 hospitals stopped the classic test: {record}")
         require(
-            other["clustered_status"] == "not_estimable" and other["clustered_reason_code"] == "tested_columns_differ" and "clustered_p_value" not in other,
-            f"a test of other columns: {other}",
+            record["main_test"] == "hospital_wild_cluster_bootstrap"
+            and record["clustered_status"] == "not_estimable"
+            and record["clustered_reason_code"] == "too_few_clusters"
+            and "at least 50 hospital clusters, found 48" in record["clustered_reason"]
+            and record["clusters"] == 48
+            and "clustered_p_value" not in record,
+            f"48 hospitals: {record}",
         )
 
     def clustered_tests_refuse_as_many_tested_coefficients_as_hospitals() -> None:
@@ -1609,33 +2218,18 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
         design[:, 1] = design[:, 2] + 1e-5 * design[:, 1]
         y = rng.normal(size=200)
         code = "too_many_tested_coefficients"
-        with exact_f():
-            record = research_tests.clustered_test(y, design, list(range(3, 53)), entities.tolist())
-        require(record["clustered_status"] == "not_estimable" and record["clustered_reason_code"] == code, f"50 coefficients on 50 hospitals: {record}")
-        require("50 coefficients" in record["clustered_reason"] and "50 hospital clusters" in record["clustered_reason"], f"the reason: {record}")
         with patch.object(np.linalg, "qr", side_effect=AssertionError("a test over the limit was solved")):
-            research_tests.clustered_test(y, design, list(range(3, 53)), entities.tolist())
-        with exact_f():
-            below = research_tests.clustered_test(y, design, list(range(3, 52)), entities.tolist())
-        require(below.get("clustered_reason_code") != code, f"49 coefficients on 50 hospitals met the rule for 50: {below}")
-
-        operation = hospital_panel_request(3, 1.0, hospitals=60, years=range(2016, 2024))
-        wide = tuple(Feature(f"feature_matrix_care_compare:wide_{index:02d}", "number", f"W{index:02d}", "care_compare") for index in range(60))
-        rows = tuple({**row, **{feature.name: float(value) for feature, value in zip(wide, rng.normal(size=60), strict=True)}} for row in operation.data.rows)
-        references = tuple(feature.reference for feature in wide)
-        lists = {**operation.feature_lists, "m1_ols": (*operation.feature_lists["m1_ols"], *references)}
-        lists["m2_elastic_net"] = (*operation.feature_lists["m2_elastic_net"], *references)
-        operation = replace(operation, data=replace(operation.data, rows=rows, features=(*operation.data.features, *wide)), feature_lists=lists)
-        for question, found, classic in zip(
-            ("H1", "H4"), pooled_tests(replace(operation, process_references=references)), ("p_value", "f_p_value"), strict=True
-        ):
-            require(found["status"] == "fitted" and 0 <= found[classic] <= 1, f"the refusal of the clustered {question} test stopped the classic one: {found}")
-            require(found.get("clustered_reason_code") == code and "clustered_p_value" not in found, f"{question}: {found}")
+            record = research_tests.clustered_test(y, design, list(range(3, 53)), entities.tolist(), bootstrap_of())
+        require(record["clustered_status"] == "not_given" and record["clustered_reason_code"] == code, f"50 coefficients on 50 hospitals: {record}")
+        require("50 coefficients" in record["clustered_reason"] and "50 hospital clusters" in record["clustered_reason"], f"the reason: {record}")
+        require("clustered_statistic" not in record, f"50 coefficients on 50 hospitals have a statistic: {record}")
         slopes = rng.normal(size=(400, 50))
         labels, years = [f"H{index:02d}" for index in range(50) for _ in range(8)], [*range(2016, 2024)] * 50
-        with exact_f(), patch.object(np.linalg, "matrix_rank", side_effect=AssertionError("a test over the limit was solved")):
-            panel_record = research_tests.mundlak(rng.normal(size=400), slopes, tuple(f"slope_{index}" for index in range(50)), labels, years)
+        with patch.object(np.linalg, "matrix_rank", side_effect=AssertionError("a test over the limit was solved")):
+            names = tuple(f"slope_{index}" for index in range(50))
+            panel_record = research_tests.mundlak(rng.normal(size=400), slopes, names, labels, years, bootstrap_of())
         require(panel_record["status"] == "not_estimable" and panel_record["reason_code"] == code, f"RQ6: {panel_record}")
+        require(panel_record["tested_per_cluster"] == 1 and "50 coefficients on 50 hospital clusters" in panel_record["reason"], f"RQ6: {panel_record}")
         require(panel_record["clusters"] == 50 and len(panel_record["tested_columns"]) == 50, f"RQ6 lost a field: {panel_record}")
 
     def clustered_tests_are_exact_beside_nearly_dependent_columns() -> None:
@@ -1646,63 +2240,109 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
         tested = rng.normal(size=(320, 5)) + first[:, None]
         y = tested[:, 0] + rng.normal(size=320)
         near, apart = (np.column_stack((np.ones(320), first, column, tested)) for column in (first + 1e-7 * gap, gap))
-        with exact_f():
-            found, expected = (research_tests.clustered_test(y, design, range(3, 8), entities) for design in (near, apart))
+        found, expected = (research_tests.clustered_test(y, design, range(3, 8), entities, bootstrap_of()) for design in (near, apart))
         require(found["clustered_status"] == expected["clustered_status"] == "fitted", f"not fitted: {found} {expected}")
         ratio = found["clustered_statistic"] / expected["clustered_statistic"]
         require(abs(ratio - 1) < 1e-6, f"the statistic is {ratio} times the one of the same space")
+        require(found["clustered_p_value"] == expected["clustered_p_value"], f"the same space has another p-value: {found} {expected}")
         single = np.zeros((320, 10))
         single[np.arange(40), np.arange(40) // 4] = 1.0
-        with exact_f():
-            flat = research_tests.clustered_test(y, np.column_stack((np.ones(320), first, single)), range(2, 12), entities)
+        flat = research_tests.clustered_test(y, np.column_stack((np.ones(320), first, single)), range(2, 12), entities, bootstrap_of())
         require(flat.get("clustered_reason_code") == "singular_cluster_covariance", f"ten effects that each belong to one hospital: {flat}")
 
     def clustered_tests_that_fail_keep_every_other_result() -> None:
-        """An error or a refusal inside the clustered calculation stays in the clustered fields: the classic tests, the RQ4 side and the m6 fit remain."""
+        """An error, a refusal or an expired time inside the clustered test stays in its own fields: the classic test and the m6 fit remain, and so does the
+        statistic when only the bootstrap failed."""
         from scripts.training.models.common import DeadlineExceeded, NotEstimable
 
         operation = hospital_panel_request(9, 1.0, slope=0.05)
-        complete = pooled_tests(operation)
+        complete, _ = pooled_tests(operation)
         sixty = request(years=(2019, 2020, 2021, 2022), hospitals=60)
         with libraries(), patch.object(panel, "native_fits", side_effect=panel_standin):
             fitted_panel = suite.fit_model(sixty, "m6").slots["m6_fixed_effects"]
-        failures = (np.linalg.LinAlgError("Singular matrix"), NotEstimable("a synthetic refusal"), FloatingPointError("overflow"))
-        for failing, error in ((name, error) for name in ("clustered_wald", "clustered_tail") for error in failures):
-            with patch.object(research_tests, failing, side_effect=error):
-                broken = pooled_tests(operation)
-                with libraries():
-                    whole = suite.fit_model(operation, "m1").research["joint_process"]
-                    nested = research_tests.nested_comparison(operation)
+
+        built = research_tests.null_imposed_wald
+
+        def in_the_draws(fault: Any) -> Any:
+            """``null_imposed_wald`` whose blocks of draws end with ``fault``, an error or a value, while the draw of the observed statistic stays."""
+
+            def build(*args: Any) -> Any:
+                real = built(*args)
+
+                def statistics(signs: Any) -> Any:
+                    if len(signs) == 1:
+                        return real(signs)
+                    if isinstance(fault, Exception):
+                        raise fault
+                    return np.full(len(signs), fault), np.zeros(len(signs))
+
+                return statistics
+
+            return build
+
+        failed, refused = "clustered_calculation_failed", "nonfinite_clustered_statistic"
+        faults: tuple[tuple[str, dict[str, Any], str], ...] = (
+            ("clustered_wald", {"side_effect": np.linalg.LinAlgError("Singular matrix")}, failed),
+            ("clustered_wald", {"side_effect": NotEstimable("a synthetic refusal")}, failed),
+            ("clustered_wald", {"return_value": (float("nan"), 0.0)}, refused),
+            ("null_imposed_wald", {"side_effect": np.linalg.LinAlgError("SVD did not converge")}, failed),
+            ("null_imposed_wald", {"side_effect": in_the_draws(np.linalg.LinAlgError("SVD did not converge"))}, failed),
+            ("clustered_wald", {"side_effect": FloatingPointError("overflow")}, failed),
+            ("null_imposed_wald", {"side_effect": in_the_draws(ZeroDivisionError("division by zero"))}, failed),
+            ("null_imposed_wald", {"side_effect": in_the_draws(np.nan)}, refused),
+            ("null_imposed_wald", {"side_effect": in_the_draws(DeadlineExceeded("operation deadline expired"))}, "deadline"),
+        )
+        for name, fault, code in faults:
+            only_draws = name == "null_imposed_wald" and not isinstance(fault["side_effect"], Exception)
+            with patch.object(research_tests, name, **fault):
+                broken, _ = pooled_tests(operation)
                 with libraries(), patch.object(panel, "native_fits", side_effect=panel_standin):
+                    whole = suite.fit_model(operation, "m1").research["joint_process"]
                     output = suite.fit_model(sixty, "m6")
-            for question, before, after in zip(("H1", "H4"), complete, broken, strict=True):
-                kept = {key: value for key, value in before.items() if not key.startswith("clustered_")}
-                require({key: value for key, value in after.items() if not key.startswith("clustered_")} == kept, f"{question} lost a classic field: {after}")
-            for record in (*broken, whole, nested):
-                found = {key: record.get(key) for key in ("status", "main_test", "clustered_status", "clustered_reason", "clustered_reason_code")}
-                expected = {"status": "fitted", "main_test": "hospital_clustered_f", "clustered_status": "not_estimable", "clustered_reason": str(error)}
-                require(found == {**expected, "clustered_reason_code": "clustered_calculation_failed"}, f"the refusal is not in its own fields: {record}")
+            kept = {key: value for key, value in complete.items() if not key.startswith("clustered_")}
+            require({key: value for key, value in broken.items() if not key.startswith("clustered_")} == kept, f"{name} {code}: H1 lost a field: {broken}")
             slot, effects = output.slots["m6_fixed_effects"], output.research["hospital_effects"]
             require(slot.status == "fitted" and slot.predictions == fitted_panel.predictions, f"a failed RQ6 test took the m6 fit: {slot.status} {slot.reason}")
-            require(effects["status"] == "not_estimable" and effects["reason"] == str(error), f"RQ6: {effects}")
-            require(effects["reason_code"] == "clustered_calculation_failed" and effects["clusters"] == 60, f"RQ6: {effects}")
+            require(effects["status"] == "not_estimable" and effects["reason_code"] == code and effects["clusters"] == 60, f"{name} {code}: RQ6: {effects}")
+            for record in (broken, whole):
+                require(record["clustered_status"] == "not_estimable" and record["clustered_reason_code"] == code, f"{name} {code}: {record}")
+                require(record["status"] == "fitted" and record["clustered_reason"] and "clustered_p_value" not in record, f"{name} {code}: {record}")
+                require(("clustered_statistic" in record) == only_draws, f"{name} {code}: the statistic: {record}")
+            require(("statistic" in effects) == only_draws and "p_value" not in effects, f"{name} {code}: RQ6: {effects}")
         with patch.object(np.linalg, "matrix_rank", side_effect=np.linalg.LinAlgError("SVD did not converge")):
-            unranked = research_tests.mundlak(*mundlak_panel(33, hospitals=60))
-        require(unranked["reason_code"] == "clustered_calculation_failed" and unranked["clusters"] == 60, f"a rank check that fails: {unranked}")
-        with patch.object(research_tests, "clustered_tail", return_value=(float("nan"), float("nan"))):
-            for record in pooled_tests(operation):
-                require(
-                    record["status"] == "fitted" and record["clustered_reason_code"] == "nonfinite_clustered_statistic", f"a value that is not finite: {record}"
-                )
+            unranked = research_tests.mundlak(*mundlak_panel(33, hospitals=60), bootstrap_of())
+        require(unranked["reason_code"] == failed and unranked["clusters"] == 60, f"a rank check that fails: {unranked}")
 
-        late = DeadlineExceeded("synthetic deadline")
-        with patch.object(research_tests, "clustered_tail", side_effect=late):
-            try:
-                pooled_tests(operation)
-            except DeadlineExceeded as error:
-                require(error is late, f"another deadline: {error}")
-            else:
-                raise AssertionError("a deadline inside the clustered calculation was recorded as a result")
+    def bootstrap_leaves_time_for_the_results_around_it() -> None:
+        """The bootstrap takes its own budget or half of the time that is left, whichever is shorter, checks it for each block and runs once in an m6 run."""
+        import time
+
+        from scripts.training.models.common import DeadlineExceeded
+
+        for seconds, left, longest in ((20, 1000, 20), (1200, 100, 50)):
+            allowance = replace(bootstrap_of(), seconds=seconds, deadline=Deadline.after(left)).allowance().expires - time.monotonic()
+            require(longest - 5 < allowance <= longest, f"{left} seconds left and a budget of {seconds}: the bootstrap may take {allowance}")
+        data = mundlak_panel(12, hospitals=60)
+        with patch.object(Deadline, "check", side_effect=[None, None, None, DeadlineExceeded("operation deadline expired"), None]) as checks:
+            stopped = research_tests.mundlak(*data, bootstrap_of(draws=1999))
+        require(checks.call_count == 5 and stopped["reason_code"] == "deadline", f"{checks.call_count} checks of the time: {stopped}")
+        require(stopped["statistic"] > 0 and "p_value" not in stopped, f"an expired bootstrap: {stopped}")
+        sixty = request(years=(2018, 2019, 2020, 2021, 2022), hospitals=60)
+        with (
+            libraries(),
+            patch.object(panel, "native_fits", side_effect=panel_standin) as fits,
+            patch.object(research_tests, "wild_cluster_test", wraps=research_tests.wild_cluster_test) as tests,
+        ):
+            output = suite.fit_model(sixty, "m6")
+        require(fits.call_count == 2 and tests.call_count == 1, f"{fits.call_count} fits of m6 with its folds ran {tests.call_count} bootstrap tests")
+        require(output.research["hospital_effects"]["status"] == "fitted", f"RQ6: {output.research['hospital_effects']}")
+        over = replace(bootstrap_of(), deadline=Deadline(time.monotonic() - 1))
+        try:
+            ended = research_tests.mundlak(*data, over)
+        except DeadlineExceeded:
+            pass
+        else:
+            raise AssertionError(f"the expired time of the whole operation was recorded as a result: {ended}")
 
     def exact_f_tail() -> None:
         for critical, numerator, denominator in ((4.9646, 1, 10), (4.1028, 2, 10), (2.7109, 5, 20), (2.9223, 3, 30), (2.5252, 4, 60), (3.0718, 2, 120)):
@@ -1724,51 +2364,55 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
         require(upper_f_tail(0.0, 3, 5) == 1.0, "F tail is not one at zero")
 
     def mundlak_rejects_correlated_effect() -> None:
-        with exact_f() as tail:
-            result = research_tests.mundlak(*mundlak_panel(11, correlation=0.8))
+        result = research_tests.mundlak(*mundlak_panel(11, correlation=0.8), bootstrap_of())
         require(result["status"] == "fitted", f"correlated panel was not estimable: {result}")
-        require(result["p_value"] < 1e-6, "Mundlak test missed a hospital effect correlated with a regressor")
+        require(result["p_value"] == 1 / 200, f"Mundlak test missed a hospital effect correlated with a regressor: {result}")
         require(result["clusters"] == 300 and result["rows"] == 1200, "Mundlak record has the wrong size fields")
-        require(
-            result["numerator_degrees_of_freedom"] == 2 and result["denominator_degrees_of_freedom"] == 299,
-            f"Mundlak record has the wrong F degrees of freedom: {result}",
-        )
-        require(
-            result["tested_columns"] == ["first", "second"]
-            and result["covariance"] == "cluster_robust_cr1"
-            and result["reference_distribution"] == "f"
-            and "degrees_of_freedom" not in result,
-            "Mundlak record has the wrong tested columns or reference distribution",
-        )
-        require(
-            math.isclose(result["f_statistic"], result["statistic"] / 2, rel_tol=1e-12),
-            "Mundlak F statistic is not the Wald statistic divided by the tested slopes",
-        )
-        require(tail.calls == [(result["f_statistic"], 2.0, 299.0)], f"Mundlak tail received the wrong statistic or degrees of freedom: {tail.calls}")
+        expected = {
+            "tested_columns": ["first", "second"],
+            "numerator_degrees_of_freedom": 2,
+            "covariance": "cluster_robust_cr1",
+            "reference_distribution": "wild_cluster_bootstrap_null_imposed",
+            "bootstrap": {
+                "draws": 199,
+                "seed": seed_for(42, "HAI_1", "mundlak_bootstrap"),
+                "weights": "rademacher",
+                "exceeding": 0,
+                "singular_draws": 0,
+                "recomputed_draws": 0,
+            },
+            "tested_per_cluster": 2 / 300,
+            "tested_per_cluster_limit": 0.2,
+        }
+        require({key: result.get(key) for key in expected} == expected, f"Mundlak record has the wrong test fields: {result}")
+        gone = {"f_statistic", "denominator_degrees_of_freedom", "degrees_of_freedom", "p_value_method"} & set(result)
+        require(not gone, f"Mundlak record keeps fields of another test: {gone}")
 
     def mundlak_keeps_null_without_correlation() -> None:
-        with exact_f():
-            single = research_tests.mundlak(*mundlak_panel(12, correlation=0.0))
-            p_values = [research_tests.mundlak(*mundlak_panel(seed, correlation=0.0))["p_value"] for seed in range(100, 160)]
+        single = research_tests.mundlak(*mundlak_panel(12, correlation=0.0), bootstrap_of())
+        p_values = [research_tests.mundlak(*mundlak_panel(seed, correlation=0.0), bootstrap_of())["p_value"] for seed in range(100, 160)]
         require(single["status"] == "fitted" and single["p_value"] > 0.05, f"Mundlak test rejected an uncorrelated hospital effect at seed 12: {single}")
-        rejections = sum(value < 0.05 for value in p_values)
+        rejections = sum(value <= 0.05 for value in p_values)
         require(rejections <= 9, f"Mundlak test rejected {rejections} of 60 uncorrelated panels at the 0.05 level (limit 9 for a size near 0.05)")
 
     def mundlak_clustered_errors_differ_from_unadjusted() -> None:
         y, slopes, names, entities, years = mundlak_panel(21, correlation=0.0, effect_scale=1.0)
         design = mundlak_design(slopes, entities, years)
-        _, root, unadjusted = research_tests.cluster_covariances(y, design, entities)
-        ratio = np.sqrt(np.sum(root**2, axis=0) / np.diag(unadjusted))[3:5]
+
+        def error_ratio(outcome: Any, columns: Any, hospitals: Any) -> Any:
+            """The clustered standard error of each hospital mean over its unadjusted one: the square root of the unadjusted statistic over the clustered."""
+            plain = [hand_wald(outcome, columns, hospitals, (place,))[1] for place in (3, 4)]
+            return np.sqrt([value / research_tests.clustered_wald(outcome, columns, [place], hospitals)[0] for place, value in zip((3, 4), plain, strict=True)])
+
+        ratio = error_ratio(y, design, entities)
         require(bool(np.all((ratio > 1.5) & (ratio < 2.3))), f"clustered errors do not exceed unadjusted errors under within-hospital correlation: {ratio}")
         flat_y, flat_slopes, _, flat_entities, flat_years = mundlak_panel(21, correlation=0.0, effect_scale=0.0)
-        _, flat_root, flat_unadjusted = research_tests.cluster_covariances(flat_y, mundlak_design(flat_slopes, flat_entities, flat_years), flat_entities)
-        flat_ratio = np.sqrt(np.sum(flat_root**2, axis=0) / np.diag(flat_unadjusted))[3:5]
+        flat_ratio = error_ratio(flat_y, mundlak_design(flat_slopes, flat_entities, flat_years), flat_entities)
         require(
             bool(np.all((flat_ratio > 0.85) & (flat_ratio < 1.15))),
             f"clustered errors differ from unadjusted ones without within-hospital correlation: {flat_ratio}",
         )
-        with exact_f():
-            records = [research_tests.mundlak(*mundlak_panel(21, correlation=correlation)) for correlation in (0.0, 0.8)]
+        records = [research_tests.mundlak(*mundlak_panel(21, correlation=correlation), bootstrap_of()) for correlation in (0.0, 0.8)]
         for record, correlation in zip(records, (0.0, 0.8), strict=True):
             panel_data = mundlak_panel(21, correlation=correlation)
             expected, unadjusted_statistic = hand_wald(panel_data[0], mundlak_design(panel_data[1], panel_data[3], panel_data[4]), panel_data[3], (3, 4))
@@ -1780,39 +2424,19 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
                     "clustered Wald statistic is not far below the unadjusted one under hospital-level error correlation",
                 )
 
-    def mundlak_reads_p_value_from_f_with_cluster_degrees() -> None:
-        for hospitals, correlation in ((300, 0.0), (300, 0.8), (50, 0.0), (50, 0.8), (80, 0.3)):
-            data = mundlak_panel(41, hospitals=hospitals, correlation=correlation)
-            wald, _ = hand_wald(data[0], mundlak_design(data[1], data[3], data[4]), data[3], (3, 4))
-            with exact_f():
-                record = research_tests.mundlak(*data)
-            denominator = hospitals - 1
-            expected_f = wald / 2
-            expected_p = (1 + 2 * expected_f / denominator) ** (-denominator / 2)
-            where = f"{hospitals} hospitals, correlation {correlation}"
-            require(record["status"] == "fitted" and record["clusters"] == hospitals, f"Mundlak record is not fitted for {where}: {record}")
-            require(math.isclose(record["f_statistic"], expected_f, rel_tol=1e-9), f"Mundlak F is not the hand-computed Wald statistic over two for {where}")
-            require(record["denominator_degrees_of_freedom"] == denominator, f"Mundlak F denominator is not the clusters minus one for {where}")
-            require(math.isclose(record["p_value"], expected_p, rel_tol=1e-8), f"Mundlak p-value differs from the exact F(2, {denominator}) tail for {where}")
-
     def mundlak_numerator_follows_the_tested_slopes() -> None:
         y, slopes, names, entities, years = mundlak_panel(42, hospitals=80, correlation=0.4)
         third = np.random.default_rng(43).normal(size=len(y))
         three = np.column_stack((slopes, third))
         wald, _ = hand_wald(y, mundlak_design(three, entities, years), entities, (4, 5, 6))
-        with exact_f() as tail:
-            record = research_tests.mundlak(y, three, (*names, "third"), entities, years)
+        record = research_tests.mundlak(y, three, (*names, "third"), entities, years, bootstrap_of())
         require(record["status"] == "fitted" and record["tested_columns"] == ["first", "second", "third"], f"three-slope Mundlak test failed: {record}")
-        require(record["numerator_degrees_of_freedom"] == 3 and record["denominator_degrees_of_freedom"] == 79, f"wrong F degrees of freedom: {record}")
+        require(record["numerator_degrees_of_freedom"] == 3 and record["tested_per_cluster"] == 3 / 80, f"wrong number of tested slopes: {record}")
         require(math.isclose(record["statistic"], wald, rel_tol=1e-9), "three-slope Wald statistic differs from the hand computation")
-        require(math.isclose(record["f_statistic"], wald / 3, rel_tol=1e-9), "three-slope F is not the Wald statistic divided by three")
-        require(tail.calls == [(record["f_statistic"], 3.0, 79.0)], f"three-slope tail received the wrong arguments: {tail.calls}")
-        require(math.isclose(record["p_value"], upper_f_tail(wald / 3, 3, 79), rel_tol=1e-9), "three-slope p-value differs from the exact F(3, 79) tail")
 
     def mundlak_refuses_few_clusters() -> None:
-        with exact_f():
-            few = research_tests.mundlak(*mundlak_panel(31, hospitals=49))
-            enough = research_tests.mundlak(*mundlak_panel(31, hospitals=50))
+        few = research_tests.mundlak(*mundlak_panel(31, hospitals=49), bootstrap_of())
+        enough = research_tests.mundlak(*mundlak_panel(31, hospitals=50), bootstrap_of())
         require(
             few["status"] == "not_estimable" and "at least 50 hospital clusters" in few["reason"] and few["clusters"] == 49,
             f"few clusters were not refused: {few}",
@@ -1821,29 +2445,35 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
 
     def mundlak_refuses_unidentified_design() -> None:
         y, slopes, names, entities, years = mundlak_panel(32)
-        with exact_f():
-            duplicated = research_tests.mundlak(y, np.column_stack((slopes, slopes[:, 0])), (*names, "copy"), entities, years)
+        duplicated = research_tests.mundlak(y, np.column_stack((slopes, slopes[:, 0])), (*names, "copy"), entities, years, bootstrap_of())
         require(duplicated["status"] == "not_estimable" and "rank" in duplicated["reason"], f"a duplicated slope was not refused: {duplicated}")
 
     def mundlak_gives_every_refusal_a_fixed_reason_code() -> None:
         y, slopes, names, entities, years = mundlak_panel(33, hospitals=60)
         nonfinite = slopes.copy()
         nonfinite[0, 0] = np.nan
-        near = np.column_stack((slopes[:, 0], slopes[:, 0] + 1e-6 * np.random.default_rng(5).normal(size=len(y))))
-        with exact_f():
-            records = {
-                "too_few_clusters": research_tests.mundlak(*mundlak_panel(31, hospitals=49)),
-                "nonfinite": research_tests.mundlak(y, nonfinite, names, entities, years),
-                "rank_deficient_or_no_residual_df": research_tests.mundlak(y, np.column_stack((slopes, slopes[:, 0])), (*names, "copy"), entities, years),
-                "singular_cluster_covariance": research_tests.mundlak(y, near, names, entities, years),
-            }
-            fitted = research_tests.mundlak(y, slopes, names, entities, years)
+        noise = np.random.default_rng(5).normal(size=len(y))
+        near, apart = (np.column_stack((slopes[:, 0], second)) for second in (slopes[:, 0] + 1e-6 * noise, noise))
+        # Each slope is other than zero in one hospital only, so the scores of the ten hospital means leave the covariance without full rank.
+        single = np.where(entities[:, None] == np.unique(entities)[:10], noise[:, None], 0.0)
+        records = {
+            "too_few_clusters": research_tests.mundlak(*mundlak_panel(31, hospitals=49), bootstrap_of()),
+            "nonfinite": research_tests.mundlak(y, nonfinite, names, entities, years, bootstrap_of()),
+            "rank_deficient_or_no_residual_df": research_tests.mundlak(
+                y, np.column_stack((slopes, slopes[:, 0])), (*names, "copy"), entities, years, bootstrap_of()
+            ),
+            "singular_cluster_covariance": research_tests.mundlak(y, single, tuple(f"slope_{index}" for index in range(10)), entities, years, bootstrap_of()),
+        }
+        fitted = research_tests.mundlak(y, slopes, names, entities, years, bootstrap_of())
         for code, record in records.items():
             require(
                 record["status"] == "not_estimable" and record.get("reason_code") == code, f"the {code} refusal carries {record.get('reason_code')}: {record}"
             )
             require(record["reason"] and record["clusters"] and record["tested_columns"], f"the {code} refusal lost an existing field: {record}")
         require(fitted["status"] == "fitted" and "reason_code" not in fitted, f"a fitted Mundlak record names a refusal code: {fitted}")
+        found, expected = (research_tests.mundlak(y, columns, names, entities, years, bootstrap_of()) for columns in (near, apart))
+        require(found["status"] == "fitted" and found["p_value"] == expected["p_value"], f"two nearly equal slopes: {found}, their space: {expected}")
+        require(math.isclose(found["statistic"], expected["statistic"], rel_tol=1e-6), f"two nearly equal slopes: {found}, their space: {expected}")
 
     def time_folds_keep_three_fitting_years() -> None:
         wide = request(years=(2018, 2019, 2021, 2022, 2023), hospitals=60)
@@ -1882,25 +2512,20 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
             output = suite.fit_model(sixty, "m6")
         record = output.research["hospital_effects"]
         require(record.get("status") == "fitted" and record.get("test") == "mundlak", f"the m6 run's RQ6 record is not a Mundlak record: {record}")
-        require({"f_statistic", "p_value", "clusters", "tested_columns"} <= set(record), f"the m6 run's RQ6 record lacks a Mundlak field: {sorted(record)}")
+        require(
+            {"statistic", "p_value", "bootstrap", "clusters", "tested_columns"} <= set(record),
+            f"the m6 run's RQ6 record lacks a Mundlak field: {sorted(record)}",
+        )
 
     def panel_record_carries_mundlak() -> None:
         sixty = request(years=(2019, 2020, 2021, 2022), hospitals=60)
-        with libraries() as replacements, patch.object(panel, "native_fits", side_effect=panel_standin):
+        with libraries(), patch.object(panel, "native_fits", side_effect=panel_standin):
             output = suite.fit_models(sixty)
         record = output.research["hospital_effects"]
         require(record["status"] == "fitted" and record["test"] == "mundlak", f"RQ6 record is not a Mundlak record: {record}")
-        require(
-            {"statistic", "f_statistic", "numerator_degrees_of_freedom", "denominator_degrees_of_freedom", "p_value", "clusters"} <= set(record),
-            "RQ6 record lacks a Mundlak field",
-        )
-        tested = len(record["tested_columns"])
-        require(record["reference_distribution"] == "f" and record["numerator_degrees_of_freedom"] == tested, f"RQ6 record has the wrong reference: {record}")
-        require(record["denominator_degrees_of_freedom"] == 59, f"RQ6 record has the wrong F denominator: {record}")
-        require(
-            (record["f_statistic"], float(tested), 59.0) in replacements["scipy.stats"].f.calls,
-            f"RQ6 p-value was not read from the F tail: {replacements['scipy.stats'].f.calls}",
-        )
+        require({"statistic", "numerator_degrees_of_freedom", "p_value", "bootstrap", "clusters"} <= set(record), "RQ6 record lacks a Mundlak field")
+        require(record["reference_distribution"] == "wild_cluster_bootstrap_null_imposed", f"RQ6 record has the wrong reference: {record}")
+        require(record["numerator_degrees_of_freedom"] == len(record["tested_columns"]), f"RQ6 record has the wrong number of tested slopes: {record}")
         require(record["clusters"] == 60 and record["covariance"] == "cluster_robust_cr1", "RQ6 record has the wrong cluster count or covariance")
         require(
             "mundlak" in output.slots["m6_fixed_effects"].details and "hausman" not in output.slots["m6_fixed_effects"].details, "m6 details keep the Hausman"
@@ -2242,22 +2867,20 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
                     return str(error.code)
                 raise AssertionError("the refusal was not raised")
 
-            no_process = research_tests.joint_significance(fitted_m1.pipeline, ("v:absent",), req.data.split()[0])
+            no_process = joint_test(req, fitted_m1, ("v:absent",))
             require(no_process["status"] == "not_estimable" and no_process["reason_code"] == "no_process_coefficients", f"joint without columns: {no_process}")
             model = fitted_m1.pipeline.named_steps["model"]
             kept = fitted_m1.pipeline.named_steps["model"].covariance_
             model.covariance_ = np.zeros_like(kept)
             require(
-                raised(lambda: research_tests.joint_significance(fitted_m1.pipeline, req.process_references, req.data.split()[0]))
-                == "singular_joint_covariance",
+                raised(lambda: joint_test(req, fitted_m1, req.process_references)) == "singular_joint_covariance",
                 "singular joint code",
             )
             model.covariance_ = kept
             coefficients = model.coefficients_
             model.coefficients_ = np.full_like(coefficients, np.inf)
             require(
-                raised(lambda: research_tests.joint_significance(fitted_m1.pipeline, req.process_references, req.data.split()[0]))
-                == "nonfinite_joint_statistic",
+                raised(lambda: joint_test(req, fitted_m1, req.process_references)) == "nonfinite_joint_statistic",
                 "nonfinite joint code",
             )
             model.coefficients_ = coefficients
@@ -2842,7 +3465,7 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
                 if numeric_missing:
                     extra_reference = features[-1].reference
                     fitted = suite.fit_slot(changed, "m1_ols")
-                    joint = research_tests.joint_significance(fitted.pipeline, (extra_reference,), changed.data.split()[0])
+                    joint = joint_test(changed, fitted, (extra_reference,))
                     nested_alias = research_tests.nested_comparison(
                         replace(changed, feature_lists={**changed.feature_lists, "rq4_reduced": (extra_reference,)})
                     )
@@ -2897,7 +3520,7 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
         with libraries():
             result = research_tests.nested_comparison(changed)
             fitted = suite.fit_slot(changed, "m1_ols")
-            joint = research_tests.joint_significance(fitted.pipeline, req.process_references, changed.data.split()[0])
+            joint = joint_test(changed, fitted, req.process_references)
         require(result["extra_degrees_of_freedom"] == 2, "nested reduced design lost an aliased missing indicator")
         require(joint["numerator_degrees_of_freedom"] == 2, "joint process test lost an aliased missing indicator")
 
@@ -3020,7 +3643,7 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
         with libraries() as replacements:
             result = research_tests.nested_comparison(changed)
             fitted = suite.fit_slot(changed, "m1_ols")
-            joint = research_tests.joint_significance(fitted.pipeline, changed.process_references, changed.data.split()[0])
+            joint = joint_test(changed, fitted, changed.process_references)
         require(math.isclose(result["f_statistic"], expected_f, rel_tol=1e-10), "nested F differs from the independent sums of squares")
         require(math.isclose(result["likelihood_ratio"], expected_lr, rel_tol=1e-10), "nested likelihood ratio differs from the Gaussian likelihood")
         require(result["extra_degrees_of_freedom"] == 2, "nested numerator degrees of freedom changed")
@@ -4983,15 +5606,34 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
         ("mundlak_rejects_correlated_effect", mundlak_rejects_correlated_effect),
         ("mundlak_keeps_null_without_correlation", mundlak_keeps_null_without_correlation),
         ("mundlak_clustered_errors_differ_from_unadjusted", mundlak_clustered_errors_differ_from_unadjusted),
-        ("clustered_tests_keep_their_size_under_a_hospital_effect", clustered_tests_keep_their_size_under_a_hospital_effect),
-        ("clustered_tests_find_a_true_effect", clustered_tests_find_a_true_effect),
-        ("clustered_tests_agree_with_the_classic_ones_for_one_row_per_hospital", clustered_tests_agree_with_the_classic_ones_for_one_row_per_hospital),
-        ("clustered_tests_follow_the_rules_of_the_mundlak_test", clustered_tests_follow_the_rules_of_the_mundlak_test),
-        ("clustered_tests_without_a_value_keep_the_classic_one", clustered_tests_without_a_value_keep_the_classic_one),
+        ("main_tests_keep_their_size_under_a_hospital_effect", main_tests_keep_their_size_under_a_hospital_effect),
+        ("clustered_tests_keep_their_size_at_the_limit_of_tested_columns", clustered_tests_keep_their_size_at_the_limit_of_tested_columns),
+        ("one_draw_equals_the_wald_of_its_sample", one_draw_equals_the_wald_of_its_sample),
+        ("bootstrap_p_value_counts_every_draw", bootstrap_p_value_counts_every_draw),
+        ("draws_equal_to_the_statistic_count_as_reached", draws_equal_to_the_statistic_count_as_reached),
+        ("a_draw_that_is_truly_below_the_statistic_does_not_count", a_draw_that_is_truly_below_the_statistic_does_not_count),
+        ("nearly_equal_tested_columns_give_the_test_of_their_space", nearly_equal_tested_columns_give_the_test_of_their_space),
+        ("a_statistic_without_an_exact_digit_is_refused", a_statistic_without_an_exact_digit_is_refused),
+        ("copies_of_the_sample_are_reached_up_to_the_singular_limit", copies_of_the_sample_are_reached_up_to_the_singular_limit),
+        ("a_constant_in_the_outcome_keeps_the_p_value", a_constant_in_the_outcome_keeps_the_p_value),
+        ("one_limit_decides_a_draw_in_doubles_and_in_high_precision", one_limit_decides_a_draw_in_doubles_and_in_high_precision),
+        ("a_true_difference_inside_the_bound_decides_a_draw", a_true_difference_inside_the_bound_decides_a_draw),
+        ("only_a_draw_inside_the_bounds_is_computed_again", only_a_draw_inside_the_bounds_is_computed_again),
+        ("the_high_precision_comparison_agrees_with_the_hand_calculation", the_high_precision_comparison_agrees_with_the_hand_calculation),
+        ("a_panel_of_full_size_needs_no_high_precision", a_panel_of_full_size_needs_no_high_precision),
+        ("the_high_precision_part_ends_with_its_allowance", the_high_precision_part_ends_with_its_allowance),
+        ("draws_share_the_rule_of_the_statistic_for_a_singular_covariance", draws_share_the_rule_of_the_statistic_for_a_singular_covariance),
+        ("bootstrap_checks_its_allowance_after_every_block", bootstrap_checks_its_allowance_after_every_block),
+        ("main_tests_find_a_true_effect", main_tests_find_a_true_effect),
+        ("clustered_test_agrees_with_the_classic_one_for_one_row_per_hospital", clustered_test_agrees_with_the_classic_one_for_one_row_per_hospital),
+        ("clustered_h1_record_can_be_computed_again_from_its_fields", clustered_h1_record_can_be_computed_again_from_its_fields),
+        ("clustered_tests_give_no_p_value_above_the_limit", clustered_tests_give_no_p_value_above_the_limit),
+        ("h4_is_decided_by_the_held_out_difference", h4_is_decided_by_the_held_out_difference),
+        ("clustered_test_without_a_value_keeps_the_classic_one", clustered_test_without_a_value_keeps_the_classic_one),
         ("clustered_tests_refuse_as_many_tested_coefficients_as_hospitals", clustered_tests_refuse_as_many_tested_coefficients_as_hospitals),
         ("clustered_tests_are_exact_beside_nearly_dependent_columns", clustered_tests_are_exact_beside_nearly_dependent_columns),
         ("clustered_tests_that_fail_keep_every_other_result", clustered_tests_that_fail_keep_every_other_result),
-        ("mundlak_reads_p_value_from_f_with_cluster_degrees", mundlak_reads_p_value_from_f_with_cluster_degrees),
+        ("bootstrap_leaves_time_for_the_results_around_it", bootstrap_leaves_time_for_the_results_around_it),
         ("mundlak_numerator_follows_the_tested_slopes", mundlak_numerator_follows_the_tested_slopes),
         ("mundlak_refuses_few_clusters", mundlak_refuses_few_clusters),
         ("mundlak_refuses_unidentified_design", mundlak_refuses_unidentified_design),
