@@ -750,12 +750,12 @@ def _wrapper_cases(folder: Path) -> dict[str, bool]:
             renderer_args += ["--check-plan", f"{workspace}/infra/{directory}/reviewed.tfplan"]
         if action != "validate":
             renderer_args += ["--verify-identity"]
+        # An apply is judged by the recorded stage of the data key cutover between the render and Terraform; a plan and a validate are not.
+        guard = ["-m", "scripts.infrastructure.data_key_cutover", "check-apply", "--stack", name, f"{workspace}/infra/{directory}/reviewed.tfplan"]
         checks[f"{name}_{action}_passes_reviewed_inputs"] = (
             result.returncode == 0
-            and len(calls) == 2
-            and calls[0]["args"] == renderer_args
-            and calls[1]["args"][0] == f"-chdir={workspace}/infra/{directory}"
-            and calls[1]["args"][1] == action
+            and [call["args"] for call in calls[:-1]] == [renderer_args, *([guard] if action == "apply" else [])]
+            and calls[-1]["args"][:2] == [f"-chdir={workspace}/infra/{directory}", action]
         )
     refusals = (
         (

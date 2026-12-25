@@ -1817,8 +1817,9 @@ def services_environment_inputs() -> dict[str, Any]:
     }
 
 
-def run_services_cases(evidence: Evidence, sources: dict[str, bytes], bash: str) -> None:
-    """Exercise services rendering and the actual wrapper with synthetic platform outputs and command stand-ins."""
+def run_services_cases(evidence: Evidence, sources: dict[str, bytes], bash: str, bucket: StateBucket) -> None:
+    """Exercise services rendering and the actual wrapper with synthetic platform outputs and command stand-ins. ``bucket`` holds the record of the data key
+    cutover, which an apply that carries the data key reads."""
     workspace = copied_workspace(evidence.temporary, "services", sources, FIXTURE).resolve()
     add_repository_files(workspace)
     # The launch hold steps that terraform.sh runs around a services apply: a stand-in that records them and makes no AWS call
@@ -1838,10 +1839,17 @@ def run_services_cases(evidence: Evidence, sources: dict[str, bytes], bash: str)
         (tools / name).chmod(0o700)
     (tools / "dirname").symlink_to("/usr/bin/dirname")
     (tools / "git").symlink_to(shutil.which("git") or "/usr/bin/git")
+    credentials, config = workspace / "aws_credentials", workspace / "aws_config"
+    credentials.write_text(f"[{PROFILE}]\naws_access_key_id=AKIAPROJECTSTANDIN\naws_secret_access_key=stand-in\n", encoding="utf-8")
+    config.write_text(f"[profile {PROFILE}]\nregion={FIXTURE['AWS_REGION']}\n", encoding="utf-8")
     environment = {
         "PATH": str(tools),
         "AWS_ACCESS_KEY_ID": DISCLOSURE_SENTINEL,
         "AWS_SECRET_ACCESS_KEY": DISCLOSURE_SENTINEL,
+        "AWS_SHARED_CREDENTIALS_FILE": str(credentials),
+        "AWS_CONFIG_FILE": str(config),
+        "AWS_ENDPOINT_URL_S3": bucket.endpoint,
+        "AWS_EC2_METADATA_DISABLED": "true",
     }
     outputs = {name: {"value": value} for name, value in SERVICES_FOUNDATION.items()}
     outputs["aws_region"] = {"value": "us-east-2"}
@@ -2000,6 +2008,23 @@ def run_services_cases(evidence: Evidence, sources: dict[str, bytes], bash: str)
     evidence.check(step, "identity_verified", (workspace / "identity_called").exists())
     evidence.check(step, "platform_output_uses_project_profile", calls[0]["profile"] == PROFILE and all(not call["static_credentials"] for call in calls))
     evidence.check(step, "values_not_printed", all(value not in result.stdout + result.stderr for value in string_values(expected)))
+    (workspace / "identity_called").unlink()
+    # The services apply hands every task the data key, so it waits for the cutover stage whose key policy names the roles; the plan above needs no stage.
+    for stage in ("key", "roles-named"):
+        record_cutover_stage(workspace, stage)
+        bucket.objects[CUTOVER_RECORD_KEY] = (workspace / CUTOVER_RECORD).read_bytes()
+        before_calls = len(call_path.read_text(encoding="utf-8").splitlines())
+        step, result = evidence.run(f"wrapper_services_apply_at_the_stage_{stage}", [*wrapper, "apply", "reviewed.tfplan"], workspace, environment)
+        calls = [json.loads(line)["arguments"][1] for line in call_path.read_text(encoding="utf-8").splitlines()[before_calls:]]
+        if stage == "key":
+            refused = result.returncode == 2 and "the recorded stage is key" in result.stderr and "apply" not in calls
+            evidence.check(step, "a_writer_apply_before_the_roles_are_named_is_refused", refused)
+            evidence.check(step, "no_lock_and_no_hold", not (workspace / "services_apply_calls.jsonl").exists())
+            step, result = evidence.run("wrapper_services_plan_at_the_stage_key", [*wrapper, "plan", "-out=services.tfplan"], workspace, environment)
+            evidence.check(step, "the_plan_stays_allowed", result.returncode == 0)
+        else:
+            evidence.check(step, "applied_once_the_roles_are_named", result.returncode == 0 and "apply" in calls)
+            (workspace / "services_apply_calls.jsonl").unlink()
     (workspace / "identity_called").unlink()
     step, result = evidence.run("wrapper_services_apply", [*wrapper, "apply", "reviewed.tfplan"], workspace, environment)
     calls = [json.loads(line) for line in call_path.read_text(encoding="utf-8").splitlines()]
@@ -2351,12 +2376,16 @@ def run_storage_retention_cases(evidence: Evidence, sources: dict[str, bytes]) -
     run_state_protection_cases(evidence, workspace, stand_in, expected, state_plans, wrapper, output)
 
 
-def record_cutover_stage_key(workspace: Path) -> None:
-    """The durable record of the data key cutover at the stage key, which the access logging migration belongs to."""
-    path = workspace / "plans" / "state_migration" / "data_key_cutover.json"
+CUTOVER_RECORD = Path("plans/state_migration/data_key_cutover.json")
+CUTOVER_RECORD_KEY = "audit/terraform_state/data_key_cutover.json"
+
+
+def record_cutover_stage(workspace: Path, stage: str = "key") -> None:
+    """The record of the data key cutover at ``stage`` (the access logging migration belongs to the stage key)."""
+    path = workspace / CUTOVER_RECORD
     path.parent.mkdir(parents=True, exist_ok=True)
     key = f"arn:aws:kms:{FIXTURE['AWS_REGION']}:{FIXTURE['AWS_ACCOUNT_ID']}:key/0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
-    record = {"data_key_arn": key, "deployment": deployment_digest(FIXTURE["S3_BUCKET"], FIXTURE["AWS_ACCOUNT_ID"]), "stage": "key"}
+    record = {"data_key_arn": key, "deployment": deployment_digest(FIXTURE["S3_BUCKET"], FIXTURE["AWS_ACCOUNT_ID"]), "stage": stage}
     path.write_text(json.dumps(record), encoding="utf-8")
 
 
@@ -2657,7 +2686,7 @@ def run_access_logging_record_cases(
     values = {enabled: True, readers: [reader]}
     planned_values = {**values, **DENIES_OFF}
     bucket_name, account = FIXTURE["S3_BUCKET"], FIXTURE["AWS_ACCOUNT_ID"]
-    record_cutover_stage_key(workspace)
+    record_cutover_stage(workspace)
     record = workspace / "plans" / "access_logging" / "access_logging.json"
     record.unlink(missing_ok=True)
     digest = deployment_digest(bucket_name, account)
@@ -2700,7 +2729,7 @@ def run_access_logging_record_cases(
             step, "a_failed_apply_is_no_approval", result.returncode == 1 and stored().get("status") == "pending" and "reader stays pending" in result.stderr
         )
         step, result = evidence.run("logging_plan_while_the_record_is_pending", [*wrapper, "plan", str(plan_paths["default"])], workspace, environment)
-        evidence.check(step, "a_pending_record_carries_nothing", result.returncode == 0 and rendered({}))
+        evidence.check(step, "a_pending_record_renders_its_reader", result.returncode == 0 and rendered(values))
         step, result = evidence.run("logging_apply_without_the_read_back", [*wrapper, *option, "apply", str(plan_paths["enabled"])], workspace, environment)
         evidence.check(
             step, "no_logging_setting_stays_pending", result.returncode == 1 and stored().get("status") == "pending" and "did not read back" in result.stderr
@@ -2883,7 +2912,7 @@ def run_access_logging_sheet_cases(
     reader = "role/example_admin"
     values = {enabled: True, readers: [reader], **DENIES_OFF}
     bucket_name, account = FIXTURE["S3_BUCKET"], FIXTURE["AWS_ACCOUNT_ID"]
-    record_cutover_stage_key(workspace)
+    record_cutover_stage(workspace)
     record = workspace / "plans" / "access_logging" / "access_logging.json"
     record.unlink(missing_ok=True)
     sheet = workspace / "access_logging_sheet.sh"
@@ -3188,9 +3217,9 @@ def storage_environment(evidence: Evidence, workspace: Path, stand_in: Path) -> 
     config.write_text(f"[profile {PROFILE}]\nregion={FIXTURE['AWS_REGION']}\n", encoding="utf-8")
     with StateBucket({"AKIAPROJECTSTANDIN": "project"}, name=FIXTURE["S3_BUCKET"]) as bucket:
         # The durable record of the data key cutover lives in the bucket, and the file in the checkout is its cache: a case that wrote the file has both.
-        cutover_record = workspace / "plans" / "state_migration" / "data_key_cutover.json"
+        cutover_record = workspace / CUTOVER_RECORD
         if cutover_record.is_file():
-            bucket.objects["audit/terraform_state/data_key_cutover.json"] = cutover_record.read_bytes()
+            bucket.objects[CUTOVER_RECORD_KEY] = cutover_record.read_bytes()
         environment = {
             "PATH": str(stand_in),
             "PYTHON_BIN": str(shim),
@@ -4866,7 +4895,8 @@ def run_suite(evidence: Evidence) -> None:
     run_storage_retention_cases(evidence, sources)
     run_data_key_enforcement_cases(evidence, sources)
     run_data_key_apply_cases(evidence, sources)
-    run_services_cases(evidence, sources, bash)
+    with StateBucket({"AKIAPROJECTSTANDIN": "project"}, name=FIXTURE["S3_BUCKET"]) as bucket:
+        run_services_cases(evidence, sources, bash, bucket)
     run_alerts_cases(evidence, sources, bash)
     run_host_boot_cases(evidence, bash)
     run_job_firewall_syntax_cases(evidence)

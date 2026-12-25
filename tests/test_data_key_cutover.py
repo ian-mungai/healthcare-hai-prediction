@@ -3194,3 +3194,169 @@ def test_service_default_cannot_enable_the_key() -> None:
     }
     with pytest.raises(config.ConfigurationError, match="data_key_services"):
         config.verify_plan_variables(plan, {}, {})
+
+
+# --- the writer stacks: an apply that hands a task the data key waits until the key policy names the roles ---
+
+
+def writer_plan(key: str | None) -> dict[str, Any]:
+    """A saved plan of the jobs or the services stack: its data key input, null while no task takes the key."""
+    return {"complete": True, "errored": False, "variables": {"data_key_arn": {} if key is None else {"value": key}}, "resource_changes": []}
+
+
+@pytest.mark.parametrize("stack", ["jobs", "services"])
+@pytest.mark.parametrize("stage", [None, "pre-key", "key"], ids=["no-record", "pre-key", "key"])
+def test_a_writer_stack_that_carries_the_key_is_not_applied_before_the_roles_are_named(
+    checkout: Path, capsys: pytest.CaptureFixture[str], stack: str, stage: str | None
+) -> None:
+    recorded(checkout, stage)
+    code, output = cutover(checkout, ["check-apply", "--stack", stack, saved(checkout, writer_plan(KEY))], capsys)
+    check(code == 2 and f"the recorded stage is {stage or 'none'}" in output, f"the {stack} apply at {stage}: exit {code}: {output}")
+    check("roles-named or services-named" in output and KEY not in output, f"the refusal names the stages and no key: {output}")
+
+
+@pytest.mark.parametrize("stack", ["jobs", "services"])
+@pytest.mark.parametrize("stage", ["roles-named", "services-named"])
+def test_a_writer_stack_that_carries_the_recorded_key_is_applied_once_the_roles_are_named(
+    checkout: Path, capsys: pytest.CaptureFixture[str], stack: str, stage: str
+) -> None:
+    recorded(checkout, stage)
+    code, output = cutover(checkout, ["check-apply", "--stack", stack, saved(checkout, writer_plan(KEY))], capsys)
+    check(code == 0, f"the {stack} apply at {stage}: exit {code}: {output}")
+    code, output = cutover(checkout, ["check-apply", "--stack", stack, saved(checkout, writer_plan(OTHER_KEY))], capsys)
+    check(code == 2 and "another key" in output, f"the {stack} apply with another key at {stage}: exit {code}: {output}")
+
+
+@pytest.mark.parametrize("stack", ["jobs", "services"])
+def test_a_writer_stack_without_the_key_needs_no_stage(checkout: Path, capsys: pytest.CaptureFixture[str], stack: str) -> None:
+    recorded(checkout, None)
+    code, output = cutover(checkout, ["check-apply", "--stack", stack, saved(checkout, writer_plan(None))], capsys)
+    check(code == 0, f"the {stack} apply without the key: exit {code}: {output}")
+
+
+# --- the retention options: a storage plan made without them removes the lifecycle rules that they add ---
+
+RETENTION_OPTIONS = {
+    "expire_athena_results": "--athena-retention",
+    "expire_replaced_mlflow_versions": "--mlflow-retention",
+    "expire_prometheus_blocks": "--prometheus-history-retention",
+    "clear_prometheus_delete_markers": "--prometheus-history-retention",
+}
+
+
+def lifecycle_plan(before: list[str], after: list[str] | None) -> dict[str, Any]:
+    """A saved storage plan that changes only the lifecycle rules: ``before`` and ``after`` name the retention rules beside the rule that stays. ``after``
+    is None for rules that the plan does not know."""
+    plan = document({LIFECYCLE: ["update"]})
+    change = change_of(plan, LIFECYCLE)
+    kept = change["before"]["rule"]
+    change["before"]["rule"] = [*kept, *({**kept[0], "id": rule} for rule in before)]
+    change["after"]["rule"] = [*kept, *({**kept[0], "id": rule} for rule in after or [])]
+    if after is None:
+        del change["after"]["rule"]
+        change["after_unknown"] = {"rule": True}
+    return plan
+
+
+@pytest.mark.parametrize("rule", RETENTION_OPTIONS)
+@pytest.mark.parametrize("stage", ["key", "services-named"])
+def test_a_storage_plan_that_only_removes_a_retention_rule_is_refused_by_name(
+    checkout: Path, capsys: pytest.CaptureFixture[str], rule: str, stage: str
+) -> None:
+    recorded(checkout, stage)
+    code, output = apply_check(checkout, lifecycle_plan(list(RETENTION_OPTIONS), [name for name in RETENTION_OPTIONS if name != rule]), capsys)
+    named = {option for option in RETENTION_OPTIONS.values() if option in output}
+    check(code == 2 and rule in output and named == {RETENTION_OPTIONS[rule]}, f"the plan without {rule}: exit {code}: {output}")
+
+
+def test_a_storage_plan_that_adds_or_keeps_the_retention_rules_passes(checkout: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    recorded(checkout, "key")
+    rules = list(RETENTION_OPTIONS)
+    for name, plan in {
+        "adds": lifecycle_plan([], rules),
+        "adds the second": lifecycle_plan(rules[:1], rules[:2]),
+        "changes nothing": document({LIFECYCLE: ["no-op"]}),
+    }.items():
+        code, output = apply_check(checkout, plan, capsys)
+        check(code == 0, f"a plan that {name}: exit {code}: {output}")
+
+
+def test_retention_rules_that_a_plan_does_not_know_count_as_removed(checkout: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    recorded(checkout, "key")
+    code, output = apply_check(checkout, lifecycle_plan(["expire_prometheus_blocks"], None), capsys)
+    check(code == 2 and "--prometheus-history-retention" in output, f"rules known only after the apply: exit {code}: {output}")
+
+
+def test_the_enforcement_plan_without_the_retention_options_names_them(checkout: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    recorded(checkout, "services-named")
+    plan = enforcing()
+    plan["resource_changes"] += lifecycle_plan(list(RETENTION_OPTIONS), [])["resource_changes"]
+    code, output = apply_check(checkout, plan, capsys)
+    check(code == 2 and all(option in output for option in RETENTION_OPTIONS.values()), f"the last step without the options: exit {code}: {output}")
+
+
+def test_the_guide_gives_the_retention_options_on_every_full_storage_plan_and_apply() -> None:
+    """A full storage plan without them removes the rules, and its apply is refused. A targeted plan of the key takes none: its inputs are the defaults.
+    The plan of the owner order runs on a bucket with no retention rule yet, so its step names the options for a bucket that has one."""
+    text = (ROOT / "docs" / "terraform_state_migration.md").read_text(encoding="utf-8")
+    options = sorted(set(RETENTION_OPTIONS.values()))
+    first = next(line for line in text.splitlines() if "--before-data-key plan -out" in line)
+    check(all(f"`{option}`" in first for option in options) and "to its apply" in first, f"the owner order names {options}: {first}")
+    cutover_steps = text[text.index("## Data key cutover") : text.index("## Service encryption")]
+    commands = re.findall(r"`(bash scripts/infrastructure/terraform\.sh [^`]*?(?:plan (?:-target=\S+ )*-out <[^>]+>|apply <the saved plan>))`", cutover_steps)
+    storage = [command for command in commands if not re.search(r"--(?:iam|platform|jobs|services|alerts)\b", command)]
+    full = [command for command in storage if "-target=" not in command]
+    check(len(full) == 6, f"the log target, the requirement and the way back each plan and apply: {full}")
+    check([command for command in full if not all(option in command for option in options)] == [], f"each names {options}: {full}")
+    check([command for command in storage if "-target=" in command and "retention" in command] == [], "a targeted key plan takes no retention option")
+
+
+def test_the_guard_knows_the_option_of_each_retention_rule() -> None:
+    """The storage stack's own tests name exactly the rules that each retention input adds. The guard names the same rules, each with its option."""
+    from scripts.infrastructure import data_key_cutover
+
+    check(dict(data_key_cutover.RETENTION_RULES) == RETENTION_OPTIONS, f"the rules of the guard: {data_key_cutover.RETENTION_RULES}")
+
+
+# --- a pending logging record: the retry renders the reader that the stopped apply recorded ---
+
+
+def logging_record(root: Path, status: str, reader: str = READER) -> None:
+    path = root / "plans/access_logging/access_logging.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"access_logging_reader_principals": [reader], "deployment": deployment_digest(BUCKET, ACCOUNT), "status": status}))
+
+
+@pytest.mark.parametrize("status", ["pending", "verified"])
+def test_a_render_carries_the_recorded_reader(checkout: Path, capsys: pytest.CaptureFixture[str], status: str) -> None:
+    logging_record(checkout, status)
+    code = access_logging.main(["--root", str(checkout), "resolve"])
+    check(code == 0 and capsys.readouterr().out == f"{READER}\n", f"the reader of a {status} record is rendered")
+
+
+def test_a_pending_reader_is_no_approval(checkout: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    logging_record(checkout, "pending")
+    code = access_logging.main(["--root", str(checkout), "resolve", "--access-logging", "role/another_admin"])
+    check(code == 0 and capsys.readouterr().out == "role/another_admin\n", "a given reader is compared with a verified record only")
+    recorded(checkout, "key")
+    code, output = apply_check(checkout, document(MOVE), capsys)
+    check(code == 2 and "--access-logging role/NAME" in output, f"the logging apply still needs the option: exit {code}: {output}")
+
+
+@pytest.mark.parametrize("review", ["check-key-plan", "check-key-policy-plan"])
+def test_a_key_review_accepts_the_pending_reader_that_the_render_carries(checkout: Path, capsys: pytest.CaptureFixture[str], review: str) -> None:
+    """The reviews compare the inputs of the plan with the wrapper's render, so both read a pending record the same way."""
+    if review == "check-key-plan":
+        recorded(checkout, "pre-key")
+        approved_state(checkout)
+        plan = key_document([key_create(), alias_create()], terraform_state_enabled=True, terraform_state_admin_principals=[READER])
+    else:
+        recorded(checkout, "key")
+        terraform_with_states(checkout, FIRST_POLICY, [*KEY_ROLES, ADMIN_ROLE])
+        plan = key_policy_update()
+    logging_record(checkout, "pending")
+    without, output = cutover(checkout, [review, saved(checkout, plan)], capsys)
+    check(without == 2, f"a plan without the recorded reader is not the plan of this render: exit {without}: {output}")
+    plan["variables"].update(access_logging_enabled={"value": True}, access_logging_reader_principals={"value": [READER]})
+    code, output = cutover(checkout, [review, saved(checkout, plan)], capsys)
+    check(code == 0, f"the plan of the wrapper's render passes: exit {code}: {output}")

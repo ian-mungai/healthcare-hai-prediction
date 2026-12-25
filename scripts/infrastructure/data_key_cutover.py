@@ -19,7 +19,7 @@ that cannot be read refuses, and so does a cache without the bucket's record. Th
 With no record, no migrated backend is initialized and no state is copied. Run from the repository root:
 
     .venv/bin/python -m scripts.infrastructure.data_key_cutover record pre-key|key|roles-named|services-named
-    .venv/bin/python -m scripts.infrastructure.data_key_cutover check-apply [--access-logging role/NAME] PLAN
+    .venv/bin/python -m scripts.infrastructure.data_key_cutover check-apply [--stack storage|jobs|services] [--access-logging role/NAME] PLAN
     .venv/bin/python -m scripts.infrastructure.data_key_cutover check-key-plan --admin-profile ADMIN PLAN
     .venv/bin/python -m scripts.infrastructure.data_key_cutover apply-key --admin-profile ADMIN PLAN
     .venv/bin/python -m scripts.infrastructure.data_key_cutover check-key-policy-plan PLAN
@@ -42,9 +42,14 @@ plan's variables. It judges every saved plan of a storage apply by its content, 
 
 - a plan that creates or moves the data key, or changes any of it, its key policy included, is refused: the key and its key policy each have their own entry
   point;
+- a plan that removes a lifecycle rule of a retention option is refused with the name of the option, because the plan was made without it;
 - a plan that changes the access logging needs the reader and passes the guard of the logging migration;
 - a plan that turns the write denies on needs at least the stage ``roles-named``, names the recorded key and adds exactly the two denies to a policy that holds
   neither: any other change of a resource, an output or the policy is refused.
+
+With ``--stack jobs`` or ``--stack services`` it judges the apply of a stack whose tasks write the bucket: a plan that carries the data key needs at least the
+stage ``roles-named`` and the recorded key, because KMS refuses every write of a role that the key policy does not name. The platform stack takes the key only
+for a selected service, and its render needs the stage ``services-named`` for that (``render_project_config.require_service_key``).
 
 ``check-key-plan`` and ``apply-key`` (the wrapper's ``review-key`` and ``apply-key``, with ``--admin-profile``) run every check themselves, so a direct call
 skips none: the deployment of ``.env``, a verified state administrator on record and the identity of the administrator profile (it must sign in as that
@@ -131,6 +136,13 @@ LOG_STATEMENTS = ("AllowLogDeliveryFromTheProjectBucket", "DenyLogReadsToEveryon
 # The statement of infra/logging.tf that closes the log prefix to other writers from the moment the key exists.
 LOG_DENY = "DenyLogPrefixWritesExceptLogDelivery"
 LOG_RULE_IDS = ("expire_access_logs", "clear_access_log_delete_markers")
+# The lifecycle rules of infra/main.tf that exist only while a retention option of the wrapper is given, each with its option.
+RETENTION_RULES = {
+    "expire_athena_results": "--athena-retention",
+    "expire_replaced_mlflow_versions": "--mlflow-retention",
+    "expire_prometheus_blocks": "--prometheus-history-retention",
+    "clear_prometheus_delete_markers": "--prometheus-history-retention",
+}
 OLD_LOGGING_RESOURCE = re.compile(r"aws_s3_bucket(_[a-z_]+)?\.logs(\[0\])?")
 KEY_RESOURCE, ALIAS_RESOURCE = "aws_kms_key.data", "aws_kms_alias.data"
 # The one instance of each in a saved plan (infra/kms.tf, count), with the actions a key plan may hold for it.
@@ -454,12 +466,13 @@ def require_roles_named(root: Path, target: Deployment, key: str, storage: Mappi
         )
 
 
-def saved_plan(root: Path, plan_path: Path) -> dict[str, Any]:
-    """The saved plan of the storage stack as ``terraform show -json`` prints it. A relative path and a plan that cannot be inspected are refused."""
+def saved_plan(root: Path, plan_path: Path, folder: str = "infra") -> dict[str, Any]:
+    """The saved plan of the stack in ``folder`` (the storage stack) as ``terraform show -json`` prints it. A relative path and a plan that cannot be
+    inspected are refused."""
     if not plan_path.is_absolute():
         raise Refused("give the saved plan as an absolute path")
     try:
-        result = run_command("terraform", [f"-chdir={root / 'infra'}", "show", "-json", str(plan_path)], timeout=120)
+        result = run_command("terraform", [f"-chdir={root / folder}", "show", "-json", str(plan_path)], timeout=120)
     except TimeoutExpired:
         raise Refused("the saved plan could not be inspected in time") from None
     if result.returncode:
@@ -801,7 +814,7 @@ def require_key_policy_plan(root: Path, copy: Path) -> str:
         storage, _ = load_configuration(root / ".env", None)
         verify_project_identity(storage)
         administrator = resolve_state_administrator(root, None, live=True)
-        approved = principal_inputs(administrator, access_logging.resolve(root, None))
+        approved = principal_inputs(administrator, access_logging.resolve(root, None, pending=True))
         plan = saved_plan(root, copy)
         verify_plan_resources(plan)
         inputs = {**storage, REQUIREMENT: False, ROLES_NAMED_INPUT: True, KEY_ADMIN_INPUT: None, **approved}
@@ -818,6 +831,43 @@ def require_key_policy_plan(root: Path, copy: Path) -> str:
             f"the key policy update adds the reader, writer and service statements and changes nothing else, and the saved plan does more: {sorted(problems)}"
         )
     return next(policy for entry in entries(plan) if entry.address == KEY_ADDRESS and (policy := key_policy(entry)))
+
+
+def rule_ids(values: Any) -> set[str]:
+    """The IDs of the rules in a planned value of the lifecycle configuration. A value that is absent or not known until the apply names none."""
+    rules = values.get("rule") if isinstance(values, dict) else None
+    return {str(rule.get("id")) for rule in rules if isinstance(rule, dict)} if isinstance(rules, list) else set()
+
+
+def check_retention(plan: dict[str, Any]) -> None:
+    """Refuse a plan that removes a rule of a retention option: the option was left out, and the apply would end that retention unseen."""
+    changes = [entry.change for entry in entries(plan) if entry.address == LIFECYCLE and not entry.quiet]
+    removed = sorted({rule for change in changes for rule in rule_ids(change.get("before")) - rule_ids(change.get("after")) if rule in RETENTION_RULES})
+    if removed:
+        options = " ".join(sorted({RETENTION_RULES[rule] for rule in removed}))
+        raise Refused(
+            f"the saved plan removes the lifecycle rules {', '.join(removed)}, because it was made without {options}. Every full storage plan and its apply "
+            "take the retention options that are in use: plan again with them"
+        )
+
+
+def check_writers_apply(root: Path, plan_path: Path, stack: str) -> None:
+    """Before the apply of a saved plan of the jobs or the services stack: a plan that gives its tasks the data key needs the recorded key and a key policy
+    that names the roles. A plan without the key passes."""
+    variables = saved_plan(root, plan_path, f"infra/{stack}").get("variables")
+    variable = variables.get("data_key_arn") if isinstance(variables, dict) else None
+    key = variable.get("value") if isinstance(variable, dict) else None
+    if not key:
+        return
+    held = load(root, load_deployment(root))
+    if held is None or held.stage not in NAMED:
+        raise Refused(
+            f"the saved plan of the {stack} stack gives its tasks the data key, and the key policy does not let their roles use it yet, so KMS would refuse "
+            f"every write: the recorded stage is {held.stage if held else 'none'}, and the apply needs roles-named or services-named. Name the roles and "
+            "record the stage first (docs/terraform_state_migration.md, data key cutover step 3)"
+        )
+    if key != held.data_key_arn:
+        raise Refused(f"the saved plan of the {stack} stack names another key than the data key cutover record; plan again")
 
 
 def check_apply(root: Path, plan_path: Path, reader: str | None) -> None:
@@ -837,6 +887,7 @@ def check_apply(root: Path, plan_path: Path, reader: str | None) -> None:
             "scripts/infrastructure/terraform.sh review-key-policy and apply-key-policy of a plan of the key only (docs/terraform_state_migration.md, data key "
             "cutover step 3.1), so a storage apply changes nothing of the key"
         )
+    check_retention(plan)
     if ENFORCEMENT_CLASS in classes:
         check_enforcement(root, plan)
     if LOGGING_CLASS in classes and reader is None:
@@ -1003,7 +1054,7 @@ def require_key_plan(root: Path, copy: Path, admin_profile: str) -> str:
         if not administrator:
             raise Refused("the key is created only by the named administrator, and no verified state administrator is on record (plans/state_migration)")
         verify_administrator_identity(storage, admin_profile, administrator)
-        approved = principal_inputs(administrator, access_logging.resolve(root, None))
+        approved = principal_inputs(administrator, access_logging.resolve(root, None, pending=True))
         plan = saved_plan(root, copy)
         verify_plan_resources(plan)
         inputs = {**storage, REQUIREMENT: False, ROLES_NAMED_INPUT: False, KEY_ADMIN_INPUT: admin_profile, **approved}
@@ -1133,6 +1184,7 @@ def main(arguments: list[str]) -> int:
         command.add_argument("plan", type=Path, help="The absolute path of the saved plan.")
         if name == "check-apply":
             command.add_argument("--access-logging", help="The reader of the wrapper's --access-logging option.")
+            command.add_argument("--stack", choices=("storage", "jobs", "services"), default="storage", help="The stack of the saved plan.")
         elif name in ("check-key-plan", "apply-key"):
             command.add_argument("--admin-profile", required=True, help="The profile of the named administrator, who creates the key.")
     parsed = parser.parse_args(arguments)
@@ -1151,6 +1203,8 @@ def main(arguments: list[str]) -> int:
             sys.stdout.write(f"data key cutover: the saved plan updates only the key policy of the recorded key; reviewed, sha256 {digest}\n")
         elif parsed.command == "apply-key-policy":
             return apply_key_policy(root, parsed.plan)
+        elif parsed.stack != "storage":
+            check_writers_apply(root, parsed.plan, parsed.stack)
         else:
             check_apply(root, parsed.plan, parsed.access_logging)
     except Refused as refusal:

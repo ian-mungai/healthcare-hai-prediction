@@ -7,14 +7,20 @@ A start on a fresh data volume finds no code record on the host, so it reads the
 
 from __future__ import annotations
 
+import contextlib
 import importlib
+import io
 import itertools
 import json
+import os
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
+from scripts import data_key
 from scripts.acquisition.s3_store import AwsCli
+from scripts.infrastructure import render_project_config
 from scripts.infrastructure.host_session import CATALOG_LINE_LIMIT, SETUP_LOG_SECONDS, HostSessionError, Session
 from scripts.infrastructure.host_session_stand_in import (
     CATALOG_SETUP_FAMILY,
@@ -23,11 +29,13 @@ from scripts.infrastructure.host_session_stand_in import (
     PROFILE,
     REGION,
     SERVICES,
+    STAND_IN_DATA_KEY,
     StandInError,
     StandInHost,
     answer_later_pages,
 )
 from scripts.infrastructure.render_project_config import REPO_ROOT
+from scripts.process import CompletedProcess
 
 TASK_DEFINITION_NEW = "arn:aws:ecs:stand-in:111111111111:task-definition/stand-in-postgres:9"
 TASK_DEFINITION_OLD = "arn:aws:ecs:stand-in:111111111111:task-definition/stand-in-postgres:8"
@@ -42,6 +50,8 @@ RUN_NEW = "20261117T150000Z-cccccccc"
 SHA_NEW = "c" * 64
 RUN_OLD = "20261108T130000Z-bbbbbbbb"
 SHA_OLD = "b" * 64
+DATA_KEY = STAND_IN_DATA_KEY.replace("us-west-2", REGION)  # the stand-in key in the region of the stand-in settings
+OTHER_KEY = DATA_KEY.replace("0a1b2c3d", "1a1b2c3d")
 CASE_ERRORS = (AssertionError, LookupError, StopIteration, TypeError, ValueError, AttributeError, NameError, OSError, HostSessionError)
 
 
@@ -231,6 +241,74 @@ def start_with_code_writes_the_record_outside_the_volume() -> dict[str, bool]:
         "it is one put of the record key": put.get("--key") == [RECORD_KEY],
         "the report names the run only": f"code_record_written: {RUN_NEW}" in lines and not any(SHA_NEW in line for line in lines),
     }
+
+
+def command(argv: list[str], output: str | None, environment: str | None = None) -> tuple[int, str, RecordHost, int]:
+    """The exit code and the error text of the real ``main`` over the stand-in, with the host and the count of Terraform lookups of the data key.
+    ``output`` is the storage output ``data_key_arn`` as Terraform prints it (None is a failed lookup) and ``environment`` the caller's ``DATA_KEY_ARN``."""
+    module = importlib.import_module("scripts.infrastructure.host_session")
+    host, built, lines = build()
+    if argv[0] == "refresh":
+        host.desired, host.instance_up_at = 1, 0.0
+    original, clock, lookups, errors = module.Session, built.clock, list[list[str]](), io.StringIO()
+    settings = {"aws_profile": PROFILE, "aws_region": REGION, "data_bucket_name": RECORD_BUCKET, "expected_account_id": "1" * 12}
+    settings |= {"project_name": "stand_in", "environment": "dev"}
+
+    def session(cli: AwsCli, names: Any) -> Session:
+        opened = original(cli, names, clock, built.marker, lines.append)
+        opened.pending_file = built.pending_file
+        return opened
+
+    def terraform(program: str, arguments: list[str], **_: Any) -> CompletedProcess[str]:
+        lookups.append([program, *arguments])
+        return CompletedProcess([program, *arguments], 0 if output is not None else 1, output or "", "")
+
+    with (
+        mock.patch.dict(os.environ, {data_key.VARIABLE: environment} if environment is not None else {}),
+        mock.patch.object(module, "load_configuration", lambda *_: (settings, None)),
+        mock.patch.object(module, "load_names", lambda *_, **__: built.names),
+        mock.patch.object(module, "tolerant_runner", host.runner),
+        mock.patch.object(module, "Session", session),
+        mock.patch.object(module, "install_termination_handler", lambda: lambda: None),
+        mock.patch.object(render_project_config, "run_command", terraform),
+        contextlib.redirect_stderr(errors),
+    ):
+        if environment is None:
+            os.environ.pop(data_key.VARIABLE, None)
+        code = int(module.main(argv))
+    if [item for item in lookups if item[0] != "terraform" or item[-3:] != ["output", "-json", "data_key_arn"]]:
+        raise AssertionError("a lookup is not the read of the data key output")
+    return code, errors.getvalue() + "\n".join(lines), host, len(lookups)
+
+
+def start_finds_the_data_key_of_the_code_record() -> dict[str, bool]:
+    start = ["start", "--code-run", RUN_NEW, "--code-sha256", SHA_NEW]
+    code, text, host, lookups = command(start, json.dumps(DATA_KEY))
+    given, _, named, unread = command(start, None, OTHER_KEY)
+    refreshed, _, second, _ = command(["refresh"], json.dumps(DATA_KEY))
+    keys = [[key for put in found.puts if put["--key"] == [RECORD_KEY] for key in put["--ssekms-key-id"]] for found in (host, named, second)]
+    return {
+        "a start without the variable writes the record with the key of the storage output": code == 0 and lookups == 1 and keys[0] == [DATA_KEY],
+        "the report says the record was written": f"code_record_written: {RUN_NEW}" in text and "code_record_not_written" not in text,
+        "the caller's variable is used without a lookup": given == 0 and unread == 0 and keys[1] == [OTHER_KEY],
+        "a refresh finds the key too": refreshed == 0 and keys[2] == [DATA_KEY],
+    }
+
+
+def start_without_a_data_key_is_refused_before_the_host_turns_on() -> dict[str, bool]:
+    results = {}
+    for name, output, environment in (
+        ("no output", None, None),
+        ("an empty output", "null", None),
+        ("a malformed variable", json.dumps(DATA_KEY), "alias/data"),
+        ("a key of another account", json.dumps(DATA_KEY), OTHER_KEY.replace("1" * 12, "2" * 12)),
+        ("a key of another region", json.dumps(DATA_KEY), OTHER_KEY.replace(REGION, "eu-central-1")),
+    ):
+        code, text, host, _ = command(["start"], output, environment)
+        results[f"{name} is a configuration error that names the setting"] = code == 2 and text.startswith("configuration: ") and "DATA_KEY_ARN" in text
+        results[f"{name} makes no AWS call"] = not host.log
+    code, _, host, lookups = command(["stop"], None)
+    return {**results, "a stop needs no key": code == 0 and lookups == 0 and host.desired == 0}
 
 
 def start_without_flags_writes_the_identity_of_the_checkout() -> dict[str, bool]:
@@ -686,7 +764,7 @@ def a_stack_without_setup_containers_is_not_checked() -> dict[str, bool]:
     return {"start finishes": bool(host.reloads)}
 
 
-HELPERS = {"build", "failure", "installs", "RecordHost", "run_again_skips", "published_table_rows"}
+HELPERS = {"build", "command", "failure", "installs", "RecordHost", "run_again_skips", "published_table_rows"}
 CASES: dict[str, Callable[[], dict[str, bool]]] = {
     "restore_a_failed_catalog_recovery_is_retried_by_the_next_start": a_failed_catalog_recovery_is_retried_by_the_next_start,
     "restore_a_failed_catalog_restore_fails_start_by_name_and_stops_the_host": a_failed_catalog_restore_fails_start_by_name_and_stops_the_host,
@@ -718,6 +796,7 @@ CASES: dict[str, Callable[[], dict[str, bool]]] = {
     "restore_an_unreadable_setup_log_runs_the_recovery": an_unreadable_setup_log_runs_the_recovery,
     "restore_an_unreadable_stored_record_is_named_when_the_volume_is_fresh": an_unreadable_stored_record_is_named_when_the_volume_is_fresh,
     "restore_start_does_not_touch_the_catalog_when_nothing_was_restored": start_does_not_touch_the_catalog_when_nothing_was_restored,
+    "restore_start_finds_the_data_key_of_the_code_record": start_finds_the_data_key_of_the_code_record,
     "restore_start_fails_by_name_when_the_backup_fetch_failed": start_fails_by_name_when_the_backup_fetch_failed,
     "restore_start_fails_by_name_when_the_database_setup_failed": start_fails_by_name_when_the_database_setup_failed,
     "restore_start_needs_both_setup_containers_to_have_ended_well": start_needs_both_setup_containers_to_have_ended_well,
@@ -731,6 +810,7 @@ CASES: dict[str, Callable[[], dict[str, bool]]] = {
     "restore_start_runs_the_mlflow_user_task_after_the_services_are_stable": start_runs_the_mlflow_user_task_after_the_services_are_stable,
     "restore_start_waits_for_a_running_fetch_and_a_pending_setup": start_waits_for_a_running_fetch_and_a_pending_setup,
     "restore_start_with_code_writes_the_record_outside_the_volume": start_with_code_writes_the_record_outside_the_volume,
+    "restore_start_without_a_data_key_is_refused_before_the_host_turns_on": start_without_a_data_key_is_refused_before_the_host_turns_on,
     "restore_start_without_any_record_is_still_refused": start_without_any_record_is_still_refused,
     "restore_start_without_flags_writes_the_identity_of_the_checkout": start_without_flags_writes_the_identity_of_the_checkout,
     "restore_the_next_start_with_a_working_store_writes_the_marker_and_recovers": the_next_start_with_a_working_store_writes_the_marker_and_recovers,

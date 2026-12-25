@@ -29,7 +29,7 @@ INIT_SECONDS = 600.0
 GRAPH_SECONDS = 180.0
 CONSOLE_SECONDS = 180.0
 TEST_SECONDS = 900.0
-SKIPPED_FOLDERS = (".terraform", "*.tfstate*", "*.tfplan", "*.tfvars", "*.tfvars.json", "__pycache__")
+SKIPPED_FOLDERS = (".terraform", "backend.tf", "*.tfstate*", "*.tfplan", "*.tfvars", "*.tfvars.json", "__pycache__")
 # The files that a stack or its plan tests read above their own folder (scripts/ci/groups/terraform_checks.sh copies the same list for the CI stacks).
 FILES_READ_ABOVE_STACKS = (
     "infra/kms_key_roles.json",
@@ -279,7 +279,9 @@ def diagnostics(events: Sequence[Mapping[str, Any]]) -> list[str]:
 def copy_stack(repository: Path, destination: Path, folders: Sequence[str] = ("infra",), files: Sequence[str] = FILES_READ_ABOVE_STACKS) -> None:
     """Copy the Terraform folders and the files that they read above their own folders into ``destination``, in the repository layout.
 
-    State, plan and variable files and provider folders stay out. A file missing from the repository is left out: Terraform reports it where it is read.
+    State, plan and variable files and provider folders stay out, and so does ``backend.tf`` of a stack whose state is in the bucket: a copy is evaluated
+    without a state, and with that file Terraform refuses every command until the backend is initialized. A file missing from the repository is left out:
+    Terraform reports it where it is read.
     """
     for folder in folders:
         shutil.copytree(repository / folder, destination / folder, ignore=shutil.ignore_patterns(*SKIPPED_FOLDERS), symlinks=True, dirs_exist_ok=True)

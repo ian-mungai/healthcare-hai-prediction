@@ -1,9 +1,10 @@
 """Start and stop the AWS host control plane for a working session: ``start``, ``refresh``, ``bootstrap``, ``stop``, ``status`` and ``session``.
 
 Run from the repository root: ``.venv/bin/python -m scripts.infrastructure.host_session start``. The profile and region come from ``.env`` through
-``load_configuration``. The cluster, the host group, the capacity provider, the service names and the one-shot task families come from the
-``terraform output -json`` of the platform and services stacks. Every AWS call goes through ``AwsCli`` with the project profile. Every wait has a
-deadline and fails visibly. Output names no account ID and no ARN, and shows a provider reason only as a fixed category.
+``load_configuration``. The cluster, the host group, the capacity provider, the service names and the one-shot task families come from the ``terraform output
+-json`` of the platform and services stacks. Every AWS call goes through ``AwsCli`` with the project profile. Every wait has a deadline and fails visibly.
+Output names no account ID and no ARN, and shows a provider reason only as a fixed category. ``start``, ``refresh`` and ``session`` write the code record with
+the data key: ``DATA_KEY_ARN`` when it is set, else the storage output ``data_key_arn``. Without either they are refused before any AWS call.
 
 ``refresh`` places new code on a host that is already on and redeploys every service. It never changes the desired capacity and never stops the host. The
 service and one-shot names come from the services state that Terraform reads in ``infra/services`` (``terraform output`` and ``terraform state pull``), so a
@@ -37,6 +38,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import os
 import re
 import signal
 import sys
@@ -51,10 +53,11 @@ from typing import TYPE_CHECKING, Any
 
 from orchestration.ecs_adapter import FamilyNames
 from orchestration.training_contract import CODE_RUN, MODEL_NAMES, compose_run_id, new_run_hex
+from scripts import data_key
 from scripts.acquisition.cli_tools import run_argv
 from scripts.acquisition.s3_store import AwsCli, StorageError
 from scripts.infrastructure.render_platform_config import PLATFORM_DIRECTORY, made_up_empty_state, state_exists, terraform_document
-from scripts.infrastructure.render_project_config import REPO_ROOT, ConfigurationError, load_configuration
+from scripts.infrastructure.render_project_config import REPO_ROOT, ConfigurationError, load_configuration, project_data_key, storage_data_key_arn
 from scripts.process import CompletedProcess
 
 if TYPE_CHECKING:
@@ -1999,10 +2002,26 @@ def online_sets() -> list[str]:
     return sorted(name for name, entry in document["model_sets"].items() if entry["online"])
 
 
-def open_session(reload: bool = False, serial: bool = False) -> Session:
-    """The session of the project profile, with the names read from the Terraform outputs; ``reload`` also reads the jobs outputs (the ``start`` command)
-    and ``serial`` also reads the serial of the services state (the commands that print or record it). Raises ConfigurationError."""
+def record_key(settings: dict[str, str]) -> str:
+    """The data key that the code record is written with: ``DATA_KEY_ARN`` of the caller when it is set, else the storage output ``data_key_arn``, as the
+    other owner commands read it. Either one must be a key of the project's account and region. Raises ConfigurationError with the names of both otherwise."""
+    given = os.environ.get(data_key.VARIABLE)
+    try:
+        return project_data_key(json.dumps(given), settings) if given else storage_data_key_arn(settings, REPO_ROOT / "infra")
+    except ConfigurationError:
+        raise ConfigurationError(
+            f"The code record is written with the data key, and no data key of the project's account and region was found: set {data_key.VARIABLE} to its "
+            "ARN, or make the storage output data_key_arn readable (the applied storage stack in infra/)."
+        ) from None
+
+
+def open_session(reload: bool = False, serial: bool = False, key: bool = False) -> Session:
+    """The session of the project profile, with the names read from the Terraform outputs; ``reload`` also reads the jobs outputs (the ``start`` command),
+    ``serial`` also reads the serial of the services state (the commands that print or record it) and ``key`` also finds the data key (the commands that
+    write the code record). Raises ConfigurationError."""
     settings, _ = load_configuration(REPO_ROOT / ".env")
+    if key:
+        settings = {**settings, "data_key_arn": record_key(settings)}
     session = Session(AwsCli(settings, tolerant_runner), load_names(settings, reload=reload, serial=serial))
     from scripts.infrastructure.host_launch_settle import HostLaunchSettle
 
@@ -2113,7 +2132,8 @@ def main(argv: list[str] | None = None) -> int:
             sys.stderr.write(f"usage: {error}\n")
             return 2
     try:
-        session = open_session(arguments.command in {"start", "session"}, arguments.command in {"status", "refresh", "session"})
+        places_code = arguments.command in {"start", "refresh", "session"}
+        session = open_session(arguments.command in {"start", "session"}, arguments.command in {"status", "refresh", "session"}, places_code)
     except ConfigurationError as error:
         sys.stderr.write(f"configuration: {error}\n")
         return 2

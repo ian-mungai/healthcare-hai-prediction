@@ -382,8 +382,9 @@ if [[ "$stack" == storage && -n "$state_admin" ]]; then
 fi
 access_logging_given="$access_logging"
 if [[ "$stack" == storage ]]; then
-  # Once the owner approved the access logging reader, every storage render carries it: a plan without it would remove the logging setting of the project
-  # bucket (prevent_destroy in infra/logging.tf refuses that too) and the saved-plan check refuses a plan that lacks it. A different reader is refused.
+  # Every storage render carries the access logging reader on record: a plan without it would remove the logging setting of the project bucket
+  # (prevent_destroy in infra/logging.tf refuses that too) and the saved-plan check refuses a plan that lacks it. The reader of a pending record counts too,
+  # because the apply that stopped may have made the setting. A different reader than the approved one is refused.
   logging_given_args=()
   if [[ -n "$access_logging" ]]; then
     logging_given_args+=(--access-logging "$access_logging")
@@ -400,14 +401,19 @@ if [[ ( "$stack" != services && "$stack" != alerts ) || "$action" != validate ]]
 fi
 if [[ "$action" == apply && "$stack" == storage ]]; then
   # Every storage apply is judged by the content of its saved plan, before anything is recorded or applied: a plan that creates the data key or changes it,
-  # its key policy included, is refused (each has its own entry point), a plan that changes the access logging passes the logging migration's guard or is
-  # refused and a plan that turns the write denies on needs the recorded stage roles-named and may change nothing else. The options given here skip none of
-  # it; --access-logging only supplies the reader that the logging guard compares with.
+  # its key policy included, is refused (each has its own entry point), a plan that removes a lifecycle rule of a retention option is refused, a plan that
+  # changes the access logging passes the logging migration's guard or is refused and a plan that turns the write denies on needs the recorded stage
+  # roles-named and may change nothing else. The options given here skip none of it; --access-logging only supplies the reader that the logging guard
+  # compares with.
   check_args=()
   if [[ -n "$access_logging_given" ]]; then
     check_args+=(--access-logging "$access_logging_given")
   fi
   "$python_bin" -m scripts.infrastructure.data_key_cutover check-apply ${check_args[@]+"${check_args[@]}"} "$plan_path" || exit 2
+fi
+if [[ "$action" == apply && ( "$stack" == jobs || "$stack" == services ) ]]; then
+  # A plan that gives the tasks the data key is applied only from the recorded cutover stage whose key policy names their roles. A plan stays allowed.
+  "$python_bin" -m scripts.infrastructure.data_key_cutover check-apply --stack "$stack" "$plan_path" || exit 2
 fi
 if [[ "$action" == apply && "$stack" == storage && ( -n "$state_admin_given" || -n "$access_logging_given" ) ]]; then
   # The renderer checked the saved plan against the inputs above and check-apply judged its changes. The logging reader, and an

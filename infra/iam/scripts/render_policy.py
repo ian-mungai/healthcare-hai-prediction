@@ -18,8 +18,9 @@ variable defaults too, and the secret name settings of ``.env`` (``render_projec
 A permissions boundary takes each name that an input of the IAM stack can move from that input: a ``${BOUNDARY_...}`` placeholder is repeated once per name
 of ``boundary_names``, and an Allow statement left without a resource is dropped. Terraform decides the names: ``boundary_names`` asks ``terraform console``
 for ``local.project_boundary_names`` of ``infra/iam/project_boundaries.tf`` with the inputs that ``config/aws/iam_preparation.json`` and ``.env`` build, so the
-parameter paths, the prefixes and every other name decode the way the plan of the stack decodes them. The stack folder must be initialized
-(``terraform init`` in ``infra/iam``); this script never reads Terraform source.
+parameter paths, the prefixes and every other name decode the way the plan of the stack decodes them. The command line evaluates an initialized scratch copy
+of ``infra/iam`` without its backend (``terraform_eval.initialized_iam_stack``), so it needs no initialized stack folder, no state and no credentials, before
+and after the state moves to the bucket. This script never reads Terraform source.
 """
 
 from __future__ import annotations
@@ -53,7 +54,7 @@ from scripts.infrastructure.secret_store import (
     protected_names,
     variable_names,
 )
-from scripts.infrastructure.terraform_eval import TerraformError, console_json
+from scripts.infrastructure.terraform_eval import TerraformError, console_json, initialized_iam_stack
 
 POLICIES_DIRECTORY = Path(__file__).resolve().parents[1] / "policies"
 VARIABLES_FILE = Path(__file__).resolve().parents[1] / "variables.tf"
@@ -287,8 +288,7 @@ def main() -> None:
     parser.add_argument(
         "--stack",
         type=Path,
-        default=IAM_DIRECTORY,
-        help="The initialized IAM stack folder that Terraform evaluates for the boundary names (default: infra/iam).",
+        help="An initialized IAM stack folder without a backend that Terraform evaluates for the boundary names (default: a scratch copy of infra/iam).",
     )
     parser.add_argument(
         "--data-key-arn",
@@ -301,14 +301,15 @@ def main() -> None:
         values = placeholder_values(storage)
         if arguments.data_key_arn is not None:
             values["DATA_KEY_ARN"] = project_data_key(json.dumps(arguments.data_key_arn), storage)
+        stack = arguments.stack or (initialized_iam_stack() if arguments.boundary else IAM_DIRECTORY)
         documents = load_documents(
             values,
             set(arguments.policies) if arguments.policies else None,
-            arguments.stack / "boundary" if arguments.boundary else POLICIES_DIRECTORY,
-            stack=arguments.stack,
+            stack / "boundary" if arguments.boundary else POLICIES_DIRECTORY,
+            stack=stack,
             overrides={name: iam[name] for name in SECRET_NAME_SETTINGS.values() if name in iam},
         )
-    except (ConfigurationError, PolicyRenderError, OSError) as error:
+    except (ConfigurationError, PolicyRenderError, TerraformError, OSError) as error:
         parser.error(str(error))
     output = arguments.output_directory.expanduser().absolute()
     output.mkdir(mode=0o700, parents=True, exist_ok=True)

@@ -13,14 +13,16 @@ Run from the repository root:
     .venv/bin/python -m scripts.infrastructure.access_logging verify --access-logging role/NAME
     .venv/bin/python -m scripts.infrastructure.access_logging check-plan --access-logging role/NAME PLAN
 
-``resolve`` prints the reader the render must carry (empty when none was approved and none was given). It refuses a different reader than the approved one and
-a record that belongs to another bucket or account. ``check-plan`` is the owner sheet's check of the saved plan and ``remember`` is the wrapper's preparation
-of the apply of that plan. Both belong to the stages ``key`` and ``roles-named`` of the data key cutover (``data_key_cutover.py``) and are refused outside
-them: the key exists then and no write is denied for its encryption. Both look up one cell of ``TRANSITIONS``: the record as found (none, pending or verified,
-for this reader or another one) by the shape of the saved plan over the three logging changes (all three made by the plan; some made by the plan and the rest
-unchanged; all unchanged; anything else, which includes a move, an import, a destroy of a resource of the old separate logging bucket, the write denies of the
-data key switched on, a create of the key, any other resource or any other change inside the three resources). Each change is compared with what is approved:
-the logging setting delivers into the project bucket under the prefix, the bucket policy gains the three statements of the log prefix for the reader and the
+``resolve`` prints the reader the render must carry (empty when none is on record and none was given). A pending record counts here: a storage apply that
+stopped part way may have made the logging setting already, so a plan without the reader would remove it. The reader stays no approval, and the apply of the
+logging changes still needs ``--access-logging``. ``resolve`` refuses a different reader than the approved one and a record that belongs to another bucket or
+account. ``check-plan`` is the owner sheet's check of the saved plan and ``remember`` is the wrapper's preparation of the apply of that plan. Both belong to
+the stages ``key``, ``roles-named`` and ``services-named`` of the data key cutover (``data_key_cutover.py``) and are refused outside them: the key exists then
+and no write is denied for its encryption. Both look up one cell of ``TRANSITIONS``: the record as found (none, pending or verified, for this reader or
+another one) by the shape of the saved plan over the three logging changes (all three made by the plan; some made by the plan and the rest unchanged; all
+unchanged; anything else, which includes a move, an import, a destroy of a resource of the old separate logging bucket, the write denies of the data key
+switched on, a create of the key, any other resource or any other change inside the three resources). Each change is compared with what is approved: the
+logging setting delivers into the project bucket under the prefix, the bucket policy gains the three statements of the log prefix for the reader and the
 lifecycle rules gain the two rules of the logs, with everything else as it was. The cell refuses, or lets the apply go on and names the status ``remember``
 writes before it: always ``pending``, which is no approval, so an apply that fails part way can be run again from the plan that makes the rest. ``verify``
 runs after the apply exited 0: it reads the live bucket back (the project bucket logs into itself under ``data_bucket_logs/``, and its policy holds each
@@ -175,19 +177,17 @@ def write(path: Path, reader: str, digest: str, status: str) -> None:
     os.replace(temporary, path)
 
 
-def resolve(root: Path, given: str | None) -> str:
-    """The reader a storage render must carry: the approved one (a verified record), or the given one when none is approved yet. A different reader than the
-    approved one is refused, and so is a record of another deployment."""
+def resolve(root: Path, given: str | None, *, pending: bool = False) -> str:
+    """The approved reader (a verified record), or the given one when none is approved yet. With ``pending``, as every storage render asks, the reader of a
+    pending record stands in when none is approved or given. A different reader than the approved one is refused, and so is a record of another deployment."""
     if given is not None and not owner_principal(given):
         raise Refused(f"--access-logging takes {OWNER_PRINCIPAL_RULE}")
     path = root / RECORD
-    approved = None
-    if path.is_file():
-        found = load(path, load_deployment(root).digest)
-        approved = found[0] if found is not None and found[1] == VERIFIED else None
+    found = load(path, load_deployment(root).digest) if path.is_file() else None
+    approved = found[0] if found is not None and found[1] == VERIFIED else None
     if approved is not None and given is not None and given != approved:
         raise Refused("--access-logging differs from the approved access logging reader on record; the logging reader is not changed here")
-    return given or approved or ""
+    return given or approved or (found[0] if pending and found is not None else "")
 
 
 def remember(root: Path, plan_path: Path, given: str) -> None:
@@ -413,7 +413,7 @@ def plan_shape(plan: dict[str, Any], target: Deployment, reader: str) -> tuple[s
 
 def decide(root: Path, plan_path: Path, reader: str) -> tuple[Transition, str]:
     """The cell of ``TRANSITIONS`` for the record as found and the saved plan, with its sentence. A refusing cell raises ``Refused`` with that sentence, and so
-    does a data key cutover that is not at the stage ``key`` or ``roles-named``."""
+    does a data key cutover that is not at one of its stages ``key``, ``roles-named`` or ``services-named``."""
     if not owner_principal(reader):
         raise Refused(f"--access-logging takes {OWNER_PRINCIPAL_RULE}")
     plan = data_key_cutover.saved_plan(root, plan_path)
@@ -421,7 +421,8 @@ def decide(root: Path, plan_path: Path, reader: str) -> tuple[Transition, str]:
     held = data_key_cutover.load(root, target)
     if held is None or held.stage not in data_key_cutover.KEYED:
         raise Refused(
-            f"the access logging migration needs the stage key or roles-named of the data key cutover; the recorded stage is {held.stage if held else 'none'} "
+            "the access logging migration needs the stage key, roles-named or services-named of the data key cutover; the recorded stage is "
+            f"{held.stage if held else 'none'} "
             "(docs/terraform_state_migration.md, data key cutover)"
         )
     shape, made, problems = plan_shape(plan, target, reader)
@@ -458,7 +459,7 @@ def main(arguments: list[str]) -> int:
                 raise Refused("verify needs --access-logging")
             verify(parsed.root, parsed.access_logging)
         else:
-            sys.stdout.write(f"{resolve(parsed.root, parsed.access_logging)}\n")
+            sys.stdout.write(f"{resolve(parsed.root, parsed.access_logging, pending=True)}\n")
     except Refused as refusal:
         sys.stderr.write(f"access logging: {refusal}\n")
         return 2

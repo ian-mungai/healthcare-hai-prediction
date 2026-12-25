@@ -24,7 +24,7 @@ import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError, ParamValidationError
 
 from infra.iam.scripts import manage_policies, render_policy
-from scripts.infrastructure import role_boundary_checks, secret_store, terraform_eval
+from scripts.infrastructure import role_boundary_checks, secret_store, state_migration, terraform_eval
 from scripts.infrastructure.policy_evaluator import Request, as_list, decide, decide_bounded
 from scripts.infrastructure.render_project_config import ConfigurationError, load_configuration
 from scripts.process import run_command
@@ -1222,15 +1222,16 @@ def test_apply_refuses_a_missing_or_malformed_digest_before_any_aws_call(env_fil
         check("--digest" in str(error.value), f"the refusal must name the digest option: {error.value}")
 
 
-def run_cli(module: str, env_file: Path, *extra: str) -> Any:
+def run_cli(module: str, env_file: Path, *extra: str, checkout: Path = REPO_ROOT, settings: dict[str, str] | None = None) -> Any:
     environment = {
         "PATH": os.environ.get("PATH", ""),
         "HOME": str(env_file.parent),
         "AWS_CONFIG_FILE": str(env_file.parent / "absent"),
         "AWS_SHARED_CREDENTIALS_FILE": str(env_file.parent / "absent"),
         "AWS_EC2_METADATA_DISABLED": "true",
+        **(settings or {}),
     }
-    return run_command(sys.executable, ["-m", module, *extra, "--env-file", str(env_file)], cwd=REPO_ROOT, env=environment, timeout=60)
+    return run_command(sys.executable, ["-m", module, *extra, "--env-file", str(env_file)], cwd=checkout, env=environment, timeout=60)
 
 
 def test_the_command_line_refuses_an_apply_without_the_word_and_renders_offline(env_file: Path, tmp_path: Path, iam_stack: Path) -> None:
@@ -1278,6 +1279,31 @@ def test_the_command_line_refuses_an_apply_without_the_word_and_renders_offline(
         len(carrying) == 7 and all(key in (tmp_path / "boundaries" / name).read_text(encoding="utf-8") for name in carrying),
         f"seven boundaries must name the key: {carrying}",
     )
+
+
+def test_the_boundary_render_works_when_the_state_of_the_stack_is_in_the_bucket(env_file: Path, tmp_path: Path, iam_stack: Path) -> None:
+    """The default stack folder of a checkout whose IAM state moved holds the S3 backend and its cached settings. The render needs no state, so it evaluates
+    a copy without them: no credentials, no init of the folder and no change in it."""
+    checkout = fresh_stack(tmp_path).parents[1]
+    stack = checkout / "infra" / "iam"
+    shutil.copytree(
+        REPO_ROOT / "scripts", checkout / "scripts", ignore=lambda folder, names: [n for n in names if (Path(folder) / n).is_file() and n[-3:] != ".py"]
+    )
+    (stack / "backend.tf").write_text(state_migration.backend_text("iam"), encoding="utf-8")
+    cached = {"bucket": ENV["S3_BUCKET"], "key": state_migration.state_key("iam"), "region": ENV["AWS_REGION"], "profile": USER}
+    settings = stack / ".terraform" / "terraform.tfstate"
+    settings.write_text(json.dumps({"version": 3, "backend": {"type": "s3", "config": cached, "hash": 1}}), encoding="utf-8")
+    before = {path.relative_to(stack): path.read_bytes() for path in stack.rglob("*") if path.is_file() and ".terraform/providers" not in path.as_posix()}
+    out = tmp_path / "boundaries"
+    options = ("--boundary", "--data-key-arn", SERVICE_KEY, "--output-directory", str(out))
+    providers = {"TF_CLI_ARGS_init": f"-plugin-dir={stack / '.terraform' / 'providers'}"}  # the providers of the initialized copy: no download
+    result = run_cli("infra.iam.scripts.render_policy", env_file, *options, checkout=checkout, settings=providers)
+    check(result.returncode == 0, f"the boundary render must not need the backend: {result.stderr[-600:]}")
+    texts = [path.read_text(encoding="utf-8") for path in out.glob("*.json")]
+    check(len(texts) == 8 and sum(SERVICE_KEY in text for text in texts) == 7, f"every boundary is written, seven with the key: {len(texts)}")
+    after = {path.relative_to(stack): path.read_bytes() for path in stack.rglob("*") if path.is_file() and ".terraform/providers" not in path.as_posix()}
+    after = {path: data for path, data in after.items() if "__pycache__" not in path.parts}
+    check(after == before, f"the render changed the stack folder: {sorted(map(str, after.keys() ^ before.keys()))}")
 
 
 PUBLISHER_NAMES = {"BLS_SECRET_NAME": "team/bls+review", "CENSUS_SECRET_NAME": "team/census_key", "HUD_SECRET_NAME": "team.hud+key"}

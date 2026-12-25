@@ -373,6 +373,7 @@ PLANTS: dict[str, tuple[str, str]] = {
         "            self.reload_online_store(identity)",
     ),
     "never writes the code record": ("        self.write_code_record(identity)\n        return identity", "        return identity"),
+    "opens a start without the data key of the code record": ('        settings = {**settings, "data_key_arn": record_key(settings)}\n', "        pass\n"),
     "never reads the stored code record": ("            recorded = self.read_code_record()\n", "            recorded = None\n"),
     "never checks the postgres setup": ("return self.postgres_setup() and self.services_stable()", "return self.services_stable()"),
     "ignores the exit code of a setup container": ('if state.get("lastStatus") == "STOPPED" and state.get("exitCode") not in (0, None):', "if False:"),
