@@ -20,7 +20,7 @@ from scripts import model_code
 from scripts.training.job_failure import JobFailure
 from scripts.training.models.common import SLOTS, Feature
 from scripts.training.models.preprocessing import missing
-from scripts.training.models.suite import ModelSuite
+from scripts.training.models.suite import OWNERSHIP_GROUP, ModelSuite
 
 PARQUET_TYPES = {"varchar": "string", "double": "float64"}
 SAFE_MODULES = ("builtins", "collections", "numpy", "sklearn")
@@ -177,8 +177,8 @@ def feature_list_document(suite: ModelSuite) -> dict[str, Any]:
     check read. They are empty for a model that cannot be registered. ``fitted_slot``, ``kept_references`` and ``kept_columns`` describe the model this run
     fitted, registrable or not: its slot (None when the run fitted none) and the sources of its final fitted design, in list order. A source counts when a
     value, category or shared missing indicator column of it survives the selector, the constant check and the dependent-column removal. The ownership column
-    of the mixed model is added, because that model groups its rows by it instead of entering it in the fixed part. The drift baseline monitors exactly the
-    kept columns.
+    of the mixed model is added, because that model groups its rows by it instead of entering it in the fixed part. The ownership class is
+    not added, because that model never reads it. The drift baseline monitors exactly the kept columns.
     """
     candidate = suite.candidate
     registry = suite.request.features_for(candidate) if candidate is not None else ()
@@ -187,8 +187,12 @@ def feature_list_document(suite: ModelSuite) -> dict[str, Any]:
     kept: list[Feature] = []
     if fitted is not None:
         details = suite.slots[fitted].details
-        used = {*details["used_references"], *details.get("excluded_fixed_references", ())}
-        kept = [feature for feature in suite.request.features_for(fitted) if feature.reference in used]
+        used, excluded = set(details["used_references"]), set(details.get("excluded_fixed_references", ()))
+        kept = [
+            feature
+            for feature in suite.request.features_for(fitted)
+            if feature.reference in used or (feature.name == OWNERSHIP_GROUP and feature.reference in excluded)
+        ]
     return document | {"fitted_slot": fitted, "kept_references": [feature.reference for feature in kept], "kept_columns": [feature.name for feature in kept]}
 
 

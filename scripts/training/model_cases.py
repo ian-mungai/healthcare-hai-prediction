@@ -160,6 +160,43 @@ def no_ownership_effect(rows: list[dict[str, Any]], label: str = "hai_1__sir__nu
             row[label] = float(2 + 0.4 * first["process"] + 0.25 * first["cmi"] + 0.6 * first["extra"] + sign * noise)
 
 
+def ownership_class_request(class_effect: float, hospitals: int = 90) -> Any:
+    """``request`` with the ten ownership codes, the class computed from each code and a predictor that shares the class's missing rows, in every full list.
+
+    The outcome differs by ``class_effect`` between the classes and by nothing else about ownership. One hospital's code belongs to no class."""
+    from scripts.training.models.common import Dataset, Feature
+
+    base = request(hospitals=hospitals)
+    classes = {"01": "nonprofit", "02": "nonprofit", "03": "nonprofit", "04": "for_profit", "09": "for_profit"}
+    classes |= dict.fromkeys(("05", "06", "07", "08", "10"), "government")
+    steps = {"nonprofit": -1.0, "for_profit": 1.0, "government": 0.0, None: 0.0}
+    rng = np.random.default_rng(2412)
+    rows = []
+    for row in base.data.rows:
+        number = int(row["ccn"]) - 990000
+        code = "99" if number in (0, 1) else f"{number % 10 + 1:02d}"
+        found = classes.get(code)
+        outcome = 2 + 0.4 * row["process"] + 0.25 * row["cmi"] + 0.6 * row["extra"] + class_effect * steps[found] + rng.normal(scale=0.5)
+        rows.append(
+            {
+                **row,
+                "control_type_code": code,
+                "ownership_class": found,
+                "shared_gap": None if found is None else float(rng.normal()),
+                "hai_1__sir__number": float(outcome),
+            }
+        )
+    extra = (
+        Feature("feature_matrix_hospital_window:control_type_code", "category", family="hospital_window"),
+        Feature("feature_matrix_hospital_window:ownership_class", "category", family="hospital_window"),
+        Feature("feature_matrix_hospital:shared_gap", "number", family="hospital"),
+    )
+    features = (*base.data.features, *extra)
+    references = tuple(feature.reference for feature in features)
+    lists = {slot: listed if slot in ("m1_ols", "rq4_reduced") else references for slot, listed in base.feature_lists.items()}
+    return replace(base, data=Dataset(tuple(rows), features, "HAI_1"), feature_lists=lists)
+
+
 def noise_process_request() -> Any:
     """``flagged_request`` whose outcome depends on CMI alone, whose process measure is independent noise and whose CMI has extreme values.
 
@@ -4110,6 +4147,48 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
                     )
         require(changed.feature_lists == lists, "mixed ownership exclusion mutated the caller's feature lists")
 
+    def mixed_likelihood_fit(operation: Any) -> Any:
+        """Fit m3 with the ownership variance at the peak of the exact likelihood and the exact tail of the likelihood-ratio test."""
+        exact = SimpleNamespace(sf=lambda statistic, degrees: math.erfc(math.sqrt(statistic / 2)))
+        with libraries() as replacements:
+            replacements["scipy.stats"].chi2 = exact
+            with patch.object(replacements["statsmodels.api"].MixedLM, "fit", near_boundary_fit({"lbfgs": (True, None, 0.0, ())}, [])):
+                return suite.fit_slot(operation, "m3_mixed")
+
+    def mixed_finds_an_effect_of_the_ownership_class() -> None:
+        found = mixed_likelihood_fit(ownership_class_request(0.6))
+        require(found.status == "fitted", f"m3 did not fit: {found.reason}")
+        require(
+            found.details["icc"] > 0.2 and found.details["p_value"] < 0.05,
+            f"m3 missed an effect of the ownership class: ICC {found.details['icc']:.4f}, p {found.details['p_value']:.3g}",
+        )
+        none = mixed_likelihood_fit(ownership_class_request(0.0))
+        require(none.status == "fitted", f"m3 did not fit without an ownership effect: {none.reason}")
+        require(
+            none.details["icc"] < 0.02 and none.details["p_value"] > 0.05,
+            f"m3 reports an ownership effect that is not there: ICC {none.details['icc']:.4f}, p {none.details['p_value']:.3g}",
+        )
+
+    def mixed_leaves_every_form_of_the_ownership_class_out() -> None:
+        from scripts.training import bundle
+
+        changed = ownership_class_request(0.6)
+        group, owner_class = (f"feature_matrix_hospital_window:{name}" for name in ("control_type_code", "ownership_class"))
+        fitted = fitted_model_suite("m3", changed)
+        details = fitted.slots["m3_mixed"].details
+        fixed = ["intercept", "process", "cmi", "extra", "shared_gap", "shared_gap__missing"]
+        require(list(details["coefficients"]) == fixed, f"the fixed columns of m3: {list(details['coefficients'])}")
+        recorded = {key: value for key, value in details.items() if key != "excluded_fixed_references"}
+        require("ownership_class" not in json.dumps(recorded), "the run record of m3 still uses the ownership class")
+        require(details["excluded_fixed_references"] == [group, owner_class], f"excluded columns: {details['excluded_fixed_references']}")
+        kept = bundle.feature_list_document(fitted)["kept_references"]
+        require(group in kept and owner_class not in kept, f"the kept list must hold the grouping column and not the class: {kept}")
+        with libraries(), patch.object(panel, "native_fits", side_effect=panel_standin):
+            for slot in ("m2_elastic_net", "m4_boosting", "m5_spatial", "m6_fixed_effects"):
+                other = suite.fit_slot(changed, slot)
+                require(other.status == "fitted" and owner_class in other.details["selected_references"], f"{slot} lost the ownership class: {other.reason}")
+                require("excluded_fixed_references" not in other.details, f"{slot} records an excluded column")
+
     def missing_ownership_policy() -> None:
         nullable = getattr(sys.modules.get("pandas"), "NA", None)
         nulls = (None, float("nan"), np.float64("nan"), np.float32("nan"))
@@ -4370,6 +4449,8 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
         ("mediation_frozen_indicator_aliases", mediation_frozen_indicator_aliases),
         ("approved_nested_policy", approved_nested_policy),
         ("ownership_fixed_part_policy", ownership_fixed_part_policy),
+        ("mixed_finds_an_effect_of_the_ownership_class", mixed_finds_an_effect_of_the_ownership_class),
+        ("mixed_leaves_every_form_of_the_ownership_class_out", mixed_leaves_every_form_of_the_ownership_class_out),
         ("missing_ownership_policy", missing_ownership_policy),
         ("robust_spatial_choice_policy", robust_spatial_choice_policy),
         ("fold_local_missingness", preprocessing),

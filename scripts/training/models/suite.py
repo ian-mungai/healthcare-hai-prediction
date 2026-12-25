@@ -45,6 +45,10 @@ LIKELIHOOD_SLOTS = frozenset(("m1_ols", "m3_mixed", "m5_spatial", "m6_fixed_effe
 # The slots that tune on time-ordered folds, with the fewest fitting years a fold may train on. The Elastic Net needs one year to fit a cross-section.
 # The panel needs three, by its own estimability rule.
 TIME_ORDERED_MINIMUM = {"m2_elastic_net": 1, "m6_fixed_effects": MINIMUM_FITTING_YEARS}
+# The mixed model groups its rows by the ownership code. The ownership class is computed from that code, so as a fixed column it would absorb the ownership
+# variance that the model tests.
+OWNERSHIP_GROUP = "control_type_code"
+MIXED_EXCLUDED = (OWNERSHIP_GROUP, "ownership_class")
 
 
 def folds_for(data: Dataset, config: Mapping[str, Any], seed: int) -> list[tuple[Any, Any]]:
@@ -75,7 +79,7 @@ class UnforcedRequest(ModelRequest):
 def _pipeline(request: ModelRequest, slot: str, parameters: Mapping[str, Any], forest: bool, features: tuple[Feature, ...] | None = None) -> Any:
     features = request.features_for(slot) if features is None else features
     if slot == "m3_mixed":
-        features = tuple(feature for feature in features if feature.name != "control_type_code")
+        features = tuple(feature for feature in features if feature.name not in MIXED_EXCLUDED)
     forced = () if slot == "m1_ols" or isinstance(request, UnforcedRequest) else (request.cmi_reference,)
     if forced and not set(forced).issubset(feature.reference for feature in features):
         raise NotEstimable("forced covariate CMI is absent from the model specification")
@@ -421,7 +425,7 @@ def fit_slot(request: ModelRequest, slot: str, *, forest: bool = False) -> SlotR
             "holdout": sum(missing(row.get("control_type_code")) for row in holdout.rows),
         }
         result.details["excluded_missing_ownership"] = {**excluded, "total": sum(excluded.values())}
-        result.details["excluded_fixed_references"] = [feature.reference for feature in request.features_for(slot) if feature.name == "control_type_code"]
+        result.details["excluded_fixed_references"] = [feature.reference for feature in request.features_for(slot) if feature.name in MIXED_EXCLUDED]
     return result
 
 
