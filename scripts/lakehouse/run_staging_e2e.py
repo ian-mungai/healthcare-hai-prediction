@@ -5826,6 +5826,13 @@ def dbt_build(case: str, target: str, project: bool = False) -> tuple[int, dict[
     return code, {item["unique_id"].split(".")[2]: item["status"] for item in results["results"]}
 
 
+def dbt_adapter(case: str) -> dict[str, str] | None:
+    """The name and version of the adapter that the case's dbt log says it loaded; run_results.json holds only the version of dbt itself."""
+    log = CASES / case / "logs/dbt.log"
+    found = re.findall(r"Registered adapter: (\w+)=(\S+)", log.read_text()) if log.is_file() else []
+    return {"name": found[-1][0], "version": found[-1][1]} if found else None
+
+
 def generator_objects(objects: Iterable[Stored]) -> list[ipps_file_labels.Stored]:
     """Return the fixture's IPPS and occupational-mix objects as the label generator sees them."""
     return [
@@ -8415,8 +8422,10 @@ def main() -> int:
     report["passed"] = sum(checks.values())
     report["total"] = len(checks)
     results = CASES / "base/target/run_results.json"
-    if results.exists():
+    # With --real-only the folder of the base case is the one an earlier run left, so it says nothing about this run.
+    if not args.real_only and results.exists():
         report["dbt_version"] = json.loads(results.read_text())["metadata"]["dbt_version"]
+        report["dbt_adapter"] = dbt_adapter("base")
     REPORTS.mkdir(parents=True, exist_ok=True)
     path = REPORTS / f"report_{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}.json"
     path.write_text(json.dumps(report, indent=2) + "\n")

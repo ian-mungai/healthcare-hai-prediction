@@ -9,6 +9,7 @@ import re
 import shutil
 import sys
 import types
+from importlib import metadata
 from pathlib import Path
 from typing import Any
 
@@ -1370,6 +1371,47 @@ def staging_fixture_database(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(staging, "dbt_build", lambda *args, **kwargs: (0, {}))
     staging.run_fixture("base", staging.BASE)
     return init.databases[0]
+
+
+def test_the_staging_report_names_the_versions_of_dbt_and_of_its_adapter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    staging: Any = importlib.import_module("scripts.lakehouse.run_staging_e2e")
+
+    def build_base(workers: int) -> dict[str, bool]:
+        project = tmp_path / "e2e/base/project"
+        (project / "models").mkdir(parents=True)
+        (project / "dbt_project.yml").write_text("name: version_probe\nversion: '1.0'\nconfig-version: 2\nprofile: version_probe\n")
+        (project / "profiles.yml").write_text("version_probe:\n  target: lint\n  outputs:\n    lint: {type: duckdb, path: ':memory:', threads: 1}\n")
+        (project / "models/one.sql").write_text("select 1 as n\n")
+        command = ["build", "--project-dir", str(project), "--profiles-dir", str(project)]
+        command += ["--target-path", str(project.parent / "target"), "--log-path", str(project.parent / "logs")]
+        done = run_command(str(ROOT / ".tools/sqlfluff/bin/dbt"), command, env={"DBT_SEND_ANONYMOUS_USAGE_STATS": "false"}, timeout=300)
+        return {"base_builds": done.returncode == 0}
+
+    for name, value in {"REPO_ROOT": tmp_path, "CASES": tmp_path / "e2e", "REPORTS": tmp_path / "reports", "fixture_scenarios": build_base}.items():
+        monkeypatch.setattr(staging, name, value)
+    for name in ("preflight_launcher", "snapshot_dbt", "install_packages"):
+        monkeypatch.setattr(staging, name, lambda: None)
+    monkeypatch.setattr(staging.catalog, "up", lambda: None)
+    monkeypatch.setattr(staging, "TEST_REGISTRY", None)
+    monkeypatch.setattr(staging.catalog, "TEST_REGISTRY", None)
+    monkeypatch.setattr(sys, "argv", ["run_staging_e2e"])
+
+    def run_report() -> Any:
+        shutil.rmtree(tmp_path / "reports", ignore_errors=True)
+        check(staging.main() == 0, f"the run passes: {sys.argv}")
+        return json.loads(next((tmp_path / "reports").glob("report_*.json")).read_text())
+
+    report = run_report()
+    packages = [str(path) for path in (ROOT / ".tools/sqlfluff/lib").glob("python3*/site-packages")]
+    core, adapter = (next(iter(metadata.distributions(name=name, path=packages))).version for name in ("dbt-core", "dbt-duckdb"))
+    check(report["dbt_version"] == core, f"the report names the dbt version {core}: {report.get('dbt_version')}")
+    check(report.get("dbt_adapter") == {"name": "duckdb", "version": adapter}, f"the report names the adapter duckdb {adapter}: {report.get('dbt_adapter')}")
+    monkeypatch.setattr(staging, "real_stage", lambda once: {"checks": {}})
+    monkeypatch.setattr(staging.catalog, "release", lambda: {})
+    monkeypatch.setattr(sys, "argv", ["run_staging_e2e", "--real-only"])
+    versions = {key: value for key, value in run_report().items() if key in ("dbt_version", "dbt_adapter")}
+    check((tmp_path / "e2e/base/target/run_results.json").is_file(), "the base case of the earlier run is still there")
+    check(versions == {}, f"a run that built no base case names no version of an earlier run: {versions}")
 
 
 FIXTURE_PRODUCERS = {"the package fixture kit (gold and kit cases)": package_fixture_database, "the staging runner": staging_fixture_database}
