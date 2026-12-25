@@ -17,6 +17,12 @@
       ]
     },
     {
+      "schema": "config/acquisition/publisher_calendar.schema.json",
+      "files": [
+        "config/acquisition/publisher_calendar.json"
+      ]
+    },
+    {
       "schema": "data_contracts/training/census_regions.schema.json",
       "files": [
         "config/training/census_regions.json"

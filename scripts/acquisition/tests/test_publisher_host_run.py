@@ -379,6 +379,59 @@ def test_an_index_page_that_cannot_be_read_is_named_in_the_report_and_never_fail
     check(report_of(host)["unreached"] == [{"source_id": "NEWSRC", "url": f"https://{name}/index/", "reason": "index_unreadable"}], f"{report_of(host)}")
 
 
+def calendar_host(host: Host) -> None:
+    """Give the code root a release calendar whose one source has a last planned period of long ago, with the source of the queue as one with no calendar."""
+    row = {"source_id": "OLDSRC", "title": "An old source", "period": "quarter", "interval_months": 3, "delay_days": 40}
+    row["publisher_page"] = "https://data.example.gov/old"
+    row["last_period"] = {"plans": ["old_plan.json"], "list": "batches", "year": "year", "quarter": "quarter"}
+    undated = {"source_id": host.world.units[0]["source_id"], "title": "An ended source", "no_calendar": "The series ended."}
+    (host.code / "config/acquisition/publisher_calendar.json").write_text(json.dumps({"sources": [row, undated]}))
+    (host.code / "config/acquisition/old_plan.json").write_text(json.dumps({"source_id": "OLDSRC", "batches": [{"year": 2020, "quarter": 4}]}))
+
+
+OLD_LINE = "An old source (OLDSRC): last planned 2020 Q4, now expected "
+
+
+def test_the_report_names_the_sources_behind_their_calendar_and_its_log_line_counts_them(
+    host: Host, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    host.run(monkeypatch, RUN_ID=BOOTSTRAP_RUN)
+    name = urllib.parse.urlsplit(str(host.world.units[0]["url"])).hostname
+    listing_host(host, {f"https://{name}/index/": [{"url": f"https://{name}/index/new_2026.csv", "label": "new"}]})
+    calendar_host(host)
+    host.run(monkeypatch, RUN_ID=MONTHLY_RUN, PUBLISHER_RUN_KIND="monthly")
+    found = report_of(host)
+    behind = found["behind"]
+    check([(item["source_id"], item["last_planned"], item["due_since"]) for item in behind] == [("OLDSRC", "2020 Q4", "2021-05-10")], f"{found}")
+    ended = host.world.units[0]["source_id"]
+    check([item["source_id"] for item in found["no_calendar"]] == [ended] and len(found["held"]) == 1 and "not_read" not in found, f"{found}")
+    text = host.world.bucket.objects[f"raw/ingestion_runs/{MONTHLY_RUN}/plan_rebuild/report.txt"][1].decode()
+    check("Sources behind their calendar: 1." in text and OLD_LINE in text and "due since May 10 2021, https://data.example.gov/old" in text, text)
+    check(f"An ended source ({ended}): no calendar. The series ended." in text, text)
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines() if '"plan_rebuild"' in line]
+    check(lines == [{"plan_rebuild": "written", "held": 1, "known": 0, "unreached": 0, "behind": 1}], f"{lines}")
+
+
+@pytest.mark.parametrize(("broken", "body"), [("listing", "{"), ("calendar", "{"), ("calendar", '{"sources": []}'), ("page", "")])
+def test_one_part_of_the_report_that_cannot_be_read_does_not_hide_the_other(host: Host, monkeypatch: pytest.MonkeyPatch, broken: str, body: str) -> None:
+    host.run(monkeypatch, RUN_ID=BOOTSTRAP_RUN)
+    name = urllib.parse.urlsplit(str(host.world.units[0]["url"])).hostname
+    index = f"https://{name}/index/"
+    listing_host(host, {index: OSError("down") if broken == "page" else [{"url": f"{index}new_2026.csv", "label": "new"}]})
+    calendar_host(host)
+    if broken != "page":
+        (host.code / f"config/acquisition/{'listing_sources' if broken == 'listing' else 'publisher_calendar'}.json").write_text(body)
+    host.run(monkeypatch, RUN_ID=MONTHLY_RUN, PUBLISHER_RUN_KIND="monthly")
+    found = report_of(host)
+    text = host.world.bucket.objects[f"raw/ingestion_runs/{MONTHLY_RUN}/plan_rebuild/report.txt"][1].decode()
+    check(found.get("not_read", []) == ([] if broken == "page" else [broken]), f"{found}")
+    if broken == "calendar":
+        check(len(found["held"]) == 1 and "behind" not in found and "The release calendar could not be read" in text, f"{found} {text}")
+    else:
+        check([item["source_id"] for item in found["behind"]] == ["OLDSRC"] and OLD_LINE in text, f"{found} {text}")
+        check(len(found["unreached"]) == 1 if broken == "page" else "held" not in found and "The index pages could not be compared" in text, f"{found} {text}")
+
+
 def test_a_code_root_without_the_reviewed_sources_still_runs_and_says_no_report_was_written(
     host: Host, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Sequence
+import shutil
+from collections.abc import Callable, Sequence
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -13,6 +15,7 @@ import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError, ReadTimeoutError
 
 from orchestration import owner_notice
+from scripts.acquisition.source_registry import REPO_ROOT
 from scripts.lakehouse import bronze_run
 from tests.support import SYNTHETIC_DATA_KEY, check
 
@@ -114,11 +117,13 @@ def bucket(failed: list[str], original: bytes | None = None, retries: dict[int, 
     return Bucket(objects | {retry_key(day): body for day, body in (retries or {2: run_record([]), 3: run_record([])}).items()}, **options)
 
 
+LATE = ["HUD USPS crosswalk (HUD): last planned 2025 Q4, now expected 2026 Q3, due since Jun 10 2026", "AHRQ PSI90 (PSI90): last planned 2025"]
+HUD_PLAN = "hud_api_plan_2021q2_2025q4.json"
 EMPTY = [{"table": "empty_data", "reason": "no source object"}]
 
 
-def carried(store: Bucket, topic: str = TOPIC, root: str = "raw/", skipped: list[dict[str, str]] | None = None) -> dict[str, Any]:
-    return bronze_run.record_carried_over(store, BUCKET, RUN, root, topic=topic, notify=store, skipped=skipped or [])
+def carried(store: Bucket, topic: str = TOPIC, root: str = "raw/", skipped: list[dict[str, str]] | None = None, **calendar: list[str] | None) -> dict[str, Any]:
+    return bronze_run.record_carried_over(store, BUCKET, RUN, root, topic=topic, notify=store, skipped=skipped or [], **calendar)
 
 
 def test_a_second_call_for_the_same_run_sends_no_second_notice_and_reports_the_recorded_outcome() -> None:
@@ -222,6 +227,97 @@ def test_a_good_month_is_noticed_once_with_its_three_counts_and_a_repeat_sends_n
     lines = sent["Message"].split("\n")
     check(all(line in lines for line in ("Captured files: 3", "Failed files: 0", "Held files: 0", "Every file was captured.")), sent["Message"])
     check("not counted" not in sent["Message"] and "No action is needed." in lines, sent["Message"])
+
+
+def test_the_notice_of_a_good_month_names_the_sources_behind_their_calendar_and_asks_for_a_look() -> None:
+    store = bucket([], run_record([], ["a__1__x"]))
+    done = carried(store, behind=LATE)
+    sent = store.published[0]
+    lines = sent["Message"].split("\n")
+    check(done["sources_behind"] == LATE and sent["Subject"] == f"Bronze run {RUN} captured 1 file and found 2 sources behind", f"{done} {sent['Subject']}")
+    check("Sources behind their calendar: 2" in lines and all(f"- {line}" in lines for line in LATE), sent["Message"])
+    check("Every file was captured." in lines and "No action is needed." not in lines, sent["Message"])
+
+
+def test_a_calendar_that_cannot_be_read_is_said_in_the_notice_and_the_notice_is_still_sent() -> None:
+    store = bucket([], run_record([], ["a__1__x"]))
+    done = carried(store, behind=None)
+    message = store.published[0]["Message"]
+    check(done["notice"] == "sent" and done["sources_behind"] is None, f"{done}")
+    check("The release calendar of the sources could not be read." in message and "No action is needed." not in message, message)
+
+
+def calendar_code(folder: Path, rows: Callable[[list[dict[str, Any]]], list[dict[str, Any]]], plan: str = HUD_PLAN) -> Path:
+    """The work folder of a job whose code holds the tracked plans, queue and calendar, with the rows of the table changed and the HUD row reading ``plan``."""
+    tracked, held = REPO_ROOT / "config/acquisition", folder / "code/config/acquisition"
+    (held / "baseline_run").mkdir(parents=True)
+    for path in [*tracked.glob("*_plan*.json"), *(tracked / f"baseline_run/{name}.json" for name in ("queue", "capture_specs"))]:
+        shutil.copyfile(path, held / path.relative_to(tracked))
+    table = json.loads((tracked / "publisher_calendar.json").read_text())
+    next(row for row in table["sources"] if row["source_id"] == "HUD")["last_period"]["plans"] = [plan]
+    (held / "publisher_calendar.json").write_text(json.dumps(table | {"sources": rows(table["sources"])}))
+    return folder
+
+
+def job_notice(work: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    """The message of the notice that the job sends for a good month, with the calendar of the code in its work folder."""
+    store = bucket([], run_record([], ["a__1__x"]))
+    monkeypatch.setattr(bronze_run, "notice_storage", lambda: SimpleNamespace(client=store))
+    monkeypatch.setattr("boto3.client", lambda *_args, **_options: store)
+    monkeypatch.setenv("HAI_CAPTURE_ROOT", "raw/")
+    monkeypatch.setenv("ALERTS_TOPIC_ARN", TOPIC)
+    bronze_run.run_notice(bronze_run.Job(RUN, work, BUCKET, (), "real"), [])
+    check(len(store.published) == 1, f"the job sent {len(store.published)} notices")
+    return str(store.published[0]["Message"])
+
+
+def test_the_notice_of_the_job_reads_the_calendar_of_its_own_code_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    message = job_notice(calendar_code(tmp_path, lambda rows: rows), monkeypatch)
+    check("HUD USPS crosswalk (HUD): last planned 2025 Q4, now expected" in message, message)
+
+
+def check_unread_calendar(message: str, error: str, cause: str) -> None:
+    """The notice says that the calendar could not be read, and the log of the job says why."""
+    check("The release calendar of the sources could not be read." in message and "No action is needed." not in message, message)
+    check(cause in error, f"{cause!r} is not in {error!r}")
+
+
+@pytest.mark.parametrize(
+    ("rows", "cause"),
+    [
+        (lambda _rows: [], "every source of the plans exactly once"),
+        (lambda rows: [row for row in rows if row["source_id"] == "MUA"], "missing: ACS, ADJ,"),
+        (lambda rows: [*rows, *(row for row in rows if row["source_id"] == "HUD")], "twice or not planned: HUD)"),
+        (lambda rows: [*rows, *(row for row in rows if row["source_id"] == "MUA")], "twice or not planned: MUA)"),
+        (lambda rows: [row for row in rows if row["source_id"] != "SAIPE"], "missing: SAIPE;"),
+        (lambda rows: [row for row in rows if row["source_id"] != "care-hcahps-cms"], "missing: care-hcahps-cms;"),
+        (lambda rows: [*rows, {"source_id": "GONE", "title": "A source with no plan", "no_calendar": "x"}], "twice or not planned: GONE)"),
+    ],
+    ids=["empty", "one row", "dated source twice", "undated source twice", "queue source missing", "plan source missing", "source with no plan"],
+)
+def test_a_table_that_does_not_name_every_source_once_is_a_calendar_that_cannot_be_read(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    rows: Callable[[list[dict[str, Any]]], list[dict[str, Any]]],
+    cause: str,
+) -> None:
+    message = job_notice(calendar_code(tmp_path, rows), monkeypatch)
+    check_unread_calendar(message, capsys.readouterr().err, cause)
+
+
+@pytest.mark.parametrize("place", ["absolute", "parent", "link"])
+def test_a_plan_outside_the_folder_of_the_plans_is_a_calendar_that_cannot_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], place: str
+) -> None:
+    name = {"absolute": str(tmp_path / "hud.json"), "parent": "../hud.json", "link": "hud.json"}[place]
+    held = calendar_code(tmp_path, lambda rows: rows, name) / "code/config/acquisition"
+    outside = held / name if place == "parent" else tmp_path / "hud.json"
+    shutil.copyfile(REPO_ROOT / "config/acquisition" / HUD_PLAN, outside)
+    if place == "link":
+        (held / name).symlink_to(outside)
+    message = job_notice(tmp_path, monkeypatch)
+    check_unread_calendar(message, capsys.readouterr().err, f"{name} is not in config/acquisition")
 
 
 def test_failed_refused_and_held_files_are_counted_as_the_capture_counts_them_and_a_retry_recovers_one() -> None:

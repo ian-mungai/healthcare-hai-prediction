@@ -1,0 +1,449 @@
+{
+  "note": "The usual release calendar of each source with a plan or a queue unit (scripts/acquisition/publisher_calendar.py). A row changes only by review. delay_days counts from the end of the period to the day by which the publisher has usually released it; it is negative when the release comes before the end. The last planned period is read from the plan files or the queue, never written here.",
+  "schema_version": 1,
+  "sources": [
+    {
+      "source_id": "ACS",
+      "title": "American Community Survey five-year estimates",
+      "period": "calendar_year",
+      "interval_months": 12,
+      "delay_days": 386,
+      "last_period": {
+        "queue_pattern": "(?:acsdt5y|/data/)(?P<year>\\d{4})"
+      },
+      "publisher_page": "https://www.census.gov/programs-surveys/acs/news/data-releases/2025/release-schedule.html",
+      "basis": "The Census release schedule sets the 2021-2025 five-year estimates for Jan 21 2027. The period is the last year of the five."
+    },
+    {
+      "source_id": "ADJ",
+      "title": "Census county adjacency",
+      "period": "calendar_year",
+      "interval_months": 12,
+      "delay_days": -107,
+      "last_period": {
+        "queue_pattern": "county_adjacency(?P<year>\\d{4})\\.txt"
+      },
+      "publisher_page": "https://www2.census.gov/geo/docs/reference/county_adjacency/",
+      "basis": "The Census folder dates the yearly files: 2023 on Aug 9 and Sep 18 2023, 2024 on Aug 20 2024, 2025 on Sep 15 2025, 2026 on Sep 10 2026. The latest day in the year of the last three files is used."
+    },
+    {
+      "source_id": "AHRQ_SYSTEM",
+      "title": "AHRQ Compendium system and hospital linkage",
+      "no_calendar": "AHRQ states no release schedule. Its Compendium has the years 2016, 2018 and 2020 to 2023, revised at irregular dates.",
+      "publisher_page": "https://www.ahrq.gov/chsp/data-resources/compendium.html"
+    },
+    {
+      "source_id": "BLS",
+      "title": "BLS Local Area Unemployment Statistics",
+      "period": "calendar_year",
+      "interval_months": 12,
+      "delay_days": 151,
+      "last_period": {
+        "plans": [
+          "bls_api_plan.json"
+        ],
+        "list": "batches",
+        "year": "end_year"
+      },
+      "publisher_page": "https://www.bls.gov/lau/",
+      "basis": "BLS publishes the annual averages of counties with the yearly substate revisions in May. The end of May is used."
+    },
+    {
+      "source_id": "CA",
+      "title": "California HCAI financial staffing data",
+      "no_calendar": "The queue holds only the documentation of the file formats, which HCAI replaces at no set time.",
+      "publisher_page": "https://data.chhs.ca.gov/dataset/hospital-annual-financial-data-selected-data-pivot-tables"
+    },
+    {
+      "source_id": "CCW-ALGORITHMS",
+      "title": "CCW common and other-condition algorithms",
+      "no_calendar": "The source is one reference document. CCW states no revision schedule.",
+      "publisher_page": "https://www2.ccwdata.org/web/guest/condition-categories-other"
+    },
+    {
+      "source_id": "CHIA",
+      "title": "Massachusetts CHIA",
+      "no_calendar": "The source is the technical appendix of one survey. No schedule of the next survey was found.",
+      "publisher_page": "https://www.chiamass.gov/insights-analysis/access/massachusetts-health-care-workforce-survey/"
+    },
+    {
+      "source_id": "CMS-MUP-DICTIONARIES",
+      "title": "CMS inpatient definitions and revision methodology",
+      "no_calendar": "The source is the documentation of CMS_MEDICARE_PROVIDER and CMS-MUP-DRG, whose rows have the calendar.",
+      "publisher_page": "https://data.cms.gov/provider-summary-by-type-of-service/medicare-inpatient-hospitals/medicare-inpatient-hospitals-by-provider"
+    },
+    {
+      "source_id": "CMS-MUP-DRG",
+      "title": "Medicare Inpatient Hospitals - by Provider and Service",
+      "period": "calendar_year",
+      "interval_months": 12,
+      "delay_days": 508,
+      "last_period": {
+        "queue_pattern": "_DY(?P<year>\\d{2})_"
+      },
+      "publisher_page": "https://data.cms.gov/provider-summary-by-type-of-service/medicare-inpatient-hospitals/medicare-inpatient-hospitals-by-provider-and-service",
+      "basis": "The CMS data catalog (data.json) gives the update as annual. It dates the 2023 data May 22 2025 and the 2024 data Apr 23 2026. The longer delay is used."
+    },
+    {
+      "source_id": "CMS_CHOW",
+      "title": "CMS Hospital Change of Ownership",
+      "period": "quarter",
+      "interval_months": 3,
+      "delay_days": 45,
+      "last_period": {
+        "queue_pattern": " : (?P<year>\\d{4})-(?P<month>\\d{2})-\\d{2}$"
+      },
+      "publisher_page": "https://data.cms.gov/provider-characteristics/hospitals-and-other-facilities/hospital-change-of-ownership",
+      "basis": "The CMS data catalog (data.json) gives the update as quarterly. It dates 2025 Q1 May 15 2025, 2025 Q3 Oct 22 2025, 2025 Q4 Jan 20 2026, 2026 Q1 Apr 20 2026 and 2026 Q3 Oct 19 2026. The longest delay is used."
+    },
+    {
+      "source_id": "CMS_GV",
+      "title": "CMS Medicare Geographic Variation",
+      "period": "calendar_year",
+      "interval_months": 12,
+      "delay_days": 500,
+      "last_period": {
+        "queue_pattern": "/2014-(?P<year>\\d{4})%20Original%20Medicare%20Geographic%20Variation%20Public"
+      },
+      "publisher_page": "https://data.cms.gov/summary-statistics-on-use-and-payments/medicare-geographic-comparisons/medicare-geographic-variation-by-national-state-county",
+      "basis": "The CMS data catalog (data.json) gives the update as annual and dates the file with the 2024 data May 15 2026."
+    },
+    {
+      "source_id": "CMS_HCRIS_PUF",
+      "title": "CMS Hospital Provider Cost Report",
+      "period": "calendar_year",
+      "interval_months": 12,
+      "delay_days": 643,
+      "last_period": {
+        "queue_pattern": "CostReport_(?P<year>\\d{4})_Final"
+      },
+      "publisher_page": "https://data.cms.gov/provider-compliance/cost-reports/hospital-provider-cost-report",
+      "basis": "The CMS data catalog (data.json) gives the update as annual and dates the 2024 file Oct 5 2026, its first release."
+    },
+    {
+      "source_id": "CMS_IPPS",
+      "title": "CMS IPPS final rule impact files, non-CMI fields",
+      "period": "fiscal_year",
+      "interval_months": 12,
+      "delay_days": -422,
+      "last_period": {
+        "queue_pattern": "fy-?(?P<year>\\d{4})"
+      },
+      "publisher_page": "https://www.cms.gov/medicare/payment/prospective-payment-systems/acute-inpatient-pps/fy-2027-ipps-final-rule-home-page",
+      "basis": "The impact file comes with the final rule before the fiscal year starts. The CMS page dates the FY 2027 final rule Aug 4 2026."
+    },
+    {
+      "source_id": "CMS_MEDICARE_PROVIDER",
+      "title": "CMS Medicare Inpatient Hospitals by Provider",
+      "period": "calendar_year",
+      "interval_months": 12,
+      "delay_days": 508,
+      "last_period": {
+        "queue_pattern": "_DY(?P<year>\\d{2})_"
+      },
+      "publisher_page": "https://data.cms.gov/provider-summary-by-type-of-service/medicare-inpatient-hospitals/medicare-inpatient-hospitals-by-provider",
+      "basis": "The CMS data catalog (data.json) gives the update as annual. It dates the 2023 data May 22 2025 and the 2024 data Apr 23 2026. The longer delay is used."
+    },
+    {
+      "source_id": "CMS_OCCMIX",
+      "title": "CMS FY2026 occupational mix RN wage file",
+      "period": "fiscal_year",
+      "interval_months": 12,
+      "delay_days": -422,
+      "last_period": {
+        "queue_pattern": "fy-?(?P<year>\\d{4})"
+      },
+      "publisher_page": "https://www.cms.gov/medicare/payment/prospective-payment-systems/acute-inpatient-pps/wage-index-files/fy-2027-wage-index-home-page",
+      "basis": "The wage index files of a fiscal year are final with the final rule, which the CMS page of the FY 2027 rule dates Aug 4 2026."
+    },
+    {
+      "source_id": "CMS_OWNERS",
+      "title": "CMS Hospital All Owners and Hospital Enrollments",
+      "period": "month",
+      "interval_months": 1,
+      "delay_days": 0,
+      "last_period": {
+        "plans": [
+          "cms_owners_plan.json"
+        ],
+        "list": "releases",
+        "date": "period_end"
+      },
+      "publisher_page": "https://data.cms.gov/provider-characteristics/hospitals-and-other-facilities/hospital-all-owners",
+      "basis": "The CMS data catalog (data.json) gives the update as monthly. It dates the July, October and November 2026 releases inside their month (Jul 27, Oct 19 and Nov 24 2026), so the end of the month is used."
+    },
+    {
+      "source_id": "CMS_POS",
+      "title": "CMS QIES Provider of Services",
+      "period": "quarter",
+      "interval_months": 3,
+      "delay_days": 71,
+      "last_period": {
+        "queue_pattern": "Q(?P<quarter>[1-4])(?:_|%20)(?P<year>\\d{4})"
+      },
+      "publisher_page": "https://data.cms.gov/provider-characteristics/hospitals-and-other-facilities/provider-of-services-file-quality-improvement-and-evaluation-system",
+      "basis": "The CMS data catalog (data.json) gives the update as quarterly. It dates 2025 Q3 Dec 10 2025, 2025 Q4 Jan 12 2026, 2026 Q1 Apr 15 2026, 2026 Q2 Jul 16 2026 and 2026 Q3 Oct 16 2026. The longest delay is used."
+    },
+    {
+      "source_id": "ENROLL",
+      "title": "CMS Hospital Enrollments",
+      "period": "month",
+      "interval_months": 1,
+      "delay_days": 4,
+      "last_period": {
+        "queue_pattern": " : (?P<year>\\d{4})-(?P<month>\\d{2})-\\d{2}$"
+      },
+      "publisher_page": "https://data.cms.gov/provider-characteristics/hospitals-and-other-facilities/hospital-enrollments",
+      "basis": "The CMS data catalog (data.json) gives the update as monthly. It dates February 2026 Mar 4 2026. The seven later releases of 2026 are dated inside their month."
+    },
+    {
+      "source_id": "HCAI_FINANCE",
+      "title": "California complete annual hospital financial disclosure",
+      "no_calendar": "The queue holds only the documentation of the file formats, which HCAI replaces at no set time.",
+      "publisher_page": "https://data.chhs.ca.gov/dataset/hospital-annual-financial-disclosure-report-complete-data-set"
+    },
+    {
+      "source_id": "HCAI_UTIL",
+      "title": "California annual hospital utilization",
+      "period": "calendar_year",
+      "interval_months": 12,
+      "delay_days": 149,
+      "last_period": {
+        "plans": [
+          "hcai_util_2018_2025_plan.json"
+        ],
+        "list": "years",
+        "year": "year"
+      },
+      "publisher_page": "https://data.chhs.ca.gov/dataset/hospital-annual-utilization-report",
+      "basis": "The California open data portal created the 2025 file on May 29 2026."
+    },
+    {
+      "source_id": "HHS",
+      "title": "HHS hospital COVID/influenza capacity weekly PUF",
+      "no_calendar": "The series ended: the duty of hospitals to report ended on May 1 2024 (source registry).",
+      "publisher_page": "https://healthdata.gov/Hospital/COVID-19-Reported-Patient-Impact-and-Hospital-Capa/anag-cw7u"
+    },
+    {
+      "source_id": "HHS_CAPACITY",
+      "title": "HHS corrected weekly facility hospital capacity",
+      "no_calendar": "The series ended: the duty of hospitals to report ended on May 1 2024 (source registry).",
+      "publisher_page": "https://healthdata.gov/Hospital/COVID-19-Reported-Patient-Impact-and-Hospital-Capa/anag-cw7u"
+    },
+    {
+      "source_id": "HPSA",
+      "title": "HRSA primary-care shortage designations",
+      "no_calendar": "HRSA replaces the one current file every day and keeps no periods, so each monthly run fetches the newest state.",
+      "publisher_page": "https://data.hrsa.gov/data/download?titleFilter=Shortage+Areas"
+    },
+    {
+      "source_id": "HSA",
+      "title": "CMS Hospital Service Area",
+      "period": "calendar_year",
+      "interval_months": 12,
+      "delay_days": 253,
+      "last_period": {
+        "queue_pattern": "Hospital_Service_Area_(?P<year>\\d{4})\\.csv"
+      },
+      "publisher_page": "https://data.cms.gov/provider-summary-by-type-of-service/medicare-inpatient-hospitals/hospital-service-area",
+      "basis": "The CMS data catalog (data.json) gives the update as annual. It dates the 2023 data Jul 26 2024, 2024 Sep 10 2025 and 2025 Jul 6 2026. The longest delay is used."
+    },
+    {
+      "source_id": "HUD",
+      "title": "HUD USPS crosswalk",
+      "period": "quarter",
+      "interval_months": 3,
+      "delay_days": 71,
+      "last_period": {
+        "plans": [
+          "hud_api_plan.json",
+          "hud_api_plan_2021q2_2025q4.json",
+          "hud_xlsx_plan_2010q1_2020q4.json"
+        ],
+        "list": "batches",
+        "year": "year",
+        "quarter": "quarter"
+      },
+      "publisher_page": "https://www.huduser.gov/portal/datasets/usps_crosswalk.html",
+      "basis": "HUD updates the files quarterly. Its page dates 2025 Q3 Dec 10 2025 and 2025 Q4 Feb 9 2026. The longer delay is used."
+    },
+    {
+      "source_id": "MARY",
+      "title": "Maryland NSP I",
+      "no_calendar": "The source is the guide and the form of one state program, with no dated periods.",
+      "publisher_page": "https://nursesupport.maryland.gov/Pages/nsp-i-reports.aspx"
+    },
+    {
+      "source_id": "MMD",
+      "title": "CMS Mapping Medicare Disparities and CCW algorithms",
+      "period": "calendar_year",
+      "interval_months": 12,
+      "delay_days": 543,
+      "last_period": {
+        "queue_pattern": "[?&]year=(?P<year>\\d{1,2})&"
+      },
+      "publisher_page": "https://www.cms.gov/about-cms/agency-information/omh/downloads/mapping-technical-documentation.pdf",
+      "basis": "The revision history of the CMS technical documentation adds one data year a year and dates the final 2022 claims Jun 26 2024."
+    },
+    {
+      "source_id": "MUA",
+      "title": "HRSA medically underserved areas",
+      "no_calendar": "HRSA replaces the one current file every day and keeps no periods, so each monthly run fetches the newest state.",
+      "publisher_page": "https://data.hrsa.gov/data/download?titleFilter=Shortage+Areas"
+    },
+    {
+      "source_id": "ONC_PI",
+      "title": "ONC hospital PI to certified-product linkage",
+      "no_calendar": "ONC states no schedule. The meaningful use file ended with 2017, and the linkage file for 2023 and 2024 was last updated in January 2026.",
+      "publisher_page": "https://healthit.gov/data/datasets/certified-health-information-technology-reported-by-hospitals-for-promoting-interoperability-performance/"
+    },
+    {
+      "source_id": "PLACES",
+      "title": "CDC PLACES county estimates",
+      "period": "calendar_year",
+      "interval_months": 12,
+      "delay_days": 0,
+      "last_period": {
+        "queue_pattern": " (?P<year>\\d{4})(?: release)?$"
+      },
+      "publisher_page": "https://www.cdc.gov/places/faqs/",
+      "basis": "A release has the name of its year. The CDC list of releases has one each year from 2020 to 2025, in months from July to December, so the end of the year is used."
+    },
+    {
+      "source_id": "PSI13",
+      "title": "AHRQ PSI13",
+      "period": "calendar_year",
+      "interval_months": 12,
+      "delay_days": -122,
+      "last_period": {
+        "queue_pattern": "/PSI/V(?P<year>\\d{4})/"
+      },
+      "publisher_page": "https://qualityindicators.ahrq.gov/measures/PSI_TechSpec",
+      "basis": "AHRQ releases a version each year with the name of the year. The change logs and software guides date them July 2021, July 2022, August 2023, July 2024 and August 2025. The end of August is used."
+    },
+    {
+      "source_id": "PSI90",
+      "title": "AHRQ PSI90",
+      "period": "calendar_year",
+      "interval_months": 12,
+      "delay_days": -122,
+      "last_period": {
+        "queue_pattern": "/PSI/V(?P<year>\\d{4})/"
+      },
+      "publisher_page": "https://qualityindicators.ahrq.gov/measures/PSI_TechSpec",
+      "basis": "AHRQ releases a version each year with the name of the year. The change logs and software guides date them July 2021, July 2022, August 2023, July 2024 and August 2025. The end of August is used."
+    },
+    {
+      "source_id": "RUCA",
+      "title": "USDA Rural-Urban Commuting Area Codes",
+      "period": "calendar_year",
+      "interval_months": 120,
+      "delay_days": 1730,
+      "last_period": {
+        "queue_pattern": "/(?P<year>\\d{4})-rural-urban-commuting"
+      },
+      "publisher_page": "https://www.ers.usda.gov/data-products/rural-urban-commuting-area-codes",
+      "basis": "The codes follow each decennial census. The USDA page dates the last 2020 file Sep 26 2025."
+    },
+    {
+      "source_id": "RUCC",
+      "title": "USDA Rural-Urban Continuum Codes",
+      "period": "calendar_year",
+      "interval_months": 120,
+      "delay_days": 22,
+      "last_period": {
+        "queue_pattern": "/(?P<year>\\d{4})-rural-urban-continuum"
+      },
+      "publisher_page": "https://www.ers.usda.gov/data-products/rural-urban-continuum-codes",
+      "basis": "USDA updates the codes each decade (1983, 1993, 2003, 2013 and 2023). Its page dates the 2023 codes Jan 22 2024."
+    },
+    {
+      "source_id": "SAHIE",
+      "title": "Census Small Area Health Insurance Estimates",
+      "period": "calendar_year",
+      "interval_months": 12,
+      "delay_days": 583,
+      "last_period": {
+        "queue_pattern": "sahie-(?P<year>\\d{4})-csv"
+      },
+      "publisher_page": "https://www.census.gov/programs-surveys/sahie/newsroom/updates.html",
+      "basis": "The Census folder dates the 2023 files Jul 31 2025 and the 2024 files Aug 6 2026. The page plans the 2025 estimates for summer 2027."
+    },
+    {
+      "source_id": "SAIPE",
+      "title": "Census Small Area Income and Poverty Estimates",
+      "period": "calendar_year",
+      "interval_months": 12,
+      "delay_days": 344,
+      "last_period": {
+        "queue_pattern": "est(?P<year>\\d{2})all"
+      },
+      "publisher_page": "https://www.census.gov/programs-surveys/saipe/newsroom/updates.html",
+      "basis": "The Census folder dates the 2025 estimates Dec 10 2026. The page plans the 2026 estimates for December 2027."
+    },
+    {
+      "source_id": "SVI",
+      "title": "CDC/ATSDR Social Vulnerability Index",
+      "period": "calendar_year",
+      "interval_months": 24,
+      "delay_days": 517,
+      "last_period": {
+        "queue_pattern": "[?&]year=(?P<year>\\d{4})&"
+      },
+      "publisher_page": "https://www.atsdr.cdc.gov/place-health/php/svi/svi-data-documentation-download.html",
+      "basis": "ATSDR releases a database for every second year. Its news page dates the 2022 data May 2024. The end of May is used."
+    },
+    {
+      "source_id": "WONDER",
+      "title": "CDC WONDER age-adjusted mortality",
+      "period": "calendar_year",
+      "interval_months": 12,
+      "delay_days": 394,
+      "last_period": {
+        "plans": [
+          "wonder_export_plan.json"
+        ],
+        "list": "databases",
+        "year": "years"
+      },
+      "publisher_page": "https://www.cdc.gov/nchs/pressroom/releases/20260129.html",
+      "basis": "NCHS released the final 2024 death data on Jan 29 2026. CDC WONDER states no day of its own."
+    },
+    {
+      "source_id": "care-hcahps-cms",
+      "title": "Hospital patient experience (HCAHPS)",
+      "no_calendar": "The plan is a closed set of 2017 and 2018 files from the NBER mirror. New releases come with main-hai-pdc.",
+      "publisher_page": "https://data.nber.org/compare/hospital/"
+    },
+    {
+      "source_id": "care-timely-cms",
+      "title": "Hospital timely and effective care",
+      "no_calendar": "The plan is a closed set of 2017 and 2018 files from the NBER mirror. New releases come with main-hai-pdc.",
+      "publisher_page": "https://data.nber.org/compare/hospital/"
+    },
+    {
+      "source_id": "main-cmi-ipps",
+      "title": "CMS IPPS source-specific non-transfer-adjusted Case Mix Index",
+      "period": "fiscal_year",
+      "interval_months": 12,
+      "delay_days": -422,
+      "last_period": {
+        "queue_pattern": "fy-?(?P<year>\\d{4})"
+      },
+      "publisher_page": "https://www.cms.gov/medicare/payment/prospective-payment-systems/acute-inpatient-pps/fy-2027-ipps-final-rule-home-page",
+      "basis": "The case mix index file comes with the final rule before the fiscal year starts. The CMS page dates the FY 2027 final rule Aug 4 2026."
+    },
+    {
+      "source_id": "main-hai-pdc",
+      "title": "CMS hospital HAI SIRs and separate historical-SIR candidates",
+      "period": "release",
+      "interval_months": 3,
+      "delay_days": 15,
+      "last_period": {
+        "queue_pattern": "/hospitals_(?P<year>\\d{4})-(?P<month>\\d{2})-(?P<day>\\d{2})\\.zip"
+      },
+      "publisher_page": "https://qualitynet.cms.gov/inpatient/public-reporting",
+      "basis": "CMS updates the hospital data quarterly. The archive names of the queue date the releases: the longest gap since 2025 is Apr 30 to Aug 14 2025, which is 15 days over three months."
+    }
+  ]
+}

@@ -1,11 +1,13 @@
-"""The monthly hold report: which files a publisher shows that the locked queue does not hold, named for the owner. Nothing is added to a queue.
+"""The monthly hold report: which files a publisher shows that the locked queue does not hold and which sources are behind their release calendar, named
+for the owner. Nothing is added to a queue.
 
 A listing names the files a publisher shows now, each with its source, URL, role and collector mode. A file the locked queue already holds is counted and
 not reported. Every other file is held: it is captured only after the owner reviews it and adds it to the queue, and no step of a DAG waits for that review.
 Each held file carries notes that name what would keep it out of a queue today (a host outside the approved hosts file, an unknown file role, a collector
-outside the plain task lane); a note changes nothing, because every new file is held. The module only reads records and builds the report: it fetches no
-listing, requests no file, makes no AWS call and starts no capture. The report sits under the monthly run's record folder in ``plan_rebuild/``, as a
-machine-readable ``report.json`` and a human-readable ``report.txt``.
+outside the plain task lane); a note changes nothing, because every new file is held. The calendar part (``publisher_calendar``) names each source whose
+publisher should have released a newer period than the last planned one. A part that cannot be read never hides the other. The module only reads records
+and builds the report: it fetches no listing, requests no file, makes no AWS call and starts no capture. The report sits under the monthly run's record
+folder in ``plan_rebuild/``, as a machine-readable ``report.json`` and a human-readable ``report.txt``.
 """
 
 from __future__ import annotations
@@ -16,7 +18,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from scripts.acquisition import redownload
+from scripts.acquisition import publisher_calendar, redownload
 from scripts.acquisition.transport import CaptureError
 
 REPORT_FOLDER = "plan_rebuild"
@@ -70,6 +72,15 @@ class Decision:
 
     held: tuple[Held, ...]
     known: int
+
+
+@dataclass(frozen=True)
+class Pages:
+    """What the index pages gave: the decision on their files, the pages not read and the links outside the reviewed paths."""
+
+    decision: Decision
+    unreached: list[dict[str, str]]
+    outside: list[dict[str, str]]
 
 
 def read_entries(entries: object) -> list[Candidate]:
@@ -131,14 +142,16 @@ def require_run(run_id: str) -> None:
         raise CaptureError("The run id is not a run id.")
 
 
-def report(decision: Decision, run_id: str, unreached: list[dict[str, str]], outside: list[dict[str, str]]) -> dict[str, Any]:
-    """The machine-readable report: the count the queue already holds, each held file with its notes, the pages not read and the links outside the paths."""
+def report(pages: Pages | None, standing: publisher_calendar.Standing | None, run_id: str) -> dict[str, Any]:
+    """The machine-readable report. The index pages give the count the queue already holds, each held file with its notes, the pages not read and the links
+    outside the paths. The release calendar gives the sources behind it and the sources without one. A part that is None could not be read: ``not_read``
+    names it."""
     require_run(run_id)
-    return {
-        "kind": "plan_rebuild_report",
-        "run_id": run_id,
-        "known": decision.known,
-        "held": [
+    document: dict[str, Any] = {"kind": "plan_rebuild_report", "run_id": run_id}
+    if missing := [name for name, part in (("listing", pages), ("calendar", standing)) if part is None]:
+        document["not_read"] = missing
+    if pages is not None:
+        held = [
             {
                 "source_id": item.candidate.source_id,
                 "url": item.candidate.url,
@@ -146,32 +159,62 @@ def report(decision: Decision, run_id: str, unreached: list[dict[str, str]], out
                 "mode": item.candidate.mode,
                 "notes": list(item.notes),
             }
-            for item in decision.held
-        ],
-        "unreached": unreached,
-        "outside": outside,
-    }
+            for item in pages.decision.held
+        ]
+        document |= {"known": pages.decision.known, "held": held, "unreached": pages.unreached, "outside": pages.outside}
+    if standing is not None:
+        behind = [
+            {
+                "source_id": item.source_id,
+                "title": item.title,
+                "last_planned": item.last_planned,
+                "expected": item.expected,
+                "due_since": item.since.isoformat(),
+                "publisher_page": item.page,
+            }
+            for item in standing.behind
+        ]
+        document |= {"behind": behind, "no_calendar": [dict(row) for row in standing.no_calendar]}
+    return document
 
 
-def report_text(decision: Decision, run_id: str, unreached: list[dict[str, str]], outside: list[dict[str, str]]) -> str:
-    """The same report for the owner, who reviews the held files: what is new, and what could not be read."""
+def report_text(pages: Pages | None, standing: publisher_calendar.Standing | None, run_id: str) -> str:
+    """The same report for the owner, who reviews the held files and the late sources: what is new, what is due and what could not be read."""
     require_run(run_id)
+    return "\n".join([f"Plan rebuild of run {run_id}", *page_lines(pages), "", *calendar_lines(standing)]) + "\n"
+
+
+def page_lines(pages: Pages | None) -> list[str]:
+    if pages is None:
+        return ["The index pages could not be compared with the queue, so new files are not named."]
     lines = [
-        f"Plan rebuild of run {run_id}",
-        f"Held for review: {len(decision.held)}. Already in the queue: {decision.known}. Nothing was added to any queue.",
+        f"Held for review: {len(pages.decision.held)}. Already in the queue: {pages.decision.known}. Nothing was added to any queue.",
         "",
         "Held files are not captured until you review them.",
     ]
-    for item in decision.held:
+    for item in pages.decision.held:
         lines.append(f"- {item.candidate.url} (source {item.candidate.source_id}, role {item.candidate.role}, collector {item.candidate.mode})")
         lines.extend(f"    Note: {NOTES[note]}." for note in item.notes)
-    if unreached:
-        lines.extend(["", f"Index pages not read: {len(unreached)}."])
-        lines.extend(f"- {row['url']} (source {row['source_id']}): {PAGE_REASONS[row['reason']]}." for row in unreached)
-    if outside:
-        lines.extend(["", f"Links not listed: {len(outside)}."])
-        lines.extend(f"- {row['url']} (source {row['source_id']}): {PAGE_REASONS[row['reason']]}." for row in outside)
-    return "\n".join(lines) + "\n"
+    if pages.unreached:
+        lines.extend(["", f"Index pages not read: {len(pages.unreached)}."])
+        lines.extend(f"- {row['url']} (source {row['source_id']}): {PAGE_REASONS[row['reason']]}." for row in pages.unreached)
+    if pages.outside:
+        lines.extend(["", f"Links not listed: {len(pages.outside)}."])
+        lines.extend(f"- {row['url']} (source {row['source_id']}): {PAGE_REASONS[row['reason']]}." for row in pages.outside)
+    return lines
+
+
+def calendar_lines(standing: publisher_calendar.Standing | None) -> list[str]:
+    if standing is None:
+        return ["The release calendar could not be read, so sources behind it are not named."]
+    lines = [f"Sources behind their calendar: {len(standing.behind)}."]
+    if standing.behind:
+        lines.append("Each publisher should have released a newer period than the last planned one. Check its page, then add the period to the plan by review.")
+    lines.extend(f"- {publisher_calendar.line_of(item)}" for item in standing.behind)
+    if standing.no_calendar:
+        lines.extend(["", f"Sources with no calendar: {len(standing.no_calendar)}."])
+        lines.extend(f"- {row['title']} ({row['source_id']}): no calendar. {row['reason']}" for row in standing.no_calendar)
+    return lines
 
 
 def report_keys(root: str, run_id: str) -> tuple[str, str]:

@@ -28,7 +28,7 @@ import tarfile
 import threading
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -43,6 +43,7 @@ from scripts.acquisition import (
     listing_readers,
     manual_stale,
     plan_rebuild,
+    publisher_calendar,
     publisher_lanes,
     publisher_metrics,
     stored_mirror,
@@ -372,23 +373,45 @@ def require_bootstrap(storage: Any, root: str) -> None:
 SOURCES_FILE = "config/acquisition/listing_sources.json"
 
 
-def write_plan_report(run: capture_mode.CaptureRun, bundle: Path, links_of: listing_fetch.LinksOf, emit: Callable[[dict], None]) -> None:
-    """Read the reviewed index pages and store the month's hold report: every file the pages show that the tracked queue does not hold, for the owner. It adds
-    nothing to a queue and never fails the run: a report that cannot be built or stored is said so in one fixed line."""
+def read_pages(bundle: Path, links_of: listing_fetch.LinksOf) -> plan_rebuild.Pages | None:
+    """What the reviewed index pages show that the tracked queue does not hold, or None when that comparison cannot be made."""
     try:
         sources = listing_fetch.read_sources(json.loads(Path(SOURCES_FILE).read_text(encoding="utf-8")))
         hosts = json.loads((bundle / "publisher_hosts_scope.json").read_text(encoding="utf-8"))
         queue = json.loads((bundle / "queue.json").read_text(encoding="utf-8"))
         listing = listing_fetch.build_listing(sources, frozenset(hosts["hosts"]), links_of)
         decision = plan_rebuild.decide(plan_rebuild.read_entries(listing.entries), plan_rebuild.reference_from(queue, hosts))
+    except (CaptureError, OSError, ValueError, KeyError, TypeError):
+        return None
+    return plan_rebuild.Pages(decision, listing.unreached, listing.outside)
+
+
+def read_standing(today: date) -> publisher_calendar.Standing | None:
+    """The sources behind their release calendar on a day, or None when the tracked calendar cannot be read."""
+    try:
+        return publisher_calendar.read(Path.cwd(), today)
+    except publisher_calendar.CalendarError:
+        return None
+
+
+def write_plan_report(run: capture_mode.CaptureRun, bundle: Path, links_of: listing_fetch.LinksOf, emit: Callable[[dict], None], today: date) -> None:
+    """Store the month's hold report for the owner: every file the reviewed index pages show that the tracked queue does not hold, and every source behind
+    its release calendar on ``today``. The two parts are read apart, so one that fails does not hide the other. It adds nothing to a queue and never fails the
+    run: a report that has no part or cannot be stored is said so in one fixed line."""
+    pages, standing = read_pages(bundle, links_of), read_standing(today)
+    if pages is None and standing is None:
+        emit({"plan_rebuild": "not_written"})
+        return
+    try:
         machine, human = plan_rebuild.report_keys(run.root, run.run_id)
-        document = plan_rebuild.report(decision, run.run_id, listing.unreached, listing.outside)
+        document = plan_rebuild.report(pages, standing, run.run_id)
         capture_mode.put_once(run, machine, json.dumps(document, sort_keys=True, separators=(",", ":")).encode())
-        capture_mode.put_once(run, human, plan_rebuild.report_text(decision, run.run_id, listing.unreached, listing.outside).encode())
+        capture_mode.put_once(run, human, plan_rebuild.report_text(pages, standing, run.run_id).encode())
     except (CaptureError, StorageError, OSError, ValueError, KeyError, TypeError, ClientError):
         emit({"plan_rebuild": "not_written"})
         return
-    emit({"plan_rebuild": "written", "held": len(decision.held), "known": decision.known, "unreached": len(listing.unreached)})
+    counted = {name: len(document[name]) for name in ("held", "unreached", "behind") if name in document}
+    emit({"plan_rebuild": "written"} | counted | {name: document[name] for name in ("known", "not_read") if name in document})
 
 
 def main(
@@ -501,7 +524,7 @@ def publish(
     if problems:
         emit(problem_summary(problems))
     if env["PUBLISHER_RUN_KIND"] == "monthly":
-        write_plan_report(run, bundle, links_of or listing_readers.links_reader(workspace_of(env) / "listing"), emit)
+        write_plan_report(run, bundle, links_of or listing_readers.links_reader(workspace_of(env) / "listing"), emit, run.clock().date())
     if problems:
         failure = EvidenceCheckFailed(f"The evidence check found {len(problems)} problem{'s' if len(problems) != 1 else ''} in the run.", problems)
         phase_failure.emit_error("check", failure)

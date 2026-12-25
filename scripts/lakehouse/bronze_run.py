@@ -57,6 +57,7 @@ from typing import Any
 from orchestration import ingestion_schedule
 from orchestration.training_contract import PIPELINE_DAG, PIPELINE_RUN, compose_run_id, run_id_parts, run_id_pattern
 from scripts import data_key, metrics_push, phase_failure, resource_peaks, s3_listing
+from scripts.acquisition import publisher_calendar
 from scripts.infrastructure import startup_check
 from scripts.lakehouse import bronze, bronze_mirror, bronze_notice, bronze_pin, provenance, task_capacity
 from scripts.lakehouse.bronze_dispatch import NAMESPACES, SKIPPED_REASON, DispatchError, check_dispatch, check_skipped
@@ -615,10 +616,19 @@ def read_counted_record(client: Any, bucket: str, key: str) -> tuple[dict[str, A
 
 
 def record_carried_over(
-    client: Any, bucket: str, run: str, root: str, *, topic: str, notify: Any = None, skipped: Sequence[dict[str, str]] = ()
+    client: Any,
+    bucket: str,
+    run: str,
+    root: str,
+    *,
+    topic: str,
+    notify: Any = None,
+    skipped: Sequence[dict[str, str]] = (),
+    behind: Sequence[str] | None = (),
 ) -> dict[str, Any]:
     """Count the source files the ingestion run's capture captured, failed and held, name the files that no run of its retry period captured and the tables
-    the stage left out (``skipped``, each with its reason), in the bronze run record and in the owner notice.
+    the stage left out (``skipped``, each with its reason), in the bronze run record and in the owner notice. Both also name the sources behind their release
+    calendar (``behind``, None when the calendar could not be read).
 
     Bronze loads the latest capture of every file, so a file still missing after the retry period keeps its earlier capture. The counts are those of the
     capture's own check over every run record read, the original and the retry days (``ingestion_schedule.capture_counts``). A run record that is missing
@@ -647,7 +657,7 @@ def record_carried_over(
     original, retries = ingestion_schedule.ingestion_runs_of(run)
     folder, key = f"{root}ingestion_runs/", f"lakehouse/bronze_runs/{run}/carried_over.json"
     document: dict[str, Any] = {"schema": 1, "bronze_run": run, "ingestion_run": original, "retry_runs": list(retries), "skipped_tables": list(skipped)}
-    document["carried_over"] = None
+    document |= {"carried_over": None, "sources_behind": None if behind is None else list(behind)}
     try:
         earlier = read_own_record(client, bucket, key)
         if earlier is not None:
@@ -674,7 +684,7 @@ def record_carried_over(
         elif not topic:
             document["notice"] = "not sent: no alerts topic"
         else:
-            subject, message = bronze_notice.carried_over_notice(run, original, counts, files, skipped, unread, list(found))
+            subject, message = bronze_notice.carried_over_notice(run, original, counts, files, skipped, unread, list(found), behind)
             if notify is None:
                 import boto3
 
@@ -815,11 +825,26 @@ def record_mirror_attempt(job: Job, report: dict[str, Any], report_bytes: bytes,
     sys.stdout.write(f"mirror attempt record {outcome}: {key}\n")
 
 
+def sources_behind(job: Job) -> list[str] | None:
+    """One line for each source behind its release calendar today, from the tracked files of the job's code, or None when they cannot be read."""
+    try:
+        return [publisher_calendar.line_of(item) for item in publisher_calendar.read(job.code, datetime.now(UTC).date()).behind]
+    except publisher_calendar.CalendarError as error:
+        sys.stderr.write(f"bronze_run: {error}\n")
+        return None
+
+
 def run_notice(job: Job, skipped: Sequence[dict[str, str]]) -> None:
     """The optional capture notice of a real run: nothing in it, not even the creation of its client, fails the check."""
     try:
         done = record_carried_over(
-            notice_storage().client, job.bucket, job.run, os.environ.get("HAI_CAPTURE_ROOT", ""), topic=os.environ.get("ALERTS_TOPIC_ARN", ""), skipped=skipped
+            notice_storage().client,
+            job.bucket,
+            job.run,
+            os.environ.get("HAI_CAPTURE_ROOT", ""),
+            topic=os.environ.get("ALERTS_TOPIC_ARN", ""),
+            skipped=skipped,
+            behind=sources_behind(job),
         )
         files = done["carried_over"]
         sys.stdout.write(f"carried over: {'unknown' if files is None else len(files)} files; notice {done['notice']}\n")

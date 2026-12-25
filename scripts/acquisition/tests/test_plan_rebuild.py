@@ -70,11 +70,11 @@ def test_the_report_names_the_held_files_the_unreached_pages_and_the_links_outsi
     decision = decide([entry()])
     unreached = [{"source_id": "SRC", "url": "https://data.example.gov/files/", "reason": "index_unreadable"}]
     outside = [{"source_id": "SRC", "url": "https://data.example.gov/x/measures_2026.csv", "reason": "outside_reviewed_paths"}]
-    found = plan_rebuild.report(decision, RUN, unreached, outside)
+    found = plan_rebuild.report(plan_rebuild.Pages(decision, unreached, outside), None, RUN)
     check(found["kind"] == "plan_rebuild_report" and found["run_id"] == RUN and found["known"] == 0, f"{found}")
     check([item["url"] for item in found["held"]] == [URL] and found["unreached"] == unreached and found["outside"] == outside, f"{found}")
     check("added" not in json.dumps(found) and "locked" not in json.dumps(found), "the report adds nothing to a queue")
-    text = plan_rebuild.report_text(decision, RUN, unreached, outside)
+    text = plan_rebuild.report_text(plan_rebuild.Pages(decision, unreached, outside), None, RUN)
     check(
         URL in text and "https://data.example.gov/files/" in text and "Nothing was added to any queue." in text,
         f"the text names the file, the page and the rule: {text}",

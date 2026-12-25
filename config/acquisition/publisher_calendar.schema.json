@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Release calendar of the publishers",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["note", "schema_version", "sources"],
+  "properties": {
+    "note": {"type": "string", "minLength": 1},
+    "schema_version": {"const": 1},
+    "sources": {"type": "array", "minItems": 1, "items": {"oneOf": [{"$ref": "#/$defs/dated"}, {"$ref": "#/$defs/undated"}]}}
+  },
+  "$defs": {
+    "text": {"type": "string", "minLength": 1},
+    "page": {"type": "string", "pattern": "^https://"},
+    "dated": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source_id", "title", "period", "interval_months", "delay_days", "last_period", "publisher_page", "basis"],
+      "properties": {
+        "source_id": {"$ref": "#/$defs/text"},
+        "title": {"$ref": "#/$defs/text"},
+        "period": {"enum": ["month", "quarter", "calendar_year", "fiscal_year", "release"]},
+        "interval_months": {"type": "integer", "minimum": 1},
+        "delay_days": {"type": "integer"},
+        "last_period": {"oneOf": [{"$ref": "#/$defs/queue"}, {"$ref": "#/$defs/plan_year"}, {"$ref": "#/$defs/plan_date"}]},
+        "publisher_page": {"$ref": "#/$defs/page"},
+        "basis": {"$ref": "#/$defs/text"}
+      }
+    },
+    "undated": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source_id", "title", "no_calendar", "publisher_page"],
+      "properties": {
+        "source_id": {"$ref": "#/$defs/text"},
+        "title": {"$ref": "#/$defs/text"},
+        "no_calendar": {"$ref": "#/$defs/text"},
+        "publisher_page": {"$ref": "#/$defs/page"}
+      }
+    },
+    "queue": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["queue_pattern"],
+      "properties": {"queue_pattern": {"type": "string", "pattern": "\\(\\?P<year>"}}
+    },
+    "plans": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": "^[a-z0-9_]+\\.json$"}, "uniqueItems": true},
+    "plan_year": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["plans", "list", "year"],
+      "properties": {"plans": {"$ref": "#/$defs/plans"}, "list": {"$ref": "#/$defs/text"}, "year": {"$ref": "#/$defs/text"}, "quarter": {"$ref": "#/$defs/text"}}
+    },
+    "plan_date": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["plans", "list", "date"],
+      "properties": {"plans": {"$ref": "#/$defs/plans"}, "list": {"$ref": "#/$defs/text"}, "date": {"$ref": "#/$defs/text"}}
+    }
+  }
+}

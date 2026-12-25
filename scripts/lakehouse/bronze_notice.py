@@ -37,12 +37,14 @@ def carried_over_notice(
     skipped: Sequence[Mapping[str, str]] = (),
     unread: Mapping[str, str] | None = None,
     read: Sequence[str] = (),
+    behind: Sequence[str] | None = (),
     now: datetime | None = None,
 ) -> tuple[str, str]:
     """The subject and the message of the owner notice of a bronze run, sent for every run that follows a capture: the files the capture captured, failed
     and held (``counts``, None when no run record could be read, otherwise the counts of the records that were read), the files still not captured, the
     tables the stage left out with their reasons, the capture records it read (``read``) and one line for each run record that could not be read
-    (``unread``, the run and why), and says a good month only when every record was read.
+    (``unread``, the run and why), and says a good month only when every record was read. It also names each source behind its release calendar
+    (``behind``, one line for each source, None when the calendar could not be read).
 
     The message names the bronze run and the capture runs by ID (the two Airflow lines under "Where to look"). Every claim about the file list or the
     message text refers to the email itself. Each list shows at most ``NOTICE_LIST_LIMIT`` names, and the whole message stays within the byte limit of the
@@ -82,10 +84,26 @@ def carried_over_notice(
         pieces.append(f"captured {count(counts['captured'], 'file')}")
         happened.append("Every file was captured.")
         affects.append("No file is missing and no table was left out.")
-        next_steps.append("No action is needed.")
+        if behind is not None and not behind:
+            next_steps.append("No action is needed.")
+    if behind is None:
+        happened.append("The release calendar of the sources could not be read.")
+        affects.append("The notice does not name the sources that are behind their calendar.")
+        next_steps.append("Find out why the release calendar could not be read.")
+    elif behind:
+        one = len(behind) == 1
+        pieces.append(f"found {count(len(behind), 'source')} behind")
+        happened.append(f"{count(len(behind), 'source')} {'is' if one else 'are'} behind the usual release calendar of the publisher.")
+        affects.append(f"The tables of {'this source' if one else 'these sources'} stop at the last planned period.")
+        next_steps.append("Open the page of each source in the list below.\nIf the newer period is there, add it to the plan by review.")
+        details.append(f"Sources behind their calendar: {len(behind)}")
     lists = [
         (title, items)
-        for title, items in (("Carried-over files", list(files)), ("Skipped tables", [f"{i['table']} ({i['reason']})" for i in skipped]))
+        for title, items in (
+            ("Carried-over files", list(files)),
+            ("Skipped tables", [f"{i['table']} ({i['reason']})" for i in skipped]),
+            ("Late sources", list(behind or ())),
+        )
         if items
     ]
     retries = ingestion_schedule.ingestion_runs_of(bronze_run)[1]
