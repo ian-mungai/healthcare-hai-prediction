@@ -176,16 +176,17 @@ hhs as (
 
 onc_periods as (
     -- One performance period per facility; the latest that ends before the start is chosen below, the later start when two end on the same day [590] [591].
+    -- A list and a count need the name or ID of every product of the period: with one missing they have no value, never a part or 0.
     select
         ccn,
         start_date,
         end_date,
         count(distinct meets_criteria_for_promoting_interoperability_of_ehrs) as flag_versions,
         case when bool_or(meets_criteria_for_promoting_interoperability_of_ehrs) then 'Y' else 'N' end as flag,
-        string_agg(distinct developer_name, '; ' order by developer_name) as developers,
-        count(distinct developer_name) as developer_count,
-        count(distinct chpl_id) as products,
-        string_agg(distinct cehrt_id, '; ' order by cehrt_id) as cehrt_ids
+        case when count(developer_name) = count(*) then string_agg(distinct developer_name, '; ' order by developer_name) end as developers,
+        case when count(developer_name) = count(*) then count(distinct developer_name) end as developer_count,
+        case when count(chpl_id) = count(*) then count(distinct chpl_id) end as products,
+        case when count(cehrt_id) = count(*) then string_agg(distinct cehrt_id, '; ' order by cehrt_id) end as cehrt_ids
     from {{ ref('fct_onc_ehr_product') }}
     where ccn is not null
     group by
@@ -239,10 +240,12 @@ onc as (
 ),
 
 enrollment_ccns as (
-    -- Owner rows reach a hospital only through an enrollment ID with a CCN [593].
+    -- Owner rows reach a hospital only through an enrollment ID with a CCN [593], as the enrollment file of the same month lists it: an enrollment can
+    -- move to another hospital.
     select distinct
         enrollment_id,
-        ccn
+        ccn,
+        period_end
     from {{ ref('fct_enrollment_release') }}
     where
         enrollment_id is not null
@@ -250,15 +253,18 @@ enrollment_ccns as (
 ),
 
 owner_links as (
-    -- Each owner release and the hospitals its enrollments reach.
+    -- Each owner release and the hospitals that its enrollments have in the month of the release.
     select distinct
         owners.member_sha256,
         enrollment_ccns.ccn,
         periods.period_start,
         periods.period_end
     from {{ ref('fct_hospital_owner_release') }} as owners
-    inner join enrollment_ccns on owners.enrollment_id = enrollment_ccns.enrollment_id
     inner join {{ ref('ownership_release_periods') }} as periods on owners.member_sha256 = periods.member_sha256
+    inner join enrollment_ccns
+        on
+            owners.enrollment_id = enrollment_ccns.enrollment_id
+            and periods.period_end = enrollment_ccns.period_end
 ),
 
 owner_latest as (
@@ -296,38 +302,51 @@ owner_flags as (
         on
             owner_rows.enrollment_id = enrollment_ccns.enrollment_id
             and owner_latest.ccn = enrollment_ccns.ccn
+            and owner_latest.period_end = enrollment_ccns.period_end
     where owner_latest.recency = 1
 ),
 
-owners as (
-    -- Y when any qualifying owner reports the flag, otherwise not_reported, never N [592]. A release without the flag columns has no owner count.
+owner_controls as (
+    -- Each owner row beside each control, with the flag that the control reads.
     select
-        owner_flags.spine_key,
+        owner_flags.*,
         controls.measure_control,
-        owner_flags.period_start,
-        owner_flags.period_end,
+        case controls.measure_control
+            when 'C067' then owner_flags.is_private_equity
+            when 'C068' then owner_flags.is_reit
+        end as is_flagged
+    from owner_flags
+    inner join controls on controls.measure_control in ('C067', 'C068', 'L005')
+),
+
+owners as (
+    -- Y when any qualifying owner reports the flag, otherwise not_reported, never N [592]. A release without the flag columns has no owner count, and neither
+    -- has one where a flagged owner has no ID.
+    select
+        spine_key,
+        measure_control,
+        period_start,
+        period_end,
         'ownership' as measure_source,
         0 as skipped_count,
         false as is_conflict,
-        case controls.measure_control
-            when 'L005' then string_agg(distinct owner_flags.enrollment_id, '; ' order by owner_flags.enrollment_id)
-            when 'C067' then case when bool_or(owner_flags.is_private_equity) then 'Y' else 'not_reported' end
-            else case when bool_or(owner_flags.is_reit) then 'Y' else 'not_reported' end
+        case
+            when measure_control = 'L005' then string_agg(distinct enrollment_id, '; ' order by enrollment_id)
+            when bool_or(is_flagged) then 'Y'
+            else 'not_reported'
         end as value_text,
         case
-            when controls.measure_control = 'L005' then count(distinct owner_flags.enrollment_id)
-            when not bool_or(owner_flags.flags_published) then null
-            when controls.measure_control = 'C067' then count(distinct owner_flags.associate_id_owner) filter (where owner_flags.is_private_equity)
-            else count(distinct owner_flags.associate_id_owner) filter (where owner_flags.is_reit)
+            when measure_control = 'L005' then count(distinct enrollment_id)
+            when bool_or(flags_published) and not coalesce(bool_or(is_flagged and associate_id_owner is null), false)
+                then count(distinct associate_id_owner) filter (where is_flagged)
         end::double as value_number,
         count(*) as unit_count
-    from owner_flags
-    inner join controls on controls.measure_control in ('C067', 'C068', 'L005')
+    from owner_controls
     group by
-        owner_flags.spine_key,
-        controls.measure_control,
-        owner_flags.period_start,
-        owner_flags.period_end
+        spine_key,
+        measure_control,
+        period_start,
+        period_end
 ),
 
 chow_parties as (
@@ -529,7 +548,7 @@ base as (
             when chosen.is_conflict then 'held_in_staging'
             when chosen.spine_key is not null and (chosen.value_text is not null or chosen.value_number is not null) then 'aligned'
             when chosen.spine_key is not null and chosen.skipped_count > 0 then 'held_in_staging'
-            -- A period with rows but no value for this control (for example a field the source does not publish).
+            -- A period with rows but no value for this control (for example a field the source does not publish or a product without its ID).
             when chosen.spine_key is not null then 'not_in_source'
             when any_source.ccn is not null then 'no_period_before_start'
             else 'not_in_source'

@@ -251,18 +251,21 @@ value_candidates as (
         control_periods.period_end
 ),
 
-value_later_period as (
-    -- The controls whose county has a period that ends on or after the start.
-    select distinct
+value_first_period as (
+    -- The first period of each window's county or region per control and field, one row, so Connecticut never doubles.
+    select
+        spine.spine_key,
+        control_periods.measure_control,
+        control_periods.measure_source,
+        control_periods.field,
+        min(control_periods.period_end) as period_end
+    from spine_geos as spine
+    inner join control_periods on spine.geo_fips = control_periods.county_fips
+    group by
         spine.spine_key,
         control_periods.measure_control,
         control_periods.measure_source,
         control_periods.field
-    from spine_geos as spine
-    inner join control_periods
-        on
-            spine.geo_fips = control_periods.county_fips
-            and spine.window_start <= control_periods.period_end
 ),
 
 value_rows as (
@@ -279,7 +282,7 @@ value_rows as (
         case
             when chosen.is_conflict then 'held_in_staging'
             when chosen.spine_key is not null then 'aligned'
-            when value_later_period.spine_key is not null then 'no_period_before_start'
+            when spine.window_start <= value_first_period.period_end then 'no_period_before_start'
             else 'not_in_source'
         end as alignment_status
     from spine
@@ -290,12 +293,12 @@ value_rows as (
             and value_controls.measure_control = chosen.measure_control
             and value_controls.measure_source = chosen.measure_source
             and value_controls.field = chosen.field
-    left join value_later_period
+    left join value_first_period
         on
-            spine.spine_key = value_later_period.spine_key
-            and value_controls.measure_control = value_later_period.measure_control
-            and value_controls.measure_source = value_later_period.measure_source
-            and value_controls.field = value_later_period.field
+            spine.spine_key = value_first_period.spine_key
+            and value_controls.measure_control = value_first_period.measure_control
+            and value_controls.measure_source = value_first_period.measure_source
+            and value_controls.field = value_first_period.field
 ),
 
 designations as (

@@ -80,7 +80,7 @@ CARE = {
 DENSITY = {f"{CCN}:2022": None, f"{CCN}:2023": math.log(600), f"{CCN}:2024": None, "990005:2022": None, "990020:2023": None, "990004:2022": None}
 # The parts of the density by spine key and field: (value, period end, status). A field that the latest edition does not hold has no value.
 SVI_PARTS = {
-    (f"{CCN}:2022", "area_sqmi"): (None, None, "no_period_before_start"),
+    (f"{CCN}:2022", "area_sqmi"): (None, None, "not_in_source"),
     (f"{CCN}:2022", "e_totpop"): (55000.0, date(2021, 12, 31), "aligned"),
     (f"{CCN}:2023", "area_sqmi"): (100.0, date(2022, 12, 31), "aligned"),
     ("990004:2022", "area_sqmi"): (100.0, date(2021, 12, 31), "aligned"),
@@ -132,6 +132,8 @@ SHORTAGE_CONTROLS = {"hpsa": ("C249", "C250"), "mua": ("C251", "C251")}
 # County values of SAIPE, SAHIE and geographic variation by spine key: (value, period end, status). Every county lacks 2021, so the window 2022 reads 2020.
 # The rows of 2022 hold planning regions and the new Alaska code: the old codes have no value from the window 2023 on, and a hospital with a planning region
 # (990004) reads the region. The row of 2022 of 990022 has a missing mark: it gives no number, and 2020 does not stand in for it.
+# Geographic variation holds the old Alaska code (990025) in 2022 with another field only: this field has no value there either. The code has a value again in
+# 2023. That later year does not change the reason of the window 2023: the county has a period before the start (2020), so the reason is not_in_source.
 COUNTY_VALUES = {
     "990021:2022": (40.0, date(2020, 12, 31), "aligned"),
     "990021:2023": (60.0, date(2022, 12, 31), "aligned"),
@@ -144,6 +146,7 @@ COUNTY_VALUES = {
     "990024:2024": (None, None, "not_in_source"),
     "990025:2022": (45.0, date(2020, 12, 31), "aligned"),
     "990025:2023": (None, None, "not_in_source"),
+    "990025:2024": (70.0, date(2023, 12, 31), "aligned"),
     "990026:2022": (None, None, "no_period_before_start"),
     "990026:2023": (64.0, date(2022, 12, 31), "aligned"),
 }
@@ -192,11 +195,26 @@ WONDER_SQL = (
     "max(period_end) from int_spine_county_measures where measure_source = 'wonder' and field in ('deaths', 'deaths_token') group by spine_key"
 )
 # Owner flags by control and spine key: (text, count). The release before the window 2023 has no flag columns; the one before 2024 has a private equity owner.
+# The enrollment of 990022 belongs to 990023 from December 2023 on, so each keeps the owners of its own months.
 OWNERS = {
     ("C067", "990021:2023"): ("not_reported", None),
     ("C068", "990021:2023"): ("not_reported", None),
     ("C067", "990021:2024"): ("Y", 1.0),
     ("C068", "990021:2024"): ("not_reported", 0.0),
+    ("C067", "990022:2024"): ("Y", 1.0),
+    ("C067", "990023:2024"): ("not_reported", 0.0),
+    ("C067", "990023:2023"): (None, None),
+    ("C067", "990024:2024"): ("Y", None),
+    ("C068", "990024:2024"): ("not_reported", 0.0),
+}
+# Certified products (ONC) by control and spine key: (text, count). One of the two products of 990022 names no developer, product or certification ID.
+PRODUCTS = {
+    ("C071", "990022:2022"): ("Y", None),
+    ("C072", "990022:2022"): (None, None),
+    ("C073", "990022:2022"): (None, None),
+    ("C074", "990022:2022"): (None, None),
+    ("C072", "990001:2022"): ("Vendor A", 1.0),
+    ("C073", "990001:2022"): (None, 1.0),
 }
 SHORTAGE_SQL = (
     "select measure_source, spine_key, measure_control, field, value_number, value_note, alignment_status from int_spine_county_context "
@@ -205,7 +223,7 @@ SHORTAGE_SQL = (
 COUNTY_VALUE_SQL = (
     "select spine_key, value_number, period_end, alignment_status, value_text from {table} where measure_source = ? and measure_control = ? and field = ?"
 )
-OWNER_SQL = "select measure_control, spine_key, value_text, value_number from int_spine_operations_measures where measure_control in ('C067', 'C068')"
+OWNER_SQL = "select measure_control, spine_key, value_text, value_number from int_spine_operations_measures where measure_source in ('onc', 'ownership')"
 WINDOW_SQL = (
     "select spine_key, or_per_100_beds, log_bed_count, ownership_class, cmi_cases_log, cmi_change, rn_per_bed "
     "from feature_matrix_hospital_window where spine_key like '9900%'"
@@ -350,7 +368,16 @@ def context_cases(report: Any, connection: Any) -> None:
         )
     owners = {tuple(row[:2]): row[2:] for row in connection.execute(OWNER_SQL).fetchall()}
     wrong = {" ".join(key): str(owners.get(key)) for key, wanted in OWNERS.items() if owners.get(key) != wanted}
-    report.case("E01", "CX4", "private equity and REIT owner counts are missing, not 0, when the release has no flag columns", not wrong, wrong=wrong)
+    report.case(
+        "E01",
+        "CX4",
+        "an owner release reaches the hospital that its enrollment has in the same month, and a count of owners is missing, not 0, when the release has no "
+        "flag columns or an owner has no ID",
+        not wrong,
+        wrong=wrong,
+    )
+    wrong = {" ".join(key): str(owners.get(key)) for key, wanted in PRODUCTS.items() if owners.get(key) != wanted}
+    report.case("E01", "CX6", "a period with a product that names no developer or ID has no list and no count of them", not wrong, wrong=wrong)
 
 
 def unpublished_cases(report: Any, connection: Any) -> None:

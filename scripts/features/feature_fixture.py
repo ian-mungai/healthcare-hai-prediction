@@ -15,6 +15,7 @@ Connecticut window with a complete own snapshot and a HUD planning region; a ZIP
 
 from __future__ import annotations
 
+import calendar
 import hashlib
 import importlib
 import json
@@ -194,16 +195,23 @@ CONTEXT_MUA = (
     ("M6", "02261", date(1994, 1, 1), None, date(2000, 1, 1), None),
 )
 # County rows of SAIPE, SAHIE and geographic variation: (year, county, value). No county has a row of 2021. The rows of 2022 hold the Connecticut planning
-# regions and the new Alaska code in place of the old codes, and the row of 28003 is published with a missing mark.
+# regions and the new Alaska code in place of the old codes, and the row of 28003 is published with a missing mark. The old Alaska code comes back in 2023.
 CONTEXT_COUNTY_VALUES = (
     *((2020, county, 40.0 + number) for number, county in enumerate(("28001", "28003", "28005", "09001", "09003", "02261"))),
     *((2022, county, 60.0 + number) for number, county in enumerate(("28001", "28005", "09110", "09140", "02063"))),
     (2022, "28003", None),
+    (2023, "02261", 70.0),
 )
-# Two owner releases of the seed ownership_release_periods: the first has no private equity and REIT columns, the second has both.
-CONTEXT_OWNER_RELEASES = (
-    ("da87dcbeaf6da24660da5095e99f2fd726af2c88989e1f148ff37ee792146af9", False),
-    ("32bef778f85ebbd0d980afddc08efffb77d594c8e6840cde04f14ef9c00be72e", True),
+# Owner releases of the seed ownership_release_periods and the enrollment release of the same month: (release, month, enrollment, hospital that the enrollment
+# has in that month, owner ID, private equity). The release of November 2022 has no private equity and REIT columns. The enrollment I990022 moves from the
+# hospital 990022 to 990023 between June and December 2023, and one of the two private equity owners of 990024 has no ID.
+CONTEXT_OWNERS: tuple[tuple[str, date, str, str, str | None, bool | None], ...] = (
+    ("da87dcbeaf6da24660da5095e99f2fd726af2c88989e1f148ff37ee792146af9", date(2022, 11, 1), "I990021", "990021", "O1", None),
+    ("32bef778f85ebbd0d980afddc08efffb77d594c8e6840cde04f14ef9c00be72e", date(2023, 10, 1), "I990021", "990021", "O1", True),
+    ("4925a2143aece09c7aff573b8677db2a8ed9cd6eb500234f647310471afe7169", date(2023, 6, 1), "I990022", "990022", "O1", True),
+    ("6c9b207f1a3824f51e9c963df0c6b59574180bac09615c73369d6235de9f93ce", date(2023, 12, 1), "I990022", "990023", "O2", False),
+    ("6c9b207f1a3824f51e9c963df0c6b59574180bac09615c73369d6235de9f93ce", date(2023, 12, 1), "I990024", "990024", "O1", True),
+    ("6c9b207f1a3824f51e9c963df0c6b59574180bac09615c73369d6235de9f93ce", date(2023, 12, 1), "I990024", "990024", None, True),
 )
 # Medicare inpatient rows: (hospital, data year, average age, discharges, beneficiaries, dual beneficiaries, discharges by DRG). A DRG that is not named has
 # no row, as a cell under 11 discharges, and None is a row without a count. 990021 lacks the DRGs 870 and 872 in 2021 and the count of 870 in 2022; its average
@@ -527,19 +535,45 @@ def context_rows(rows: Rows) -> None:
     rows["fct_enrollment_release"].append(
         {"enrollment_id": "I990021", "state": "MS", "zip_code": "38001", "ccn": "990021", "enrollment_key": "990021-e1", "period_end": date(2021, 12, 31)}
     )
-    for number, (member, published) in enumerate(CONTEXT_OWNER_RELEASES):
+    # The latest year of 02261 holds the county and not this field, so its value of 2020 does not stand in for it.
+    rows["fct_gv_county_value"].append(
+        {
+            "gv_value_key": "02261-2022-other",
+            "data_year": 2022,
+            "county_fips": "02261",
+            "field": "benes_total_cnt",
+            "bene_age_lvl": "All",
+            "value_published": "500",
+            "value_number": 500.0,
+        }
+    )
+    for enrollment, ccn, month in sorted({(enrollment, ccn, month) for _, month, enrollment, ccn, _, _ in CONTEXT_OWNERS}):
+        rows["fct_enrollment_release"].append(
+            {
+                "enrollment_id": enrollment,
+                "ccn": ccn,
+                "enrollment_key": f"{enrollment}-{month}",
+                "period_start": month,
+                "period_end": date(month.year, month.month, calendar.monthrange(month.year, month.month)[1]),
+            }
+        )
+    for number, (member, _, enrollment, _, owner, private_equity) in enumerate(CONTEXT_OWNERS):
         rows["fct_hospital_owner_release"].append(
             {
                 "owner_row_key": f"owner-{number}",
                 "member_sha256": member,
-                "enrollment_id": "I990021",
-                "associate_id_owner": "O1",
+                "enrollment_id": enrollment,
+                "associate_id_owner": owner,
                 "role_code": "34",
-                "private_equity_company_owner": True if published else None,
-                "reit_owner": False if published else None,
-                "flags_published": published,
+                "private_equity_company_owner": private_equity,
+                "reit_owner": None if private_equity is None else False,
+                "flags_published": private_equity is not None,
             }
         )
+    # The products of one hospital and period (ONC): the second row names no developer, product or certification ID.
+    unnamed = {"developer_name": None, "chpl_id": None, "cehrt_id": None}
+    period = (date(2021, 1, 1), date(2021, 12, 30))
+    rows["fct_onc_ehr_product"] += [onc_product("990022", *period, "Vendor X", "30"), {**onc_product("990022", *period, "", "31"), **unnamed}]
 
 
 def unpublished_rows(rows: Rows) -> None:

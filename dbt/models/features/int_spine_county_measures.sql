@@ -1,7 +1,7 @@
 -- One row per spine hospital-window and county control-field from PLACES, Medicare Geographic Variation, CDC WONDER, CMS
 -- Mapping Medicare Disparities and the Rural-Urban Continuum Codes, through the spine's county (POS or filled): the latest data
--- year (or RUCC vintage) that ends before the HAI window starts; no value when the source's latest one does not hold the
--- county or suppresses its value. A PLACES data year published twice takes the latest
+-- year (or RUCC vintage) of the control-field that ends before the HAI window starts; no value when the source's latest one
+-- does not hold the county, has no row for the field or suppresses its value. A PLACES data year published twice takes the latest
 -- release; only all-state PLACES measure-years count; WONDER 2018 to 2020 come from the single-race database. Connecticut
 -- hospitals match a source on their old county or their planning region (alignment step AL4a, failure modes 604 to 611 and
 -- 631 to 633, plans/alignment_20261008/failure_modes_al4.md and failure_modes_fill.md).
@@ -280,9 +280,27 @@ control_periods as (
             )
 ),
 
+field_latest as (
+    -- The latest period of each control and field, over all counties, that ends before each window start. The fields of one source have schedules of their own:
+    -- PLACES asks some questions every second year.
+    select
+        window_starts.window_start,
+        control_periods.measure_control,
+        control_periods.measure_source,
+        control_periods.field,
+        max(control_periods.period_end) as period_end
+    from window_starts
+    inner join control_periods on window_starts.window_start > control_periods.period_end
+    group by
+        window_starts.window_start,
+        control_periods.measure_control,
+        control_periods.measure_source,
+        control_periods.field
+),
+
 joined as (
-    -- Each window with the periods of its county and region. Of the PLACES rows for one period (a Connecticut hospital matches a county and a
-    -- planning region) only the latest edition is kept [owner decision 5], so an older edition never outvotes a newer one.
+    -- Each window with its county and region in the latest period of the field, never in an older one. Of the PLACES rows for one period (a Connecticut
+    -- hospital matches a county and a planning region) only the latest edition is kept [owner decision 5], so an older edition never outvotes a newer one.
     select
         spine.spine_key,
         control_periods.measure_control,
@@ -297,10 +315,14 @@ joined as (
             partition by spine.spine_key, control_periods.measure_control, control_periods.measure_source, control_periods.field, control_periods.period_end
         ) as latest_edition
     from spine_geos as spine
+    inner join field_latest on spine.window_start = field_latest.window_start
     inner join control_periods
         on
             spine.geo_fips = control_periods.county_fips
-            and spine.window_start > control_periods.period_end
+            and field_latest.measure_control = control_periods.measure_control
+            and field_latest.measure_source = control_periods.measure_source
+            and field_latest.field = control_periods.field
+            and field_latest.period_end = control_periods.period_end
     inner join held_sources
         on
             spine.spine_key = held_sources.spine_key
@@ -343,17 +365,19 @@ chosen as (
     where recency = 1
 ),
 
-later_period as (
-    -- One row per window, control and field with a period of its county or region that ends on or after the start, so Connecticut never doubles [632].
-    select distinct
+first_period as (
+    -- The first period of each window's county or region per control and field, one row, so Connecticut never doubles [632].
+    select
+        spine.spine_key,
+        control_periods.measure_control,
+        control_periods.field,
+        min(control_periods.period_end) as period_end
+    from spine_geos as spine
+    inner join control_periods on spine.geo_fips = control_periods.county_fips
+    group by
         spine.spine_key,
         control_periods.measure_control,
         control_periods.field
-    from spine_geos as spine
-    inner join control_periods
-        on
-            spine.geo_fips = control_periods.county_fips
-            and spine.window_start <= control_periods.period_end
 ),
 
 base as (
@@ -380,7 +404,7 @@ base as (
         case
             when chosen.is_conflict then 'held_in_staging'
             when chosen.spine_key is not null then 'aligned'
-            when later_period.spine_key is not null then 'no_period_before_start'
+            when spine.window_start <= first_period.period_end then 'no_period_before_start'
             else 'not_in_source'
         end as alignment_status,
         spine.spine_key || ':' || controls.measure_source || ':' || controls.measure_control || ':' || controls.field as alignment_key
@@ -391,11 +415,11 @@ base as (
             spine.spine_key = chosen.spine_key
             and controls.measure_control = chosen.measure_control
             and controls.field = chosen.field
-    left join later_period
+    left join first_period
         on
-            spine.spine_key = later_period.spine_key
-            and controls.measure_control = later_period.measure_control
-            and controls.field = later_period.field
+            spine.spine_key = first_period.spine_key
+            and controls.measure_control = first_period.measure_control
+            and controls.field = first_period.field
 ),
 
 derived_fields as (

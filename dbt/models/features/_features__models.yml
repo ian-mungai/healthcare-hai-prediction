@@ -1478,9 +1478,10 @@ models:
       AL3b: one row per spine hospital-window and operations control (the HHS and ONC recipe and the ownership bridge
       rows). HHS capacity: the weeks of the calendar year before the window (ratio of sums for two fields, a sum of
       7-day sums, a mean of 7-day averages; a CCN-week with two HHS hospitals skipped and counted). ONC: the latest
-      performance period ending before the start. Ownership: the latest owner release before the start through the
-      enrollment CCN, private equity and REIT flags from ownership roles only (Y or not_reported, with the
-      number of owners, null when the release has no flag columns). Change of
+      performance period ending before the start; no list and no count when a product of the period has no name or ID.
+      Ownership: the latest owner release before the start through the CCN of the enrollment in the same month, private
+      equity and REIT flags from ownership roles only (Y or not_reported, with the number of owners, null when the
+      release has no flag columns or such an owner has no ID). Change of
       ownership: events in the year before the start (C069), 0 when there is none inside the register (a true zero from the reviewed coverage start of the
       register, 2016-01-01, seed register_coverage, never the earliest event of the data) and missing before it, with its any-event flag, and months since the latest (C070).
     meta:
@@ -1665,8 +1666,8 @@ models:
     description: >
       AL4a: one row per spine hospital-window and county control-field from PLACES, Medicare Geographic Variation, CDC
       WONDER, Mapping Medicare Disparities and RUCC, through the hospital's POS county: the latest data year (RUCC
-      vintage) that ends before the HAI window starts. A county that this period of the source does not hold has no
-      value, never the last one. PLACES: all-state measure-years only, the latest release of
+      vintage) of the field that ends before the HAI window starts. A county that this period does not hold, or holds
+      without the field, has no value, never the last one. PLACES: all-state measure-years only, the latest release of
       each data year; two rows of that release with different values are held (held_in_staging, value missing). WONDER 2018 to 2020 from the single-race database. Connecticut matches on its old county or its
       planning region.
     meta:
