@@ -25,8 +25,11 @@ import tempfile
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from scripts.infrastructure import data_key_cutover
 from scripts.infrastructure.data_key_policy import GOLDEN_FILES
 from scripts.infrastructure.run_e2e import SERVICES_FOUNDATION
+from scripts.infrastructure.state_migration_s3_stand_in import StateBucket
+from scripts.infrastructure.state_protection import deployment_digest
 from scripts.infrastructure.synthetic_workspace import add_repository_files
 from scripts.process import run_command
 
@@ -59,6 +62,7 @@ SOURCES = (
 # The default inputs in the shape the renderer reads, for cases that need all-off flags; the committed config/aws/iam_preparation.json holds the live flags.
 DEFAULT_PREPARATION = "tests/fixtures/iam_preparation_default.json"
 ACCOUNT = "111111111111"
+BUCKET = "example-project-data-dev"
 ADMIN = "example_admin"
 # The platform output the alerts root renders its topic from (a synthetic ARN of the stand-in account).
 ALERTS_TOPIC = f"arn:aws:sns:us-west-2:{ACCOUNT}:example_project_alerts_dev"
@@ -476,10 +480,15 @@ def completeness() -> dict[str, bool]:
 
 
 class Workspace:
-    """A copy of the renderers and wrapper in a scratch folder, with a stand-in terraform and a synthetic environment file."""
+    """A copy of the renderers and wrapper in a scratch folder, with a stand-in terraform and a synthetic environment file. A ``bucket`` gets the record of
+    the data key cutover at the stage whose key policy names the roles, which an apply that carries the data key reads. Without one, S3 is a closed port."""
 
-    def __init__(self, folder: Path) -> None:
+    def __init__(self, folder: Path, bucket: StateBucket | None = None) -> None:
         self.root = folder.resolve()
+        self.endpoint = bucket.endpoint if bucket else "http://127.0.0.1:1"
+        if bucket:
+            held = data_key_cutover.Record(data_key_cutover.ROLES_NAMED, DATA_KEY_ARN)
+            bucket.objects[data_key_cutover.RECORD_KEY] = data_key_cutover.encoded(held, deployment_digest(BUCKET, ACCOUNT))
         for name in SOURCES:
             source = ROOT / name
             if source.exists():
@@ -504,6 +513,8 @@ class Workspace:
         (self.tools / "git").symlink_to(shutil.which("git") or "/usr/bin/git")
         (self.tools / "dirname").symlink_to("/usr/bin/dirname")
         (self.tools / "bash").symlink_to("/bin/bash")
+        (self.root / "aws_credentials").write_text("[example_project_dev]\naws_access_key_id=AKIAPROJECTSTANDIN\naws_secret_access_key=stand-in\n")
+        (self.root / "aws_config").write_text("[profile example_project_dev]\nregion=us-west-2\n")
         self.plan = self.root / "standin_plan.json"
         self.calls = self.root / "terraform_calls.jsonl"
         self.outputs = self.root / "standin_outputs.json"
@@ -538,6 +549,10 @@ class Workspace:
             "STANDIN_OUTPUTS": str(self.outputs),
             "STANDIN_CALLS": str(self.calls),
             "PYTHON_BIN": sys.executable,
+            "AWS_SHARED_CREDENTIALS_FILE": str(self.root / "aws_credentials"),
+            "AWS_CONFIG_FILE": str(self.root / "aws_config"),
+            "AWS_ENDPOINT_URL_S3": self.endpoint,
+            "AWS_EC2_METADATA_DISABLED": "true",
         }
 
     def reviewed(self, stack: str, variables: dict[str, Any], digest: str | None = None) -> list[str]:
@@ -1127,8 +1142,11 @@ def copied_table_cases(workspace: Workspace) -> dict[str, bool]:
 
 def run(output: Path) -> dict[str, dict[str, bool]]:
     results: dict[str, dict[str, bool]] = {"completeness": completeness()}
-    with tempfile.TemporaryDirectory(prefix="activation_inputs_") as folder:
-        workspace = Workspace(Path(folder))
+    with (
+        tempfile.TemporaryDirectory(prefix="activation_inputs_") as folder,
+        StateBucket({"AKIAPROJECTSTANDIN": "project"}, name=BUCKET) as bucket,
+    ):
+        workspace = Workspace(Path(folder), bucket)
         rows: dict[str, bool] = {}
         for row in ROWS:
             rows |= row_cases(workspace, row)
