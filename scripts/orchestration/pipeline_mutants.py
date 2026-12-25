@@ -109,19 +109,19 @@ MUTANTS = (
     Mutant(
         "a child that exists is never asked for again",
         RUNTIME,
-        "    if record is None:\n        if dag_is_paused(dag_id):\n",
-        "    if True:\n        if dag_is_paused(dag_id):\n",
+        "    if record is None:\n        if paused():\n",
+        "    if True:\n        if paused():\n",
     ),
     Mutant(
         "a paused DAG fails a stage that has no run",
         RUNTIME,
-        '        if dag_is_paused(dag_id):\n            raise ChildRunFailed(f"{dag_id} is paused, so its run {run_id} would',
+        '        if paused():\n            raise ChildRunFailed(f"{dag_id} is paused, so its run {run_id} would',
         '        if False:\n            raise ChildRunFailed(f"{dag_id} is paused, so its run {run_id} would',
     ),
     Mutant(
         "a queued child of a paused DAG fails the stage",
         RUNTIME,
-        '        if state == "queued" and dag_is_paused(dag_id):',
+        '        if state == "queued" and paused():',
         "        if False:",
     ),
     Mutant(
@@ -129,6 +129,23 @@ MUTANTS = (
         RUNTIME,
         '        if CLOCK() >= deadline:\n            raise ChildRunFailed(f"{dag_id} run {run_id} is still',
         '        if False:\n            raise ChildRunFailed(f"{dag_id} run {run_id} is still',
+    ),
+    Mutant("a wait outlives the failed API reads of a restart", RUNTIME, "READ_FAILURES = 10\n", "READ_FAILURES = 9\n"),
+    Mutant(
+        "a wait ends when the API stays away", RUNTIME, "            if failures > READ_FAILURES or CLOCK() >= deadline:", "            if CLOCK() >= deadline:"
+    ),
+    Mutant(
+        "a wait whose limit passes while the API is away ends at its limit",
+        RUNTIME,
+        "            if failures > READ_FAILURES or CLOCK() >= deadline:",
+        "            if failures > READ_FAILURES:",
+    ),
+    Mutant("a refused API request is not waited out", RUNTIME, "(ApiUnavailable if status >= 500 else", "(ApiUnavailable if status >= 400 else"),
+    Mutant(
+        "a route that loses an answer in the middle of a step repeats the step",
+        RUNTIME,
+        '        started = self.outcome_of("trigger_training")\n',
+        '        self.passed = True\n        started = self.outcome_of("trigger_training")\n',
     ),
     Mutant(
         "the check of the pipeline's DAGs refuses a paused or missing DAG",
@@ -139,14 +156,14 @@ MUTANTS = (
     Mutant(
         "the pipeline waits for every model route",
         RUNTIME,
-        "    deadline = CLOCK() + limit.total_seconds()\n    while True:\n        for route in routes:",
-        '    return "no wait"\n    deadline = CLOCK() + limit.total_seconds()\n    while True:\n        for route in routes:',
+        "    while True:\n        for route in routes:",
+        '    return "no wait"\n    while True:\n        for route in routes:',
     ),
     Mutant(
         "a failed model route fails the pipeline",
         RUNTIME,
-        '    if failed:\n        raise ChildRunFailed("a model route failed: "',
-        '    if False:\n        raise ChildRunFailed("a model route failed: "',
+        '    if any(route.outcome == "failed" for route in routes):\n',
+        "    if False:\n",
     ),
     Mutant(
         "a route run is checked against the settings of its route",
@@ -157,14 +174,35 @@ MUTANTS = (
     Mutant(
         "a route run that never appears fails the route",
         RUNTIME,
-        "            elif now - self.seen >= CREATION_GRACE.total_seconds():",
-        "            elif False:",
+        "            if self.never_created():",
+        "            if False:",
     ),
+    Mutant(
+        "slow reads do not stretch the time a route run may take to appear",
+        RUNTIME,
+        "self.missing += min(now - self.missed, 2 * POLL_SECONDS)",
+        "self.missing += POLL_SECONDS",
+    ),
+    Mutant(
+        "an outage does not use up the time a route run may take to appear",
+        RUNTIME,
+        "self.missing += min(now - self.missed, 2 * POLL_SECONDS)",
+        "self.missing += now - self.missed",
+    ),
+    Mutant("no call of a route starts past the limit", RUNTIME, "        if CLOCK() >= self.deadline:", "        if False:"),
+    Mutant("the second read of the requests does not start past the limit", RUNTIME, "    check()\n", ""),
+    Mutant(
+        "a routes' wait whose last call was lost names the lost call",
+        RUNTIME,
+        "            if cause:\n                raise ChildRunFailed(cause) from None\n",
+        "",
+    ),
+    Mutant("Airflow does not end a task before its own wait ends", PIPELINE, "WAIT_MARGIN = timedelta(minutes=15)", "WAIT_MARGIN = timedelta(0)"),
     Mutant(
         "the routes' wait ends at its limit",
         RUNTIME,
-        '        if CLOCK() >= deadline:\n            raise ChildRunFailed(\n                f"the model routes still running',
-        '        if False:\n            raise ChildRunFailed(\n                f"the model routes still running',
+        "        if CLOCK() >= deadline:\n            raise routes_failed(",
+        "        if False:\n            raise routes_failed(",
     ),
     Mutant(
         "a drift run that trained no type ends its route in success",
@@ -187,8 +225,8 @@ MUTANTS = (
     Mutant(
         "a drift run that failed after its check passed is not read as a failed check",
         RUNTIME,
-        '        if state == "failed" and self.step == "drift" and task_outcome(',
-        '        if False and self.step == "drift" and task_outcome(',
+        '        if state == "failed" and self.step == "drift" and self.outcome_of(',
+        '        if False and self.step == "drift" and self.outcome_of(',
     ),
     Mutant(
         "a training run that exists after a failed drift run is followed to its end",
@@ -217,14 +255,64 @@ MUTANTS = (
     Mutant(
         "a failed decision is named",
         RUNTIME,
-        '            if task_outcome(self.dag, self.run, "decide") == "failed":\n',
+        '            if self.outcome_of("decide") == "failed":\n',
         "            if False:\n",
     ),
+    Mutant("a routes' wait that ends names the failures so far", RUNTIME, "found = dict.fromkeys((*ended, *carried))", "found = {}"),
     Mutant(
-        "a wait that ends at its limit names the failures so far",
+        "a routes' wait that ends names a drift run failure behind a route that ended for another one",
         RUNTIME,
-        '    return f"; failures so far: {\'; \'.join(found)}" if found else ""',
-        '    return ""',
+        "for route in routes if route.drift_failure and not any(",
+        "for route in routes if route.outcome is None and route.drift_failure and not any(",
+    ),
+    Mutant(
+        "a routes' wait that ends names each drift run failure once",
+        RUNTIME,
+        " and not any(route.drift_failure in detail for detail in ended)]",
+        "]",
+    ),
+    Mutant(
+        "a task list with a row that is no object is a wrong answer",
+        RUNTIME,
+        " and all(isinstance(row, dict) for row in rows)",
+        "",
+    ),
+    Mutant("a routes' wait that ends names the open routes", RUNTIME, '" if still else ""', '" if False else ""'),
+    Mutant(
+        "a routes' wait that ends at a failed API read names the routes",
+        RUNTIME,
+        "raise routes_failed(cause, routes) from error",
+        "raise ChildRunFailed(cause) from error",
+    ),
+    Mutant(
+        "a routes' wait that ends at an error no reader expects names the routes",
+        RUNTIME,
+        "except Exception as error:  # the API",
+        "except (ChildRunFailed, RuntimeError) as error:  # the API",
+    ),
+    Mutant(
+        "a routes' wait that ends keeps the error behind it",
+        RUNTIME,
+        "raise routes_failed(cause, routes) from error",
+        "raise routes_failed(cause, routes) from None",
+    ),
+    Mutant(
+        "a routes' wait that ends at an unexpected error names its type",
+        RUNTIME,
+        "cause = str(error) if type(error) in (ChildRunFailed, RuntimeError) else",
+        "cause = str(error) if isinstance(error, RuntimeError) else",
+    ),
+    Mutant(
+        "a failure that several routes share is named once",
+        RUNTIME,
+        'failures = f"a drift run that decides on it failed ({models})" if models else ""',
+        'failures = "; ".join(peer.drift_failure for peer in self.peers if peer.drift_failure)',
+    ),
+    Mutant(
+        "a failed drift run is named although the limit forbids the next read about it",
+        RUNTIME,
+        'self.drift_failure = f"drift run {self.run} failed" if state == "failed" else ""',
+        "pass",
     ),
     Mutant(
         "a drift run that does not say whether it trained fails the route",

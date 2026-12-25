@@ -20,9 +20,10 @@ from typing import Any
 
 from botocore.exceptions import ReadTimeoutError
 
-from orchestration.ecs_adapter import EcsAdapter, EcsSettings, FamilyNames, SendWithheld, TaskRefused
+from orchestration.ecs_adapter import EcsAdapter, EcsSettings, FamilyNames, SendWithheld, TaskRefused, TaskReport
 from orchestration.ecs_launch import (
     CANCEL_EXIT,
+    DEADLINE_STOP,
     FIT_WAIT_SECONDS,
     SETTLE_MARGIN_SECONDS,
     CleanupFailed,
@@ -328,7 +329,7 @@ def joined_attempts_report_the_owners_outcome() -> None:
     second.start(joined)
     rig.ecs.hold = False
     require(rig.launcher().run(spec(1)).ok, "the owner finishes and records success")
-    joined.timed_out = True
+    joined.report = TaskReport("failed", 137, DEADLINE_STOP, (("gold", 137),), stop_code="UserInitiated")
     verdict = second.conclude(joined)
     require(
         verdict.outcome == "succeeded" and rig.record(2, "end")["outcome"] == "succeeded",
@@ -1154,17 +1155,115 @@ def record_prefix_from_configuration() -> None:
     require(all(key.startswith(configured) for key in rig.bucket.objects), f"every record is under {configured}: {list(rig.bucket.objects)}")
 
 
+def ecs_away(rig: Rig, until: float, end_at: float | None = None, exits: dict[str, int] | None = None) -> None:
+    """DescribeTasks answers nothing from now until ``until`` seconds after the start of the job. The task runs on and ends by itself at ``end_at`` with the
+    container exit codes ``exits``; without ``end_at`` it never ends by itself."""
+    rig.ecs.hold = True
+    rig.ecs.faults["describe_tasks"] = [THROTTLE] * 10**5
+
+    def tick(now: float) -> None:
+        (arn,) = rig.task_arns()
+        if end_at is not None and now - START_TIME >= end_at and rig.ecs.tasks[arn]["lastStatus"] != "STOPPED":
+            rig.ecs.finish(arn, exits)
+        if now - START_TIME >= until:
+            rig.ecs.faults["describe_tasks"] = []
+
+    rig.time.on_sleep = tick
+
+
 def poll_errors() -> None:
+    """ECS that does not answer never ends the wait before the deadline of the job, however many polls in a row fail, and the end record then says how the job
+    itself ended, also when it ended while ECS was away and when ECS came back only after the deadline."""
+    ends: tuple[tuple[dict[str, int] | None, str, int], ...] = ((None, "succeeded", 0), ({"gold": 3}, "failed", 3))
+    for until, end_at in ((30, 20), (42, 20), (1800, 60), (3500, 3000), (3615, 3000)):
+        for exits, outcome, code in ends:
+            rig = Rig()
+            ecs_away(rig, until, end_at, exits)
+            done = rig.launcher().run(spec())
+            where = f"ECS away for {until} s, the job ended after {end_at} s with {exits}"
+            require((done.outcome, done.exit_code) == (outcome, code), f"{where}: {done}")
+            require(rig.record(1, "end")["outcome"] == outcome and rig.ecs.count("stop_task") == 0, f"{where}: {rig.record(1, 'end')}")
+            require(rig.ecs.count("run_task") == 1 and rig.time.now - START_TIME < until + 30, f"{where}: it ended after {rig.time.now - START_TIME} s")
     rig = Rig()
-    rig.ecs.faults["describe_tasks"] = [THROTTLE] * 5
-    require(rig.launcher().run(spec()).ok, "five transient poll errors in a row are tolerated")
+    ecs_away(rig, 3615)
+    done = rig.launcher().run(spec())
+    require(done.outcome == "timeout" and rig.ecs.count("stop_task") == 1, f"a task that still runs when ECS answers after the deadline is stopped: {done}")
+    rig = Rig()
+    ecs_away(rig, 10**6, 3000)
+    error = refuses(LaunchUnavailable, lambda: rig.launcher().run(spec()))
+    waited = rig.time.now - START_TIME
+    require(3600 < waited < 3600 + 60 and "times in a row" in str(error), f"the wait ends at the deadline of the job, not after {waited} s: {error}")
+    require(rig.events(1) == ["intent", "started"] and rig.ecs.count("stop_task") == 0, f"an unread task has no outcome and no stop: {rig.events(1)}")
+    rig.ecs.faults["describe_tasks"] = []
+    require(rig.launcher().run(spec()).ok and rig.ecs.count("run_task") == 1, "a later call records how the task ended")
+
+
+def an_undescribed_task_is_waited_for_like_any_failed_read() -> None:
+    """An answer that describes no task says nothing about it, however often it comes. A task that runs and ends after 200 such answers is recorded by its own
+    exit codes. One that ECS never describes again ends the wait after its deadline, with no outcome and no stop, and a later call reattaches to it."""
+    ends: tuple[tuple[dict[str, int | None], str, int], ...] = (({}, "succeeded", 0), ({"gold": 3}, "failed", 3))
+    for exits, outcome, code in ends:
+        rig = Rig()
+        rig.ecs.plan = exits
+        rig.ecs.describe_overrides = [EMPTY_DESCRIPTION] * 200
+        done = rig.launcher().run(spec())
+        require((done.outcome, done.exit_code) == (outcome, code), f"the task that ended with {exits}: {done}")
+        end = rig.record(1, "end")
+        require((end["outcome"], end["exit_code"]) == (outcome, code) and rig.ecs.count("stop_task") == 0, f"the record of {exits}: {end}")
     rig = Rig()
     rig.ecs.hold = True
-    rig.ecs.faults["describe_tasks"] = [THROTTLE] * 6
-    refuses(LaunchUnavailable, lambda: rig.launcher().run(spec()))
-    require(rig.ecs.tasks[rig.task_arns()[0]]["lastStatus"] != "STOPPED", "the task keeps running")
-    rig.ecs.hold = False
-    require(rig.launcher().run(spec()).ok, "a later call reattaches")
+    rig.ecs.describe_overrides = [EMPTY_DESCRIPTION] * 10**4
+    error = refuses(LaunchUnavailable, lambda: rig.launcher().run(spec()))
+    waited = rig.time.now - START_TIME
+    require("task_not_described" in str(error) and 3600 < waited < 3600 + 60, f"after {waited} s: {error}")
+    require(rig.events(1) == ["intent", "started"] and rig.ecs.count("stop_task") == 0, f"a forgotten task has no outcome: {rig.events(1)}")
+    rig.ecs.describe_overrides = []
+    rig.ecs.finish(rig.task_arns()[0])
+    require(rig.launcher().run(spec(2)).ok and rig.ecs.count("run_task") == 1, "a new attempt reattaches and records its end once the task is described")
+
+
+def a_task_that_stops_by_itself_past_its_deadline_is_not_stopped_again() -> None:
+    """A task that is already on its way to STOPPED when its deadline is found passed is watched to its end, without a stop, and its own exit codes are
+    recorded. One that an earlier call had stopped for the deadline is still a timeout. One that never reaches STOPPED ends the wait with nothing
+    recorded."""
+    own, ours = ("Essential container in task exited", "EssentialContainerExited"), (DEADLINE_STOP, "UserInitiated")
+    ends: tuple[tuple[dict[str, int | None], tuple[str, str], str, int], ...] = (
+        ({}, own, "succeeded", 0),
+        ({"gold": 3}, own, "failed", 3),
+        ({"gold": 3}, ("maintenance deadline reached", "UserInitiated"), "failed", 3),
+        ({"gold": 137}, ours, "timeout", 124),
+    )
+    for status in ("DEACTIVATING", "STOPPING", "DEPROVISIONING"):
+        for exits, (reason, stop_code), outcome, code in ends:
+            rig = Rig()
+            rig.ecs.hold = True
+
+            def tick(
+                now: float, rig: Rig = rig, status: str = status, exits: dict[str, int | None] = exits, why: tuple[str, str] = (reason, stop_code)
+            ) -> None:
+                (arn,) = rig.task_arns()
+                task = rig.ecs.tasks[arn]
+                if now - START_TIME >= 3650 and task["lastStatus"] != "STOPPED":
+                    rig.ecs.finish(arn, exits)
+                    task.update(stoppedReason=why[0], stopCode=why[1])
+                elif now - START_TIME >= 3590 and task["lastStatus"] != "STOPPED":
+                    task["lastStatus"] = status
+
+            rig.time.on_sleep = tick
+            done = rig.launcher().run(spec())
+            where = f"{status}, ended with {exits} ({reason})"
+            require(rig.ecs.count("stop_task") == 0, f"{where}: it was stopped again")
+            require((done.outcome, done.exit_code) == (outcome, code), f"{where}: {done}")
+            require(rig.record(1, "end")["outcome"] == outcome, f"{where}: {rig.record(1, 'end')}")
+    rig = Rig()
+    rig.ecs.hold = True
+
+    def stuck(now: float) -> None:
+        rig.ecs.tasks[rig.task_arns()[0]]["lastStatus"] = "DEACTIVATING"
+
+    rig.time.on_sleep = stuck
+    refuses(StopFailed, lambda: rig.launcher().run(spec()))
+    require(rig.time.now - START_TIME < 3600 + 180 and rig.events(1) == ["intent", "started"], f"{rig.time.now - START_TIME} s: {rig.events(1)}")
 
 
 def sdk_launcher(rig: Rig, stub: SdkStub) -> tuple[Launcher, list[str]]:
@@ -1307,10 +1406,106 @@ def empty_description_is_never_an_outcome() -> None:
     rig.time.now += 120
     rig.ecs.describe_overrides = [None, {}]
     refuses(LaunchUnavailable, partial(launcher.wait, launch))
-    require(not launch.timed_out and "end" not in rig.events(1), "a deadline stop that is not shown STOPPED records nothing")
+    require(launch.report is None and "end" not in rig.events(1), "a deadline stop that is not shown STOPPED records nothing")
     launcher.wait(launch)
     require(rig.ecs.tasks[str(launch.arn)]["lastStatus"] == "STOPPED", "a timeout is recorded only after the stopped task is shown STOPPED")
     require(launcher.conclude(launch).outcome == "timeout", "and then it is a timeout")
+
+
+# The ways a launcher call meets the task of the first attempt that stopped while no launcher watched it.
+SETTLES: dict[str, Callable[[Rig], Any]] = {
+    "the same attempt": lambda rig: rig.launcher().run(spec()),
+    "a new attempt": lambda rig: rig.launcher().run(spec(2)),
+    "the gate of another run": lambda rig: rig.launcher().run(spec(1, run_id=OTHER_RUN)),
+    "a cancel": lambda rig: rig.launcher().cancel(RUN, "gold", 1),
+}
+
+
+def stopped_unwatched(rig: Rig, exits: dict[str, int | None], reason: str = "", stop_code: str = "UserInitiated", started: bool = True) -> None:
+    """The first attempt launches a task, stops it for its deadline and dies before the task is shown STOPPED. The task then ends with ``exits``. ECS shows
+    the reason that the launcher sent, or ``reason``. Without ``started`` the launch records hold no task."""
+    rig.ecs.hold, rig.ecs.stop_lag = True, 10**6
+
+    def die(now: float) -> None:
+        if rig.ecs.count("stop_task"):
+            raise Interrupted
+
+    rig.time.on_sleep = die
+    refuses(Interrupted, lambda: rig.launcher().run(spec()))
+    rig.time.on_sleep = None
+    (arn,) = rig.task_arns()
+    (sent,) = [arguments["reason"] for operation, arguments in rig.ecs.calls if operation == "stop_task"]
+    rig.ecs.finish(arn, exits)
+    rig.ecs.tasks[arn].update(stoppedReason=reason or sent, stopCode=stop_code)
+    rig.ecs.hold, rig.ecs.stop_lag = False, 0
+    if not started:
+        del rig.bucket.objects[rig.key(1, "started")]
+
+
+def a_deadline_stop_is_a_timeout_whoever_finds_the_stopped_task() -> None:
+    """A task that the launcher stopped for its deadline is a timeout with the exit code of a timeout, whatever its containers exited with, also when the
+    launcher that sent the stop died and a later call, of any kind, finds the task STOPPED."""
+    ends: tuple[dict[str, int | None], ...] = ({}, {"gold": 137}, {"gold": 143, "verify": None}, {"gold": 3})
+    for exits in ends:
+        for how, settle in SETTLES.items():
+            for started, requested in ((True, False), (False, False), (True, True), (False, True)):
+                rig = Rig()
+                stopped_unwatched(rig, exits, started=started)
+                if requested:  # by a caller that died before it recorded the end
+                    rig.launcher().put("cancel", 1, {"run_id": RUN, "job": "gold"}, reason="cancel")
+                settle(rig)
+                end = rig.record(1, "end")
+                where = f"{how}, ended with {exits}, task recorded: {started}, cancel requested: {requested}"
+                require((end["outcome"], end["exit_code"], end["reason"]) == ("timeout", 124, "deadline") and "failure" not in end, f"{where}: {end}")
+    rig = Rig()
+    stopped_unwatched(rig, {}, started=False)
+    rig.ecs.visible_delay = rig.time.now - START_TIME + 100
+    launcher = rig.launcher()
+    launch = launcher.attach(spec())
+    require(launch.claim is not None and launch.arn is None, "the task is not listed yet")
+    refuses(LaunchUnavailable, lambda: rig.launcher().cancel(RUN, "gold", 1))
+    rig.time.now += 200
+    launcher.start(launch)
+    require(launch.outcome is not None and launch.outcome.outcome == "timeout", f"a start that finds a cancel request and the stopped task: {launch.outcome}")
+
+
+def only_the_deadline_stop_of_the_launcher_is_a_timeout() -> None:
+    """A stop by somebody else, with a reason that only holds the word, and a task that ended by itself keep the outcome of the task, whoever finds it. So
+    does a task with the launcher's reason but another stop code."""
+    others = (("maintenance deadline reached", "UserInitiated"), (f"{DEADLINE_STOP}.", "UserInitiated"), ("", "EssentialContainerExited"))
+    for reason, stop_code in others:
+        for how, settle in SETTLES.items():
+            rig = Rig()
+            stopped_unwatched(rig, {"gold": 3}, reason, stop_code)
+            settle(rig)
+            end = rig.record(1, "end")
+            wanted = ("cancelled", CANCEL_EXIT) if how == "a cancel" else ("failed", 3)
+            require((end["outcome"], end["exit_code"]) == wanted, f"{how}, stopped as {reason!r} ({stop_code}): {end}")
+
+
+def the_end_that_ecs_recorded_wins_over_a_late_deadline_stop() -> None:
+    """The task ends between the read that shows it running past its deadline and the stop for that deadline, so the stop changes nothing. The end record says
+    how it ended: by itself, or by the cancel of another caller."""
+    ends: tuple[tuple[dict[str, int | None] | None, str, int], ...] = (({}, "succeeded", 0), ({"gold": 3}, "failed", 3), (None, "cancelled", CANCEL_EXIT))
+    for exits, outcome, code in ends:
+        rig = Rig()
+        rig.ecs.hold = True
+
+        def first(operation: str, rig: Rig = rig, exits: dict[str, int | None] | None = exits) -> None:
+            if operation != "stop_task":
+                return
+            rig.ecs.call_hook = None
+            (arn,) = rig.task_arns()
+            if exits is not None:
+                rig.ecs.finish(arn, exits)
+                return
+            launcher = rig.launcher()
+            launcher.put("cancel", 1, {"run_id": RUN, "job": "gold"}, reason="cancel")
+            launcher.confirm_stop(arn, "cancel")
+
+        rig.ecs.call_hook = first
+        done = rig.launcher().run(spec())
+        require((done.outcome, done.exit_code) == (outcome, code), f"the task ended with {exits} just before the stop: {done}")
 
 
 THIRD_RUN = "silver_abcdef03"
@@ -2416,6 +2611,11 @@ CASES: dict[str, Callable[[], None]] = {
     "authority_unreadable_refuses": authority_unreadable_refuses,
     "record_prefix_from_configuration": record_prefix_from_configuration,
     "poll_errors": poll_errors,
+    "an_undescribed_task_is_waited_for_like_any_failed_read": an_undescribed_task_is_waited_for_like_any_failed_read,
+    "a_task_that_stops_by_itself_past_its_deadline_is_not_stopped_again": a_task_that_stops_by_itself_past_its_deadline_is_not_stopped_again,
+    "a_deadline_stop_is_a_timeout_whoever_finds_the_stopped_task": a_deadline_stop_is_a_timeout_whoever_finds_the_stopped_task,
+    "only_the_deadline_stop_of_the_launcher_is_a_timeout": only_the_deadline_stop_of_the_launcher_is_a_timeout,
+    "the_end_that_ecs_recorded_wins_over_a_late_deadline_stop": the_end_that_ecs_recorded_wins_over_a_late_deadline_stop,
     "sdk_retries_never_hide_an_accepted_send": sdk_retries_never_hide_an_accepted_send,
     "sdk_sends_only_through_the_guard": sdk_sends_only_through_the_guard,
     "empty_description_is_never_an_outcome": empty_description_is_never_an_outcome,

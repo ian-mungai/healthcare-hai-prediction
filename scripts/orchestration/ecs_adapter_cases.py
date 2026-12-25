@@ -57,7 +57,7 @@ def settle(adapter: EcsAdapter, arn: str) -> ecs_adapter.TaskReport:
     """Poll until the task leaves the pending and running states (the fake stops it on its third poll)."""
     for _ in range(10):
         report = adapter.poll(arn)
-        if report.state not in ("pending", "running"):
+        if report.state not in ("pending", "running", "stopping"):
             return report
     raise AssertionError("the task never ended")
 

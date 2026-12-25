@@ -331,7 +331,7 @@ with DAG(
     def drift_run() -> str:
         return dag_runtime.run_step("drift_run")
 
-    @task(task_id="decide", retries=0)
+    @task(task_id="decide", retries=0, execution_timeout=dag_runtime.CHECK_TIMEOUT)
     def decide() -> list[dict[str, Any]]:
         params = get_current_context()["params"]
         bucket = os.environ.get("HAI_LAUNCH_BUCKET", "")
@@ -365,4 +365,5 @@ with DAG(
         reset_dag_run=False,
         skip_when_already_exists=True,
         fail_when_dag_is_paused=True,
+        execution_timeout=dag_runtime.CHECK_TIMEOUT,
     ).expand_kwargs(requests)

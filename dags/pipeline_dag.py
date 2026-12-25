@@ -63,11 +63,13 @@ STAGE_LIMITS = {
     "gold": timedelta(hours=8),
     "features": timedelta(hours=8),
 }
+# A task that waits for another DAG's run may take this much longer than its wait, so the wait ends first and its own message says what did not end.
+WAIT_MARGIN = timedelta(minutes=15)
 CHECK_LIMIT = timedelta(minutes=15)
 BIND_LIMIT = timedelta(minutes=30)
 ROUTES_LIMIT = timedelta(hours=30)
 GATE_LIMIT = timedelta(minutes=15)
-PIPELINE_LIMIT = sum(STAGE_LIMITS.values(), CHECK_LIMIT + BIND_LIMIT + ROUTES_LIMIT + GATE_LIMIT + timedelta(hours=1))
+PIPELINE_LIMIT = sum((limit + WAIT_MARGIN for limit in (*STAGE_LIMITS.values(), ROUTES_LIMIT)), CHECK_LIMIT + BIND_LIMIT + GATE_LIMIT + timedelta(hours=1))
 # The DAGs that must be active for a run: every DAG of the pipeline but this one (it is running) and the catalog (a paused catalog fails no pipeline).
 REQUIRED_DAGS = tuple(dag for dag in PIPELINE_ACTIVE_DAGS if dag not in (PIPELINE_DAG, CATALOG_DAG))
 TASKS = ("check_dags", *(f"run_{layer}" for layer in START_NAMES[:1]), BIND_TASK, *(f"run_{layer}" for layer in START_NAMES[1:]), "await_downstream")
@@ -138,7 +140,7 @@ with DAG(
     def bind_code() -> str:
         return dag_runtime.run_step(BIND_TASK)
 
-    @task(task_id="await_downstream", retries=0, execution_timeout=ROUTES_LIMIT)
+    @task(task_id="await_downstream", retries=0, execution_timeout=ROUTES_LIMIT + WAIT_MARGIN)
     def await_downstream() -> str:
         return dag_runtime.join_model_routes(layer_run("features", str(get_current_context()["params"]["run_id"])), ROUTES_LIMIT)
 
@@ -150,23 +152,23 @@ with DAG(
             raise RuntimeError(f"the pipeline gate rejected the run: {', '.join(failures)}")
         return "accepted"
 
-    @task(task_id="run_ingestion", retries=0, execution_timeout=STAGE_LIMITS["ingestion"])
+    @task(task_id="run_ingestion", retries=0, execution_timeout=STAGE_LIMITS["ingestion"] + WAIT_MARGIN)
     def run_ingestion() -> str:
         return run_stage(0)
 
-    @task(task_id="run_bronze", retries=0, execution_timeout=STAGE_LIMITS["bronze"])
+    @task(task_id="run_bronze", retries=0, execution_timeout=STAGE_LIMITS["bronze"] + WAIT_MARGIN)
     def run_bronze() -> str:
         return run_stage(1)
 
-    @task(task_id="run_silver", retries=0, execution_timeout=STAGE_LIMITS["silver"])
+    @task(task_id="run_silver", retries=0, execution_timeout=STAGE_LIMITS["silver"] + WAIT_MARGIN)
     def run_silver() -> str:
         return run_stage(2)
 
-    @task(task_id="run_gold", retries=0, execution_timeout=STAGE_LIMITS["gold"])
+    @task(task_id="run_gold", retries=0, execution_timeout=STAGE_LIMITS["gold"] + WAIT_MARGIN)
     def run_gold() -> str:
         return run_stage(3)
 
-    @task(task_id="run_features", retries=0, execution_timeout=STAGE_LIMITS["features"])
+    @task(task_id="run_features", retries=0, execution_timeout=STAGE_LIMITS["features"] + WAIT_MARGIN)
     def run_features() -> str:
         return run_stage(4)
 

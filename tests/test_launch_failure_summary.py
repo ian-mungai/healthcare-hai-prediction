@@ -467,7 +467,7 @@ def test_a_cancel_shows_the_tail_of_the_active_phase_when_the_log_container_neve
 
 def test_a_timeout_on_the_real_clock_shows_the_tail_of_the_active_phase() -> None:
     rig, (launcher, launch) = stopped_task(ACTIVE, PROGRESS, deadline=True)
-    check(launch.timed_out and launch.report is not None, f"the stopped report of the timeout is kept: {launch.report}")
+    check(launch.report is not None, f"the stopped report of the timeout is kept: {launch.report}")
     outcome = launcher.conclude(launch)
     check(
         outcome.outcome == "timeout" and "build progress line 2" in outcome.logs, f"the timeout tail is the active phase's: {outcome.outcome} {outcome.logs!r}"

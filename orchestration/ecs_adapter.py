@@ -31,9 +31,11 @@ GIB = 1024**3
 STOPPED_PAGES = 10
 DESCRIBE_BATCH = 100
 PENDING_STATUSES = frozenset({"PROVISIONING", "PENDING", "ACTIVATING"})
+STOPPING_STATUSES = frozenset({"DEACTIVATING", "STOPPING", "DEPROVISIONING"})
 STOPPED = "STOPPED"
 NO_EXIT_CODE = 125
 USER_STOP_CODE = 143
+USER_STOP = "UserInitiated"  # ECS's stop code of a task that a StopTask call stopped
 JOB_NAME = re.compile(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*")
 RESERVED_JOB_WORDS = frozenset({"job", "host"})
 GUARD = "guard"  # the container of a layer task that ends the task when a phase fails (services/hai/task_guard.py)
@@ -442,13 +444,15 @@ class TaskFound:
 @dataclass(frozen=True)
 class TaskReport:
     """One task's state. ``exit_code`` is set once the task ended. ``containers`` pairs each container with its exit code, or None when it never ran.
-    ``reasons`` pairs a container with the code (``container_reason_code``) of the reason ECS gives for it, for the containers that have one."""
+    ``reasons`` pairs a container with the code (``container_reason_code``) of the reason ECS gives for it, for the containers that have one. ``stop_code``
+    and ``reason`` are ECS's stop code and stopped reason of a task that ended: for a stop by a StopTask call, ``USER_STOP`` and the reason of that call."""
 
     state: str
     exit_code: int | None
     reason: str
     containers: tuple[tuple[str, int | None], ...] = ()
     reasons: tuple[tuple[str, str], ...] = ()
+    stop_code: str = ""
 
 
 def client_config() -> Config:
@@ -840,16 +844,17 @@ class EcsAdapter:
         task = tasks[0]
         status = task.get("lastStatus", "")
         if status != STOPPED:
-            return TaskReport("pending" if status in PENDING_STATUSES else "running", None, "")
+            return TaskReport("pending" if status in PENDING_STATUSES else "stopping" if status in STOPPING_STATUSES else "running", None, "")
         containers = tuple((str(item["name"]), item.get("exitCode")) for item in task.get("containers", []))
         reasons = tuple((str(item["name"]), code) for item in task.get("containers", []) if (code := container_reason_code(item.get("reason"))))
         reason = scrub(str(task.get("stoppedReason", "")))
+        stop_code = str(task.get("stopCode", ""))
         codes = [code for name, code in containers if name != GUARD]
         if codes and all(code == 0 for code in codes):
-            return TaskReport("succeeded", 0, reason, containers, reasons)
+            return TaskReport("succeeded", 0, reason, containers, reasons, stop_code)
         failing = next((code for code in codes if code not in (0, None)), None)
-        fallback = USER_STOP_CODE if task.get("stopCode") == "UserInitiated" else NO_EXIT_CODE
-        return TaskReport("failed", failing if failing is not None else fallback, reason, containers, reasons)
+        fallback = USER_STOP_CODE if stop_code == USER_STOP else NO_EXIT_CODE
+        return TaskReport("failed", failing if failing is not None else fallback, reason, containers, reasons, stop_code)
 
     def stop(self, task_arn: str, reason: str) -> None:
         """Ask ECS to stop the task. A task that already ended is not an error."""

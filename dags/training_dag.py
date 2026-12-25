@@ -21,7 +21,7 @@ from typing import Any
 from airflow.providers.standard.operators.trigger_dagrun import TriggerDagRunOperator
 from airflow.sdk import DAG, Param, get_current_context, task
 
-from orchestration.dag_runtime import build_metadata_start, build_tasks
+from orchestration.dag_runtime import CHECK_TIMEOUT, build_metadata_start, build_tasks
 from orchestration.training_contract import (
     BASE_RUN,
     DRIFT_RUN,
@@ -60,7 +60,7 @@ with DAG(
 ) as dag:
     released = build_tasks(TRAINING_STEPS, "training")
 
-    @task(task_id="research_request", retries=0)
+    @task(task_id="research_request", retries=0, execution_timeout=CHECK_TIMEOUT)
     def research_request() -> list[dict[str, Any]]:
         params = get_current_context()["params"]
         return research_requests(params["model"], params["run_id"], params["base_run"], params["population"], params["hai_types"], params["mlflow"])
@@ -75,4 +75,5 @@ with DAG(
         reset_dag_run=False,
         skip_when_already_exists=True,
         fail_when_dag_is_paused=True,
+        execution_timeout=CHECK_TIMEOUT,
     ).expand_kwargs(request)

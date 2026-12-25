@@ -27,6 +27,8 @@ from typing import Any
 from unittest import mock
 
 from orchestration import training_contract as contract
+from orchestration.airflow_steps import UNAVAILABLE_SECONDS
+from orchestration.ecs_launch import FIT_WAIT_SECONDS, STOP_WAIT_SECONDS
 from orchestration.ecs_preflight import load_tables
 from orchestration.training_contract import RUN_ID as RUN_ID_PATTERN
 from scripts.orchestration.ecs_adapter_cases import require
@@ -195,8 +197,26 @@ def bronze_dag_waits_have_explicit_deadlines() -> None:
     require(isinstance(stage, timedelta) and timedelta(0) < stage <= timedelta(hours=2), f"the bronze stage wait has no short deadline: {stage}")
     require(isinstance(inventory, timedelta) and timedelta(0) < inventory <= timedelta(hours=2), f"the inventory wait has no short deadline: {inventory}")
     require(isinstance(load, timedelta) and load >= timedelta(hours=1), f"the bronze job wait has no deadline: {load}")
+    table = load_tables(ROOT)[0]
+    for name, limit in (("bronze_stage", stage), ("source_objects", inventory), ("bronze_load", load)):
+        # A task that starts its job late still has to stop it at its deadline and record the end: the waits for an input and for room, the job, the stop.
+        needed = UNAVAILABLE_SECONDS + FIT_WAIT_SECONDS + table["jobs"][table["steps"][name]]["deadline_seconds"] + STOP_WAIT_SECONDS
+        require(limit >= timedelta(seconds=needed), f"Airflow ends {name} after {limit}, before the launcher can end its job after {timedelta(seconds=needed)}")
     run_limit = loaded["dag"].settings.get("dagrun_timeout")
-    require(isinstance(run_limit, timedelta) and run_limit >= stage + inventory + load, f"the bronze run deadline does not cover its three jobs: {run_limit}")
+    require(
+        isinstance(run_limit, timedelta) and run_limit > stage + inventory + load, f"the bronze run deadline leaves no time beside its three jobs: {run_limit}"
+    )
+
+
+def every_task_of_every_dag_has_a_time_limit() -> None:
+    """The host table has a row for every shipped DAG file (its own case requires that)."""
+    unbounded = []
+    for dag_id in sorted(json.loads((ROOT / "config/orchestration/host_jobs.json").read_text())["dags"]):
+        for node in load_dag(f"{dag_id}.py")["operators"]:
+            limit = node.settings.get("execution_timeout")
+            if not isinstance(limit, timedelta) or limit <= timedelta(0):
+                unbounded.append(f"{dag_id}.{node.task_id}")
+    require(not unbounded, f"these tasks may run for ever: {unbounded}")
 
 
 def the_gate_templates_launch_nothing_and_the_old_names_are_gone() -> None:
@@ -421,6 +441,7 @@ CASES: dict[str, Callable[[], None]] = {
     "bronze_dag_runs_only_the_bronze_jobs_in_order": bronze_dag_runs_only_the_bronze_jobs_in_order,
     "bronze_dag_tasks_run_their_own_templates": bronze_dag_tasks_run_their_own_templates,
     "bronze_dag_waits_have_explicit_deadlines": bronze_dag_waits_have_explicit_deadlines,
+    "every_task_of_every_dag_has_a_time_limit": every_task_of_every_dag_has_a_time_limit,
     "the_gate_templates_launch_nothing_and_the_old_names_are_gone": the_gate_templates_launch_nothing_and_the_old_names_are_gone,
     "the_automatic_training_route_carries_the_base_run": the_automatic_training_route_carries_the_base_run,
     "training_dag_ends_with_a_catalog_start_behind_its_release_that_never_blocks": training_dag_ends_with_a_catalog_start_behind_its_release_that_never_blocks,

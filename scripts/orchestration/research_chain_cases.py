@@ -24,6 +24,8 @@ from orchestration.ecs_launch_operator import JobFailed
 from orchestration.interface import SubmissionRequest
 from scripts.orchestration import trigger_dag
 from scripts.orchestration.airflow_mode_cases import (
+    JOB_CAPS_MIB,
+    POOL_ENVIRONMENT,
     RUN_KEY,
     FormRefused,
     Rig,
@@ -659,7 +661,7 @@ def staged_for_the_dag(rig: Rig, canary: str | None = "promote", production: str
 
 
 def research_dag_form_and_graph() -> None:
-    """The form needs the research run and the base run, the DAG is ready, research, chain and gate in that order, and only research takes the pool."""
+    """The form needs the research run and the base run, the DAG is ready, research, chain and gate in that order, and research and chain take the pool."""
     rig = Rig()
     with world(rig, "research_dag", dag_params()) as current:
         with mock.patch.dict("os.environ", {"HAI_LAUNCH_POOL": "host_jobs"}, clear=True):
@@ -680,6 +682,29 @@ def research_dag_form_and_graph() -> None:
             params[name] = value
         with world(Rig(), "research_dag", params) as current:
             refuses(FormRefused, partial(current.run_dag, "research_dag.py"))
+
+
+def research_dag_tasks_hold_the_pool_slots_of_the_jobs_they_launch() -> None:
+    """With the deployment's slot settings each launching task of the research DAG holds the slots of the largest job it can launch, so the pool never admits a
+    job beside it that leaves that job no room. The chain launches the canary, the promotion, the release phase of the features job, the rollout and the
+    notice; the release needs the whole job room. The other tasks launch nothing and hold no slot. A deployment with no slot setting names no slots."""
+    steps = {
+        "research": ("research",),
+        "chain": ("serve_deploy", "canary_check", "promote", "release_online", "owner_notice"),
+    }
+    for cap in JOB_CAPS_MIB:
+        environment = {**POOL_ENVIRONMENT, "HAI_LAUNCH_HOST_JOB_CAP_MIB": str(cap)}
+        with world(Rig(), "research_dag", dag_params()) as current, mock.patch.dict("os.environ", environment, clear=True):
+            current.run_dag("research_dag.py")
+            held = {node.task_id: node.settings.get("pool_slots") for node in current.built}
+            families = {task: {airflow_steps.job_of(step, "research_dag") for step in names} for task, names in steps.items()}
+            needed = {task: max(current.runtime.pool_slots_of(family) for family in found) for task, found in families.items()}
+        require(families == {"research": {"promote"}, "chain": {"serve", "promote", "features"}}, f"the tasks launch the families {families}")
+        require(needed == {"research": 16, "chain": 48} or cap != 21616, f"the jobs need the slots {needed}")
+        require(held == {"ready": None, **needed, "gate": None}, f"at a job cap of {cap} MiB the tasks hold {held} slots and launch jobs of {needed}")
+    with world(Rig(), "research_dag", dag_params()) as current, mock.patch.dict("os.environ", {"HAI_LAUNCH_POOL": "host_jobs"}, clear=True):
+        current.run_dag("research_dag.py")
+        require(not any("pool_slots" in node.settings for node in current.built), "a deployment with no slot setting names slots")
 
 
 def research_dag_skips_until_the_three_promotion_models_trained() -> None:
@@ -1531,6 +1556,7 @@ CASES: dict[str, Callable[[], None]] = {
     "one_types_binding_failure_stops_only_its_chain": one_types_binding_failure_stops_only_its_chain,
     "bad_research_records_are_failures_and_launch_nothing": bad_research_records_are_failures_and_launch_nothing,
     "the_chain_is_the_same_for_a_retry": the_chain_is_the_same_for_a_retry,
+    "research_dag_tasks_hold_the_pool_slots_of_the_jobs_they_launch": research_dag_tasks_hold_the_pool_slots_of_the_jobs_they_launch,
     "research_dag_form_and_graph": research_dag_form_and_graph,
     "graph_rules_cover_the_research_dag": graph_rules_cover_the_research_dag,
     "each_promotion_model_starts_the_research_on_its_base": each_promotion_model_starts_the_research_on_its_base,

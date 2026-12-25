@@ -21,10 +21,11 @@ from orchestration.dag_runtime import pool_settings, run_step
 from orchestration.training_contract import BRONZE_RUN_LIMIT, run_id_pattern
 
 BRONZE_LIMIT = timedelta(hours=8)
-# The stage job lists the raw sources once and writes two objects; its own deadline is one hour (config/orchestration/direct_jobs.json).
-STAGE_LIMIT = timedelta(hours=1)
+# The stage job lists the raw sources once and writes two objects; its own deadline is one hour (config/orchestration/direct_jobs.json). The launcher ends a job
+# at its deadline and records it, so the task's limit leaves it half an hour more: the waits for a staged input and for room, and the stop.
+STAGE_LIMIT = timedelta(minutes=90)
 # The inventory job lists every version once and commits one table; its own deadline is one hour too.
-SOURCE_OBJECTS_LIMIT = timedelta(hours=1)
+SOURCE_OBJECTS_LIMIT = timedelta(minutes=90)
 
 with DAG(
     dag_id="bronze_dag",

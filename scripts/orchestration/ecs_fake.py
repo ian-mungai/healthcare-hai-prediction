@@ -244,7 +244,7 @@ class FakeEcs:
             if task.get("stopping") is not None:
                 task["stopping"] -= 1
                 if task["stopping"] <= 0:
-                    self._finish(task, {item["name"]: 137 for item in task["containers"]}, "Task stopped by user", "UserInitiated")
+                    self._finish(task, {item["name"]: 137 for item in task["containers"]}, task["stopReason"], "UserInitiated")
                 tasks.append(self._view(task))
                 continue
             if task["lastStatus"] != "STOPPED" and not self.hold and task["polls"] >= self.finish_after:
@@ -277,11 +277,14 @@ class FakeEcs:
         task = self.tasks.get(arguments["task"])
         if task is None:
             raise client_error("InvalidParameterException", "StopTask", "The referenced task was not found.")
+        # The message of the call is what DescribeTasks shows as the stopped reason; without one ECS writes its own words (the StopTask API reference).
+        reason = arguments.get("reason") or "Task stopped by user"
         if task["lastStatus"] != "STOPPED" and self.stop_lag:
             task["desiredStatus"] = "STOPPED"
             task["stopping"] = self.stop_lag
+            task.setdefault("stopReason", reason)
         elif task["lastStatus"] != "STOPPED":
-            self._finish(task, {item["name"]: 137 for item in task["containers"]}, f"Task stopped by user: {arguments.get('reason', '')}", "UserInitiated")
+            self._finish(task, {item["name"]: 137 for item in task["containers"]}, reason, "UserInitiated")
         return {"task": self._view(task)}
 
     def _listed(self, task: Mapping[str, Any]) -> bool:
@@ -304,7 +307,7 @@ class FakeEcs:
 
     @staticmethod
     def _view(task: Mapping[str, Any]) -> dict[str, Any]:
-        return {key: value for key, value in task.items() if key not in ("polls", "request", "stopping", "stoppedClock", "createdClock")}
+        return {key: value for key, value in task.items() if key not in ("polls", "request", "stopping", "stopReason", "stoppedClock", "createdClock")}
 
 
 class FakeLogs:

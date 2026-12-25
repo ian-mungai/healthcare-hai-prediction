@@ -22,7 +22,10 @@ operator can use them as hooks (``attach``, ``start``, ``wait``, ``conclude``) a
 5. Reattach: a new attempt joins the live task of the launch and keeps its start time and deadline, only when the bound inputs (code digest, request hash and
    input run) equal those of the launch. Different bound inputs are refused.
 6. The deadline counts from the recorded start of the task and is the recorded one, so it holds across restarts. A recovered task starts when ECS created it,
-   else when the claim was written, never when the recovery ran.
+   else when the claim was written, never when the recovery ran. ECS that does not answer never ends the wait before the deadline, and a task is stopped for its
+   deadline only after a read that shows it running past it, so a job that ended while ECS was away is recorded by its own exit codes.
+   A task is a timeout only when ECS's own record of the stopped task names the deadline stop of this library (``deadline_end``), whichever call finds it
+   and whatever its exit codes are. Any other stopped task keeps its own outcome.
 7. A task ends in success only when every acceptance container exited 0. The adapter already leaves out the guard container.
 8. A stop is confirmed (the task reports STOPPED within 120 seconds) before anything is recorded; otherwise ``StopFailed`` leaves the stop repeatable. A
    DescribeTasks reply that describes no task, or has no task list, is never evidence: ECS documents no guarantee that it describes a task it created.
@@ -68,6 +71,7 @@ Every wait has a deadline. The library calls no process and starts no thread.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import socket
@@ -85,6 +89,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from orchestration.ecs_adapter import (
     FAILURE_PHASES,
     GUARD,
+    USER_STOP,
     CapacityUnavailable,
     EcsAdapter,
     SendUnknown,
@@ -103,6 +108,7 @@ from orchestration.training_contract import CODE_STAMP_RUN
 from orchestration.training_contract import RUN_ID as RUN_ID_PATTERN
 from scripts import data_key
 
+LOG = logging.getLogger(__name__)
 BOUND_FIELDS = ("code_digest", "request_hash", "input_run")
 SHUTDOWN_CODES = frozenset({143})  # SIGTERM: ECS stopped the container because another one failed
 KILLED_CODE = 137  # SIGKILL: a primary failure only when ECS gives a container reason for it, such as OutOfMemoryError
@@ -120,6 +126,9 @@ NO_CHECK_EXIT = 125
 CANCEL_EXIT = 143
 CLOSED_EXIT = 1
 STOP_WAIT_SECONDS = 120.0
+# The reason that only a deadline stop of this library sends. ECS shows the reason of a StopTask call as the stopped reason of the task, so the task's own
+# record says who stopped it (``Launcher.deadline_end``).
+DEADLINE_STOP = "hai launcher: the job passed its deadline, so its task was stopped"
 STOP_POLL_SECONDS = 2.0
 FIT_WAIT_SECONDS = 600.0
 FIT_POLL_SECONDS = 15.0
@@ -141,7 +150,7 @@ CONFIG_FILE = Path(__file__).resolve().parents[1] / "config" / "orchestration" /
 PREFIX_PATTERN = re.compile(r"[a-z0-9_]+(/[a-z0-9_]+)*")
 REPORT_LIMIT = 300
 RETRYABLE_CODES = frozenset({"SlowDown", "ServiceUnavailable", "InternalError", "RequestTimeout", "ConditionalRequestConflict", "ThrottlingException"})
-LIVE = ("pending", "running")
+LIVE = ("pending", "running", "stopping")
 ENDED = ("succeeded", "failed")  # the states of a task shown STOPPED
 
 
@@ -402,7 +411,6 @@ class Launch:
     started_at: float | None = None
     deadline_seconds: int = 0
     report: TaskReport | None = None
-    timed_out: bool = False
     outcome: Outcome | None = None
     claim: dict[str, Any] | None = None
     owner: int | None = None
@@ -784,10 +792,20 @@ class Launcher:
         """When the task began: the time ECS created it, else the time of the durable claim. Never the time of a recovery."""
         return iso(found.created_at) if found.created_at is not None else str(claim["at"])
 
+    @staticmethod
+    def deadline_end(report: TaskReport) -> tuple[str, int, str] | None:
+        """The outcome, exit code and reason of a task that this library stopped for its deadline, else None. Only ECS's record of the stopped task decides:
+        its stop code is the one of a StopTask call and its stopped reason is exactly the reason that a deadline stop sends."""
+        return ("timeout", TIMEOUT_EXIT, "deadline") if (report.stop_code, report.reason) == (USER_STOP, DEADLINE_STOP) else None
+
     def judge(self, report: TaskReport, acceptance: Sequence[str]) -> tuple[str, int, str]:
-        """The recorded outcome of a task shown STOPPED: outcome, exit code and reason."""
+        """The recorded outcome of a task shown STOPPED: outcome, exit code and reason. A deadline stop (``deadline_end``) is a timeout whatever the exit
+        codes are."""
         if report.state not in ENDED:
             raise LaunchError(f"a task in state {report.state} has no outcome")
+        late = self.deadline_end(report)
+        if late is not None:
+            return late
         if report.state == "succeeded":
             seen = dict(report.containers)
             missing = [name for name in acceptance if seen.get(name) != 0]
@@ -858,10 +876,10 @@ class Launcher:
     def verdict(self, claim: Mapping[str, Any], report: TaskReport) -> tuple[str, int, str]:
         """The outcome, exit code and reason of a launch whose task is shown STOPPED, for a caller that settles it from its claim (``settle``,
         ``judge_stopped_task``): the result of ``judge`` against the acceptance checks of the claim, or ``cancelled`` (the exit code of a cancel and the
-        request's reason) when the task did not pass and a durable cancel request of the launch exists. A task that passed never reads the cancel record, so a
-        failed read of it cannot block the success."""
+        request's reason) when the task failed and a durable cancel request of the launch exists. A task that passed, or that was stopped for its deadline,
+        never reads the cancel record, so a failed read of it cannot block that outcome."""
         outcome, code, reason = self.judge(report, claim["acceptance"])
-        if outcome != "succeeded":
+        if outcome == "failed":
             requested = self.store.run_record(str(claim["run_id"]), str(claim["job"]), "cancel")
             if requested is not None:
                 return "cancelled", CANCEL_EXIT, str(requested.get("reason", "cancel"))[:REPORT_LIMIT]
@@ -1002,8 +1020,8 @@ class Launcher:
         else:
             self.join(launch, claim, stored["task_arn"], stored["job_started_at"])
         if self.cancel_requested(spec.run_id, spec.job):
-            self.confirm_stop(stored["task_arn"], "cancel")
-            end = self.finalize(claim, claim["attempt"], spec.attempt, "cancelled", CANCEL_EXIT, "cancel", stored["task_arn"])
+            outcome, code, reason = self.stop_for_cancel(stored["task_arn"], "cancel")
+            end = self.finalize(claim, claim["attempt"], spec.attempt, outcome, code, reason, stored["task_arn"])
             launch.outcome = outcome_of(end, adopted=claim["attempt"] != spec.attempt)
 
     def cancel_requested(self, run_id: str, job: str) -> bool:
@@ -1187,41 +1205,55 @@ class Launcher:
 
     @counted
     def wait(self, launch: Launch) -> None:
-        """Poll the task until it is shown STOPPED or its recorded deadline passes. Past the deadline the task is stopped, with the stop confirmed. A reply
-        that describes no task counts as a failed read: it says nothing about how the task ended."""
+        """Poll the task until it is shown STOPPED or its recorded deadline passes. A task shown running past the deadline is stopped, with the stop confirmed.
+        One that is stopping already is only watched to its end. ``conclude`` reads from the stopped task how it ended, also after a stop sent here.
+        A failed read, also a reply that describes no task, says nothing about the task, so the wait goes on: only more than ``POLL_FAILURES`` failed reads in a
+        row past the deadline end it, with nothing recorded. So the wait for a task that ECS has forgotten ends after the deadline, its launch has no
+        outcome, and a new attempt reattaches to it."""
         if launch.outcome is not None or launch.arn is None or launch.started_at is None:
             return
         due = launch.started_at + launch.deadline_seconds
-        failures = 0
+        failures = late = 0
         while True:
             try:
                 report = self.adapter.poll(launch.arn)
             except TaskUnavailable as error:
                 failures += 1
-                if failures > POLL_FAILURES:
+                late += self.clock.wall() > due
+                if late > POLL_FAILURES:
                     raise LaunchUnavailable(
                         f"the task could not be read {failures} times in a row ({error}); it may keep running, call again to reattach"
                     ) from None
+                if failures == POLL_FAILURES + 1:
+                    LOG.warning("%s: the task could not be read %s times in a row (%s): the wait goes on", launch.spec.key, failures, error)
             else:
-                failures = 0
+                failures = late = 0
                 if report.state in ENDED:
                     launch.report = report
                     return
-            if self.clock.wall() > due:
-                launch.report = self.confirm_stop(launch.arn, "deadline")  # kept for the tail of the timeout: which phase was active
-                launch.timed_out = True
-                return
+                if self.clock.wall() > due:
+                    launch.report = self.await_stop(launch.arn) if report.state == "stopping" else self.confirm_stop(launch.arn, DEADLINE_STOP)
+                    return
             self.clock.sleep(POLL_SECONDS)
 
     def confirm_stop(self, arn: str, reason: str) -> TaskReport:
-        """Send the stop and wait until the task is shown STOPPED, and return its stopped report. A read that fails, including a reply that describes no task,
-        records nothing."""
+        """Send the stop and wait until the task is shown STOPPED (``await_stop``)."""
         try:
             self.adapter.stop(arn, reason)
         except TaskUnavailable as error:
             raise LaunchUnavailable(f"the stop could not be sent now ({error})") from None
         except TaskRefused as error:
             raise StopFailed(f"the cloud refused to stop the task ({error}). Nothing was recorded, so the stop can be repeated") from None
+        return self.await_stop(arn)
+
+    def stop_for_cancel(self, arn: str, reason: str) -> tuple[str, int, str]:
+        """Stop the task of a cancelled launch and return the outcome, exit code and reason to record once it is shown STOPPED: ``cancelled``, except for a
+        task that an earlier deadline stop had ended."""
+        return self.deadline_end(self.confirm_stop(arn, reason)) or ("cancelled", CANCEL_EXIT, reason[:REPORT_LIMIT])
+
+    def await_stop(self, arn: str) -> TaskReport:
+        """Wait until a task that was asked to stop, or stops by itself, is shown STOPPED, and return its stopped report. A read that fails, including a reply
+        that describes no task, records nothing."""
         end = self.clock.monotonic() + STOP_WAIT_SECONDS
         report = self.poll(arn)
         while report.state not in ENDED:
@@ -1238,13 +1270,11 @@ class Launcher:
             return launch.outcome
         spec = launch.spec
         diagnosis: Diagnosis | None = None
-        if launch.timed_out:
-            self.close(launch, "timeout", TIMEOUT_EXIT, "deadline")
-        elif launch.report is not None:
-            if launch.report.state != "succeeded" and self.cancel_requested(spec.run_id, spec.job):
+        if launch.report is not None:
+            verdict, code, reason = self.judge(launch.report, spec.acceptance)
+            if verdict == "failed" and launch.report.state != "succeeded" and self.cancel_requested(spec.run_id, spec.job):
                 self.close(launch, "cancelled", CANCEL_EXIT, "cancel")
             else:
-                verdict, code, reason = self.judge(launch.report, spec.acceptance)
                 diagnosis = self.diagnose(spec, launch.arn or "", launch.report) if verdict == "failed" else None
                 record = diagnosis.record if diagnosis else None
                 code, reason = self.agreed(code, reason, record)
@@ -1435,7 +1465,8 @@ class Launcher:
     def judge_stopped_task(self, claim: Mapping[str, Any]) -> Outcome | None:
         """The outcome of a launch whose task ECS shows STOPPED, from the result of ``judge`` against the acceptance checks of the claim and from
         whether a durable cancel request of the launch exists (``verdict``). A task that passed is recorded as ``succeeded``, and the cancel record is not
-        read, so a read failure of it cannot block the success. A task that did not pass is recorded as ``cancelled`` (the exit code of a cancel and the
+        read, so a read failure of it cannot block the success. One stopped for its deadline is a ``timeout`` (``deadline_end``), also with no cancel record
+        read. Any other task that did not pass is recorded as ``cancelled`` (the exit code of a cancel and the
         request's reason) when a durable cancel request exists, and otherwise as ``failed`` with its exit code and the closed failure record of the state of
         the task (``diagnose`` with no job spec: no log is read, so a guard's own time limit has the generic phase code), with the reason derived from that
         record. None when the launch has no task, one that still runs, one that cannot be read (a temporary or a refused read) or one whose close was
@@ -1492,7 +1523,8 @@ class Launcher:
         """Cancel the run and job's launch. A durable cancel request comes first, so a sender that holds the send token sees it before every RunTask call and
         stops a task it has started. Without a send token the cancel wins the close token and records ``cancelled`` with no task. With one, a RunTask call may
         have been sent, so ``cancelled`` is recorded only after the task is found by identity and its stop is confirmed; until then this raises
-        ``LaunchUnavailable`` and the launch stays unresolved. The end record of the attempt that holds the claim is the one outcome."""
+        ``LaunchUnavailable`` and the launch stays unresolved. A task that a deadline stop had already ended is recorded as a
+        ``timeout``. The end record of the attempt that holds the claim is the one outcome."""
         claim = self.store.run_record(run_id, job, "claim")
         if claim is None:
             raise LaunchRefused(f"no launch of {job} in run {run_id}: nothing to cancel")
@@ -1531,8 +1563,7 @@ class Launcher:
                 raise self.unresolved(claim, "The cancel is recorded, and the launch is unresolved. ")
             self.record_intent(claim)
             arn = self.record_started(claim, found.arn, self.began_of(found, claim))["task_arn"]
-        self.confirm_stop(arn, reason)
-        end = self.finalize(claim, owner, attempt, "cancelled", CANCEL_EXIT, reason[:REPORT_LIMIT], arn)
+        end = self.finalize(claim, owner, attempt, *self.stop_for_cancel(arn, reason), arn)
         return outcome_of(end, adopted=attempt != owner)
 
 
