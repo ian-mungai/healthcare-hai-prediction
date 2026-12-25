@@ -8,8 +8,10 @@ The build does not call ``feature_columns.run_features``, because that runs ``db
 
 1. ``full.duckdb`` takes the exported gold snapshots (every file is hashed again while it is copied) and all seeds (``dbt seed``).
 2. ``worker_restrict`` copies only what a feature model may read; ``worker_stage_two`` builds the bridge filter tables with trusted SQL.
-3. ``dbt build --select tag:features --exclude resource_type:seed <filter models>`` runs on that file with external access off, the enforced contracts and
-   the project's run hooks emptied. A base build also excludes ``feature_matrix_m1+`` to ``feature_matrix_m6+``: each model set builds its own table.
+3. ``dbt build --select tag:features --exclude <filter models> --exclude-resource-type seed`` runs on that file with external access off, the enforced
+   contracts and the project's run hooks emptied. The seeds are left out by type, because a selection that excludes them also drops every test that reads
+   one. A test that reads a filter model does not run here: the gold fixture build runs it on fixture rows, and the feature sources check only binds its query.
+   A base build also excludes ``feature_matrix_m1+`` to ``feature_matrix_m6+``: each model set builds its own table.
    Every selected model and test must end ``success`` or ``pass``; the as-of, identity and contract tests are part of the build.
 4. The published tables become plain tables of ``staging.duckdb`` (a view stores the catalog name of the file that built it, so a sealed copy under another
    name could not read one), together with ``feature_build_inputs`` (what this set was built from), ``feature_build_receipt`` (the node statuses) and
@@ -443,9 +445,10 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
             "--select",
             "tag:features",
             "--exclude",
-            "resource_type:seed",
             *filter_paths,
             *set_paths,
+            "--exclude-resource-type",
+            "seed",
             *columns.dbt_arguments(project, profile, work / "build"),
         ],
         root,
