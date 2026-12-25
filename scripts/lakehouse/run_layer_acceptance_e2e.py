@@ -30,6 +30,7 @@ from typing import Any
 from unittest import mock
 
 from orchestration import run_manifest
+from scripts.features import features_input
 from scripts.features.publication_reads import Publication
 from scripts.lakehouse import layer_acceptance as acceptance
 from scripts.lakehouse import layer_run, manifest_source, pins, silver_carry
@@ -1504,6 +1505,91 @@ def archive_cases(work: Path) -> dict[str, bool]:
     return checks
 
 
+def model_set_listing(env: Env, feature_set: str = "m1", empty: str = "") -> None:
+    """Give a features run the input of a model set: the folders of the base run's tables, and the listing that the driver's own pin step records of them
+    (``layer_run.input_record``). The bucket also holds a table of a sibling set, the ledger and a catalog backup. ``empty`` names a table without objects.
+    The other records keep the shape of a run that publishes every table, so only the checks of the input listing speak for a model set here."""
+    entries = [
+        {"Key": f"lakehouse/features/{table}/{name}", "VersionId": h(table, name)[:8], "ETag": f'"{h(table, name)[:32]}"', "Size": 10}
+        for table in [*CONTRACT_TABLES["features"], "feature_matrix_m2", "publish_runs", "catalog_backups"]
+        for name in ("data/a.parquet", "metadata/b.json")
+        if table != empty
+    ]
+    entries.append({"Key": f"lakehouse/features/{CONTRACT_TABLES['features'][0]}/data/z.parquet", "VersionId": "old", "Marker": True})
+    job = layer_run.Job("features", env.spec.run, "real", env.root, feature_set=feature_set)
+    bucket = FakeBucket(sorted(entries, key=lambda entry: entry["Key"]))
+    if empty:
+        listing = {"prefixes": {prefix: layer_run.input_listing(bucket, "bucket", prefix) for prefix in layer_run.input_prefixes(job)}}
+    else:
+        listing = layer_run.input_record(job, bucket, "bucket")
+    edit(env.evidence / "layer_run.json", lambda d: d.update(feature_set=feature_set, input_listing=listing))
+    held = cli_listing(bucket.entries)
+
+    def add(document: dict[str, Any]) -> None:
+        document["versions"] = sorted([*document["versions"], *held["versions"]], key=lambda item: item["key"])
+        document["deleted"] = sorted([*(document.get("deleted") or []), *held["deleted"]], key=lambda item: item["key"])
+
+    edit_each(env.root, ("before.json", "after.json"), add)
+
+
+def model_set_cases(work: Path) -> dict[str, bool]:
+    """H2 of a model set run: its input is the folder of each table of its base run, as the pin step of the driver lists them, and never the gold prefix."""
+    matrices = {f"lakehouse/features/{table}/" for table in features_input.base_tables()}
+    label, spine = "lakehouse/features/label_matrix_hai_outcomes/data/new", "lakehouse/features/int_hospital_spine/data/new"
+
+    def replace_version(document: dict[str, Any]) -> None:
+        next(item for item in document["versions"] if item["key"].startswith("lakehouse/features/int_hospital_spine/")).update(version="other")
+
+    def add_marker(document: dict[str, Any]) -> None:
+        document["deleted"].append({"key": label, "version": "d1"})
+
+    def recorded(change: Callable[[dict[str, Any]], object]) -> Callable[[Env], object]:
+        return lambda env: edit(env.evidence / "layer_run.json", lambda d: change(d["input_listing"]))
+
+    def matrices_only(listing: dict[str, Any]) -> None:
+        listing["prefixes"] = {prefix: entry for prefix, entry in listing["prefixes"].items() if prefix in matrices}
+
+    planned: list[tuple[str, Callable[[Env], object], set[str]]] = [
+        ("a good run passes", lambda e: None, set()),
+        (
+            "writes to a sibling set's table, the ledger and the catalog backups are no input",
+            lambda e: add_versions(e, [f"lakehouse/features/{name}/data/new" for name in ("feature_matrix_m2", "publish_runs", "catalog_backups")]),
+            set(),
+        ),
+        ("an object added to the label table during the task", lambda e: add_versions(e, [label]), {NAMES["same"]}),
+        ("an object added to the spine during the task", lambda e: add_versions(e, [spine]), {NAMES["same"]}),
+        ("a delete marker added to the label table during the task", lambda e: edit(e.root / "after.json", add_marker), {NAMES["same"]}),
+        (
+            "an object added to the label table after the pin and before the listing",
+            lambda e: add_versions(e, [label], ("before.json", "after.json")),
+            {NAMES["listing"]},
+        ),
+        (
+            "another version of the spine than the pin saw",
+            lambda e: edit_each(e.root, ("before.json", "after.json"), replace_version),
+            {NAMES["listing"]},
+        ),
+        ("a pin that lists the domain matrices only", recorded(matrices_only), {NAMES["listing"]}),
+        ("a pin that lists the gold prefix", lambda e: edit(e.evidence / "layer_run.json", lambda d: d.update(input_listing=gold)), {NAMES["listing"]}),
+    ]
+    checks: dict[str, bool] = {}
+    for label_text, change, expected in planned:
+        env, _ = scenario(work, "features", f"model set {label_text}")
+        gold = json.loads((env.evidence / "layer_run.json").read_text())["input_listing"]
+        model_set_listing(env)
+        change(env)
+        code, failed, _ = accept(env)
+        checks[f"a model set run: {label_text}"] = set(failed) == expected and code == (1 if expected else 0)
+    env, _ = scenario(work, "features", "model set empty folder")
+    model_set_listing(env, empty="int_hospital_spine")
+    checks["a model set run: a base table folder without objects guards nothing and fails"] = accept(env)[1] == [NAMES["listing"]]
+    env, _ = scenario(work, "features", "base set")
+    edit(env.evidence / "layer_run.json", lambda d: d.update(feature_set="base"))
+    code, failed, _ = accept(env)
+    checks["a run of the base set is held to the gold prefix"] = code == 0 and not failed
+    return checks
+
+
 def static_cases() -> dict[str, bool]:
     """The command's constants equal the files they restate."""
     writer = (ROOT / "infra/iam/job_writer.tf").read_text()
@@ -1558,6 +1644,7 @@ def main() -> int:
             results["guard"] = group("guard", guard_cases, work)
             results["host twin"] = group("host twin", host_twin_cases, work)
             results["other runs"] = group("other runs", other_run_cases, work)
+            results["model set input"] = group("model set input", model_set_cases, work)
             results["publish lease"] = group("publish lease", lease_cases, work)
             results["archive"] = group("archive", archive_cases, work)
             results["commands"] = command_cases(work)

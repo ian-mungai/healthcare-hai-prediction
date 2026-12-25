@@ -42,7 +42,7 @@ import re
 import stat
 import sys
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -279,11 +279,22 @@ def other_runs_key(key: str, claimed: Mapping[str, set[str]]) -> bool:
     return False
 
 
+def model_set_folders(layer: str, identity: Mapping[str, Any], tables: Iterable[str]) -> list[str]:
+    """The input folders of a model set run, and none for any other run. A model set reads its base run, which publishes every table of the features contract
+    (``tables``), so its pin lists one folder for each of them (``layer_run.input_prefixes``)."""
+    if layer != "features" or identity.get("feature_set") in (None, "base"):
+        return []
+    return [f"lakehouse/features/{table}/" for table in sorted(tables)]
+
+
 def listing_checks(
-    layer: str, run: str, namespace: str, records: Records, arguments: argparse.Namespace, recorded: Any
+    layer: str, run: str, namespace: str, records: Records, arguments: argparse.Namespace, recorded: Any, folders: Sequence[str] = ()
 ) -> tuple[dict[str, bool], dict[str, Any], dict[str, Any]]:
     """H2 and the write scope from two listings of ``lakehouse/`` (and ``metadata/dbt/`` for gold): one before the task and one after. Returns the checks, the
     keys added outside the run's scope and the keys that another run wrote to its own prefixes (each ``OUT_OF_SCOPE_KEYS`` at most, with their count).
+
+    The input is the prefix of the layer below, or the ``folders`` of a model set run (``model_set_folders``). The pin of a model set records one listing for
+    each folder, and a folder without an object fails, because the listing would guard nothing there.
 
     The scope holds the one publish lease object of the layer's real ``namespace`` (``layer_run.publish_lease``), which the layer writer role may write. Any
     other key under the lease folder, another layer's lease too, is outside it.
@@ -292,12 +303,14 @@ def listing_checks(
     only while one of the two listings holds that run's claim record. It is named and does not fail the check. Every other key outside the scope fails it."""
     before, before_deleted = read_listing(records, arguments.before, "before")
     after, after_deleted = read_listing(records, arguments.after, "after")
-    prefix = INPUT_PREFIX[layer]
-    held_before = [item for item in before if item[0].startswith(prefix)]
-    held_after = [item for item in after if item[0].startswith(prefix)]
-    markers = [item for item in before_deleted if item[0].startswith(prefix)]
-    same = held_before == held_after and markers == [item for item in after_deleted if item[0].startswith(prefix)]
+    prefixes = tuple(folders) or (INPUT_PREFIX[layer],)
+    held_before = [item for item in before if item[0].startswith(prefixes)]
+    held_after = [item for item in after if item[0].startswith(prefixes)]
+    markers = [item for item in before_deleted if item[0].startswith(prefixes)]
+    same = held_before == held_after and markers == [item for item in after_deleted if item[0].startswith(prefixes)]
     entries = sorted([("V", *item) for item in held_before] + [("D", key, version, "", 0) for key, version in markers], key=lambda entry: entry[1])
+    listed = {prefix: version_listing.canonical_digest(prefix, [entry for entry in entries if entry[1].startswith(prefix)]) for prefix in prefixes}
+    pinned = recorded == ({"prefixes": listed} if folders else listed[prefixes[0]]) and (not folders or all(item["versions"] for item in listed.values()))
     # The run's own uploads, and the launch records and family index key that the direct ECS launch writes for it (config/orchestration/ecs_launch.json).
     allowed = (*WRITE_PREFIXES[layer], f"lakehouse/layer_runs/{layer}/{run}/", f"lakehouse/launch_records/{run}/")
     family = f"lakehouse/launch_records/families/{layer}/{run}.json"  # the write-once family index key of the run's claim
@@ -312,7 +325,7 @@ def listing_checks(
     outside = [key for key in unscoped if not other_runs_key(key, claimed)]
     checks = {
         "H2: the input object versions are the same before and after the task": same,
-        "H2: the pin recorded the digest and count of the listing taken before the task": recorded == version_listing.canonical_digest(prefix, entries),
+        "H2: the pin recorded the digest and count of the listing taken before the task": pinned,
         "the task added versions only under the layer's prefixes and its own run prefix": bool(added) and not outside,
         "the task removed no version": not seen_before - seen_after,
     }
@@ -721,7 +734,8 @@ def report(arguments: argparse.Namespace) -> dict[str, Any]:
         "every container of the task exited 0 and the task stopped": not task_problems(layer, described),
     }
     checks |= evidence
-    listed, out_of_scope, other_runs = listing_checks(layer, run, found["namespace"], records, arguments, found["identity"].get("input_listing"))
+    folders = model_set_folders(layer, found["identity"], summary)
+    listed, out_of_scope, other_runs = listing_checks(layer, run, found["namespace"], records, arguments, found["identity"].get("input_listing"), folders)
     checks |= listed
     running = records.load(arguments.running_tasks, "running_tasks")
     checks["no task of the job is left running"] = running.get("taskArns") == []
