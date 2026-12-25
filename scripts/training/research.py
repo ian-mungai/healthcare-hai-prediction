@@ -6,6 +6,8 @@ it is. The action refuses by name when a run is missing (``research_models_missi
 (``research_holdouts_differ``, ``research_rows_differ``). It then
 
 - assembles RQ1 from the joint test that the m1 run logged and the Elastic Net comparison that the m2 run logged,
+- names the hospital-clustered test as the main in-sample test of RQ1 and RQ4 (``main_test``), beside the classic one. A model run that finished before the
+  clustered test existed holds none, and its ``clustered_status`` is ``not_run`` with the reason,
 - runs RQ4 on the reduced fit of the m1 run and the full fit of the m2 run (``research_tests.rq4_compare``), and, labeled ``rq4_regularized`` beside it,
   the regularized RQ4 on the two Elastic Net sides that the m2 run holds (``research_tests.rq4_regularized_compare``),
   A run of m2 that finished before the regularized sides existed holds none of them: its ``rq4_regularized`` is recorded as ``not_run`` with the reason, and a
@@ -274,6 +276,8 @@ def research_type(store: Any, parameters: Mapping[str, Any], hai_type: str, run:
         "joint_process": child_result(store, experiment_id, parents["m1"], "rq1_joint", "rq1_joint.joint_process."),
         "process_vs_intercept_cmi": child_result(store, experiment_id, parents["m2"], "rq1_joint", "rq1_joint.process_vs_intercept_cmi."),
     }
+    if rq1["joint_process"]["status"] == "fitted":
+        rq1["joint_process"] |= research_tests.clustered_fields(rq1["joint_process"])
     allowance = float(config["budgets"]["bootstrap_seconds"])
     seed = seed_for(config["master_seed"], hai_type, "nested_bootstrap")
     settings = config["bootstrap"]["nested_comparison"]

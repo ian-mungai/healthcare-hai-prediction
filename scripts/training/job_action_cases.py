@@ -2813,6 +2813,20 @@ def log_run_cases(cases: Any, folder: Path) -> None:
             children = {item["tags"]["step_key"] for item in fixture.tracking.active().values() if item["tags"].get("mlflow.parentRunId") == run_id}
             require(children == names, f"{model} children: {sorted(children)}")
 
+    def the_clustered_h1_test_reaches_the_run() -> None:
+        """The child run of RQ1 holds the numbers of the clustered test, says that it is the main test and keeps the reason when it has no value."""
+        for hospitals, status in ((60, "fitted"), (48, "not_estimable")):
+            fixture = staged(folder / f"clustered_{hospitals}", model="m1", hospitals=hospitals)
+            require(run_action(fixture, "log_run")[0] == 0, f"log_run with {hospitals} hospitals failed")
+            child = next(item for item in fixture.tracking.active().values() if item["tags"]["step_key"] == "rq1_joint")
+            prefix = "rq1_joint.joint_process."
+            named = {key: child["params"].get(prefix + key) for key in ("main_test", "clustered_status")}
+            require(named == {"main_test": "hospital_clustered_f", "clustered_status": status}, f"{hospitals} hospitals: {child['params']}")
+            require(child["metrics"][f"{prefix}clusters"][-1] == hospitals and f"{prefix}p_value" in child["metrics"], f"metrics: {sorted(child['metrics'])}")
+            require((f"{prefix}clustered_p_value" in child["metrics"]) == (status == "fitted"), f"{hospitals} hospitals: {sorted(child['metrics'])}")
+            reason = child["params"].get(f"{prefix}clustered_reason", "")
+            require(("at least 50 hospital clusters" in reason) == (status != "fitted"), f"{hospitals} hospitals: {child['params']}")
+
     def training_key_differs_per_model() -> None:
         keys = set()
         for model in ("m1", "m4"):
@@ -3011,6 +3025,7 @@ def log_run_cases(cases: Any, folder: Path) -> None:
     cases.check("job_log_run_only_the_last_action_judges_the_outcome", only_the_last_action_judges_the_outcome)
     cases.check("job_log_run_tags_the_model_and_the_base_run", tags_model_and_base_run)
     cases.check("job_log_run_logs_only_the_tests_of_its_model", logs_only_the_tests_of_its_model)
+    cases.check("job_log_run_the_clustered_h1_test_reaches_the_run", the_clustered_h1_test_reaches_the_run)
     cases.check("job_log_run_training_key_differs_per_model", training_key_differs_per_model)
     cases.check("job_log_run_retry_resumes_completed", retried)
     cases.check("job_log_run_retry_after_interrupt_keeps_complete_runs", interrupted)

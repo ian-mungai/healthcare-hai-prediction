@@ -431,6 +431,8 @@ def run_tags(
 
 
 CLIPPING = "cmi_clipping"
+# The text of a test record that says which test decides the question and why the clustered test has no value. Metrics hold numbers only.
+MAIN_TEST_TEXT = ("main_test", "clustered_status", "clustered_reason", "clustered_reason_code", "clustered_covariance")
 REASON_TAG = "not_estimable_reason"
 MAX_REASON_CHARACTERS = 1000
 
@@ -444,13 +446,15 @@ def child_spec(
     JSON parameter named ``<step>.<test>.cmi_clipping``. Its metrics are every other finite number of the result, without the ``details`` entry and without the
     bounds of the clipping record, which the JSON parameter holds. A test record that is not estimable also gives its reason as the parameter
     ``<step>.<test>.reason`` and, when it carries a fixed ``reason_code``, that code as the tag ``not_estimable_reason`` (a tag per test when several do).
-    A slot result that is not estimable gives its own ``reason_code`` as that tag.
+    A slot result that is not estimable gives its own ``reason_code`` as that tag. The ``MAIN_TEST_TEXT`` fields of a test record are parameters
+    ``<step>.<test>.<field>``.
     """
     tags = {"run_id": context.run, "step_key": step, "hai_type": manifest["hai_type"], "population": manifest["population"]}
     params = {"status": str(result.get("status", "fitted"))} | ({"reason": str(result["reason"])} if result.get("reason") else {})
     # The CMI clipping record of an RQ1 result is kept whole, as a JSON parameter, so that the research action reads the flag, the source and the reason too.
     kept = {name: item[CLIPPING] for name, item in result.items() if isinstance(item, Mapping) and CLIPPING in item}
     params |= {f"{step}.{name}.{CLIPPING}": json.dumps(record, sort_keys=True) for name, record in kept.items()}
+    params |= {f"{step}.{name}.{key}": str(item[key]) for name, item in result.items() if isinstance(item, Mapping) for key in MAIN_TEST_TEXT if key in item}
     # The reason of every test record that did not fit is kept as a parameter, and a record that carries a fixed ``reason_code`` also names it in a tag.
     codes = {}
     own_code = str(result.get("reason_code", ""))

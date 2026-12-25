@@ -10,7 +10,7 @@ from typing import Any
 import numpy as np
 
 from scripts.training.guards import CMI_COLUMNS
-from scripts.training.models.common import Array, Deadline, ModelError, ModelRequest, metrics, seed_for
+from scripts.training.models.common import Array, Dataset, Deadline, DeadlineExceeded, ModelError, ModelRequest, metrics, seed_for, with_intercept
 from scripts.training.models.linear import OLSRegressor
 from scripts.training.models.preprocessing import FoldPreprocessor
 from scripts.training.models.refusal import Refusal
@@ -60,8 +60,12 @@ def improvement_interval(
     }
 
 
-def joint_significance(pipeline: Any, process_references: Sequence[str]) -> dict[str, Any]:
-    """Test all retained process and structure columns jointly in the fitted baseline OLS."""
+def joint_significance(pipeline: Any, process_references: Sequence[str], training: Dataset) -> dict[str, Any]:
+    """Test all retained process and structure columns jointly in the fitted baseline OLS.
+
+    ``training`` holds the rows the pipeline was fitted on. The classic F test treats them as independent. The main test is the hospital-clustered one
+    (``clustered_test``), which stands beside it.
+    """
     prepare, model = pipeline.named_steps["prepare"], pipeline.named_steps["model"]
     indices = [index + 1 for index, references in enumerate(model.column_references_) if set(references).intersection(process_references)]
     if not indices:
@@ -82,6 +86,7 @@ def joint_significance(pipeline: Any, process_references: Sequence[str]) -> dict
         "p_value": p_value,
         "numerator_degrees_of_freedom": len(indices),
         "denominator_degrees_of_freedom": model.residual_df_,
+        **clustered_test(training.y, with_intercept(prepare.transform(training.rows).matrix), indices, [row["ccn"] for row in training.rows]),
     }
 
 
@@ -186,6 +191,8 @@ def nested_comparison(request: ModelRequest) -> dict[str, Any]:
     left_prediction, right_prediction = np.asarray(left.predict(reduced_holdout)), np.asarray(right.predict(full_holdout))
     left_metrics, right_metrics = metrics(holdout.y, left_prediction), metrics(holdout.y, right_prediction)
     settings = request.config["bootstrap"]["nested_comparison"]
+    extra = [index + 1 for index in range(len(full_design.names)) if index not in selected]
+    clustered = clustered_test(training.y, with_intercept(full_design.matrix), extra, [row["ccn"] for row in training.rows])
     interval = improvement_interval(
         holdout.y,
         left_prediction,
@@ -203,6 +210,7 @@ def nested_comparison(request: ModelRequest) -> dict[str, Any]:
         "likelihood_ratio": lr_statistic,
         "likelihood_ratio_p_value": float(distribution.chi2.sf(lr_statistic, difference)),
         "extra_degrees_of_freedom": difference,
+        **clustered,
         "training_rows": len(training.rows),
         "holdout_rows": len(holdout.rows),
         "reduced_references": list(reduced),
@@ -222,7 +230,8 @@ def rq4_side(request: ModelRequest, side: str) -> dict[str, Any]:
     """Fit one side of the nested RQ4 comparison as an OLS on the training years and keep what the research job needs to compare it with the other side.
 
     The reduced side takes the CMS-only list. The full side takes the Elastic Net list with CMI forced in and the reduced columns protected from the
-    dependent-column drop. Both fit the same training rows, so the two sides run in different model runs and still compare.
+    dependent-column drop. Both fit the same training rows, so the two sides run in different model runs and still compare. The full side also holds the
+    hospital-clustered test of its extra columns (``clustered_test``), because the clustered covariance needs the rows of the full fit.
     """
     request.deadline.check()
     reduced = request.feature_lists["rq4_reduced"]
@@ -240,6 +249,11 @@ def rq4_side(request: ModelRequest, side: str) -> dict[str, Any]:
     fitted = OLSRegressor().fit(design, training.y)
     request.deadline.check()
     prediction = np.asarray(fitted.predict(transform.transform(holdout.rows)), dtype=np.float64)
+    clustered: dict[str, Any] = {}
+    if side == "full":
+        own = set(design.columns_for(reduced))
+        extra = [index + 1 for index in range(len(design.names)) if index not in own]
+        clustered = clustered_test(training.y, with_intercept(design.matrix), extra, [row["ccn"] for row in training.rows])
     return {
         "status": "fitted",
         "side": side,
@@ -251,6 +265,7 @@ def rq4_side(request: ModelRequest, side: str) -> dict[str, Any]:
         "log_likelihood": fitted.log_likelihood_,
         "references_fitted": sorted(set(design.references)),
         "dependent_column_count": len(transform.dependent_records_),
+        **clustered,
         "holdout": [
             {"spine_key": key, "ccn": row["ccn"], "observed": float(observed), "predicted": float(value)}
             for key, row, observed, value in zip(holdout.keys, holdout.rows, holdout.y, prediction, strict=True)
@@ -261,6 +276,7 @@ def rq4_side(request: ModelRequest, side: str) -> dict[str, Any]:
 def rq4_compare(reduced: Mapping[str, Any], full: Mapping[str, Any], settings: Mapping[str, Any], seed: int, deadline: Deadline) -> dict[str, Any]:
     """Compare the reduced and the full RQ4 fit of two model runs: in-sample F and likelihood-ratio tests and the holdout RMSE difference with its interval.
 
+    The main in-sample test is the hospital-clustered one that the full side holds. The classic F and likelihood-ratio tests treat the rows as independent.
     Both sides must hold the same training rows and the same holdout windows, and the reduced columns must be among the full columns.
     """
     deadline.check()
@@ -294,6 +310,7 @@ def rq4_compare(reduced: Mapping[str, Any], full: Mapping[str, Any], settings: M
         "likelihood_ratio": lr_statistic,
         "likelihood_ratio_p_value": float(distribution.chi2.sf(lr_statistic, difference)),
         "extra_degrees_of_freedom": difference,
+        **clustered_fields(full, difference),
         "training_rows": reduced["training_rows"],
         "holdout_rows": len(keys),
         "reduced_rmse": left_metrics["rmse"],
@@ -436,30 +453,121 @@ def seen_only_comparison(
     }
 
 
-MUNDLAK_MINIMUM_CLUSTERS = 50
+MINIMUM_CLUSTERS = 50
+MAIN_POOLED_TEST = "hospital_clustered_f"
 YEAR_EFFECT_PREFIX = "window_year__"
 
 
 def cluster_covariances(y: Array, x: Array, groups: Array | Sequence[str]) -> tuple[Array, Array, Array]:
-    """OLS coefficients with the hospital-clustered (CR1) covariance and, beside it, the unadjusted covariance of the same fit.
+    """OLS coefficients with a root of the hospital-clustered (CR1) covariance and, beside it, the unadjusted covariance of the same fit.
 
     The clustered covariance is (X'X)^-1 (sum over hospitals of X_g'u_g u_g'X_g) (X'X)^-1 times G/(G-1) * (N-1)/(N-K).
-    It lets the windows of one hospital be correlated.
+    It lets the windows of one hospital be correlated. The root holds one row for each hospital and root'root is the covariance. It comes from the QR
+    decomposition of X, so nearly dependent columns do not enter squared, as they do in an inverse of X'X.
     """
     y, x = np.asarray(y, dtype=np.float64), np.asarray(x, dtype=np.float64)
     rows, columns = x.shape
     labels, positions = np.unique(np.asarray(groups), return_inverse=True)
     if y.shape != (rows,) or len(positions) != rows or len(labels) < 2 or rows <= columns:
         raise ModelError("clustered covariance needs matching rows, two hospitals and residual degrees of freedom")
-    inverse = np.linalg.inv(x.T @ x)
-    beta = inverse @ x.T @ y
+    basis, triangle = np.linalg.qr(x)
+    beta = np.linalg.solve(triangle, basis.T @ y)
     residual = y - x @ beta
     scores = np.zeros((len(labels), columns))
-    np.add.at(scores, positions, x * residual[:, None])
+    np.add.at(scores, positions, basis * residual[:, None])
     correction = len(labels) / (len(labels) - 1) * (rows - 1) / (rows - columns)
-    clustered = correction * inverse @ (scores.T @ scores) @ inverse
-    unadjusted = float(residual @ residual) / (rows - columns) * inverse
-    return beta, clustered, unadjusted
+    root = math.sqrt(correction) * np.linalg.solve(triangle, scores.T).T
+    inverse = np.linalg.solve(triangle, np.eye(columns))
+    unadjusted = float(residual @ residual) / (rows - columns) * inverse @ inverse.T
+    return beta, root, unadjusted
+
+
+def check_tested_count(tested: int, clusters: int) -> None:
+    """Refuse a clustered test of as many coefficients as hospitals, or more.
+
+    The scores of an OLS fit sum to zero over the hospitals, so their covariance has a rank of at most the number of hospitals minus one.
+    """
+    if tested >= clusters:
+        reason = f"the clustered test of {tested} coefficients needs more than {tested} hospital clusters, found {clusters} hospital clusters"
+        raise Refusal(reason, "too_many_tested_coefficients")
+
+
+def clustered_wald(y: Array, design: Array, tested: Sequence[int], entities: Array | Sequence[str]) -> float:
+    """The joint Wald statistic W that the ``tested`` coefficients are zero under the clustered covariance.
+
+    Refuses by name when the number of tested coefficients or the estimated covariance leaves that covariance block without full rank.
+    """
+    check_tested_count(len(tested), len(set(entities)))
+    beta, root, _ = cluster_covariances(y, design, entities)
+    _, singular, directions = np.linalg.svd(root[:, tested], full_matrices=False)
+    if not len(tested) or not np.isfinite(singular).all() or singular[-1] <= 1e-5 * singular[0]:
+        reason = "the clustered covariance of the tested coefficients is singular or indefinite, or no coefficient is tested"
+        raise Refusal(reason, "singular_cluster_covariance")
+    return float(np.sum((directions @ beta[tested] / singular) ** 2))
+
+
+def clustered_tail(statistic: float, tested: int, clusters: int) -> tuple[float, float]:
+    """F = W / q and its p-value on q and G - 1 degrees of freedom, with q the number of tested coefficients and G the number of hospitals."""
+    f_statistic = statistic / tested
+    return f_statistic, float(importlib.import_module("scipy.stats").f.sf(f_statistic, tested, clusters - 1))
+
+
+def refusal_fields(error: Exception) -> dict[str, str]:
+    """The fields of a clustered test that ended with ``error``: a refusal names itself by its code and any other error is a failed calculation."""
+    return {"status": "not_estimable", "reason": str(error), "reason_code": getattr(error, "code", "clustered_calculation_failed")}
+
+
+def clustered_result(y: Array, design: Array, tested: Sequence[int], entities: Array | Sequence[str]) -> dict[str, Any]:
+    """The clustered test of the ``tested`` coefficients as W, F = W / q and its p-value, or its reason and reason code.
+
+    It never raises for the numbers it gets, so a caller keeps its other results when this test has no value. A passed deadline still ends the run.
+    """
+    try:
+        statistic = clustered_wald(y, design, tested, entities)
+        f_statistic, p_value = clustered_tail(statistic, len(tested), len(set(entities)))
+        if not all(map(math.isfinite, (statistic, f_statistic, p_value))):
+            raise Refusal("the clustered statistic or its p-value is not finite", "nonfinite_clustered_statistic")
+    except DeadlineExceeded:
+        raise
+    except (ModelError, np.linalg.LinAlgError, ArithmeticError) as error:
+        return refusal_fields(error)
+    return {"status": "fitted", "statistic": statistic, "f_statistic": f_statistic, "p_value": p_value}
+
+
+def clustered_test(y: Array, design: Array, tested: Sequence[int], entities: Sequence[str]) -> dict[str, Any]:
+    """The hospital-clustered test that the ``tested`` coefficients of a pooled OLS are zero, as fields that stand beside those of the classic test.
+
+    It is the main test of its question (``main_test``), because the windows of one hospital are correlated and the classic test treats them as independent.
+    It follows the rules of the Mundlak test: the CR1 covariance, F = W / q on q and G - 1 degrees of freedom and at least ``MINIMUM_CLUSTERS`` hospitals.
+    Without a value it gives its reason, stays the main test and leaves the classic test as it is, also when the calculation fails with an error.
+    The F reference holds its size only when q is small against G: with q above about a twentieth of G the test rejects too often, so read its p-value
+    with ``clusters`` and the numerator degrees of freedom.
+    """
+    clusters = len(set(entities))
+    base = {"main_test": MAIN_POOLED_TEST, "clusters": clusters, "clustered_numerator_degrees_of_freedom": len(tested)}
+    if clusters < MINIMUM_CLUSTERS:
+        reason = f"the clustered test needs at least {MINIMUM_CLUSTERS} hospital clusters, found {clusters}"
+        return {**base, "clustered_status": "not_estimable", "clustered_reason": reason, "clustered_reason_code": "too_few_clusters"}
+    result = {f"clustered_{name}": value for name, value in clustered_result(y, design, tested, entities).items()}
+    if result["clustered_status"] == "fitted":
+        result |= {"clustered_denominator_degrees_of_freedom": clusters - 1, "clustered_covariance": "cluster_robust_cr1"}
+    return {**base, **result}
+
+
+def clustered_fields(record: Mapping[str, Any], tested: int | None = None) -> dict[str, Any]:
+    """The clustered-test fields that a finished run saved in ``record``, or the reason that it holds none for ``tested`` coefficients."""
+    if "clustered_status" not in record:
+        reason = "the model run holds no clustered test, so it finished before the test was added"
+        return {"main_test": MAIN_POOLED_TEST, "clustered_status": "not_run", "clustered_reason": reason}
+    if tested is not None and record["clustered_numerator_degrees_of_freedom"] != tested:
+        reason = f"the clustered test covers {record['clustered_numerator_degrees_of_freedom']} coefficients and the comparison adds {tested}"
+        return {
+            "main_test": MAIN_POOLED_TEST,
+            "clustered_status": "not_estimable",
+            "clustered_reason": reason,
+            "clustered_reason_code": "tested_columns_differ",
+        }
+    return {key: value for key, value in record.items() if key in ("main_test", "clusters") or key.startswith("clustered_")}
 
 
 def mundlak(y: Array, slopes: Array, names: Sequence[str], entities: Sequence[str], years: Sequence[int]) -> dict[str, Any]:
@@ -479,10 +587,10 @@ def mundlak(y: Array, slopes: Array, names: Sequence[str], entities: Sequence[st
     if not tested or slopes.shape[0] != len(y) or len(entity_labels) != len(y) or len(year_values) != len(y):
         raise ModelError("Mundlak test needs time-varying slopes with matching rows, hospitals and years")
     base = {"clusters": clusters, "tested_columns": tested, "numerator_degrees_of_freedom": len(tested)}
-    if clusters < MUNDLAK_MINIMUM_CLUSTERS:
+    if clusters < MINIMUM_CLUSTERS:
         return {
             "status": "not_estimable",
-            "reason": f"Mundlak test needs at least {MUNDLAK_MINIMUM_CLUSTERS} hospital clusters, found {clusters}",
+            "reason": f"Mundlak test needs at least {MINIMUM_CLUSTERS} hospital clusters, found {clusters}",
             "reason_code": "too_few_clusters",
             **base,
         }
@@ -496,33 +604,26 @@ def mundlak(y: Array, slopes: Array, names: Sequence[str], entities: Sequence[st
     block = list(range(1 + len(tested), 1 + 2 * len(tested)))
     if not np.isfinite(design).all() or not np.isfinite(y).all():
         return {"status": "not_estimable", "reason": "Mundlak design contains a nonfinite value", "reason_code": "nonfinite", **base}
-    if design.shape[0] <= design.shape[1] or np.linalg.matrix_rank(design) != design.shape[1]:
+    try:
+        check_tested_count(len(tested), clusters)
+        unidentified = design.shape[0] <= design.shape[1] or np.linalg.matrix_rank(design) != design.shape[1]
+    except (Refusal, np.linalg.LinAlgError, ArithmeticError) as error:
+        return {**refusal_fields(error), **base}
+    if unidentified:
         return {
             "status": "not_estimable",
             "reason": "Mundlak design is rank deficient or has no residual degrees of freedom",
             "reason_code": "rank_deficient_or_no_residual_df",
             **base,
         }
-    beta, covariance, _ = cluster_covariances(y, design, entity_labels)
-    gamma, variance = beta[block], covariance[np.ix_(block, block)]
-    eigenvalues = np.linalg.eigvalsh((variance + variance.T) / 2)
-    if not np.isfinite(eigenvalues).all() or eigenvalues[0] <= 1e-10 * max(eigenvalues[-1], 1e-300):
-        return {
-            "status": "not_estimable",
-            "reason": "Mundlak clustered covariance of the hospital means is singular or indefinite",
-            "reason_code": "singular_cluster_covariance",
-            **base,
-        }
-    statistic = float(gamma @ np.linalg.solve(variance, gamma))
-    f_statistic = statistic / len(tested)
+    result = clustered_result(y, design, block, entity_labels.tolist())
+    if result["status"] != "fitted":
+        return {**result, **base}
     return {
-        "status": "fitted",
+        **result,
         "test": "mundlak",
-        "statistic": statistic,
-        "f_statistic": f_statistic,
         "numerator_degrees_of_freedom": len(tested),
         "denominator_degrees_of_freedom": clusters - 1,
-        "p_value": float(importlib.import_module("scipy.stats").f.sf(f_statistic, len(tested), clusters - 1)),
         "clusters": clusters,
         "rows": len(y),
         "tested_columns": tested,

@@ -750,7 +750,9 @@ def fit_models(request: ModelRequest) -> ModelSuite:
                 "m5_spatial", "not_run", "Moran's I not significant" if spatial_test["status"] == "fitted" else spatial_test["reason"]
             )
     if result["m1_ols"].status == "fitted":
-        research["joint_process"] = _optional_analysis(lambda: research_tests.joint_significance(result["m1_ols"].pipeline, request.process_references))
+        research["joint_process"] = _optional_analysis(
+            lambda: research_tests.joint_significance(result["m1_ols"].pipeline, request.process_references, training)
+        )
     else:
         research["joint_process"] = {"status": "not_estimable", "reason": result["m1_ols"].reason}
     research["process_vs_intercept_cmi"] = _optional_analysis(lambda: process_cmi_comparison(request))
@@ -832,7 +834,7 @@ def fit_model(request: ModelRequest, model: str) -> ModelSuite:
     unfitted = {"status": "not_estimable", "reason": fitted.reason}
     if model == "m1":
         research["joint_process"] = (
-            _optional_analysis(lambda: research_tests.joint_significance(fitted.pipeline, request.process_references))
+            _optional_analysis(lambda: research_tests.joint_significance(fitted.pipeline, request.process_references, training))
             if fitted.status == "fitted"
             else unfitted
         )
