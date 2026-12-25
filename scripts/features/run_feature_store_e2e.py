@@ -2603,7 +2603,7 @@ def base_selection_case(report: Report, build: LocalBuild, base: Path, first: Pa
 
 
 def source_date_cases(report: Report, connection: Any) -> None:
-    """The label and the HHS sum of hospital 990005's window 2022, which depend on a publication date and on the last day of a week."""
+    """The label and the HHS values of hospital 990005's window 2022, which depend on a publication date and on the weeks of the prior year."""
     labels = rows(
         connection,
         "select hai_2__sir__number, hai_2__alignment_status__category, hai_3__sir__number, hai_3__alignment_status__category "
@@ -2616,14 +2616,37 @@ def source_date_cases(report: Report, connection: Any) -> None:
         labels == [(0.75, "aligned", None, "held_in_staging")],
         labels=labels,
     )
-    admissions = rows(connection, "select e034_01__value__number from feature_matrix_operations where spine_key = '990005:2022'")
-    report.case(
-        "E14",
-        "HW1",
-        "the prior year's HHS sum takes the week that ends on December 31 and leaves out the week that ends inside the window",
-        admissions == [(12.0,)],
-        admissions=admissions,
+    hhs = rows(
+        connection,
+        "select measure_control, value_number, value_text, alignment_status, unit_count from int_spine_operations_measures "
+        "where spine_key = '990005:2022' and measure_control in ('C260', 'E034.01', 'E034.02', 'E034.03', 'E034.04', 'E035.01')",
     )
+    found = {control: values for control, *values in hhs}
+    for mode, name, control, expected in (
+        (
+            "HW1",
+            "a full year of 52 weeks gives its sum, with the week that ends on December 31 and without the week that ends inside the window",
+            "E034.01",
+            (52.0, None, "aligned", 52),
+        ),
+        ("HW2", "50 weeks of 0 and 2 hidden weeks give no sum and the reason", "E034.02", (None, "suppressed_weeks", "aligned", 50)),
+        ("HW3", "50 reported weeks give their sum", "E034.03", (151.0, None, "aligned", 50)),
+        (
+            "HW4",
+            "49 reported weeks give no sum and the reason, and the week that ends inside the window is not the 50th",
+            "E034.04",
+            (None, "fewer_than_50_weeks", "aligned", 49),
+        ),
+        ("HW5", "a field without a report in the year is not in the source", "E035.01", (None, None, "not_in_source", 0)),
+        ("HW6", "a ratio of two weekly averages needs no full year", "C260", (0.5, None, "aligned", 4)),
+    ):
+        report.case("E14", mode, name, found.get(control) == list(expected), found=found.get(control))
+    matrix = rows(
+        connection,
+        "select e034_01__value__number, e034_02__value__number, e034_03__value__number, e034_04__value__number from feature_matrix_operations "
+        "where spine_key = '990005:2022'",
+    )
+    report.case("E14", "HW7", "the wide table carries the sums of full years only", matrix == [(52.0, None, 151.0, None)], matrix=matrix)
 
 
 def build_cases(report: Report, build: LocalBuild, base: Path) -> None:

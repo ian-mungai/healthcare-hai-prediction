@@ -21,7 +21,7 @@ import importlib
 import json
 import sys
 from collections.abc import Sequence
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -248,9 +248,23 @@ HAI_FILES = {
     "hai-republished": [date(2025, 11, 26), date(2026, 11, 25)],
     "hai-new": [date(2026, 11, 25)],
 }
-# HHS weeks of hospital 990005 (first day, admissions): the first week of 2021, a week in December, the week that ends on December 31 and the week that ends
-# on January 1, the first day of the window 2022.
-HHS_WEEKS = ((date(2021, 1, 1), 5.0), (date(2021, 12, 18), 3.0), (date(2021, 12, 25), 4.0), (date(2021, 12, 26), 100.0))
+# The 52 HHS weeks of 2021 of hospital 990005 by their first day, the last one ending on December 31, and a week that ends on January 1, the first day of the
+# window 2022.
+HHS_YEAR = [date(2021, 1, 2) + timedelta(days=7 * week) for week in range(52)]
+HHS_NEXT_YEAR = date(2021, 12, 26)
+HIDDEN = "hidden"
+# The published weeks of each field: the 52 of the year (a number, HIDDEN for a suppressed count, None for no report), then the one that ends in the next
+# year. In order: a full year beside a hidden week of the next year, two hidden weeks, 50 reported weeks, 49 reported weeks and a year without a report. The
+# two bed fields of a ratio are reported in four weeks.
+HHS_VALUES: dict[str, Sequence[float | str | None]] = {
+    "previous_day_admission_adult_covid_confirmed_7_day_sum": [1.0] * 52 + [HIDDEN],
+    "previous_day_admission_adult_covid_suspected_7_day_sum": [0.0] * 50 + [HIDDEN] * 2 + [100.0],
+    "previous_day_admission_pediatric_covid_confirmed_7_day_sum": [3.0] * 49 + [None] * 2 + [4.0, 100.0],
+    "previous_day_admission_pediatric_covid_suspected_7_day_sum": [2.0] * 49 + [None] * 3 + [100.0],
+    "previous_day_admission_influenza_confirmed_7_day_sum": [None] * 52 + [100.0],
+    "all_adult_hospital_inpatient_bed_occupied_7_day_avg": [50.0] * 4 + [None] * 49,
+    "all_adult_hospital_inpatient_beds_7_day_avg": [100.0] * 4 + [None] * 49,
+}
 Rows = dict[str, list[dict[str, Any]]]
 INSERT_SQL = 'insert into main."{table}" ({names}) values ({marks})'
 COPY_SQL = "copy (select * from main.\"{table}\") to '{path}' (format parquet)"
@@ -459,7 +473,7 @@ def derived_rows(rows: Rows) -> None:
 
 def source_date_rows(rows: Rows) -> None:
     """The gold rows of the source date cases of hospital 990005: every HAI file with its publication dates, one SIR of a republished file, one of a file
-    first published after the last review and four HHS weeks around the end of 2021."""
+    first published after the last review and the HHS weeks of 2021."""
     for name, published in HAI_FILES.items():
         rows["dim_release"].append({"release_sk": name, "member_sha256": name, "release_date": published[0], "publication_dates": published})
     for name, measure in (("hai-republished", "HAI_2_SIR"), ("hai-new", "HAI_3_SIR")):
@@ -476,15 +490,17 @@ def source_date_rows(rows: Rows) -> None:
                 "window_key": f"990005:2022:{measure}",
             }
         )
-    for number, (week, admissions) in enumerate(HHS_WEEKS, start=1):
+    for number, week in enumerate([*HHS_YEAR, HHS_NEXT_YEAR]):
+        week_values = {field: values[number] for field, values in HHS_VALUES.items()}
         rows["fct_hhs_capacity_week"].append(
             {
                 "ccn": "990005",
                 "hospital_pk": "990005",
                 "collection_week": week,
-                "previous_day_admission_adult_covid_confirmed_7_day_sum": admissions,
+                "suppressed_fields": [field for field, value in week_values.items() if value == HIDDEN],
                 "member_sha256": "hhs",
-                "source_row_number": number,
+                "source_row_number": number + 1,
+                **{field: None if value == HIDDEN else value for field, value in week_values.items()},
             }
         )
 

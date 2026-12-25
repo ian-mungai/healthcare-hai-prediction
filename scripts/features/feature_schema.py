@@ -175,6 +175,15 @@ DERIVED_NOTES = {
     "ordinal": "Field {parent} as its ordered level number; null when {parent} is missing or outside the levels.",
     "computed": "Field {field} of the control, computed by the long model from other fields of the same control and period; null when an input is missing.",
 }
+# The recipe rule of a family whose columns carry one more sentence: the recipe seed, the source of its controls, the rule and the sentence.
+RECIPE_NOTES = {
+    "operations": (
+        "hhs_onc_measures_recipe",
+        "hhs_capacity",
+        "sum_of_weekly_sums",
+        " Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it.",
+    ),
+}
 HISTORY_GROUP = "hai_history"
 
 # The attributes of the hospital-window table: name, SQL type, role, the spine column it copies and the mask it takes.
@@ -296,6 +305,14 @@ def hospital_keys(root: Path, rules: dict[str, Any]) -> set[Key]:
 def operations_keys(root: Path, rules: dict[str, Any]) -> set[Key]:
     """The carried controls of HHS capacity, ONC and ownership; the family has no field."""
     return {(row["measure_source"], row["measure_control"], "value") for row in read_seed(root, "frozen_operations_controls") if row["is_carried"] == "true"}
+
+
+def recipe_notes(root: Path, family: str) -> dict[Key, str]:
+    """The note of each control of the family whose recipe rule ``RECIPE_NOTES`` names."""
+    if family not in RECIPE_NOTES:
+        return {}
+    recipe, source, rule, note = RECIPE_NOTES[family]
+    return {(source, row["measure_control"], "value"): note for row in read_seed(root, recipe) if row["rule"] == rule}
 
 
 def county_measures_keys(root: Path, rules: dict[str, Any]) -> set[Key]:
@@ -756,6 +773,7 @@ def build_schema(root: Path = REPO_ROOT) -> dict[str, Any]:
             raise SchemaError(f"{family.table}: control {leaked[0]} is excluded from predictors")
         kinds = {key: ("number",) if restricted or key in derived.get(family.name, {}) else kinds_of(family.name, key, categories, both) for key in keys}
         notes = {key: DERIVED_NOTES[transform].format(parent=key[2].rsplit("_", 1)[0], field=key[2]) for key, transform in derived.get(family.name, {}).items()}
+        notes |= recipe_notes(root, family.name)
         columns = key_columns() + family_columns(family, keys, kinds, facts, notes)
         check_names(family.table, columns)
         tables[family.table] = {

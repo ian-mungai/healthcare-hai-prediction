@@ -137,7 +137,7 @@ hhs_values as (
     where hhs_controls.field_list[1] <> ''
 ),
 
-hhs as (
+hhs_years as (
     -- The calendar year before the window [587]: ratio of sums, a sum of weekly sums or a mean of weekly averages. collection_week is the first day of a
     -- 7-day week, so a week that ends after December 31 would count days inside the window and is left out.
     select
@@ -145,9 +145,7 @@ hhs as (
         hhs_values.measure_control,
         spine.prior_year_start as period_start,
         spine.prior_year_end as period_end,
-        'hhs_capacity' as measure_source,
-        null as value_text,
-        false as is_conflict,
+        bool_or(hhs_values.is_weekly_sum) as is_yearly_sum,
         case
             when any_value(hhs_values.field_count) = 2
                 then
@@ -173,6 +171,55 @@ hhs as (
         hhs_values.measure_control,
         spine.prior_year_start,
         spine.prior_year_end
+),
+
+hhs_suppressed_weeks as (
+    -- The suppressed counts by week. They are matched by window and control below, not carried through the join of every week with every control.
+    select
+        ccn,
+        collection_week,
+        unnest(suppressed_fields) as field
+    from {{ ref('fct_hhs_capacity_week') }}
+    where ccn is not null
+),
+
+hhs_suppressed as (
+    -- The controls whose field has a suppressed week in the same year.
+    select distinct
+        spine.spine_key,
+        hhs_controls.measure_control
+    from spine
+    inner join hhs_suppressed_weeks
+        on
+            spine.ccn = hhs_suppressed_weeks.ccn
+            and hhs_suppressed_weeks.collection_week between spine.prior_year_start and spine.prior_year_end - 6
+    inner join hhs_controls on hhs_suppressed_weeks.field = hhs_controls.field_list[1]
+),
+
+hhs as (
+    -- A sum of weekly sums needs a full year: none of its weeks is suppressed for the field and at least 50 weeks are reported. Otherwise the number is
+    -- missing and value_text names the reason. A field without any report in the year has neither.
+    select
+        hhs_years.spine_key,
+        hhs_years.measure_control,
+        hhs_years.period_start,
+        hhs_years.period_end,
+        hhs_years.unit_count,
+        hhs_years.skipped_count,
+        'hhs_capacity' as measure_source,
+        false as is_conflict,
+        case
+            when hhs_years.is_yearly_sum and hhs_suppressed.spine_key is not null then 'suppressed_weeks'
+            when hhs_years.is_yearly_sum and hhs_years.unit_count between 1 and 49 then 'fewer_than_50_weeks'
+        end as value_text,
+        case
+            when not hhs_years.is_yearly_sum or (hhs_suppressed.spine_key is null and hhs_years.unit_count >= 50) then hhs_years.value_number
+        end as value_number
+    from hhs_years
+    left join hhs_suppressed
+        on
+            hhs_years.spine_key = hhs_suppressed.spine_key
+            and hhs_years.measure_control = hhs_suppressed.measure_control
 ),
 
 onc_periods as (

@@ -1477,7 +1477,8 @@ models:
     description: >
       AL3b: one row per spine hospital-window and operations control (the HHS and ONC recipe and the ownership bridge
       rows). HHS capacity: the weeks that start and end in the calendar year before the window (ratio of sums for two fields, a sum of
-      7-day sums, a mean of 7-day averages; a CCN-week with two HHS hospitals skipped and counted). ONC: the latest
+      7-day sums, a mean of 7-day averages; a CCN-week with two HHS hospitals skipped and counted). A sum of 7-day sums is missing, with the reason
+      in value_text, when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it. ONC: the latest
       performance period ending before the start; no list and no count when a product of the period has no name or ID.
       Ownership: the latest owner release before the start through the CCN of the enrollment in the same month, private
       equity and REIT flags from ownership roles only (Y or not_reported, with the number of owners, null when the
@@ -1546,10 +1547,13 @@ models:
         description: True when the spine state is Maryland.
       - name: value_text
         data_type: varchar
-        description: The value as text (a flag, a developer list or an owner list); null when the values disagree.
+        description: >
+          The value as text (a flag, a developer list or an owner list); null when the values disagree. For an HHS sum of 7-day sums, the reason why the
+          number is missing: suppressed_weeks when a week of the year is suppressed for the field, fewer_than_50_weeks when fewer than 50 weeks are
+          reported for it; null when the number is given or the year has no report of the field.
       - name: value_number
         data_type: double
-        description: The value as a number; null when the values disagree or the control has no number.
+        description: The value as a number; null when the values disagree, the control has no number or an HHS sum of 7-day sums has no full year.
       - name: age_months
         data_type: bigint
         description: Calendar months from the period end to the window start, kept without a limit; null without a period.

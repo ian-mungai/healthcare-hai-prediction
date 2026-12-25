@@ -660,85 +660,85 @@ models:
         description: "Control C263.06, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
       - name: e034_01__value__number
         data_type: double
-        description: "Control E034.01, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.01, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_02__value__number
         data_type: double
-        description: "Control E034.02, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.02, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_03__value__number
         data_type: double
-        description: "Control E034.03, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.03, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_04__value__number
         data_type: double
-        description: "Control E034.04, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.04, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_05__value__number
         data_type: double
-        description: "Control E034.05, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.05, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_06__value__number
         data_type: double
-        description: "Control E034.06, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.06, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_07__value__number
         data_type: double
-        description: "Control E034.07, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.07, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_08__value__number
         data_type: double
-        description: "Control E034.08, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.08, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_09__value__number
         data_type: double
-        description: "Control E034.09, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.09, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_10__value__number
         data_type: double
-        description: "Control E034.10, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.10, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_11__value__number
         data_type: double
-        description: "Control E034.11, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.11, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_12__value__number
         data_type: double
-        description: "Control E034.12, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.12, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_13__value__number
         data_type: double
-        description: "Control E034.13, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.13, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_14__value__number
         data_type: double
-        description: "Control E034.14, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.14, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_15__value__number
         data_type: double
-        description: "Control E034.15, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.15, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_16__value__number
         data_type: double
-        description: "Control E034.16, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.16, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_17__value__number
         data_type: double
-        description: "Control E034.17, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.17, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_18__value__number
         data_type: double
-        description: "Control E034.18, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.18, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_19__value__number
         data_type: double
-        description: "Control E034.19, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.19, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_20__value__number
         data_type: double
-        description: "Control E034.20, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.20, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_21__value__number
         data_type: double
-        description: "Control E034.21, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.21, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_22__value__number
         data_type: double
-        description: "Control E034.22, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.22, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_23__value__number
         data_type: double
-        description: "Control E034.23, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.23, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_24__value__number
         data_type: double
-        description: "Control E034.24, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.24, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_25__value__number
         data_type: double
-        description: "Control E034.25, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.25, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_26__value__number
         data_type: double
-        description: "Control E034.26, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.26, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e035_01__value__number
         data_type: double
-        description: "Control E035.01, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E035.01, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: c071__value__category
         data_type: varchar
         description: "Control C071, source onc, field value: value_text of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
@@ -3294,85 +3294,85 @@ models:
         description: "Control C263.06, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
       - name: e034_01__value__number
         data_type: double
-        description: "Control E034.01, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.01, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_02__value__number
         data_type: double
-        description: "Control E034.02, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.02, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_03__value__number
         data_type: double
-        description: "Control E034.03, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.03, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_04__value__number
         data_type: double
-        description: "Control E034.04, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.04, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_05__value__number
         data_type: double
-        description: "Control E034.05, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.05, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_06__value__number
         data_type: double
-        description: "Control E034.06, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.06, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_07__value__number
         data_type: double
-        description: "Control E034.07, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.07, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_08__value__number
         data_type: double
-        description: "Control E034.08, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.08, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_09__value__number
         data_type: double
-        description: "Control E034.09, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.09, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_10__value__number
         data_type: double
-        description: "Control E034.10, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.10, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_11__value__number
         data_type: double
-        description: "Control E034.11, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.11, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_12__value__number
         data_type: double
-        description: "Control E034.12, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.12, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_13__value__number
         data_type: double
-        description: "Control E034.13, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.13, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_14__value__number
         data_type: double
-        description: "Control E034.14, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.14, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_15__value__number
         data_type: double
-        description: "Control E034.15, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.15, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_16__value__number
         data_type: double
-        description: "Control E034.16, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.16, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_17__value__number
         data_type: double
-        description: "Control E034.17, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.17, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_18__value__number
         data_type: double
-        description: "Control E034.18, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.18, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_19__value__number
         data_type: double
-        description: "Control E034.19, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.19, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_20__value__number
         data_type: double
-        description: "Control E034.20, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.20, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_21__value__number
         data_type: double
-        description: "Control E034.21, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.21, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_22__value__number
         data_type: double
-        description: "Control E034.22, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.22, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_23__value__number
         data_type: double
-        description: "Control E034.23, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.23, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_24__value__number
         data_type: double
-        description: "Control E034.24, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.24, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_25__value__number
         data_type: double
-        description: "Control E034.25, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.25, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_26__value__number
         data_type: double
-        description: "Control E034.26, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.26, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e035_01__value__number
         data_type: double
-        description: "Control E035.01, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E035.01, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: l005__value__category
         data_type: varchar
         description: "Control L005, source ownership, field value: value_text of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
@@ -4554,85 +4554,85 @@ models:
         description: "Control C263.06, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
       - name: e034_01__value__number
         data_type: double
-        description: "Control E034.01, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.01, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_02__value__number
         data_type: double
-        description: "Control E034.02, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.02, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_03__value__number
         data_type: double
-        description: "Control E034.03, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.03, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_04__value__number
         data_type: double
-        description: "Control E034.04, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.04, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_05__value__number
         data_type: double
-        description: "Control E034.05, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.05, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_06__value__number
         data_type: double
-        description: "Control E034.06, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.06, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_07__value__number
         data_type: double
-        description: "Control E034.07, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.07, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_08__value__number
         data_type: double
-        description: "Control E034.08, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.08, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_09__value__number
         data_type: double
-        description: "Control E034.09, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.09, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_10__value__number
         data_type: double
-        description: "Control E034.10, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.10, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_11__value__number
         data_type: double
-        description: "Control E034.11, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.11, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_12__value__number
         data_type: double
-        description: "Control E034.12, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.12, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_13__value__number
         data_type: double
-        description: "Control E034.13, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.13, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_14__value__number
         data_type: double
-        description: "Control E034.14, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.14, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_15__value__number
         data_type: double
-        description: "Control E034.15, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.15, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_16__value__number
         data_type: double
-        description: "Control E034.16, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.16, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_17__value__number
         data_type: double
-        description: "Control E034.17, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.17, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_18__value__number
         data_type: double
-        description: "Control E034.18, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.18, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_19__value__number
         data_type: double
-        description: "Control E034.19, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.19, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_20__value__number
         data_type: double
-        description: "Control E034.20, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.20, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_21__value__number
         data_type: double
-        description: "Control E034.21, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.21, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_22__value__number
         data_type: double
-        description: "Control E034.22, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.22, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_23__value__number
         data_type: double
-        description: "Control E034.23, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.23, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_24__value__number
         data_type: double
-        description: "Control E034.24, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.24, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_25__value__number
         data_type: double
-        description: "Control E034.25, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.25, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_26__value__number
         data_type: double
-        description: "Control E034.26, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.26, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e035_01__value__number
         data_type: double
-        description: "Control E035.01, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E035.01, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: l005__value__category
         data_type: varchar
         description: "Control L005, source ownership, field value: value_text of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
@@ -5814,85 +5814,85 @@ models:
         description: "Control C263.06, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
       - name: e034_01__value__number
         data_type: double
-        description: "Control E034.01, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.01, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_02__value__number
         data_type: double
-        description: "Control E034.02, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.02, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_03__value__number
         data_type: double
-        description: "Control E034.03, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.03, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_04__value__number
         data_type: double
-        description: "Control E034.04, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.04, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_05__value__number
         data_type: double
-        description: "Control E034.05, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.05, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_06__value__number
         data_type: double
-        description: "Control E034.06, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.06, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_07__value__number
         data_type: double
-        description: "Control E034.07, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.07, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_08__value__number
         data_type: double
-        description: "Control E034.08, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.08, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_09__value__number
         data_type: double
-        description: "Control E034.09, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.09, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_10__value__number
         data_type: double
-        description: "Control E034.10, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.10, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_11__value__number
         data_type: double
-        description: "Control E034.11, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.11, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_12__value__number
         data_type: double
-        description: "Control E034.12, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.12, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_13__value__number
         data_type: double
-        description: "Control E034.13, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.13, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_14__value__number
         data_type: double
-        description: "Control E034.14, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.14, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_15__value__number
         data_type: double
-        description: "Control E034.15, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.15, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_16__value__number
         data_type: double
-        description: "Control E034.16, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.16, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_17__value__number
         data_type: double
-        description: "Control E034.17, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.17, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_18__value__number
         data_type: double
-        description: "Control E034.18, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.18, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_19__value__number
         data_type: double
-        description: "Control E034.19, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.19, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_20__value__number
         data_type: double
-        description: "Control E034.20, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.20, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_21__value__number
         data_type: double
-        description: "Control E034.21, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.21, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_22__value__number
         data_type: double
-        description: "Control E034.22, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.22, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_23__value__number
         data_type: double
-        description: "Control E034.23, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.23, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_24__value__number
         data_type: double
-        description: "Control E034.24, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.24, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_25__value__number
         data_type: double
-        description: "Control E034.25, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.25, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_26__value__number
         data_type: double
-        description: "Control E034.26, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.26, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e035_01__value__number
         data_type: double
-        description: "Control E035.01, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E035.01, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: l005__value__category
         data_type: varchar
         description: "Control L005, source ownership, field value: value_text of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
@@ -7074,85 +7074,85 @@ models:
         description: "Control C263.06, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
       - name: e034_01__value__number
         data_type: double
-        description: "Control E034.01, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.01, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_02__value__number
         data_type: double
-        description: "Control E034.02, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.02, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_03__value__number
         data_type: double
-        description: "Control E034.03, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.03, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_04__value__number
         data_type: double
-        description: "Control E034.04, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.04, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_05__value__number
         data_type: double
-        description: "Control E034.05, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.05, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_06__value__number
         data_type: double
-        description: "Control E034.06, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.06, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_07__value__number
         data_type: double
-        description: "Control E034.07, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.07, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_08__value__number
         data_type: double
-        description: "Control E034.08, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.08, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_09__value__number
         data_type: double
-        description: "Control E034.09, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.09, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_10__value__number
         data_type: double
-        description: "Control E034.10, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.10, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_11__value__number
         data_type: double
-        description: "Control E034.11, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.11, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_12__value__number
         data_type: double
-        description: "Control E034.12, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.12, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_13__value__number
         data_type: double
-        description: "Control E034.13, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.13, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_14__value__number
         data_type: double
-        description: "Control E034.14, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.14, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_15__value__number
         data_type: double
-        description: "Control E034.15, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.15, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_16__value__number
         data_type: double
-        description: "Control E034.16, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.16, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_17__value__number
         data_type: double
-        description: "Control E034.17, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.17, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_18__value__number
         data_type: double
-        description: "Control E034.18, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.18, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_19__value__number
         data_type: double
-        description: "Control E034.19, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.19, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_20__value__number
         data_type: double
-        description: "Control E034.20, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.20, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_21__value__number
         data_type: double
-        description: "Control E034.21, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.21, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_22__value__number
         data_type: double
-        description: "Control E034.22, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.22, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_23__value__number
         data_type: double
-        description: "Control E034.23, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.23, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_24__value__number
         data_type: double
-        description: "Control E034.24, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.24, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_25__value__number
         data_type: double
-        description: "Control E034.25, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.25, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_26__value__number
         data_type: double
-        description: "Control E034.26, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.26, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e035_01__value__number
         data_type: double
-        description: "Control E035.01, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E035.01, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: l005__value__category
         data_type: varchar
         description: "Control L005, source ownership, field value: value_text of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
@@ -8334,85 +8334,85 @@ models:
         description: "Control C263.06, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
       - name: e034_01__value__number
         data_type: double
-        description: "Control E034.01, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.01, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_02__value__number
         data_type: double
-        description: "Control E034.02, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.02, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_03__value__number
         data_type: double
-        description: "Control E034.03, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.03, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_04__value__number
         data_type: double
-        description: "Control E034.04, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.04, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_05__value__number
         data_type: double
-        description: "Control E034.05, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.05, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_06__value__number
         data_type: double
-        description: "Control E034.06, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.06, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_07__value__number
         data_type: double
-        description: "Control E034.07, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.07, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_08__value__number
         data_type: double
-        description: "Control E034.08, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.08, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_09__value__number
         data_type: double
-        description: "Control E034.09, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.09, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_10__value__number
         data_type: double
-        description: "Control E034.10, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.10, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_11__value__number
         data_type: double
-        description: "Control E034.11, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.11, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_12__value__number
         data_type: double
-        description: "Control E034.12, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.12, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_13__value__number
         data_type: double
-        description: "Control E034.13, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.13, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_14__value__number
         data_type: double
-        description: "Control E034.14, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.14, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_15__value__number
         data_type: double
-        description: "Control E034.15, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.15, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_16__value__number
         data_type: double
-        description: "Control E034.16, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.16, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_17__value__number
         data_type: double
-        description: "Control E034.17, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.17, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_18__value__number
         data_type: double
-        description: "Control E034.18, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.18, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_19__value__number
         data_type: double
-        description: "Control E034.19, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.19, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_20__value__number
         data_type: double
-        description: "Control E034.20, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.20, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_21__value__number
         data_type: double
-        description: "Control E034.21, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.21, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_22__value__number
         data_type: double
-        description: "Control E034.22, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.22, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_23__value__number
         data_type: double
-        description: "Control E034.23, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.23, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_24__value__number
         data_type: double
-        description: "Control E034.24, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.24, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_25__value__number
         data_type: double
-        description: "Control E034.25, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.25, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e034_26__value__number
         data_type: double
-        description: "Control E034.26, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E034.26, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: e035_01__value__number
         data_type: double
-        description: "Control E035.01, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+        description: "Control E035.01, source hhs_capacity, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none. Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it."
       - name: l005__value__category
         data_type: varchar
         description: "Control L005, source ownership, field value: value_text of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
