@@ -3372,21 +3372,21 @@ def case_startup_lifecycle(c: Checker) -> None:
         c.check("the late load ends and the service is live and ready", not worker.is_alive() and s.api.live().status == 200 and s.api.health().status == 200)
     loader = BlockingLoader()
     with startup_world(("HAI_1", "HAI_2"), loader, deployed=False, defer_first_load=True) as s:
-        publish(s, "HAI_1")
-        loader.hold = {"HAI_2"}
         s.api.refresh()
+        publish(s, "HAI_1")
+        publish(s, "HAI_2")
+        loader.hold = {"HAI_2"}
+        worker = in_thread(s.api.refresh, "lifecycle_partial")
+        c.check("the load of the second type starts", loader.started.wait(START_DEADLINE))
         c.check(
-            "one type loaded and the other without a deployment is not ready",
+            "a type that is loaded beside one that still loads is not ready",
             s.api.health().status == 503 and s.api.health().body["HAI_1"]["stable"] == PRODUCTION,
         )
-        publish(s, "HAI_2")
-        worker = in_thread(s.api.refresh, "lifecycle_partial")
-        c.check("the retry of the second type starts", loader.started.wait(START_DEADLINE))
         s.clock.now += 31.0
         began = time.monotonic()
         refused = predict_to(s.api, "HAI_1")
         c.check(
-            "a prediction for the loaded type waits for no lock during the retry",
+            "a prediction for the loaded type waits for no lock during the load of the other",
             refused.status == 503 and refused.body.get("error") == "starting" and time.monotonic() - began < 5,
         )
         loader.gate.set()
@@ -3447,8 +3447,7 @@ def case_startup_manifest_errors(c: Checker) -> None:
 def case_startup_admitted_prediction_never_waits(c: Checker) -> None:
     """Before the first readiness a prediction is refused with starting at once, also between two passes of the background load. So a request that came while
     no refresh ran never holds a feature read that then waits for the refresh lock, and a refresh that starts while a request is under way blocks no request."""
-    loader = BlockingLoader()
-    loader.hold = {"HAI_2"}
+    loader = TypeLoader(failing=("HAI_2",), held="HAI_2")
     entered, resume, replies = threading.Event(), threading.Event(), []
     with world() as w, startup_world(("HAI_1", "HAI_2"), loader, canary=False, deployed=False, defer_first_load=True) as s:
         feature_marker = online_cases.markers(w.server)
@@ -3461,11 +3460,12 @@ def case_startup_admitted_prediction_never_waits(c: Checker) -> None:
 
         s.api._read_marker, s.api._read_features = read_marker, online_cases.reader(w.server)
         publish(s, "HAI_1")
+        publish(s, "HAI_2")
         s.api.refresh()
         c.check("a pass between two passes leaves one type loaded and the service not ready", s.api.health().status == 503 and not s.api.ready())
         request = in_thread(lambda: replies.append(predict_to(s.api, "HAI_1")), "admitted_prediction")
         wait_until(lambda: entered.is_set() or bool(replies))
-        publish(s, "HAI_2")
+        loader.failing.clear()
         refresh = in_thread(s.api.refresh, "admitted_partial_refresh")
         c.check("the refresh of the second type starts its slow load", loader.started.wait(START_DEADLINE))
         resume.set()
@@ -3603,7 +3603,7 @@ class TypeLoader(BlockingLoader):
 
 
 def case_startup_readiness_by_type(c: Checker) -> None:
-    """Six served types: the service is not ready until the load of every type has ended, one type that fails is named in /v1/health and leaves the others
+    """Six deployed types: the service is not ready until the load of every type has ended, one type that fails is named in /v1/health and leaves the others
     loaded, and a failed load of one type after the first readiness never takes /v1/live down."""
     loader = TypeLoader(held="HAI_6")
     with startup_world(SIX_TYPES, loader, canary=False, defer_first_load=True) as s:
@@ -3647,8 +3647,101 @@ def case_startup_readiness_by_type(c: Checker) -> None:
         c.check("the retry loads the type and the service is ready and live", s.api.ready() and s.api.health().status == 200 and s.api.live().status == 200)
 
 
+def case_startup_unread_record(c: Checker) -> None:
+    """Before the first readiness every listed record must be read in the same pass: a type that an earlier pass loaded counts as not loaded while its record
+    cannot be read, because that record may name another model by now. After the first readiness the last good deployment keeps the service ready. A pass
+    that a stop cut short did not read every record, so it is no first readiness either."""
+    with startup_world(("HAI_1", "HAI_2"), Loader(), canary=False, defer_first_load=True) as s, captured_logs() as stream:
+        real, unreadable = s.store.read_active, {"HAI_2"}
+
+        def read(hai_type: str) -> Any:
+            if hai_type in unreadable:
+                raise TimeoutError("synthetic read timeout")
+            return real(hai_type)
+
+        with mock.patch.object(s.store, "read_active", read):
+            s.api.refresh()
+            c.check("a pass that loads the first type and cannot read the second is not ready", not s.api.ready() and s.api.health().status == 503)
+            unreadable.symmetric_difference_update(("HAI_1", "HAI_2"))
+            s.api.refresh()
+            health = s.api.health()
+            c.check("a pass that loads the second type and cannot read the first is not ready", not s.api.ready() and health.status == 503)
+            c.check("both models are loaded by then", len(s.loader.loaded) == 2 and health.body["HAI_2"]["stable"] == PRODUCTION)
+            c.check(
+                "health names the record that was not read, with its error type",
+                health.body["HAI_1"] == {"deployment_id": None, "stable": "retrying", "candidate": None, "reason": "TimeoutError"},
+            )
+            c.check("a prediction is refused with starting", predict_to(s.api, "HAI_2").body.get("error") == "starting")
+            c.check("the service is live and logs no ready line", s.api.live().status == 200 and "model API ready" not in stream.getvalue())
+            unreadable.clear()
+            s.api.refresh()
+            c.check("a pass that reads both is ready", s.api.ready() and s.api.health().status == 200 and "model API ready" in stream.getvalue())
+            unreadable.update(("HAI_1", "HAI_2"))
+            s.api.refresh()
+            after = s.api.health()
+            c.check(
+                "after the first readiness records that cannot be read change nothing",
+                after.status == 200 and all(after.body[t]["stable"] == PRODUCTION for t in ("HAI_1", "HAI_2")),
+            )
+    with startup_world(("HAI_1", "HAI_2"), Loader(), canary=False, defer_first_load=True) as s, captured_logs() as stream:
+        real = s.store.read_active
+
+        def read_and_stop(hai_type: str) -> Any:
+            if hai_type == "HAI_2":
+                s.api.stop()
+            return real(hai_type)
+
+        with mock.patch.object(s.store, "read_active", read_and_stop):
+            s.api.refresh()
+        c.check("a pass that a stop cut short is not ready", s.loader.loaded == [PRODUCTION] and not s.api.ready())
+        c.check("and logs no ready line", "model API ready" not in stream.getvalue())
+
+
+def case_startup_first_deployments(c: Checker) -> None:
+    """Six listed types that get their first deployment in turn, with the API as main() runs it: it is live and not ready before the first one, it answers for
+    the one deployed type and refuses the others by name, and the first deployment of a second type serves after the next refresh. No request starts that
+    load, and the first type answers during it."""
+    others = SIX_TYPES[1:]
+
+    def serve(running: Running) -> None:
+        api = running.s.api
+        c.check("with no deployment at all the service is live and not ready", api.live().status == 200 and api.health().status == 503)
+        c.check("and refuses a prediction with starting", predict_to(api).body.get("error") == "starting")
+        running.pass_ends()
+        c.check("another empty pass changes nothing", api.live().status == 200 and api.health().status == 503)
+        publish(running.s, HAI)
+        running.pass_ends()
+        health = api.health()
+        c.check("one deployed type of six makes the service ready", api.ready() and health.status == 200 and api.live().status == 200)
+        c.check(
+            "health names its version and shows no deployment for the five others",
+            health.body[HAI]["stable"] == PRODUCTION and all(health.body[t] == {"deployment_id": None, "stable": None, "candidate": None} for t in others),
+        )
+        c.check("the deployed type answers", [reply.status for reply in running.answers(5)] == [200] * 5)
+        refused = [predict_to(api, t) for t in others]
+        c.check("each other type is refused with no_deployment", [(r.status, r.body.get("error")) for r in refused] == [(503, "no_deployment")] * 5)
+        running.loader.held = {"5"}
+        publish(running.s, "HAI_2", stable="5")
+        running.s.clock.now += 30.0
+        c.check("the next pass begins the load of the second type", running.loader.started.wait(5))
+        during = running.answers()
+        c.check("the first type answers 40 requests during that load", [reply.status for reply in during] == [200] * 40)
+        c.check("the service stays ready during that load", api.ready() and api.health().status == 200)
+        running.loader.gate.set()
+        c.check("the second type is served when its load ends", wait_until(lambda: api.health().body["HAI_2"]["stable"] == "5", 5))
+        c.check("and answers its first requests", [reply.body.get("model_version") for reply in running.answers(5, "HAI_2")] == ["5"] * 5)
+        c.check("the first type still answers", [reply.status for reply in running.answers(5)] == [200] * 5 and api.health().status == 200)
+
+    with captured_logs() as stream:
+        ended = running_api(serve, SIX_TYPES, deployed=False)
+    c.check("main ends with 0", ended["exit"] == 0)
+    lines = [line for line in stream.getvalue().splitlines() if "model API ready" in line and "HAI_2=" in line]
+    named = ", ".join([f"{HAI}={PRODUCTION}", *(f"{t}=no deployment" for t in others)])
+    c.check("one ready line names the deployed version and each type without a deployment", len(lines) == 1 and lines[0].endswith(f"model API ready: {named}"))
+
+
 def case_startup_ready_log_line(c: Checker) -> None:
-    """One log line says that every served type is loaded, because the container health check sees only /v1/live. It comes once, when the service is first
+    """One log line says that every deployed type is loaded, because the container health check sees only /v1/live. It comes once, when the service is first
     ready, and not while one type is still failing, and not again after a later refresh or a later failure."""
 
     def ready_lines(stream: io.StringIO) -> list[str]:
@@ -3880,26 +3973,26 @@ class Running:
         body = self.s.api.health().body[HAI]
         return body["deployment_id"], body["stable"], body["candidate"]
 
-    def answers(self, count: int = 40) -> list[service.Reply]:
+    def answers(self, count: int = 40, hai_type: str = HAI) -> list[service.Reply]:
         """The replies to ``count`` hospital-windows. A request that waits for a model load leaves the list short after five seconds."""
         found: list[service.Reply] = []
 
         def ask_all() -> None:
             for key in hospital_keys(count):
-                found.append(self.s.api.predict(KEY_A, None, {"hai_type": HAI, "ccn": key[:6], "window_year": 2022}))
+                found.append(self.s.api.predict(KEY_A, None, {"hai_type": hai_type, "ccn": key[:6], "window_year": 2022}))
 
         in_thread(ask_all, "running_api_requests").join(5)
         return list(found)
 
 
-def running_api(serve: Callable[[Running], None]) -> dict[str, Any]:
-    """Run the real main() over a service with one stable deployment (``RUN_1``) at the default refresh time, call ``serve`` once that model is loaded, let the
-    server end when ``serve`` returns, and tell how main() ended."""
+def running_api(serve: Callable[[Running], None], types: Sequence[str] = (HAI,), *, deployed: bool = True) -> dict[str, Any]:
+    """Run the real main() over a service of ``types`` at the default refresh time, with one stable deployment (``RUN_1``) each unless ``deployed`` is false,
+    call ``serve`` once the first pass ended, let the server end when ``serve`` returns, and tell how main() ended."""
     loader = VersionLoader()
     seen: dict[str, Any] = {}
     with world(count=40) as w:
         read_marker, read_features = online_cases.markers(w.server), online_cases.reader(w.server)
-        with startup_world((HAI,), loader, canary=False, read_marker=read_marker, read_features=read_features, defer_first_load=True) as s:
+        with startup_world(types, loader, canary=False, deployed=deployed, read_marker=read_marker, read_features=read_features, defer_first_load=True) as s:
             running = Running(s, loader, ClockEvent(s.clock))
 
             def hook(_server: SimpleNamespace) -> None:
@@ -3908,7 +4001,7 @@ def running_api(serve: Callable[[Running], None]) -> dict[str, Any]:
                 serve(running)
                 seen["served_until"] = time.monotonic()
 
-            seen["exit"] = run_main(s, FakeUvicorn(hook, lambda: bool(loader.attempts)), main_environment(HAI), running.stop)
+            seen["exit"] = run_main(s, FakeUvicorn(hook, lambda: bool(loader.attempts)), main_environment(*types), running.stop)
             seen["seconds_to_end"] = time.monotonic() - seen["served_until"]
             seen["rows"] = list(s.sink.rows)
             seen["sink_closed"] = s.sink_closed
@@ -4274,6 +4367,8 @@ CASES: dict[str, tuple[Callable[[Checker], None], str]] = {
     "startup_admitted_prediction_never_waits": (case_startup_admitted_prediction_never_waits, "api startup"),
     "startup_record_deadline_during_load": (case_startup_record_deadline_during_load, "api startup"),
     "startup_readiness_by_type": (case_startup_readiness_by_type, "api startup"),
+    "startup_unread_record": (case_startup_unread_record, "api startup"),
+    "startup_first_deployments": (case_startup_first_deployments, "api startup refresh"),
     "startup_ready_log_line": (case_startup_ready_log_line, "api startup"),
     "startup_build_and_readiness": (case_startup_build_and_readiness, "api startup"),
     "set_model_served": (case_set_model_served, "feast api"),

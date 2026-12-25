@@ -388,7 +388,7 @@ def http_send(url: str, key: str) -> Send:
 
 
 def http_health(url: str) -> Health:
-    """Read /v1/health, which needs no key. Its body is used whatever the status: 503 only says that one of the served types has no stable model."""
+    """Read /v1/health, which needs no key. Its body is used whatever the status: 503 only says that the service is not ready, also for another type."""
     exchange = http_exchange(url)
 
     def health(timeout: float) -> dict[str, Any]:

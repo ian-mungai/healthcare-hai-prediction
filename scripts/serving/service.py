@@ -11,13 +11,15 @@ it when the loads ended, also when one failed: that version is ``failed`` and th
 waits for a load.
 
 The first load of every version (the stable and the canary model of every served type) can run after the web server started: ``defer_first_load``
-leaves the constructor without a load. Until the service was ready once (every stable model is loaded), /v1/live answers 200, /v1/health answers 503, and
-every prediction is refused at once with ``starting``, for every type and between the passes as well. /v1/live fails (503) in three cases only, so that the
-container is replaced: at any time, a refresh pass that outlives ``first_load_seconds``; and before the first readiness, a stable model that did not load,
-when a pass ended, and a deployment record that cannot be read or parsed for longer than ``dependency_seconds``, also while a pass loads the model of
-another type (one failed read is retried, and the error type is in /v1/health). A service with no deployment record stays live and not ready, as it waits
-for the first deployment. The first readiness logs one "model API ready" line with the stable version of every type, because the
-container health check sees only /v1/live.
+leaves the constructor without a load. The service is first ready when a pass read the record of every listed type, at least one type has a deployment and
+the stable model of every deployed type is loaded. A type without a deployment holds no other type back: its predictions are refused with ``no_deployment``
+and each pass reads its record again. Until the first readiness, /v1/live answers 200, /v1/health answers 503, and every prediction is refused at once
+with ``starting``, for every type and between the passes as well. /v1/live fails (503) in three cases only, so that the container is replaced: at any time,
+a refresh pass that outlives ``first_load_seconds``; and before the first readiness, a stable model that did not load, when a pass ended, and a deployment
+record that cannot be read or parsed for longer than ``dependency_seconds``, also while a pass loads the model of another type (one failed read is retried,
+and the error type is in /v1/health). A service with no deployment record stays live and not ready, as it waits for the first deployment. The first
+readiness logs one "model API ready" line with the stable version of every type, or ``no deployment``, because the container health check sees only
+/v1/live.
 """
 
 from __future__ import annotations
@@ -168,16 +170,20 @@ class ModelService:
             finally:
                 self._refreshing = False
                 self._first_pass_done = True
-                if not self._ever_ready and self._stables_loaded():
+                every_record_read = not self._stopped.is_set() and not self._record_errors
+                if not self._ever_ready and every_record_read and self._stables_loaded():
                     self._ever_ready = True
-                    LOG.info("model API ready: %s", ", ".join(f"{hai_type}={self._active[hai_type].stable.version}" for hai_type in self._hai_types))
+                    versions = {hai_type: active.stable.version for hai_type, active in self._active.items()}
+                    LOG.info("model API ready: %s", ", ".join(f"{hai_type}={versions.get(hai_type, 'no deployment')}" for hai_type in self._hai_types))
 
     def ready(self) -> bool:
-        """True once the first pass ended and every served type has its stable model loaded."""
-        return self._first_pass_done and self._stables_loaded()
+        """True after the first readiness, while every deployed type has its stable model loaded."""
+        return self._ever_ready and self._stables_loaded()
 
     def _stables_loaded(self) -> bool:
-        return all(self._active.get(hai_type) is not None and self._active[hai_type].stable.state == "loaded" for hai_type in self._hai_types)
+        """True when at least one type is deployed and every deployed type has its stable model."""
+        deployed = [active for active in map(self._active.get, self._hai_types) if active is not None]
+        return bool(deployed) and all(active.stable.state == "loaded" for active in deployed)
 
     def _refresh_one(self, hai_type: str) -> None:
         stored = self._manifests.read_active(hai_type)
@@ -267,7 +273,7 @@ class ModelService:
         body: dict[str, Any] = {}
         for hai_type in self._hai_types:
             active = self._active.get(hai_type)
-            if active is None:
+            if active is None or (not self._ever_ready and hai_type in self._record_errors):
                 error = self._record_errors.get(hai_type, ("", 0.0))[0]
                 loading = not self._first_pass_done or (self._refreshing and not self._ever_ready)
                 stable = "retrying" if error else ("loading" if loading else None)
