@@ -82,9 +82,13 @@ class Scan(Protocol):
 class IcebergTable(Protocol):
     def snapshot_by_name(self, name: str) -> Any: ...
 
+    def snapshot_by_id(self, snapshot_id: int) -> Any: ...
+
     def scan(self, *, selected_fields: tuple[str, ...], snapshot_id: int | None = None) -> Scan: ...
 
     def schema(self) -> Any: ...
+
+    def schemas(self) -> Mapping[int, Any]: ...
 
 
 class IcebergCatalog(Protocol):
@@ -156,7 +160,7 @@ def read_publication(catalog: IcebergCatalog, namespace: str, run_id: str | None
     refused by name.
     """
     table = load_table(catalog, namespace, RUNS_TABLE)
-    fields = ("run_id", "committed_at", "snapshot_set", *(("base_run",) if "base_run" in iceberg_columns(table) else ()))
+    fields = ("run_id", "committed_at", "snapshot_set", *(("base_run",) if any(item.name == "base_run" for item in table.schema().fields) else ()))
     rows = table.scan(selected_fields=fields).to_arrow().to_pylist()
     if not rows:
         raise ReadError(f"{namespace}.{RUNS_TABLE} has no committed publication")
@@ -306,9 +310,21 @@ def column_problems(schema: Mapping[str, Any], iceberg: Mapping[str, Mapping[str
     return problems
 
 
-def iceberg_columns(table: IcebergTable) -> dict[str, str]:
-    """Column name to Iceberg type text of one table (``string``, ``long``, ``double``, ``boolean``, ``timestamptz``, ``date``, ``int``)."""
-    return {field_.name: str(field_.field_type) for field_ in table.schema().fields}
+def iceberg_columns(catalog: IcebergCatalog, publication: Publication, name: str) -> dict[str, str]:
+    """Column name to Iceberg type text (``string``, ``long``, ``double``, ``boolean``, ``timestamptz``, ``date``, ``int``) of one table of the publication:
+    every column of the published snapshot.
+
+    Iceberg has one current schema for all snapshots, so a column that a refused publish added stays in it and no snapshot holds it. Such a column is left
+    out. A published column that the current schema no longer holds under the same field ID, name and type says so in its type text, so no schema file
+    accepts it."""
+    table, snapshot_id = load_table(catalog, publication.namespace, name), publication.snapshot_set[name]
+    snapshot = table.snapshot_by_id(snapshot_id)
+    published = table.schemas().get(snapshot.schema_id) if snapshot is not None else None
+    if published is None:
+        raise ReadError(f"{publication.namespace}.{name} no longer holds snapshot {snapshot_id} of publication {publication.run_id} or its schema")
+    current = {(field_.field_id, field_.name, str(field_.field_type)) for field_ in table.schema().fields}
+    held = [(field_.field_id, field_.name, str(field_.field_type)) for field_ in published.fields]
+    return {item[1]: item[2] if item in current else f"{item[2]}, changed in the current schema" for item in held}
 
 
 def unresolved_variables(text: str, environ: Mapping[str, str]) -> list[str]:

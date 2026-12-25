@@ -51,14 +51,14 @@ class Rows:
     def to_pylist(self) -> list[dict[str, Any]]:
         return self.rows
 
+    def schema(self) -> Any:
+        return SimpleNamespace(fields=[SimpleNamespace(name=name) for name in ("run_id", "committed_at", "snapshot_set", "base_run")])
+
 
 def publication_rows(monkeypatch: pytest.MonkeyPatch, *rows: dict[str, Any]) -> Any:
     from scripts.features import publication_reads as reads
 
     monkeypatch.setattr(reads, "load_table", lambda catalog, namespace, name: Rows(list(rows)))
-    monkeypatch.setattr(
-        reads, "iceberg_columns", lambda table: {"run_id": "string", "committed_at": "timestamptz", "snapshot_set": "string", "base_run": "string"}
-    )
     return reads
 
 

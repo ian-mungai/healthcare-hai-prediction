@@ -242,7 +242,7 @@ def preflight(catalog: reads.IcebergCatalog, publication: reads.Publication, sch
     problems = reads.view_problems(schema)
     named = set(publication.snapshot_set)
     problems += [f"{name}: the publication does not name this table" for name in sorted(set(schema["tables"]) - named)]
-    columns = {name: reads.iceberg_columns(reads.load_table(catalog, publication.namespace, name)) for name in sorted(set(schema["tables"]) & named)}
+    columns = {name: reads.iceberg_columns(catalog, publication, name) for name in sorted(set(schema["tables"]) & named)}
     problems += reads.column_problems(schema, {**columns, **{name: {} for name in set(schema["tables"]) - named}})
     problems += view_list_problems(schema, backend)
     if problems:

@@ -83,6 +83,9 @@ class StubTable:
         self.name = name
         self.main = main
         self.columns = columns or {}
+        self.uncommitted: dict[str, str] = {}
+        self.removed: set[str] = set()
+        self.widened: dict[str, str] = {}
         self.rows = rows or []
         self.scans: list[int | None] = []
         self.selected: tuple[str, ...] = ()
@@ -90,8 +93,23 @@ class StubTable:
     def snapshot_by_name(self, name: str) -> Any:
         return SimpleNamespace(snapshot_id=self.main) if name == "main" and self.main is not None else None
 
+    def snapshot_by_id(self, snapshot_id: int) -> Any:
+        return SimpleNamespace(snapshot_id=self.main, schema_id=0) if snapshot_id == self.main else None
+
+    def schemas(self) -> dict[int, Any]:
+        """Schema 0 is the one of the ``main`` snapshot (``columns``). Schema 1 is the current one: it lacks the ``removed`` columns, holds the
+        ``widened`` ones under another type and the ``uncommitted`` ones under new field IDs, as a column change without a snapshot leaves it."""
+        held = [SimpleNamespace(field_id=number, name=name, field_type=kind) for number, (name, kind) in enumerate(self.columns.items(), start=1)]
+        added = [SimpleNamespace(field_id=number, name=name, field_type=kind) for number, (name, kind) in enumerate(self.uncommitted.items(), start=1001)]
+        kept = [
+            SimpleNamespace(field_id=item.field_id, name=item.name, field_type=self.widened.get(item.name, item.field_type))
+            for item in held
+            if item.name not in self.removed
+        ]
+        return {0: SimpleNamespace(fields=held), 1: SimpleNamespace(fields=kept + added)}
+
     def schema(self) -> Any:
-        return SimpleNamespace(fields=[SimpleNamespace(name=name, field_type=kind) for name, kind in self.columns.items()])
+        return self.schemas()[1]
 
     def scan(self, *, selected_fields: tuple[str, ...], snapshot_id: int | None = None) -> StubScan:
         self.scans.append(snapshot_id)
@@ -674,6 +692,64 @@ def case_e11_views(c: Checker) -> None:
     )
 
 
+def case_e11_uncommitted_columns(c: Checker) -> None:
+    """A column that a refused publish left behind is in the current schema and in no snapshot. It does not stop the preflight. Every difference between the
+    published snapshot and the schema file does, and so does a published column that the current schema lost or replaced."""
+    schema = synthetic_schema()
+    table = "feature_matrix_window"
+
+    def preflight(change: Callable[[StubTable], object]) -> None:
+        catalog, _ = stub_features(schema)
+        publication = reads.read_publication(catalog, "features_e2e")
+        change(catalog.tables[table])
+        feast_job.preflight(catalog, publication, schema, RecordingBackend(schema, []))
+
+    def outcome(change: Callable[[StubTable], object]) -> str:
+        try:
+            preflight(change)
+        except ReadError as error:
+            return str(error)
+        return "passed"
+
+    def replaced(item: StubTable) -> None:
+        item.removed.add("bed_count")
+        item.uncommitted["bed_count"] = "long"
+
+    def surprise_removed(item: StubTable) -> None:
+        item.columns["surprise"] = "string"
+        item.removed.add("surprise")
+
+    def surprise_replaced(item: StubTable) -> None:
+        surprise_removed(item)
+        item.uncommitted["surprise"] = "string"
+
+    def widened(item: StubTable) -> None:
+        item.columns["bed_count"], item.widened["bed_count"] = "int", "long"
+
+    def both(item: StubTable) -> None:
+        item.columns["surprise"] = "string"
+        item.uncommitted["left_behind"] = "double"
+
+    left = outcome(lambda item: item.uncommitted.update(left_behind="double"))
+    c.check(f"a column that no snapshot holds does not stop the preflight ({left})", left == "passed")
+    message = c.refused("a published column that the schema file lacks is refused beside it", lambda: preflight(both), "1 columns extra (surprise)")
+    c.check("the refusal does not name the column that no snapshot holds", "left_behind" not in message)
+    c.refused(
+        "a column that is only in the current schema does not stand in for a missing published one",
+        lambda: preflight(lambda item: (item.columns.pop("bed_count"), item.uncommitted.update(bed_count="long"))),
+        "1 columns missing (bed_count)",
+    )
+    c.refused("a published column of another type is refused", lambda: preflight(lambda item: item.columns.update(bed_count="string")), "with another type")
+    c.refused("a published column that the current schema lost is refused", lambda: preflight(lambda item: item.removed.add("bed_count")), "with another type")
+    c.refused("a published column that the current schema replaced is refused", lambda: preflight(replaced), "with another type")
+    c.refused("a published column that the schema file lacks is refused after its removal", lambda: preflight(surprise_removed), "1 columns extra (surprise)")
+    c.refused(
+        "a published column that the schema file lacks is refused after its replacement", lambda: preflight(surprise_replaced), "1 columns extra (surprise)"
+    )
+    c.refused("a published type that only the current schema widened is refused", lambda: preflight(widened), "with another type")
+    c.refused("a published snapshot that the table no longer holds is refused", lambda: preflight(lambda item: setattr(item, "main", 9)), "no longer holds")
+
+
 def with_model_sets(schema: dict[str, Any]) -> dict[str, Any]:
     """The synthetic schema with two model sets: m1 online over bed_count and c001, m3 offline over c002."""
     window, measures = schema["tables"]["feature_matrix_window"]["columns"], schema["tables"]["feature_matrix_measures"]["columns"]
@@ -789,6 +865,12 @@ def case_e32_set_apply(c: Checker) -> None:
                 deadline=lambda phase: None,
             )
 
+        def applied(catalog: StubCatalog, schema: dict[str, Any]) -> bool:
+            try:
+                return bool(apply(catalog, schema)["set_schema_sha256"])
+            except ReadError:
+                return False
+
         record = apply()
         handed: list[tuple[Any, ...]] = []
 
@@ -819,13 +901,21 @@ def case_e32_set_apply(c: Checker) -> None:
         c.refused("a model table with another column is refused", lambda: apply(drifted, schema2), "feature_matrix_m1")
         label, schema3, _, _ = set_catalog(label_drift=True)
         c.refused("a label table with another column is refused", lambda: apply(label, schema3), "label_matrix_hai_outcomes")
+        one_apply = ["lease_acquired", "apply", "read_back", "lease_released"]
+        c.check("neither refusal touched the registry", log == one_apply)
+        for name in ("feature_matrix_m1", "label_matrix_hai_outcomes"):
+            left, schema5, _, _ = set_catalog()
+            left.tables[name].uncommitted["left_behind"] = "double"
+            c.check(f"{name}: a column that no snapshot holds does not stop the set apply", applied(left, schema5))
+            c.check(f"{name}: the set apply wrote the registry once", log == [*one_apply, *one_apply])
+            del log[len(one_apply) :]
         silent, schema4, _, _ = set_catalog(base_names_label=False)
         c.refused("a base run that does not name the label table is refused", lambda: apply(silent, schema4), "label_matrix_hai_outcomes")
         set_folder(folder, None)
         c.refused("a record without a base run is refused", lambda: apply(), "base run")
         (folder / "features_snapshot.json").write_text("{not json")
         c.refused("an unreadable record is refused", lambda: apply(), "features_snapshot.json")
-        c.check("a refused apply left the registry untouched", log == ["lease_acquired", "apply", "read_back", "lease_released"])
+        c.check("a refused apply left the registry untouched", log == one_apply)
         del set_run2
 
 
@@ -2400,6 +2490,7 @@ LOCAL_CASES: dict[str, tuple[Callable[[Checker], None], str]] = {
     "E17_history": (case_e17_history, "LC5 LH7"),
     "E11_schema": (case_e11_schema, "LC10 LC11"),
     "E11_views": (case_e11_views, "LC11"),
+    "E11_uncommitted_columns": (case_e11_uncommitted_columns, "LC10"),
     "E11_variables": (case_e11_variables, "LC19"),
     "E31_model_views": (case_e31_model_views, "FS5"),
     "E32_set_apply": (case_e32_set_apply, "FS3 FS5"),

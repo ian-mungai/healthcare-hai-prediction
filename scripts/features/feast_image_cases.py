@@ -23,7 +23,7 @@ import tempfile
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -33,7 +33,6 @@ from scripts.features.feast_harness import Checker
 from scripts.process import run_command
 
 RUN_A = "features_0a1b2c3d"
-RUN_B = "features_1a2b3c4d"
 # Settings the container reads from its environment; the cases set them on the process, so the names go through constants.
 CATALOG_URI_VARIABLE = "FEAST_SQL_CATALOG_URI"
 WAREHOUSE_VARIABLE = "FEAST_SQL_WAREHOUSE"
@@ -334,6 +333,13 @@ def values_by_key(result: historical.HistoricalRead, column: str) -> dict[str, A
     return dict(zip(keys, values, strict=True))
 
 
+def add_column(fixture: Fixture, table: str) -> None:
+    """Add a column to the table's current schema only: no snapshot holds it until the next append."""
+    iceberg_types = importlib.import_module("pyiceberg.types")
+    with fixture.table(table).update_schema() as update:
+        update.add_column("surprise_column", iceberg_types.StringType())
+
+
 def case_e11(c: Checker) -> None:
     """LC10, LC11, LC17 and B2: a good fixture applies; planted drift is refused before Feast writes the registry; only the four Feast types are registered."""
     with preserved_environment():
@@ -364,6 +370,14 @@ def case_e11(c: Checker) -> None:
             )
         finally:
             drop(fixture)
+    with preserved_environment():
+        fixture = build_fixture()
+        try:
+            add_column(fixture, fixture.target[0])
+            apply_fixture(fixture)
+            c.check("a column that no snapshot holds does not stop the apply", fixture.registry.is_file())
+        finally:
+            drop(fixture)
     for label, refusal in (
         ("an extra column", "refused before apply"),
         ("a missing table", "does not name this table"),
@@ -375,15 +389,15 @@ def case_e11(c: Checker) -> None:
                 other = predictor_columns(reads.read_schema()[0])[1]
                 fixture = build_fixture(retype={other: "int32" if label == "a 32-bit integer" else "date"})
             else:
-                fixture = build_fixture()
+                fixture = build_fixture(publish=False)
             target_table = fixture.target[0]
             try:
                 if label == "an extra column":
-                    iceberg_types = importlib.import_module("pyiceberg.types")
-                    with fixture.table(target_table).update_schema() as update:
-                        update.add_column("surprise_column", iceberg_types.StringType())
+                    add_column(fixture, target_table)
+                    fixture.append_row(target_table)
+                    fixture.publish(RUN_A)
                 elif label == "a missing table":
-                    fixture.publish(RUN_B, omit=(target_table,), committed=datetime.now(UTC) + timedelta(seconds=5))
+                    fixture.publish(RUN_A, omit=(target_table,))
                 c.refused(f"{label} is refused", apply_fixture, refusal, fixture)
                 c.check(f"{label}: Feast wrote no registry", not fixture.registry.exists())
             finally:

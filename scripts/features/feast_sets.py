@@ -346,8 +346,8 @@ def set_preflight(
     if table in own.snapshot_set and label in base.snapshot_set:
         wanted = {table: {"columns": entry["columns"]}, label: schema["tables"][label]}
         found = {
-            table: reads.iceberg_columns(reads.load_table(catalog, own.namespace, table)),
-            label: reads.iceberg_columns(reads.load_table(catalog, base.namespace, label)),
+            table: reads.iceberg_columns(catalog, own, table),
+            label: reads.iceberg_columns(catalog, base, label),
         }
         problems += reads.column_problems({"tables": wanted}, found)
     if problems:
