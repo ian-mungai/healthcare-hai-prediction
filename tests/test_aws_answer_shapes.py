@@ -43,7 +43,6 @@ from scripts.infrastructure import (
     aws_answers,
     data_key_cutover,
     external_secrets,
-    iam_preflight,
     image_digest_check,
     mlflow_reader_setup,
     open_ui,
@@ -489,13 +488,6 @@ def image_status(client: Answers) -> None:
         raise Ended(status)
 
 
-def simulated(client: Answers) -> None:
-    """The decision of a simulation returns its reason instead of an error."""
-    reason = iam_preflight.decide(client.simulate_principal_policy(), "s3:GetObject")
-    if reason is not None:
-        raise Ended(reason)
-
-
 def registered(client: Answers) -> None:
     """The check of the host revisions returns its reason instead of an error."""
     with mock.patch.object(services_apply, "reserved_memory", lambda *_args: None):
@@ -562,12 +554,6 @@ READERS: dict[str, Reader] = {
     ),
     "catalog_restore.read": Reader(catalog_restore.RestoreError, lambda c: restored(c).read("example"), {"Body": Stream(b"{}")}),
     "services_apply.registration_problem": Reader(Ended, registered, DEFINITION),
-    "iam_preflight.decide": Reader(
-        Ended,
-        simulated,
-        {"EvaluationResults": [{"EvalActionName": "s3:GetObject", "EvalDecision": "allowed", "MissingContextValues": []}]},
-        ("EvaluationResults.MissingContextValues",),
-    ),
     "image_digest_check.ecr_status": Reader(Ended, image_status, {"imageDetails": [{"imageDigest": "sha256:0"}]}),
     "open_ui.host_instance": Reader(
         open_ui.OpenUiError,
@@ -854,11 +840,6 @@ def test_an_instance_listing_without_a_list_is_refused(answer: dict[str, Any]) -
     check("malformed" in str(caught.value) and MARKER not in str(caught.value), f"the refusal reads: {caught.value}")
 
 
-def test_a_simulation_answer_with_malformed_missing_values_is_not_understood() -> None:
-    answer = {"EvaluationResults": [{"EvalActionName": "s3:GetObject", "EvalDecision": "allowed", "MissingContextValues": 7}]}
-    check(iam_preflight.decide(answer, "s3:GetObject") == "the answer was not understood", "a malformed list of missing values must fail the row")
-
-
 @pytest.mark.parametrize("cause", ["unparsed", "deadline"])
 def test_an_unreadable_launch_store_refuses_the_training_start(cause: str) -> None:
     """The store's own failure shows its type only; the deadline refusal of the command keeps its own text."""
@@ -1018,7 +999,7 @@ def test_an_error_code_of_another_form_is_not_shown(name: str) -> None:
 
 
 # These rows read an answer that the caller already holds, so no client call of theirs can fail.
-HELD_ANSWERS = {"iam_preflight.decide", "image_digest_check.ecr_status", "open_ui.host_instance", "services_apply.registration_problem"}
+HELD_ANSWERS = {"image_digest_check.ecr_status", "open_ui.host_instance", "services_apply.registration_problem"}
 ABSENT_CODES = ("NoSuchKey", "404", "NoSuchBucketPolicy", "ParameterNotFound", "ResourceNotFoundException", "AccessDenied")
 
 
@@ -1031,12 +1012,6 @@ def test_the_code_of_a_missing_object_in_a_server_error_proves_nothing(name: str
     for code in ABSENT_CODES:
         text = text_of(row, Answers(failure=error_answer(code, 500), others=row.others))
         check(token.sub("", text) == token.sub("", plain).replace("InternalError", code), f"{name}: {code} with a server error ended in: {text}")
-
-
-def test_the_missing_condition_keys_of_a_simulation_are_names() -> None:
-    result = {"EvalActionName": "s3:GetObject", "EvalDecision": "allowed", "MissingContextValues": [7, MARKER]}
-    reason = iam_preflight.decide({"EvaluationResults": [result]}, "s3:GetObject")
-    check(reason == "the answer was not understood", f"a list with a number reads as: {reason}")
 
 
 def test_a_write_client_of_a_conditional_write_sends_one_request() -> None:

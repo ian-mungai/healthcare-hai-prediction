@@ -25,6 +25,8 @@ ROOT = Path(__file__).resolve().parents[1]
 KEY_PATH = (
     "scripts/infrastructure/data_key_policy.py",
     "scripts/infrastructure/data_key_cutover.py",
+    "scripts/infrastructure/iam_preflight.py",
+    "scripts/infrastructure/iam_preflight_stand_in.py",
     "tests/test_data_key_cutover.py",
     "tests/test_data_key_coverage.py",
 )

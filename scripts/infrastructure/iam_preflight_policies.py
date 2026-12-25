@@ -69,6 +69,22 @@ KINDS = ("role", "user")
 USER_POLICIES = "policies/*.json"
 ATTACHMENT_KEYS = {"policy", "resource", "flag"}
 SAMPLE_USER_ID = "AROAEXAMPLE:task"
+ARN_NAME = re.compile(r"\$\{[A-Za-z0-9]+\}")  # a name of an ARN template, as AWS writes it
+# The ARN form of each resource type of the rows, as the AWS service authorization reference publishes it (https://docs.aws.amazon.com/service-authorization/).
+ARN_FORMS = (
+    "arn:${Partition}:s3:::${BucketName}/${ObjectName}",
+    "arn:${Partition}:s3:::${BucketName}",
+    "arn:${Partition}:ssm:${Region}:${Account}:parameter/${ParameterNameWithoutLeadingSlash}",
+    "arn:${Partition}:ecs:${Region}:${Account}:cluster/${ClusterName}",
+    "arn:${Partition}:ecs:${Region}:${Account}:container-instance/${ClusterName}/${ContainerInstanceId}",
+    "arn:${Partition}:ecs:${Region}:${Account}:task/${ClusterName}/${TaskId}",
+    "arn:${Partition}:ecs:${Region}:${Account}:task-definition/${TaskDefinitionFamilyName}:${TaskDefinitionRevisionNumber}",
+    "arn:${Partition}:kms:${Region}:${Account}:key/${KeyId}",
+    "arn:${Partition}:logs:${Region}:${Account}:log-group:${LogGroupName}:log-stream:${LogStreamName}",
+    "arn:${Partition}:ecr:${Region}:${Account}:repository/${RepositoryName}",
+    "arn:${Partition}:iam::${Account}:role/${RoleNameWithPath}",
+    "arn:${Partition}:iam::${Account}:user/${UserNameWithPath}",
+)
 
 
 class TableError(ValueError):
@@ -150,6 +166,11 @@ def scoped_checks(table: Mapping[str, Any], scope: str | None) -> list[dict[str,
 def principal_arn(role: Mapping[str, Any], account: str, values: Mapping[str, str]) -> str:
     """The ARN of the role or user that a simulation starts from."""
     return f"arn:aws:iam::{account}:{role.get('kind', 'role')}/{expand(role['name'], values)}"
+
+
+def published_form(resource: str) -> str | None:
+    """The published ARN form of the type of a resource of a row. Only the last name of a form may hold a colon, and an S3 name with a slash is an object."""
+    return next((form for form in ARN_FORMS if re.fullmatch("[^:]+".join(map(re.escape, ARN_NAME.split(form)[:-1])) + ".+", resource)), None)
 
 
 def expand(text: str, values: Mapping[str, str]) -> str:

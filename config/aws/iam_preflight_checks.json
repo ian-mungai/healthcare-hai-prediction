@@ -582,20 +582,6 @@
     },
     {
       "role": "airflow_launch",
-      "action": "ecs:RunTask",
-      "resource": "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:task-definition/${PROJECT_NAME}_job_train_host_${ENVIRONMENT}:1",
-      "context": {
-        "ecs:cluster": "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:cluster/${PROJECT_NAME}_cluster_${ENVIRONMENT}",
-        "aws:RequestTag/Project": "${PROJECT_NAME}",
-        "aws:RequestTag/HaiJob": "train",
-        "aws:TagKeys": [
-          "Project",
-          "HaiJob"
-        ]
-      }
-    },
-    {
-      "role": "airflow_launch",
       "action": "ecs:TagResource",
       "resource": "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:task/${PROJECT_NAME}_cluster_${ENVIRONMENT}/example",
       "context": {
@@ -645,22 +631,6 @@
       "resource": "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:container-instance/${PROJECT_NAME}_cluster_${ENVIRONMENT}/example",
       "context": {
         "ecs:cluster": "arn:aws:ecs:${AWS_REGION}:${AWS_ACCOUNT_ID}:cluster/${PROJECT_NAME}_cluster_${ENVIRONMENT}"
-      }
-    },
-    {
-      "role": "airflow_launch",
-      "action": "iam:PassRole",
-      "resource": "arn:aws:iam::${AWS_ACCOUNT_ID}:role/${PROJECT_NAME}_job_train_task_${ENVIRONMENT}",
-      "context": {
-        "iam:PassedToService": "ecs-tasks.amazonaws.com"
-      }
-    },
-    {
-      "role": "airflow_launch",
-      "action": "iam:PassRole",
-      "resource": "arn:aws:iam::${AWS_ACCOUNT_ID}:role/${PROJECT_NAME}_job_execution_${ENVIRONMENT}",
-      "context": {
-        "iam:PassedToService": "ecs-tasks.amazonaws.com"
       }
     },
     {
@@ -2191,6 +2161,11 @@
       "role": "airflow_launch",
       "action": "s3:GetObject",
       "resource": "arn:aws:s3:::${DATA_BUCKET_NAME}/lakehouse/layer_runs/gold/example_run/publish/commit.json"
+    },
+    {
+      "role": "project_user",
+      "action": "kms:RetireGrant",
+      "resource": "${DATA_KEY_ARN}"
     }
   ]
 }
