@@ -17,15 +17,18 @@ import io
 import json
 import logging
 import math
+import multiprocessing
 import os
 import re
+import signal
+import socket
 import sys
 import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, tzinfo
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -37,7 +40,7 @@ from orchestration.training_contract import chain_run_id
 from scripts import data_key
 from scripts.features import feast_aws_cases, online_cases
 from scripts.features import online_protocol as online
-from scripts.features.feast_harness import Checker, settle_threads, stop_worker
+from scripts.features.feast_harness import Checker, run_cases, settle_threads, stop_worker, thread_crashes
 from scripts.infrastructure import push_images, secret_store
 from scripts.orchestration.ecs_launch_fake import STAND_IN_DATA_KEY
 from scripts.serving import body, canary, deploy, deploy_job, iceberg_sink, keys, limiter, loader_cases, manifests, metrics, predictions, replay, service
@@ -59,6 +62,51 @@ TTL_HOURS = 24
 # The manifest address of the serve job and the data key that its writes to that bucket name (synthetic).
 MANIFEST_STORE = {"MODEL_API_MANIFEST_URI": "s3://example-bucket/serving/deployments", data_key.VARIABLE: STAND_IN_DATA_KEY}
 CONTRACT = json.loads((ROOT / "data_contracts/serving/predictions.json").read_text())
+
+
+PLANNED = "a failure that the case wants"
+
+
+def planned[E: BaseException](error: E) -> E:
+    """Mark a failure that a stand-in raises on purpose. Every other exception of a stand-in is a crash, which fails the case (``Crashes``)."""
+    error.add_note(PLANNED)
+    return error
+
+
+class Crashes:
+    """The crashes of the functions of a case that the service calls. The service takes an exception there for a failure of a model, of a store or of a pass,
+    which the case may expect or accept, so each crash is kept here and ``check`` fails the case. ``world`` and ``startup_world`` build it in. A crash that ends
+    a thread is not its work: the runner of the cases sees that (``thread_crashes``)."""
+
+    def __init__(self) -> None:
+        self.found: list[BaseException] = []
+
+    def guard[**P, R](self, call: Callable[P, R]) -> Callable[P, R]:
+        """``call`` for the service: its crash is kept and raised again."""
+
+        def run(*args: P.args, **options: P.kwargs) -> R:
+            try:
+                return call(*args, **options)
+            except BaseException as error:
+                if PLANNED not in getattr(error, "__notes__", ()):
+                    self.found.append(error)
+                raise
+
+        return run
+
+    def stand_in(self, target: Any, *names: str) -> Any:
+        """The named methods of ``target``, guarded, for the service. Each call looks the method up, so a case can still replace it on ``target``."""
+
+        def method(name: str) -> Callable[..., Any]:
+            return self.guard(lambda *args: getattr(target, name)(*args))
+
+        return SimpleNamespace(**{name: method(name) for name in names})
+
+    def check(self) -> None:
+        """Raise when a function crashed."""
+        if self.found:
+            first = self.found[0]
+            raise AssertionError(f"a function of the case that the service called crashed with {type(first).__name__}: {first}") from first
 
 
 class NotFound(Exception):
@@ -101,6 +149,7 @@ class Loader:
     """Stub models: the version sets the base of the prediction, so a response names the model that answered. A ``broken`` version raises on predict."""
 
     def __init__(self) -> None:
+        self.crashes = Crashes()
         self.broken: set[str] = set()
         self.cost = 0.0
         self.nonfinite: dict[str, float] = {}
@@ -114,11 +163,19 @@ class Loader:
         self.loaded: list[str] = []
         self.attempts: list[str] = []
         self.released: list[str] = []
+        self.broken_loads: set[int] = set()  # positions in ``loaded`` whose model fails for good; another load of the same version works
+        self.given: list[service.LoadedModel] = []
+        self.returned: list[service.LoadedModel] = []
+        self.began: list[int] = []  # each prediction as it begins: the position of its model in ``loaded``
+        self.during: Callable[[], object] | None = None  # runs while a model predicts
+        self.asked: list[tuple[int, bool]] = []  # each prediction as it ends: the position of its model and whether it failed
+        self.asked_late: list[int] = []  # the positions of the models that were released before one of their predictions ended
 
     def load(self, hai_type: str, version: str) -> service.LoadedModel:
         self.attempts.append(version)
         if version in self.unloadable:
-            raise RuntimeError(f"synthetic load failure for version {version}")
+            raise planned(RuntimeError(f"synthetic load failure for version {version}"))
+        number = len(self.loaded)
         self.loaded.append(version)
 
         def predict(row: Mapping[str, Any]) -> float:
@@ -126,8 +183,15 @@ class Loader:
             self.rows.append(dict(row))
             if self.clock is not None:
                 self.clock.now += self.cost
-            if version in self.broken:
-                raise RuntimeError("synthetic prediction failure")
+            self.began.append(number)
+            if self.during is not None:
+                self.during()
+            failed = version in self.broken or number in self.broken_loads
+            self.asked.append((number, failed))
+            if any(model is self.given[number] for model in self.returned):
+                self.asked_late.append(number)
+            if failed:
+                raise planned(RuntimeError("synthetic prediction failure"))
             if version in self.nonfinite:
                 return self.nonfinite[version]
             return float(version) + sum(len(str(value)) for value in row.values()) / 10000
@@ -136,10 +200,12 @@ class Loader:
         base = online_cases.SET_MODEL if feature_set else online_cases.REFERENCES
         default_hash = online_cases.SET_HASH if feature_set else online_cases.SCHEMA_HASH
         references = (*base, *self.extra_references.get(version, ()))
-        return service.LoadedModel(version, references, self.schema_hashes.get(version, default_hash), predict, feature_set)
+        self.given.append(service.LoadedModel(version, references, self.schema_hashes.get(version, default_hash), self.crashes.guard(predict), feature_set))
+        return self.given[-1]
 
     def release(self, model: service.LoadedModel) -> None:
         self.released.append(model.version)
+        self.returned.append(model)
 
 
 class Sink:
@@ -151,7 +217,7 @@ class Sink:
     def append(self, rows: Sequence[Mapping[str, Any]], timeout: float) -> None:
         self.timeouts.append(timeout)
         if self.fail:
-            raise TimeoutError("synthetic sink timeout")
+            raise planned(TimeoutError("synthetic sink timeout"))
         self.rows.extend(dict(row) for row in rows)
 
 
@@ -169,6 +235,10 @@ class World:
     wall: Clock = field(default_factory=Clock)
     refresh_at: float = 0.0
 
+    @property
+    def crashes(self) -> Crashes:
+        return self.loader.crashes
+
     def pause(self, seconds: float) -> None:
         """Let both clocks run for ``seconds`` and then run the refresh pass that the thread of main() has done by then: one each 30 seconds."""
         self.clock.now += seconds
@@ -184,7 +254,8 @@ def hospital_keys(count: int) -> list[str]:
 
 @contextlib.contextmanager
 def world(count: int = 4, rate: int = 600, burst: int = 1000, deployment: bool = True, **options: Any) -> Iterator[World]:
-    """A clean serving world: Redis stand-in loaded by the real writer protocol, a deployment written by the real deploy action, a service built over both."""
+    """A clean serving world: Redis stand-in loaded by the real writer protocol, a deployment written by the real deploy action, a service built over both.
+    A crash of a stand-in inside the service fails the case when the world ends."""
     server = online_cases.FakeServer()
     names = hospital_keys(count) if count != 4 else list(online_cases.KEYS)
     if options.pop("single", True):
@@ -194,6 +265,7 @@ def world(count: int = 4, rate: int = 600, burst: int = 1000, deployment: bool =
     with tempfile.TemporaryDirectory(prefix="serving_") as folder:
         store = manifests.FileManifestStore(Path(folder))
         registry, loader, sink, clock, wall = Registry(), Loader(), Sink(), Clock(), Clock()
+        crashes = loader.crashes
         wall.now = float(NOW)
         if "configure" in options:
             options.pop("configure")(loader)
@@ -221,16 +293,21 @@ def world(count: int = 4, rate: int = 600, burst: int = 1000, deployment: bool =
         api = service.ModelService(
             keys=keys.KeyRing.from_hashes({"ops": keys.hash_key(KEY_A), "other": keys.hash_key(KEY_B)}),
             limiter=options.pop("limiter", None) or limiter.RateLimiter(rate_per_minute=rate, burst=burst, clock=clock),
-            read_marker=read_marker,
-            read_features=reading,
+            read_marker=crashes.guard(read_marker),
+            read_features=crashes.guard(reading),
             set_readers=online_cases.set_readers(server),
-            manifests=store,
-            loader=loader,
+            manifests=crashes.stand_in(store, "read_active"),
+            loader=crashes.stand_in(loader, "load", "release"),
             buffer=predictions.PredictionBuffer(
-                sink, columns=CONTRACT["columns"], capacity=options.get("capacity", 1000), batch=50, deadline_seconds=5.0, clock=clock
+                crashes.stand_in(sink, "append"),
+                columns=CONTRACT["columns"],
+                capacity=options.get("capacity", 1000),
+                batch=50,
+                deadline_seconds=5.0,
+                clock=clock,
             ),
             clock=clock,
-            wall=wall,
+            wall=crashes.guard(wall),
             new_id=iter(f"req{number:04d}" for number in range(10_000)).__next__,
             hai_types=(HAI,),
             failure_limit=3,
@@ -238,6 +315,7 @@ def world(count: int = 4, rate: int = 600, burst: int = 1000, deployment: bool =
         loader.clock = clock
         world_ = World(server, registry, store, loader, sink, clock, api, counted, wall=wall, refresh_at=clock.now + 30.0)
         yield world_
+        crashes.check()
 
 
 def ask(w: World, key: str = online_cases.KEYS[0], presented: str | None = KEY_A, **body: Any) -> service.Reply:
@@ -1848,7 +1926,7 @@ def case_feature_refusals_are_logged(c: Checker) -> None:
 
     def failing(inner: Any) -> Any:
         def read(references: list[str], key: str) -> Mapping[str, Sequence[Any]]:
-            raise RuntimeError("synthetic feature store failure with secret-detail")
+            raise planned(RuntimeError("synthetic feature store failure with secret-detail"))
 
         return read
 
@@ -1864,7 +1942,7 @@ def case_feature_refusals_are_logged(c: Checker) -> None:
 
     def unreachable(inner: Any) -> Any:
         def read() -> Mapping[str, str]:
-            raise online.OnlineError("Redis failed at marker read (ConnectionError)")
+            raise planned(online.OnlineError("Redis failed at marker read (ConnectionError)"))
 
         return read
 
@@ -2040,22 +2118,21 @@ class SlowWriter:
             self.release.wait(10)
         if self.fail is not None:
             raise self.fail
-        self.committed.extend(str(row["request_id"]) for row in rows)
+        self.committed.extend(str(row["answer_id"]) for row in rows)
 
 
 def sink_rows(*names: str) -> list[dict[str, Any]]:
-    return [{"request_id": name} for name in names]
+    return [{"answer_id": name} for name in names]
 
 
 # The data key every write of the sink names (the bucket policy denies one that does not); the sink refuses to start without it.
 SINK_DATA_KEY = "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-0000-0000-000000000000"
 
 
-def case_sink_late_commit(c: Checker) -> None:
-    """After an append timeout the one worker keeps its place, a late commit is remembered and not sent again, and the worker has an owned shutdown."""
+def late_commits(c: Checker, w: World) -> None:
     environ = {"POLARIS_URI": "http://127.0.0.1:1/api/catalog", "POLARIS_CLIENT_ID": "writer", "POLARIS_CLIENT_SECRET": "x", "DATA_KEY_ARN": SINK_DATA_KEY}
-    writer = SlowWriter()
-    sink = iceberg_sink.IcebergSink(environ, writer=writer)
+    crashes, writer = w.crashes, SlowWriter()
+    sink = iceberg_sink.IcebergSink(environ, writer=crashes.guard(writer))
     timed_out = False
     try:
         sink.append(sink_rows("a", "b", "c"), 0.2)
@@ -2076,8 +2153,8 @@ def case_sink_late_commit(c: Checker) -> None:
     c.check("a later append sends only its own rows", writer.committed == ["a", "b", "c", "d", "e"])
     failing = SlowWriter()
     failing.blocking = False
-    failing.fail = OSError("synthetic commit failure")
-    other = iceberg_sink.IcebergSink(environ, writer=failing)
+    failing.fail = planned(OSError("synthetic commit failure"))
+    other = iceberg_sink.IcebergSink(environ, writer=crashes.guard(failing))
     raised = False
     try:
         other.append(sink_rows("x"), 1.0)
@@ -2094,13 +2171,245 @@ def case_sink_late_commit(c: Checker) -> None:
         closed = True
     c.check("a closed sink refuses new appends", closed)
     stuck = SlowWriter()
-    hanging = iceberg_sink.IcebergSink(environ, writer=stuck)
+    hanging = iceberg_sink.IcebergSink(environ, writer=crashes.guard(stuck))
     with contextlib.suppress(TimeoutError):
         hanging.append(sink_rows("g"), 0.1)
     c.check("close reports a worker that does not stop within its deadline", hanging.close(0.2) is False)
     c.check("a stuck worker is a daemon thread, so it cannot hold the process open", hanging.worker_is_daemon())
     stuck.release.set()
     c.check("the stuck worker ends once released", hanging.wait_idle(5.0))
+    kept: list[dict[str, Any]] = []
+    slow = SlowWriter()
+
+    def write(rows: Sequence[Mapping[str, Any]], timeout: float) -> None:
+        slow(rows, timeout)
+        kept.extend(dict(row) for row in rows)
+
+    shared = iceberg_sink.IcebergSink(environ, writer=crashes.guard(write))
+
+    def ask_as(request_id: str, key: str) -> service.Reply:
+        ccn, _, year = key.partition(":")
+        return w.api.predict(KEY_A, request_id, {"hai_type": HAI, "ccn": ccn, "window_year": int(year)})
+
+    buffer = predictions.PredictionBuffer(shared, columns=CONTRACT["columns"], capacity=10, batch=1, deadline_seconds=0.2, clock=w.clock)
+    w.api.buffer = buffer
+    first = ask_as("chosen-by-the-caller", online_cases.KEYS[0])
+    c.check("the append of the first request passes its deadline", first.status == 200 and buffer.flush() == 0)
+    slow.release.set()
+    c.check("its late commit ends", shared.wait_idle(5.0))
+    repeat = ask_as("chosen-by-the-caller", online_cases.KEYS[1])
+    c.check("both answers carry the ID that the caller chose", first.body["request_id"] == repeat.body["request_id"] == "chosen-by-the-caller")
+    buffer.flush()
+    c.check(
+        "a request that repeats the ID of a late committed row keeps its own row, and the late row is not sent again",
+        [row["ccn"] for row in kept] == [first.body["ccn"], repeat.body["ccn"]] and buffer.pending() == 0,
+    )
+
+
+def case_sink_late_commit(c: Checker) -> None:
+    """After an append timeout the one worker keeps its place, a late commit is remembered and not sent again, and the worker has an owned shutdown."""
+    with world() as w:
+        late_commits(c, w)
+
+
+class SameMoment(datetime):
+    """A clock that stands still, so that two answers can be equal in every column that the service does not make itself."""
+
+    @classmethod
+    def now(cls, tz: tzinfo | None = None) -> SameMoment:
+        return cls(2026, 1, 1, tzinfo=tz)
+
+
+def case_answer_identity(c: Checker) -> None:
+    """Each answer has an ID that the server made, so a reader tells an answer that was sent twice from two equal answers, whatever the append reported."""
+    environ = {"POLARIS_URI": "http://127.0.0.1:1/api/catalog", "POLARIS_CLIENT_ID": "writer", "POLARIS_CLIENT_SECRET": "x", "DATA_KEY_ARN": SINK_DATA_KEY}
+    table: list[dict[str, Any]] = []
+    replies_lost = iter((True,))
+
+    def commit(rows: Sequence[Mapping[str, Any]], timeout: float) -> None:
+        table.extend(dict(row) for row in rows)
+        if next(replies_lost, False):
+            raise planned(TimeoutError("synthetic: the commit happened and its reply was lost"))
+
+    with world() as w, mock.patch.object(service, "datetime", SameMoment):
+        sink = iceberg_sink.IcebergSink(environ, writer=w.crashes.guard(commit))
+        buffer = predictions.PredictionBuffer(sink, columns=CONTRACT["columns"], capacity=10, batch=1, deadline_seconds=5.0, clock=w.clock)
+        w.api.buffer = buffer
+        ccn, _, year = online_cases.KEYS[0].partition(":")
+        same = partial(w.api.predict, KEY_A, "chosen-by-the-caller", {"hai_type": HAI, "ccn": ccn, "window_year": int(year)})
+        replies = [same()]
+        c.check("an append whose reply was lost keeps its row for the retry", buffer.flush() == 0 and buffer.pending() == 1 and len(table) == 1)
+        replies.append(same())
+        c.check("the retry sends both rows", buffer.flush() == 2 and buffer.pending() == 0)
+        c.check("the sink closes", sink.close(1.0))
+    c.check("the caller sees two equal answers and no server ID", replies[0] == replies[1] and "answer_id" not in replies[0].body)
+    answers = [row.get("answer_id") for row in table]
+    others = [{name: value for name, value in row.items() if name != "answer_id"} for row in table]
+    c.check("the table holds three rows that are equal in every other column", len(others) == 3 and others[0] == others[1] == others[2])
+    c.check("and the two answers once repeats are removed by answer_id alone", None not in answers and len(set(answers)) == 2)
+    c.check("the retry kept the ID of the first answer", answers[0] == answers[1])
+
+
+class SchemaStandIn:
+    """The parts of a PyIceberg schema that the sink uses."""
+
+    def __init__(self, *fields: SimpleNamespace) -> None:
+        self.fields = fields
+
+    def as_arrow(self) -> list[str]:
+        return [item.name for item in self.fields]
+
+
+class TableStandIn:
+    """A stand-in for the PyIceberg 0.12.0 table: ``update_schema`` adds optional columns at the end with the next field ID, and commits when its block ends."""
+
+    def __init__(self, schema: SchemaStandIn) -> None:
+        self.history = [schema]
+        self.rows: list[dict[str, Any]] = []
+
+    def schema(self) -> SchemaStandIn:
+        return self.history[-1]
+
+    @contextlib.contextmanager
+    def update_schema(self) -> Iterator[Any]:
+        fields = list(self.schema().fields)
+
+        def add_column(path: str, field_type: str) -> None:
+            fields.append(SimpleNamespace(field_id=max(item.field_id for item in fields) + 1, name=path, field_type=field_type, required=False))
+
+        yield SimpleNamespace(add_column=add_column)
+        self.history.append(SchemaStandIn(*fields))
+
+    def append(self, rows: list[dict[str, Any]]) -> None:
+        self.rows.extend(rows)
+
+
+class CatalogStandIn:
+    def __init__(self) -> None:
+        self.tables: dict[str, TableStandIn] = {}
+
+    def create_namespace_if_not_exists(self, namespace: str) -> None:
+        del namespace
+
+    def create_table_if_not_exists(self, identifier: str, schema: SchemaStandIn) -> TableStandIn:
+        return self.tables.setdefault(identifier, TableStandIn(schema))
+
+    def load_table(self, identifier: str) -> TableStandIn:
+        return self.tables[identifier]
+
+
+def catalog_modules(folder: Path) -> tuple[str, Callable[[str], Any]]:
+    """The name of the client and the import function that gives the sink a local catalog: the real PyIceberg over SQLite where it is installed (the serving
+    image), else stand-ins. The stand-in for PyArrow drops a value whose column the schema lacks, as ``Table.from_pylist`` does."""
+    if all(importlib.util.find_spec(name) is not None for name in ("pyiceberg", "pyarrow", "sqlalchemy")):
+        catalog = importlib.import_module("pyiceberg.catalog.sql").SqlCatalog("hai", uri=f"sqlite:///{folder / 'catalog.db'}", warehouse=folder.as_uri())
+        installed = {
+            "pyiceberg.catalog": SimpleNamespace(load_catalog=lambda _name, **_properties: catalog),
+            "pyiceberg.schema": importlib.import_module("pyiceberg.schema"),
+            "pyiceberg.types": importlib.import_module("pyiceberg.types"),
+            "pyarrow": importlib.import_module("pyarrow"),
+        }
+        return f"PyIceberg {importlib.import_module('pyiceberg').__version__} over SQLite", installed.__getitem__
+    stand_in = CatalogStandIn()
+    modules = {
+        "pyiceberg.catalog": SimpleNamespace(load_catalog=lambda _name, **_properties: stand_in),
+        "pyiceberg.schema": SimpleNamespace(Schema=SchemaStandIn),
+        "pyiceberg.types": SimpleNamespace(
+            NestedField=lambda field_id, name, field_type, required: SimpleNamespace(field_id=field_id, name=name, field_type=field_type, required=required),
+            **{kind: partial(str, kind) for kind in iceberg_sink.TYPES.values()},
+        ),
+        "pyarrow": SimpleNamespace(
+            Table=SimpleNamespace(from_pylist=lambda rows, schema: [{name: row.get(name) for name in schema} for row in rows]),
+        ),
+    }
+    return "the PyIceberg 0.12.0 table stand-in", modules.__getitem__
+
+
+def case_table_follows_the_contract(c: Checker) -> None:
+    """The owner's table creation adds the columns that an older table lacks and stops at any other difference. The sink refuses a table that lacks a column."""
+    environ = {"POLARIS_URI": "http://127.0.0.1:1/api/catalog", "POLARIS_CLIENT_ID": "admin", "POLARIS_CLIENT_SECRET": "x", "DATA_KEY_ARN": SINK_DATA_KEY}
+    names = list(CONTRACT["columns"])
+    identifier = f"{CONTRACT['namespace']}.{CONTRACT['table']}"
+    older = {name: kind for name, kind in CONTRACT["columns"].items() if name != "answer_id"}
+    c.check("the new column is the last one of the contract", names == [*older, "answer_id"])
+    row = {name: None for name in names} | {"request_id": "chosen-by-the-caller", "answer_id": "answer0"}
+    with tempfile.TemporaryDirectory(prefix="serving_table_") as name, contextlib.ExitStack() as stack:
+        folder = Path(name)
+
+        def catalog_for(label: str) -> tuple[str, Any, Callable[[Mapping[str, str]], None]]:
+            """A new catalog, and a call that runs the table creation of the module with the given columns as its contract."""
+            place = folder / label
+            place.mkdir()
+            client, import_module = catalog_modules(place)
+
+            def create(columns: Mapping[str, str]) -> None:
+                contract = place / "contract.json"
+                contract.write_text(json.dumps(CONTRACT | {"columns": columns}))
+                with mock.patch.object(iceberg_sink, "CONTRACT", contract):
+                    iceberg_sink.create_table(environ)
+
+            stack.enter_context(mock.patch.object(iceberg_sink, "importlib", SimpleNamespace(import_module=import_module)))
+            return client, import_module("pyiceberg.catalog").load_catalog("hai"), create
+
+        def fields(catalog: Any) -> list[tuple[int, str, str, bool]]:
+            return [(item.field_id, item.name, str(item.field_type), item.required) for item in catalog.load_table(identifier).schema().fields]
+
+        def error_of(call: Callable[[], object]) -> str:
+            try:
+                call()
+            except Exception as error:
+                return f"{type(error).__name__}: {error}"
+            return ""
+
+        stack.enter_context(mock.patch.object(iceberg_sink.reads, "polaris_token", return_value=feast_aws_cases.ISSUED))
+        client, catalog, create = catalog_for("older")
+        create(older)
+        before = fields(catalog)
+        c.check(f"an older table holds the older columns ({client})", [item[1] for item in before] == list(older))
+        sink = iceberg_sink.IcebergSink(environ)
+        refusal = error_of(lambda: sink.append([row], 20.0))
+        c.check(
+            f"the sink refuses a table without the column, and says which one and what to do ({refusal})", "answer_id" in refusal and "create_table" in refusal
+        )
+        buffer = predictions.PredictionBuffer(sink, columns=CONTRACT["columns"], capacity=1, batch=1, deadline_seconds=20.0, clock=Clock())
+        buffer.reserve()
+        buffer.add(row)
+        with captured_logs() as logs:
+            buffer.flush()
+        told = [line for line in logs.getvalue().splitlines() if "prediction append failed" in line]
+        c.check(f"the log of the flush says it too ({told})", len(told) == 1 and "answer_id" in told[0] and "create_table" in told[0])
+        with blocked_log() as (came, _gate):
+            line = in_thread(partial(logging.getLogger("another_thread").warning, "a line that blocks the log"), "blocked_line")
+            c.check("another thread blocks the log", came.wait(START_DEADLINE))
+            refusal = error_of(lambda: sink.append([row], 5.0))
+            c.check(f"a blocked log does not hold that refusal ({refusal})", refusal.startswith("TableDiffers"))
+        line.join(START_DEADLINE)
+        c.check("the append that was refused has ended", sink.wait_idle(START_DEADLINE))
+        create(CONTRACT["columns"])
+        after = fields(catalog)
+        text = before[0][2]  # the type of request_id, a string column
+        c.check("the creation adds the column at the end, optional, and keeps every field ID", after == [*before, (len(before) + 1, "answer_id", text, False)])
+        schemas = catalog.load_table(identifier).history if isinstance(catalog, CatalogStandIn) else catalog.load_table(identifier).schemas()
+        create(CONTRACT["columns"])
+        again = catalog.load_table(identifier).history if isinstance(catalog, CatalogStandIn) else catalog.load_table(identifier).schemas()
+        c.check("a second run changes nothing", fields(catalog) == after and len(schemas) == len(again) == 2)
+        c.check("the sink then appends the row", error_of(lambda: sink.append([row], 20.0)) == "")
+        table = catalog.load_table(identifier)
+        rows = table.rows if isinstance(table, TableStandIn) else table.scan().to_arrow().to_pylist()
+        c.check("the row in the table holds its answer ID", [item["answer_id"] for item in rows] == ["answer0"])
+        c.check("the sink closes", sink.close(5.0))
+        different = {
+            "another type": older | {"window_year": "string"},
+            "a column that the contract lacks": older | {"note": "string"},
+            "another order": {name: older[name] for name in reversed(older)},
+            "a column missing between two others": {name: kind for name, kind in CONTRACT["columns"].items() if name != "ccn"},
+        }
+        for label, columns in different.items():
+            _, catalog, create = catalog_for(label.replace(" ", "_"))
+            create(columns)
+            before = fields(catalog)
+            refusal = error_of(partial(create, CONTRACT["columns"]))
+            c.check(f"the creation stops at {label} and changes nothing ({refusal})", "differs from the contract" in refusal and fields(catalog) == before)
 
 
 SINK_CLOSE_SECONDS = 5.0
@@ -2133,9 +2442,8 @@ def check_sink_header(c: Checker, deadline: float, stalled: bool) -> None:
         with contextlib.ExitStack() as stack:
             for patch in patches:
                 stack.enter_context(patch)
-            worker = threading.Thread(target=append, daemon=True)
+            worker = in_thread(append, "sink_append")
             try:
-                worker.start()
                 stop_worker(c, f"the sink append ({client})", worker, server.abort_connections, 20)
                 if stalled:
                     c.check(
@@ -2222,8 +2530,7 @@ def case_create_table_requests_no_vended_credentials(c: Checker) -> None:
         with contextlib.ExitStack() as stack:
             for patch in patches:
                 stack.enter_context(patch)
-            worker = threading.Thread(target=create, daemon=True)
-            worker.start()
+            worker = in_thread(create, "table_creation")
             stop_worker(c, f"the table creation ({client})", worker, server.abort_connections, 20)
         posts = [request["path"] for request in server.requests if request["method"] == "POST"]
         c.check("the client created the serving namespace", any(path.endswith("/v1/namespaces") for path in posts))
@@ -2447,8 +2754,10 @@ def case_predictions(c: Checker) -> None:
         calls, reads = w.loader.calls, len(w.reads)
         ask(w)
         c.check("a refused request reads no feature and asks no model", w.loader.calls == calls and len(w.reads) == reads)
-        w.api.buffer.flush()
+        with captured_logs() as logs:
+            w.api.buffer.flush()
         c.check("the failed flush kept every acknowledged row", w.api.buffer.pending() == 5)
+        c.check("the log tells the failed append once", logs.getvalue().count("prediction append failed (TimeoutError); 5 rows kept") == 1)
         c.check("the flush passed its deadline to the sink", w.sink.timeouts == [5.0])
         w.sink.fail = False
         w.api.buffer.flush()
@@ -2951,8 +3260,7 @@ def case_automatic_replay_unreadable_answer(c: Checker) -> None:
     """An answer that the JSON reader cannot follow is a failed request over the real HTTP client, not an error that ends the phase."""
     server = ThreadingHTTPServer(("127.0.0.1", 0), NestedApi)
     server.daemon_threads = True
-    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
-    thread.start()
+    thread = in_thread(partial(server.serve_forever, poll_interval=0.02), "replay_http")
     try:
         send = replay.http_send(f"http://127.0.0.1:{server.server_address[1]}", KEY_A)
         with replay_world(count=40) as w:
@@ -3010,8 +3318,7 @@ def case_replay_http_drip(c: Checker) -> None:
     """One deadline covers the whole HTTP exchange: an answer that keeps progressing but takes too long ends the replay at the deadline."""
     server = ThreadingHTTPServer(("127.0.0.1", 0), DrippingApi)
     server.daemon_threads = True
-    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
-    thread.start()
+    thread = in_thread(partial(server.serve_forever, poll_interval=0.02), "replay_http")
     try:
         url = f"http://127.0.0.1:{server.server_address[1]}"
         started = time.monotonic()
@@ -3110,6 +3417,13 @@ def case_liveness_without_a_deployment(c: Checker) -> None:
 SIX_TYPES = ("HAI_1", "HAI_2", "HAI_3", "HAI_4", "HAI_5", "HAI_6")
 GATE_SECONDS = 20.0
 START_DEADLINE = 30.0
+# The time a new process of a stop case has to import, start and load its model, and the time after the signal until it is killed.
+PROCESS_START_SECONDS = 90.0
+PROCESS_STOP_SECONDS = 40.0
+# The time that main() has to end once its server ended: less than the five seconds that one join of a thread that does not end takes.
+MAIN_END_SECONDS = 4.0
+# The time of the last flush in the cases of a blocked log: more than the join of a blocked thread that the first form of that flush had.
+BLOCKED_FLUSH_SECONDS = 8.0
 
 
 class BlockingLoader(Loader):
@@ -3144,7 +3458,7 @@ def startup_world(
     **options: Any,
 ) -> Iterator[SimpleNamespace]:
     """A service built over deployments of every type in ``types`` (with a canary each when asked) and a loader of the case. It reads no feature unless the
-    case gives the readers of a feature store."""
+    case gives the readers of a feature store. A crash of a stand-in inside the service fails the case when the world ends."""
 
     def no_marker() -> Mapping[str, str]:
         raise AssertionError("a startup case reads no marker")
@@ -3155,6 +3469,7 @@ def startup_world(
     with tempfile.TemporaryDirectory(prefix="serving_start_") as folder:
         store = manifests.FileManifestStore(Path(folder))
         clock, sink = Clock(), Sink()
+        crashes = loader.crashes if isinstance(loader, Loader) else Crashes()
         for hai_type in types if deployed else ():
             deploy.run(
                 registry=Registry(hai_type=hai_type),
@@ -3173,19 +3488,22 @@ def startup_world(
         api = service.ModelService(
             keys=keys.KeyRing.from_hashes({"ops": keys.hash_key(KEY_A)}),
             limiter=limiter.RateLimiter(rate_per_minute=600, burst=1000, clock=clock),
-            read_marker=read_marker or no_marker,
-            read_features=read_features or no_features,
-            manifests=store,
-            loader=loader,
-            buffer=predictions.PredictionBuffer(sink, columns=CONTRACT["columns"], capacity=1000, batch=50, deadline_seconds=5.0, clock=clock),
+            read_marker=crashes.guard(read_marker or no_marker),
+            read_features=crashes.guard(read_features or no_features),
+            manifests=crashes.stand_in(store, "read_active"),
+            loader=crashes.stand_in(loader, "load", "release") if isinstance(loader, Loader) else loader,
+            buffer=predictions.PredictionBuffer(
+                crashes.stand_in(sink, "append"), columns=CONTRACT["columns"], capacity=1000, batch=50, deadline_seconds=5.0, clock=clock
+            ),
             clock=clock,
-            wall=wall,
+            wall=crashes.guard(wall),
             new_id=iter(f"req{number:04d}" for number in range(10_000)).__next__,
             hai_types=tuple(types),
             failure_limit=3,
             **options,
         )
-        yield SimpleNamespace(api=api, loader=loader, clock=clock, store=store, sink=sink)
+        yield SimpleNamespace(api=api, loader=loader, clock=clock, store=store, sink=sink, crashes=crashes)
+        crashes.check()
 
 
 def predict_to(api: service.ModelService, hai_type: str = HAI) -> service.Reply:
@@ -3232,8 +3550,7 @@ def case_startup_binds_before_the_load(c: Checker) -> None:
         c.check("the constructor loads no model", loader.attempts == [])
         c.check("the service is alive before any load", s.api.live().status == 200 and s.api.live().body == {"status": "alive"})
         c.check("the service is not ready before any load", s.api.health().status == 503 and s.api.health().body["HAI_1"]["stable"] == "loading")
-        worker = threading.Thread(target=s.api.refresh, name="startup_case_load", daemon=True)
-        worker.start()
+        worker = in_thread(s.api.refresh, "startup_case_load")
         c.check("the first load starts", loader.started.wait(START_DEADLINE))
         c.check("live answers 200 while the load runs", s.api.live().status == 200)
         during = s.api.health()
@@ -3287,8 +3604,7 @@ def case_startup_failed_load(c: Checker) -> None:
         c.check("a later failure never fails the liveness route of a service that was ready", s.api.live().status == 200)
     loader = BlockingLoader()
     with startup_world((HAI,), loader, canary=False, defer_first_load=True, first_load_seconds=600.0) as s:
-        worker = threading.Thread(target=s.api.refresh, name="startup_case_deadline", daemon=True)
-        worker.start()
+        worker = in_thread(s.api.refresh, "startup_case_deadline")
         c.check("the load starts", loader.started.wait(START_DEADLINE))
         s.clock.now += 599.0
         c.check("a load inside its deadline is live", s.api.live().status == 200)
@@ -3329,8 +3645,11 @@ def case_startup_ceiling_and_fetch_deadlines_compose(c: Checker) -> None:
         c.check(
             "a pass past the ceiling fails the liveness route as load_timeout", s.api.live().status == 503 and s.api.live().body == {"status": "load_timeout"}
         )
-        c.check("the pass returns by itself: every wait ended at its own deadline", wait_until(lambda: not first_pass.is_alive(), START_DEADLINE))
+        first_pass.join(START_DEADLINE)
+        c.check("the pass returns by itself: every wait ended at its own deadline", not first_pass.is_alive())
         c.check("the service is not ready and no type loaded", not s.api.ready() and s.api.health().status == 503)
+        reasons = [found.get("reason") for found in s.api.health().body.values()]
+        c.check(f"both lookups were refused by the loader ({reasons})", reasons == ["ArtifactRefused"] * 2)
         c.check("after the pass the liveness route says load_failed, not a hang", s.api.live().status == 503 and s.api.live().body == {"status": "load_failed"})
         c.check(
             f"one worker at most is alive and only one lookup was made ({len(loader_cases.fetch_workers())}, {w.registry.lookups})",
@@ -3403,7 +3722,7 @@ def case_startup_manifest_errors(c: Checker) -> None:
 
         def flaky(hai_type: str) -> Any:
             if reads["failures"] > 0:
-                raise TimeoutError("synthetic read timeout")
+                raise planned(TimeoutError("synthetic read timeout"))
             return real(hai_type)
 
         with mock.patch.object(s.store, "read_active", flaky):
@@ -3427,7 +3746,7 @@ def case_startup_manifest_errors(c: Checker) -> None:
 
         def broken(hai_type: str) -> Any:
             if reads["failing"]:
-                raise PermissionError("synthetic missing credential")
+                raise planned(PermissionError("synthetic missing credential"))
             return real(hai_type)
 
         with mock.patch.object(s.store, "read_active", broken):
@@ -3493,7 +3812,7 @@ def case_startup_record_deadline_during_load(c: Checker) -> None:
 
         def read(hai_type: str) -> Any:
             if failing.get(hai_type):
-                raise TimeoutError("synthetic record read timeout")
+                raise planned(TimeoutError("synthetic record read timeout"))
             return real(hai_type)
 
         with mock.patch.object(s.store, "read_active", read):
@@ -3532,7 +3851,7 @@ def case_startup_record_deadline_during_load(c: Checker) -> None:
 
         def read_again(hai_type: str) -> Any:
             if hai_type == "HAI_1":
-                raise TimeoutError("synthetic record read timeout")
+                raise planned(TimeoutError("synthetic record read timeout"))
             return real(hai_type)
 
         with mock.patch.object(s.store, "read_active", read_again):
@@ -3595,7 +3914,7 @@ class TypeLoader(BlockingLoader):
     def load(self, hai_type: str, version: str) -> service.LoadedModel:
         if hai_type in self.failing:
             self.attempts.append(version)
-            raise RuntimeError(f"synthetic load failure for {hai_type}")
+            raise planned(RuntimeError(f"synthetic load failure for {hai_type}"))
         if hai_type != self.held:
             return Loader.load(self, hai_type, version)
         self.held_at.set()
@@ -3882,7 +4201,7 @@ def case_main_binds_before_the_load(c: Checker) -> None:
             seen.get("entered_at_start") is True and seen.get("live_at_start") == 200 and seen.get("health_at_start") == 503,
         )
         c.check("the background load makes it ready, and main returns", seen.get("ready_later") is True and seen.get("exit") == 0)
-        c.check("no load thread outlives main", not any(thread.name == "model_load" for thread in threading.enumerate()))
+        c.check("the load thread ends between two passes once main ended", thread_ends("model_load"))
     failing = Loader()
     failing.unloadable.add(PRODUCTION)
     seen.clear()
@@ -3940,6 +4259,27 @@ class VersionLoader(BlockingLoader):
         return super().load(hai_type, version) if version in self.held else Loader.load(self, hai_type, version)
 
 
+def deploy_versions(store: manifests.FileManifestStore, deployment_id: str, stable: str = PRODUCTION, candidate: str | None = None) -> None:
+    """Write the deployment of ``stable``, with ``candidate`` as the canary of half of the hospital-windows when one is named."""
+    deploy.run(
+        registry=Registry(production=stable),
+        manifests=store,
+        hai_type=HAI,
+        candidate_version=candidate,
+        percent=50 if candidate else 0,
+        mode="canary" if candidate else "stable",
+        canary_ttl_hours=TTL_HOURS if candidate else None,
+        research_run=RESEARCH if candidate else None,
+        now=NOW if candidate else None,
+        deployment_id=deployment_id,
+    )
+
+
+def thread_ends(name: str) -> bool:
+    """Wait until no thread of that name runs."""
+    return wait_until(lambda: all(thread.name != name for thread in threading.enumerate()), 10)
+
+
 @dataclass
 class Running:
     """The API as main() runs it, while its server serves."""
@@ -3955,18 +4295,7 @@ class Running:
         return wait_until(lambda: self.stop.refresh_waits > before, 5)
 
     def deploy(self, deployment_id: str, stable: str = PRODUCTION, candidate: str | None = None) -> None:
-        deploy.run(
-            registry=Registry(production=stable),
-            manifests=self.s.store,
-            hai_type=HAI,
-            candidate_version=candidate,
-            percent=50 if candidate else 0,
-            mode="canary" if candidate else "stable",
-            canary_ttl_hours=TTL_HOURS if candidate else None,
-            research_run=RESEARCH if candidate else None,
-            now=NOW if candidate else None,
-            deployment_id=deployment_id,
-        )
+        deploy_versions(self.s.store, deployment_id, stable, candidate)
 
     def serves(self) -> tuple[Any, Any, Any]:
         """The deployment, the stable version and the canary version that /v1/health names."""
@@ -3987,8 +4316,9 @@ class Running:
 
 def running_api(serve: Callable[[Running], None], types: Sequence[str] = (HAI,), *, deployed: bool = True) -> dict[str, Any]:
     """Run the real main() over a service of ``types`` at the default refresh time, with one stable deployment (``RUN_1``) each unless ``deployed`` is false,
-    call ``serve`` once the first pass ended, let the server end when ``serve`` returns, and tell how main() ended."""
-    loader = VersionLoader()
+    call ``serve`` once the first pass ended, let the server end when ``serve`` returns, and tell how main() ended. The flusher waits for 600 seconds, so the
+    rows of a shorter case wait for the last flush."""
+    loader, environment = VersionLoader(), main_environment(*types) | {"MODEL_API_FLUSH_SECONDS": "600"}
     seen: dict[str, Any] = {}
     with world(count=40) as w:
         read_marker, read_features = online_cases.markers(w.server), online_cases.reader(w.server)
@@ -4001,15 +4331,12 @@ def running_api(serve: Callable[[Running], None], types: Sequence[str] = (HAI,),
                 serve(running)
                 seen["served_until"] = time.monotonic()
 
-            seen["exit"] = run_main(s, FakeUvicorn(hook, lambda: bool(loader.attempts)), main_environment(*types), running.stop)
+            seen["exit"] = run_main(s, FakeUvicorn(hook, lambda: bool(loader.attempts)), environment, running.stop)
             seen["seconds_to_end"] = time.monotonic() - seen["served_until"]
             seen["rows"] = list(s.sink.rows)
             seen["sink_closed"] = s.sink_closed
-            attempts = len(loader.attempts)
             loader.gate.set()
-            seen["thread_ended"] = wait_until(lambda: not any(thread.name == "model_load" for thread in threading.enumerate()), 10)
-            seen["loads_after_the_end"] = len(loader.attempts) - attempts
-            seen["serves_after_the_end"] = running.serves()
+            seen["thread_ended"] = thread_ends("model_load")
     return seen
 
 
@@ -4090,46 +4417,1264 @@ def case_background_refresh_that_fails(c: Checker) -> None:
     c.check("main ends with 0", running_api(serve)["exit"] == 0)
 
 
+def check_main_ended(c: Checker, serve: Callable[[Running], None]) -> None:
+    """Run the API, let its server end after ``serve`` and seven answered requests, and check that main() ended at once, whatever else still runs."""
+
+    def serve_requests(running: Running) -> None:
+        c.check("seven requests are answered", [reply.status for reply in running.answers(7)] == [200] * 7)
+        serve(running)
+        c.check("their rows wait when the server ends", running.s.api.buffer.pending() == 7)
+
+    ended = running_api(serve_requests)
+    c.check("main ends with 0", ended["exit"] == 0)
+    c.check(f"it waits for nothing of the service ({ended['seconds_to_end']:.1f} s)", ended["seconds_to_end"] < MAIN_END_SECONDS)
+    c.check("the rows of the answered requests are written and the sink is closed", len(ended["rows"]) == 7 and ended["sink_closed"] == [True])
+    c.check("the refresh thread ends after its pass", ended["thread_ended"])
+
+
 def case_background_refresh_stopped_during_a_load(c: Checker) -> None:
-    """A stop while the first of two new models loads ends main() with 0 in a few seconds: the buffered prediction rows are written, the sink is closed, the
-    second model never loads and the new deployment never replaces the old one."""
+    """A load that never ends holds nothing: when the server ends, main() writes the waiting rows, closes the sink and ends with 0 at once."""
 
     def serve(running: Running) -> None:
         running.loader.held = {"5"}
         running.deploy(RUN_2, stable="5", candidate=CANDIDATE)
         running.s.clock.now += 30.0
         c.check("a load runs when the server ends", running.loader.started.wait(5))
-        c.check("requests are answered until the end", [reply.status for reply in running.answers(7)] == [200] * 7)
 
-    ended = running_api(serve)
-    c.check("main ends with 0", ended["exit"] == 0)
-    c.check(f"it does not wait for the load ({ended['seconds_to_end']:.1f} s)", ended["seconds_to_end"] < 10)
-    c.check("the rows of the answered requests are written and the sink is closed", len(ended["rows"]) == 7 and ended["sink_closed"] == [True])
-    c.check("the load thread ends with its load and starts no other", ended["thread_ended"] and ended["loads_after_the_end"] == 1)
-    c.check("the deployment of the stopped pass is not taken", ended["serves_after_the_end"] == (RUN_1, PRODUCTION, None))
+    check_main_ended(c, serve)
 
 
 def case_background_refresh_stopped_during_a_record_read(c: Checker) -> None:
-    """A stop while the pass reads the record of a new deployment starts no load at all, and the deployment is not taken."""
+    """A read of a deployment record that never ends holds nothing either."""
 
     def serve(running: Running) -> None:
-        running.deploy(RUN_2, stable="5", candidate=CANDIDATE)
         store, reading = running.s.store, threading.Event()
         read = store.read_active
 
         def slow_read(hai_type: str) -> Any:
             reading.set()
-            running.loader.gate.wait(10)  # the harness opens the gate after main() ended
+            running.loader.gate.wait(GATE_SECONDS)  # the harness opens the gate after main() ended
             return read(hai_type)
 
         store.read_active = slow_read
         running.s.clock.now += 30.0
         c.check("a pass reads the record when the server ends", reading.wait(5))
 
-    ended = running_api(serve)
+    check_main_ended(c, serve)
+
+
+@contextlib.contextmanager
+def held_failure_log() -> Iterator[tuple[threading.Event, threading.Event]]:
+    """Hold the log line of each failed prediction, as a log destination that takes no more lines does. It gives the event that a line came and the gate that
+    lets the lines go on."""
+    warning, came, gate = service.LOG.warning, threading.Event(), threading.Event()
+
+    def hold(message: str, *values: object) -> None:
+        if "failed a prediction" in message:
+            came.set()
+            gate.wait(GATE_SECONDS)
+        warning(message, *values)
+
+    with mock.patch.object(service.LOG, "warning", hold):
+        try:
+            yield came, gate
+        finally:
+            gate.set()
+
+
+def case_stop_while_a_failure_is_logged(c: Checker) -> None:
+    """A request whose failure log line never ends holds nothing when the server ends."""
+    with held_failure_log() as (came, _gate):
+
+        def serve(running: Running) -> None:
+            running.loader.broken_loads.add(0)
+            in_thread(partial(running.answers, 1), "request_whose_failure_is_logged")
+            c.check("the log line of a failed prediction is held when the server ends", came.wait(5))
+
+        check_main_ended(c, serve)
+
+
+def case_stop_while_the_service_lock_is_held(c: Checker) -> None:
+    """The end of main() takes no lock of the service: another thread that holds the lock of the deployments holds nothing when the server ends."""
+
+    def serve(running: Running) -> None:
+        held = threading.Event()
+
+        def hold() -> None:
+            with running.s.api._lock:
+                held.set()
+                running.loader.gate.wait(GATE_SECONDS)  # the harness opens the gate after main() ended
+
+        in_thread(hold, "holder_of_the_service_lock")
+        c.check("the lock is held when the server ends", held.wait(5))
+
+    check_main_ended(c, serve)
+
+
+@contextlib.contextmanager
+def blocked_log() -> Iterator[tuple[threading.Event, threading.Event]]:
+    """A handler of the root logger that stays in its first line, as a log destination that takes no more lines does. The thread of that line holds the lock of
+    the handler, so every other thread that writes a line waits. It gives the event that a line came and the gate that lets the lines go on."""
+    handler, came, gate = logging.Handler(), threading.Event(), threading.Event()
+
+    def emit(record: logging.LogRecord) -> None:
+        came.set()
+        gate.wait(GATE_SECONDS)
+
+    with mock.patch.object(handler, "emit", emit):
+        logging.getLogger().addHandler(handler)
+        try:
+            yield came, gate
+        finally:
+            gate.set()
+            logging.getLogger().removeHandler(handler)
+
+
+def fail_a_load(running: Running) -> None:
+    """Let the refresh thread log that a model did not load."""
+    running.loader.unloadable.add("5")
+    running.deploy(RUN_2, candidate="5")
+    running.s.clock.now += 30.0
+
+
+def check_blocked_log(c: Checker, log_a_line: Callable[[Running], None], lines_of: Sequence[str] = ()) -> None:
+    """Run the API over the real sink, let its log destination block in the line that ``log_a_line`` causes and let its server end then. The first append fails
+    and the second works, and each writes a line with the loggers ``lines_of``. The destination goes on once the rows are taken, or when the time of the last
+    flush is long over."""
+    from scripts.serving import main as model_main
+
+    environ = {"POLARIS_URI": "http://127.0.0.1:1/api/catalog", "POLARIS_CLIENT_ID": "writer", "POLARIS_CLIENT_SECRET": "x", "DATA_KEY_ARN": SINK_DATA_KEY}
+    rows_taken: list[Any] = []
+    calls, taken = iter(range(1_000_000)), threading.Event()
+
+    def write(rows: Sequence[Mapping[str, Any]], timeout: float) -> None:
+        for name in lines_of:
+            logging.getLogger(name).warning("a line of a library inside the append")
+        if next(calls) == 0:
+            raise TimeoutError("synthetic")
+        rows_taken.extend(row["answer_id"] for row in rows)
+        taken.set()
+
+    sink = iceberg_sink.IcebergSink(environ, writer=write)
+    buffer = predictions.PredictionBuffer(sink, columns=CONTRACT["columns"], capacity=10, batch=1, deadline_seconds=1.0, clock=time.monotonic)
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(mock.patch.object(model_main, "LAST_FLUSH_SECONDS", BLOCKED_FLUSH_SECONDS))
+
+        def serve(running: Running) -> None:
+            running.s.api.buffer = buffer
+            c.check("seven requests are answered", [reply.status for reply in running.answers(7)] == [200] * 7)
+            came, gate = stack.enter_context(blocked_log())
+            log_a_line(running)
+            c.check("a log line is blocked when the server ends", came.wait(5))
+
+            def go_on() -> None:
+                taken.wait(BLOCKED_FLUSH_SECONDS + 4)
+                gate.set()
+
+            in_thread(go_on, "opener_of_the_log")
+
+        ended = running_api(serve)
+    c.check(f"no row is left ({buffer.pending()} left)", buffer.pending() == 0)
+    c.check("the rows of the answered requests are taken once each", len(rows_taken) == len(set(rows_taken)) == 7)
+    c.check(f"they are taken at once ({ended['seconds_to_end']:.1f} s)", ended["seconds_to_end"] < MAIN_END_SECONDS)
     c.check("main ends with 0", ended["exit"] == 0)
-    c.check("the refresh thread ends and starts no load", ended["thread_ended"] and ended["loads_after_the_end"] == 0)
-    c.check("the deployment of the stopped pass is not taken", ended["serves_after_the_end"] == (RUN_1, PRODUCTION, None))
+
+
+def case_stop_while_a_load_failure_blocks_the_log(c: Checker) -> None:
+    """The last flush tries again after a failed append while the refresh thread is blocked in a log line."""
+    check_blocked_log(c, fail_a_load)
+
+
+def case_stop_while_the_flusher_blocks_the_log(c: Checker) -> None:
+    """The flusher that is blocked in the log line of its own failed append does not hold the last flush."""
+
+    def flush(running: Running) -> None:
+        running.s.clock.now += 600.0
+
+    check_blocked_log(c, flush)
+
+
+def case_stop_while_an_append_library_logs(c: Checker) -> None:
+    """A line of a library that the append calls (PyIceberg 0.12.0 logs its catalog, its FileIO and its location provider in each append) does not hold it."""
+    loggers = ("pyiceberg.catalog", "pyiceberg.io", "s3fs", "fsspec.asyn", "aiobotocore.credentials", "botocore.credentials", "aiohttp.client", "requests")
+    check_blocked_log(c, fail_a_load, (*loggers, "urllib3.connectionpool"))
+
+
+def case_failure_log_holds_no_request(c: Checker) -> None:
+    """A request is answered while the log line of another request's failure is held."""
+    replies: list[service.Reply] = []
+    with world(count=40, percent=50) as w, held_failure_log() as (came, gate):
+        failing, other = routed_keys(w, "canary")[0], routed_keys(w, "stable")[0]
+        w.loader.broken_loads.add(1)
+        first = in_thread(lambda: replies.append(ask(w, failing)), "request_whose_failure_is_logged")
+        c.check("the log line of a failed prediction is held", came.wait(START_DEADLINE))
+        c.check("another request is answered meanwhile", answered(answers_within([partial(ask, w, other)])) == [(200, PRODUCTION)])
+        gate.set()
+        first.join(START_DEADLINE)
+        c.check("the first request then falls back to the stable model", answered(replies) == [(200, PRODUCTION)])
+
+
+def row_for(number: int) -> dict[str, Any]:
+    return dict.fromkeys(CONTRACT["columns"], None) | {"request_id": f"row{number}", "answer_id": f"answer{number}"}
+
+
+class SignalServer:
+    """A stand-in for uvicorn.Server that treats signals as the pinned release does (``capture_signals`` in uvicorn/server.py): while it serves it takes SIGINT
+    and SIGTERM over, and after its own stop it puts the earlier handlers back and raises each signal that it received again, before ``run`` returns."""
+
+    early: signal.Signals | None = None  # a signal that arrives before the server takes the signals over
+
+    def __init__(self, config: Any) -> None:
+        self.started, self.should_exit = False, False
+        self.received: list[int] = []
+
+    def handle_exit(self, number: int, frame: Any) -> None:
+        self.received.append(number)
+        self.should_exit = True
+
+    def run(self) -> None:
+        if self.early is not None:
+            signal.raise_signal(self.early)
+        earlier = {number: signal.signal(number, self.handle_exit) for number in (signal.SIGINT, signal.SIGTERM)}
+        try:
+            self.started = True
+            while not self.should_exit:
+                time.sleep(0.02)
+        finally:
+            for number, handler in earlier.items():
+                signal.signal(number, handler)
+        for received in reversed(self.received):
+            signal.raise_signal(received)
+
+
+@dataclass(frozen=True)
+class StopPlan:
+    """What the process of a stop case does: its pending rows, the appends that fail first, and the signal that comes again during the first append."""
+
+    folder: str
+    rows: int
+    refusals: int = 0
+    again: signal.Signals | None = None
+    early: signal.Signals | None = None
+    load_ends: bool = True  # False holds the first load for good
+    flusher_ends: bool = False  # True lets the flusher of main end by SystemExit
+    port: int | None = None  # the port of the real uvicorn and the real FastAPI app; None is the stand-in server
+    settings: Mapping[str, float] = field(default_factory=dict)  # constants of main to replace
+
+
+def stopping_api(plan: StopPlan) -> None:
+    """Run main() in the process of a stop case, over the service of a startup world with rows that no append took yet. The files in the folder of the plan
+    tell the case what happened: ``loaded`` once the server listens and the model is loaded, ``appends`` with the time limit and the rows of each append."""
+    from scripts.serving import main as model_main
+
+    folder = Path(plan.folder)
+    logging.basicConfig(filename=folder / "log", level=logging.INFO)
+    environment = {
+        "MODEL_API_KEY_HASHES": json.dumps({"ops": keys.hash_key(KEY_A)}),
+        "MODEL_API_HAI_TYPES": HAI,
+        "MODEL_API_MANIFEST_URI": "file:///unused",
+        "MODEL_API_BIND": "127.0.0.1",
+        "MODEL_API_PORT": str(plan.port or 8000),
+        "MODEL_API_FLUSH_SECONDS": "600",
+    }
+    calls = iter(range(1_000_000))
+
+    def append(rows: Sequence[Mapping[str, Any]], timeout: float) -> None:
+        call = next(calls)
+        if call == 0 and plan.again is not None:
+            signal.raise_signal(plan.again)
+        taken = call >= plan.refusals
+        with (folder / "appends").open("a") as record:
+            record.write(json.dumps({"timeout": timeout, "taken": [row["request_id"] for row in rows] if taken else []}) + "\n")
+        if not taken:
+            raise planned(TimeoutError("synthetic"))
+
+    with contextlib.ExitStack() as stack:
+        crashed = stack.enter_context(thread_crashes())
+        s = stack.enter_context(startup_world((HAI,), Loader(), canary=False, defer_first_load=True))
+        for number in range(plan.rows):
+            s.api.buffer.reserve()
+            s.api.buffer.add(row_for(number))
+        load = s.loader.load
+
+        def marked(hai_type: str, version: str) -> service.LoadedModel:
+            if plan.flusher_ends and not thread_ends("prediction_flush"):
+                raise AssertionError("the flusher did not end")
+            (folder / "loaded").touch()
+            if not plan.load_ends:
+                threading.Event().wait()
+            return load(hai_type, version)
+
+        if plan.flusher_ends:
+            environment["MODEL_API_FLUSH_SECONDS"] = "1"
+            stack.enter_context(mock.patch.object(s.api.buffer, "flush", side_effect=SystemExit(7)))
+        stack.enter_context(mock.patch.object(s.loader, "load", marked))
+        stack.enter_context(mock.patch.object(s.sink, "append", append))
+        stack.enter_context(mock.patch.dict(os.environ, environment))
+        stack.enter_context(mock.patch.object(model_main, "build", return_value=(s.api, SimpleNamespace(close=lambda seconds: True))))
+        for name, value in plan.settings.items():
+            stack.enter_context(mock.patch.object(model_main, name, value))
+        if plan.port is None:
+            SignalServer.early = plan.early
+            uvicorn = SimpleNamespace(Config=lambda app, **settings: app, Server=SignalServer)
+            stack.enter_context(mock.patch.dict(sys.modules, {"scripts.serving.api": SimpleNamespace(create_app=lambda api: api), "uvicorn": uvicorn}))
+        code = model_main.main()
+    if crashed:
+        raise AssertionError(crashed[0][0])
+    raise SystemExit(code)
+
+
+def refuses_connections(port: int) -> bool:
+    try:
+        socket.create_connection(("127.0.0.1", port), timeout=1).close()
+    except OSError:
+        return True
+    return False
+
+
+def signal_twice(process: Any, number: signal.Signals, port: int, stack: contextlib.ExitStack) -> bool:
+    """Send the signal, and again while uvicorn waits for a request that is under way: its body is not complete until the stack ends. Return whether the
+    second signal came in that wait: the server took no new connection and had not ended the request."""
+    stream = stack.enter_context(socket.create_connection(("127.0.0.1", port), timeout=10))
+    head = f"POST /v1/predict HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nX-API-Key: {KEY_A}\r\nContent-Length: 50\r\nExpect: 100-continue\r\n\r\n"
+    stream.sendall(head.encode())
+    reading = stream.recv(4096).startswith(b"HTTP/1.1 100")
+    os.kill(process.pid, number)
+    closed = wait_until(partial(refuses_connections, port), 5)
+    os.kill(process.pid, number)
+    stream.setblocking(False)
+    try:
+        stream.recv(1)
+    except BlockingIOError:
+        return reading and closed
+    return False
+
+
+def stop_api(number: signal.Signals, rows: int, twice: bool = False, **options: Any) -> SimpleNamespace:
+    """Start the process of a stop case, send it the signal once it serves (an early signal it sends itself; ``twice`` sends it again in the shutdown of the
+    real uvicorn) and return its exit code (negative for a signal that ended it, None when it had to be killed), the seconds from the signal to its end, its
+    appends and its log."""
+    with tempfile.TemporaryDirectory(prefix="serving_stop_") as name:
+        folder, plan = Path(name), StopPlan(name, rows, **options)
+        process = multiprocessing.get_context("spawn").Process(target=stopping_api, args=(plan,))
+        process.start()
+        with contextlib.ExitStack() as stack:
+            stack.callback(process.join, 5)
+            stack.callback(process.kill)
+            serving = wait_until(lambda: (folder / "loaded").exists() or not process.is_alive(), PROCESS_START_SECONDS) and process.is_alive()
+            began = time.monotonic()
+            if serving and twice and plan.port is not None:
+                serving = signal_twice(process, number, plan.port, stack)
+            elif serving and plan.early is None and process.pid is not None:
+                os.kill(process.pid, number)
+            process.join(PROCESS_STOP_SECONDS)
+            seconds, code = time.monotonic() - began, process.exitcode
+        lines = (folder / "appends").read_text().splitlines() if (folder / "appends").exists() else []
+        appends = [json.loads(line) for line in lines]
+        return SimpleNamespace(
+            served=serving,
+            exit=code,
+            seconds=seconds,
+            limits=[item["timeout"] for item in appends],
+            rows=[row for item in appends for row in item["taken"]],
+            logs=(folder / "log").read_text(),
+        )
+
+
+def check_stop(c: Checker, number: signal.Signals, port: Callable[[], int | None]) -> None:
+    """The checks of a stop by one signal, over the stand-in server and over the real one."""
+    found = stop_api(number, 3, refusals=2, again=number, port=port(), settings={"FLUSH_PAUSE_SECONDS": 0.05})
+    c.check(
+        f"at {number.name} the pending rows are sent until the sink takes them, each once, also when the signal comes again",
+        found.served and found.rows == ["row0", "row1", "row2"] and len(found.limits) == 3,
+    )
+    c.check(f"the process then exits with 0, not by {number.name} (exit code {found.exit})", found.exit == 0)
+    c.check(f"a stop by {number.name} that sent every row reports no lost row", "not confirmed" not in found.logs)
+    c.check("the log tells the appends that failed before, in one line at the end", found.logs.count("TimeoutError") == 1 and "2 appends failed" in found.logs)
+
+
+def case_stop_signal(c: Checker) -> None:
+    """A signal ends the process of main as the container sees it: the server stops, the pending rows are sent again until the sink took them or the time is
+    over, and the exit code is 0. All of it fits inside the stop limit of the container. The log counts the rows that no append confirmed."""
+    from scripts.serving import main as model_main
+
+    for number in (signal.SIGTERM, signal.SIGINT):
+        check_stop(c, number, lambda: None)
+    down = stop_api(signal.SIGTERM, 2, refusals=1_000_000, settings={"FLUSH_PAUSE_SECONDS": 0.05, "LAST_FLUSH_SECONDS": 1.0})
+    c.check("a sink that stays down is tried more than once", len(down.limits) > 1)
+    c.check("no try is given more time than the stop has left", bool(down.limits) and max(down.limits) <= 1.0)
+    c.check(
+        "a sink that stays down cannot hold the stop open, and the exit code is still 0",
+        down.exit == 0 and down.seconds < model_main.SERVER_STOP_SECONDS + 1.0 + model_main.SINK_CLOSE_SECONDS,
+    )
+    c.check("the log counts the rows that can be lost", "2 prediction rows were not confirmed" in down.logs)
+    c.check("and tells once why no append took them", down.logs.count("TimeoutError") == 1)
+    loading = stop_api(signal.SIGTERM, 3, load_ends=False)
+    c.check(
+        f"a load that never ends holds neither the rows nor the exit with 0 (exit code {loading.exit}, {loading.seconds:.1f} s)",
+        loading.served and loading.exit == 0 and loading.rows == ["row0", "row1", "row2"],
+    )
+    early = stop_api(signal.SIGTERM, 0, early=signal.SIGTERM)
+    c.check("a signal that comes before the server takes the signals over still stops it, with 0 and no append", early.exit == 0 and early.limits == [])
+    limits = re.findall(r"stopTimeout\s*=\s*(\d+)", (ROOT / "infra/services/model_api.tf").read_text())
+    c.check(
+        "the server's own stop, the last flush and the close end inside the container's stop limit, with five seconds to spare",
+        len(limits) == 1 and int(limits[0]) >= model_main.SERVER_STOP_SECONDS + model_main.LAST_FLUSH_SECONDS + model_main.SINK_CLOSE_SECONDS + 5,
+    )
+
+
+def case_last_flush_limit(c: Checker) -> None:
+    """The last flush ends at its limit even when every append uses all the time it is given."""
+    from scripts.serving import main as model_main
+
+    clock, sink = Clock(), Sink()
+    buffer = predictions.PredictionBuffer(sink, columns=CONTRACT["columns"], capacity=10, batch=1, deadline_seconds=20.0, clock=clock)
+    buffer.reserve()
+    buffer.add(row_for(0))
+
+    def spend(seconds: float) -> None:
+        clock.now += seconds
+
+    def append(rows: Sequence[Mapping[str, Any]], timeout: float) -> None:
+        sink.timeouts.append(timeout)
+        spend(timeout)
+        raise TimeoutError("synthetic")
+
+    began = clock.now
+    with mock.patch.object(sink, "append", append), mock.patch.object(model_main, "time", SimpleNamespace(monotonic=clock, sleep=spend)):
+        model_main.last_flush(buffer, began + model_main.LAST_FLUSH_SECONDS)
+    c.check("appends that use all their time are tried again", len(sink.timeouts) == 2)
+    c.check(f"the last flush ends at its limit (it took {clock.now - began:g} s)", clock.now - began == model_main.LAST_FLUSH_SECONDS)
+
+
+def case_thread_crash_fails_its_case(c: Checker) -> None:
+    """A thread that ends with any exception fails its case, whoever started it and whether something joins it or not. A crash of a stand-in that the service
+    takes for a model failure does too, and so does a case that exits. A case whose threads end as they should passes."""
+
+    def crash(error: BaseException) -> None:
+        raise error
+
+    def never_joined(inner: Checker) -> None:
+        in_thread(partial(crash, ValueError("planted")), "planted_thread")
+        inner.check("the thread ended", thread_ends("planted_thread"))
+
+    def thread_of_main(name: str, target: Callable[[Running], Any], method: str, error: BaseException) -> Callable[[Checker], None]:
+        def case(inner: Checker) -> None:
+            def serve(running: Running) -> None:
+                with mock.patch.object(target(running), method, partial(crash, error)):
+                    running.s.clock.now += 600.0
+                    inner.check("the thread ended", thread_ends(name))
+
+            inner.check("main ends with 0", running_api(serve)["exit"] == 0)
+
+        return case
+
+    def stand_in(inner: Checker) -> None:
+        with world() as w:
+            deploy_versions(w.store, RUN_2, stable="5")
+            with mock.patch.object(w.loader, "load", side_effect=ValueError("planted")):
+                w.api.refresh()
+            inner.check("the service took the crash for a load that failed", w.api.health().body[HAI]["stable"] == "failed")
+
+    def process(inner: Checker) -> None:
+        found = stop_api(signal.SIGTERM, 0, flusher_ends=True)
+        inner.check("the process served", found.served)
+        inner.check("the process ends with 0", found.exit == 0)
+
+    def exits(inner: Checker) -> None:
+        inner.check("a check that holds", True)
+        raise SystemExit(0)
+
+    def clean(inner: Checker) -> None:
+        in_thread(lambda: None, "clean_thread").join(START_DEADLINE)
+        inner.check("a check that holds", True)
+
+    planted: dict[str, tuple[Callable[[Checker], None], list[str]]] = {
+        "never joined": (never_joined, ["the thread planted_thread ended with an unexpected ValueError"]),
+        "the flusher of main": (
+            thread_of_main("prediction_flush", lambda running: running.s.api.buffer, "flush", SystemExit(7)),
+            ["the thread prediction_flush ended with an unexpected SystemExit"],
+        ),
+        "the refresh thread of main": (
+            thread_of_main("model_load", lambda running: running.s.api, "refresh", KeyboardInterrupt()),
+            ["the thread model_load ended with an unexpected KeyboardInterrupt"],
+        ),
+        "a stand-in inside a load": (stand_in, ["the case ended with an unexpected AssertionError"]),
+        "the process of a stop case": (process, ["the process ends with 0"]),
+        "the case itself": (exits, ["the case ended with an unexpected SystemExit"]),
+        "no crash": (clean, []),
+    }
+    results: list[dict[str, Any]] = []
+    with contextlib.suppress(SystemExit):
+        results += run_cases({name: (case, "harness") for name, (case, _) in planted.items()}, [], watch_threads=True)["cases"]
+    c.check("a case that exits does not end the run", len(results) == len(planted))
+    for result in results:
+        failed, wanted = result["failed"], planted[result["case"]][1]
+        c.check(
+            f"{result['case']}: the case fails for its crash alone ({result['verdict']}, {failed})",
+            len(failed) == len(wanted) and all(name.startswith(start) for name, start in zip(failed, wanted, strict=True)),
+        )
+
+
+def held_back(call: Callable[..., Any]) -> tuple[Callable[..., Any], threading.Event, threading.Event]:
+    """The call made to wait for a gate, the event that it was entered and the gate."""
+    entered, gate = threading.Event(), threading.Event()
+
+    def wait(*arguments: Any) -> Any:
+        entered.set()
+        if not gate.wait(GATE_SECONDS):
+            raise TimeoutError("synthetic gate stayed shut")
+        return call(*arguments)
+
+    return wait, entered, gate
+
+
+def answers_within(asked: Sequence[Callable[[], service.Reply]], seconds: float = 5.0) -> list[service.Reply]:
+    """The replies of requests asked one after the other, as far as they came within the time."""
+    replies: list[service.Reply] = []
+    in_thread(lambda: replies.extend(call() for call in asked), "prediction_during_refresh").join(seconds)
+    return list(replies)
+
+
+def deploy_next_canary(w: World, stable: str = PRODUCTION) -> None:
+    """Deploy ``stable`` with version 5 as the canary."""
+    deploy_versions(w.store, RUN_2, stable, "5")
+
+
+def released_once(w: World, unused: Sequence[int]) -> bool:
+    """True when the loads at the given positions were released once each and no other load was."""
+    return sorted(map(id, w.loader.returned)) == sorted(id(w.loader.given[number]) for number in unused)
+
+
+def case_promotion_of_an_ejected_canary(c: Checker) -> None:
+    """A canary whose loaded model fails for good is ejected while the deployment that promotes it loads the next canary. The refresh loads the version again
+    before it switches, so readiness, the metrics and the predictions tell the same. No prediction waits for that load."""
+    names = hospital_keys(40)
+
+    def seen(w: World) -> tuple[bool, Any, list[float], set[tuple[int, Any]]]:
+        """Readiness, the stable model of the health answer, the stable version of the metrics and what the requests of the stable model get."""
+        _, samples = scrape(w.api.metrics.render())
+        routed = [key for key in names if canary.route(w.api.deployment(HAI), key.split(":")[0], 2022, NOW) == "stable"]
+        answers = {(reply.status, reply.body.get("model_version")) for reply in (ask(w, key) for key in routed)}
+        return w.api.ready(), w.api.health().body[HAI]["stable"], series(samples, "hai_api_served_version", hai_type=HAI, role="stable"), answers
+
+    def during_promotion(w: World, meanwhile: Callable[[], object]) -> tuple[bool, list[tuple[int, Any]]]:
+        """Run the pass that takes the promotion, call ``meanwhile`` while it loads the next canary, and hold the load of the promoted version. Return whether
+        that load began and what two canary requests got while it was held."""
+        holds = {version: held_back(w.loader.load) for version in ("5", CANDIDATE)}
+        waiting = canary_keys(w)[3:5]
+
+        def load(hai_type: str, version: str) -> service.LoadedModel:
+            return cast(service.LoadedModel, holds[version][0](hai_type, version))
+
+        with mock.patch.object(w.loader, "load", load):
+            refresh = in_thread(w.api.refresh, "promotion")
+            c.check("the promotion loads the next canary", holds["5"][1].wait(START_DEADLINE))
+            meanwhile()
+            holds["5"][2].set()
+            again = holds[CANDIDATE][1].wait(5.0)
+            replies = answers_within([partial(ask, w, key) for key in waiting])
+            again = again and refresh.is_alive()
+            holds[CANDIDATE][2].set()
+            refresh.join(START_DEADLINE)
+        return again, [(reply.status, reply.body.get("model_version")) for reply in replies]
+
+    def canary_keys(w: World) -> list[str]:
+        return [key for key in names if canary.route(w.api.deployment(HAI), key.split(":")[0], 2022, NOW) == "canary"]
+
+    served = (True, CANDIDATE, [float(CANDIDATE)], {(200, CANDIDATE)})
+    failed = (False, "failed", [0.0], {(503, None)})
+    for label, loadable in (("works", True), ("does not load", False)):
+        with world(count=40, percent=50) as w:
+            c.check("the world loads the stable model and then the canary", w.loader.loaded == [PRODUCTION, CANDIDATE])
+            w.loader.broken_loads.add(1)
+            deploy_next_canary(w, stable=CANDIDATE)
+
+            def eject(w: World = w, loadable: bool = loadable) -> None:
+                answers_within([partial(ask, w, key) for key in canary_keys(w)[:3]])
+                c.check("the canary is ejected meanwhile", w.api.health().body[HAI]["candidate"] == "ejected")
+                if not loadable:
+                    w.loader.unloadable.add(CANDIDATE)
+
+            again, replies = during_promotion(w, eject)
+            c.check(
+                f"the ejected version is loaded again, and predictions do not wait for that load (it {label})", again and replies == [(200, PRODUCTION)] * 2
+            )
+            found = seen(w)
+            c.check(
+                f"readiness, the metrics and the predictions agree after the switch when the second instance {label} ({found})",
+                found == (served if loadable else failed),
+            )
+            c.check("the next canary answers its requests", {ask(w, key).body.get("model_version") for key in canary_keys(w)} == {"5"})
+            c.check("the old stable model and the ejected instance are released once each", released_once(w, [0, 1]))
+            c.check("a stable model that failed names its reason", w.api.health().body[HAI].get("reason") == (None if loadable else "RuntimeError"))
+            w.loader.unloadable.clear()
+            w.api.refresh()
+            c.check("the version serves after the next refresh at the latest", seen(w) == served)
+            c.check("and no other instance was released", released_once(w, [0, 1]) and w.loader.loaded.count(CANDIDATE) == 2)
+    with world(count=40, percent=50) as w:
+        w.loader.broken_loads.add(1)
+        for key in names:
+            ask(w, key)
+        c.check("a canary is ejected before the promotion", w.api.health().body[HAI]["candidate"] == "ejected")
+        deploy_next_canary(w, stable=CANDIDATE)
+        w.api.refresh()
+        c.check("the promotion serves a new instance of it", seen(w) == served)
+        c.check("and releases the ejected instance", released_once(w, [0, 1]))
+    with world(count=40, percent=50) as w:
+        w.loader.broken_loads.add(0)
+        for key in names:
+            ask(w, key)
+        c.check("a stable model that keeps failing stays in its role and is not ready", stable_seen(w) == (False, "ejected", [0.0]))
+        deploy_next_canary(w)
+        w.api.refresh()
+        body = w.api.health().body[HAI]
+        c.check("a deployment that keeps that stable version loads it again", (body["stable"], body["candidate"]) == (PRODUCTION, "5") and w.api.ready())
+        c.check("every request is then answered", {ask(w, key).status for key in names} == {200})
+        c.check("the failed instance and the old canary are released once each", released_once(w, [0, 1]))
+
+
+class Pauses:
+    """Feature reads that first run ``during``, once: what happens while a request is under way, after it chose its model and before it predicts."""
+
+    def __init__(self) -> None:
+        self.during: Callable[[], object] | None = None
+
+    def wrap(self, inner: Callable[..., Any]) -> Callable[..., Any]:
+        def read(references: list[str], key: str) -> Any:
+            during, self.during = self.during, None
+            if during is not None:
+                during()
+            return inner(references, key)
+
+        return read
+
+
+@contextlib.contextmanager
+def during_load(w: World, position: int, call: Callable[[], object]) -> Iterator[None]:
+    """Run ``call`` while the loader works on the load at ``position`` of its attempts."""
+    load = w.loader.load
+
+    def loading(hai_type: str, version: str) -> service.LoadedModel:
+        if len(w.loader.attempts) == position:
+            call()
+        return load(hai_type, version)
+
+    with mock.patch.object(w.loader, "load", loading):
+        yield
+
+
+def routed_keys(w: World, kind: str) -> list[str]:
+    """The hospital-windows of the 40 that the active deployment routes to ``kind`` (``stable`` or ``canary``)."""
+    return [key for key in hospital_keys(40) if canary.route(w.api.deployment(HAI), key.split(":")[0], 2022, NOW) == kind]
+
+
+def stable_seen(w: World) -> tuple[bool, Any, list[float]]:
+    """Readiness, the stable model of the health answer and the stable version of the metrics."""
+    _, samples = scrape(w.api.metrics.render())
+    return w.api.ready(), w.api.health().body[HAI]["stable"], series(samples, "hai_api_served_version", hai_type=HAI, role="stable")
+
+
+def answered(replies: Sequence[service.Reply]) -> list[tuple[int, Any]]:
+    """The status of each reply with the model version, or the error, that it names."""
+    return [(reply.status, reply.body.get("model_version", reply.body.get("error"))) for reply in replies]
+
+
+def case_interrupted_load_releases_its_pass(c: Checker) -> None:
+    """A load that ends its pass by an exception that is no failure of a model leaves no model that the pass loaded before, and releases none that serves."""
+
+    def interrupt(error: BaseException) -> None:
+        raise planned(error)
+
+    for error in (SystemExit(7), KeyboardInterrupt()):
+        kind = type(error).__name__
+        with world(deployment=False) as w:
+            for deployment_id, stable, loaded, freed, serves in ((RUN_1, PRODUCTION, 1, [0], None), (RUN_3, "5", 3, [0, 2], (RUN_2, PRODUCTION))):
+                if serves is not None:
+                    deploy_versions(w.store, RUN_2)
+                    w.api.refresh()
+                deploy_versions(w.store, deployment_id, stable, CANDIDATE)
+                ended = ""
+                with during_load(w, len(w.loader.attempts) + 1, partial(interrupt, error)):
+                    try:
+                        w.api.refresh()
+                    except (SystemExit, KeyboardInterrupt) as raised:
+                        ended = type(raised).__name__
+                c.check(f"the {kind} of the second load ends the pass over version {stable}", ended == kind and len(w.loader.loaded) == loaded)
+                c.check(f"version {stable} is then released once ({w.loader.released})", released_once(w, freed))
+                health = w.api.health().body[HAI]
+                c.check(
+                    f"what served before still serves ({health})",
+                    (health["deployment_id"], health["stable"]) == (serves if serves is not None else (None, None)),
+                )
+            w.api.refresh()
+            c.check("the next pass takes the deployment", w.api.health().body[HAI] == {"deployment_id": RUN_3, "stable": "5", "candidate": CANDIDATE})
+            c.check("and releases the old model once", released_once(w, [0, 1, 2]))
+
+
+def case_request_that_ends_after_a_promotion(c: Checker) -> None:
+    """A canary request that ends after its model became the stable one still counts for that model. Its failure is the third in a row, so readiness, the
+    health answer and the metrics tell that the stable model does not answer, and the next pass loads the version again."""
+    pauses = Pauses()
+    seen: dict[str, Any] = {}
+    with world(count=40, percent=50, wrap=pauses.wrap) as w:
+        keys_ = routed_keys(w, "canary")
+        w.loader.broken_loads.add(1)
+        c.check("two requests of the failing canary fall back", answered([ask(w, key) for key in keys_[:2]]) == [(200, PRODUCTION)] * 2)
+        c.check("two failures leave the canary in its role", w.api.health().body[HAI]["candidate"] == CANDIDATE)
+
+        def promote() -> None:
+            deploy_versions(w.store, RUN_2, stable=CANDIDATE)
+            w.api.refresh()
+            seen["promoted"] = (w.api.health().body[HAI]["deployment_id"], stable_seen(w), list(w.loader.loaded), list(w.loader.released))
+
+        pauses.during = promote
+        replies = answers_within([partial(ask, w, keys_[2])])
+        c.check(
+            f"the promotion keeps the canary's instance and releases nothing while the third request reads its features ({seen.get('promoted')})",
+            seen.get("promoted") == (RUN_2, (True, CANDIDATE, [float(CANDIDATE)]), [PRODUCTION, CANDIDATE], []),
+        )
+        c.check("that request is answered by the stable model of its own deployment", answered(replies) == [(200, PRODUCTION)])
+        found = stable_seen(w)
+        c.check(f"its failure counts for the instance that is now the stable model ({found})", found == (False, "ejected", [0.0]))
+        c.check("the old stable model is released once, after that request", released_once(w, [0]) and not w.loader.asked_late)
+        c.check("the stable model is asked until a pass replaces it", answered([ask(w, keys_[3])]) == [(503, "model_unavailable")])
+        w.api.refresh()
+        found = stable_seen(w)
+        c.check(f"the next pass loads the version again ({found})", w.loader.loaded == [PRODUCTION, CANDIDATE, CANDIDATE] and found == (True, CANDIDATE, [4.0]))
+        c.check("every request is then answered by the new instance", set(answered([ask(w, key) for key in hospital_keys(40)])) == {(200, CANDIDATE)})
+        c.check("the instance that failed is released once and is never asked again", released_once(w, [0, 1]) and not w.loader.asked_late)
+
+
+class LockWithCalls:
+    """The lock of a service with a call before each time that it is taken and after each time that it is given back: what another thread does between two
+    steps of a pass."""
+
+    def __init__(self, lock: Any, crashes: Crashes, before: Callable[[], object] = lambda: None, after: Callable[[], object] = lambda: None) -> None:
+        self.lock = lock
+        self.before, self.after = crashes.guard(before), crashes.guard(after)
+
+    def __enter__(self) -> None:
+        self.before()
+        self.lock.acquire()
+
+    def __exit__(self, *error: object) -> None:
+        self.lock.release()
+        self.after()
+
+
+def case_release_after_the_last_prediction(c: Checker) -> None:
+    """A model that the next deployment drops is released when the last request that began under the old deployment has ended, and once."""
+    pauses = Pauses()
+    seen: dict[str, Any] = {}
+    with world(count=40, percent=50, wrap=pauses.wrap) as w:
+        canary_key, stable_key = routed_keys(w, "canary")[0], routed_keys(w, "stable")[0]
+
+        def switch() -> None:
+            deploy_versions(w.store, RUN_2, stable="5")
+            w.api.refresh()
+            seen["switched"] = (w.api.health().body[HAI]["stable"], list(w.loader.released))
+
+        def second_request() -> None:
+            pauses.during = switch
+            seen["second"] = answered([ask(w, stable_key)]) + [list(w.loader.released)]
+
+        pauses.during = second_request
+        first = answers_within([partial(ask, w, canary_key)])
+        c.check(
+            f"the next deployment serves and releases nothing while two requests of the old one are under way ({seen.get('switched')})",
+            seen.get("switched") == ("5", []),
+        )
+        c.check("the request that ends first predicts with its own stable model and releases nothing", seen.get("second") == [(200, PRODUCTION), []])
+        c.check("the request that ends last predicts with its own canary model", answered(first) == [(200, CANDIDATE)])
+        c.check(f"both old models are released once, after that prediction ({w.loader.released})", released_once(w, [0, 1]) and not w.loader.asked_late)
+        c.check("a later request is answered by the new model", answered([ask(w, canary_key)]) == [(200, "5")] and not w.loader.asked_late)
+    with world(count=40, percent=50) as w:
+        deploy_versions(w.store, RUN_2, stable="5")
+        w.api.refresh()
+        c.check("with no request under way the pass itself releases both old models", released_once(w, [0, 1]))
+    gate, reading = threading.Event(), threading.Event()
+
+    def held(inner: Callable[..., Any]) -> Callable[..., Any]:
+        def read(references: list[str], key: str) -> Any:
+            reading.set()
+            gate.wait(GATE_SECONDS)
+            return inner(references, key)
+
+        return read
+
+    with world(count=40, percent=50, wrap=held) as w:
+        request = in_thread(partial(ask, w, routed_keys(w, "canary")[0]), "request_of_the_old_deployment")
+        c.check("a request of the old deployment reads its features", reading.wait(START_DEADLINE))
+        ended: list[bool] = []
+
+        def end_the_request(w: World = w, request: threading.Thread = request) -> None:
+            if not ended and threading.current_thread() is not request and w.api.deployment(HAI).deployment_id == RUN_2:
+                ended.append(False)
+                gate.set()
+                request.join(START_DEADLINE)
+                ended[0] = not request.is_alive()
+
+        deploy_versions(w.store, RUN_2, stable="5")
+        with mock.patch.object(w.api, "_lock", LockWithCalls(w.api._lock, w.crashes, after=end_the_request)):
+            w.api.refresh()
+        gate.set()
+        request.join(START_DEADLINE)
+        c.check("the request ends just after the switch, before the pass releases what the switch left", ended == [True])
+        c.check(f"each old model is still released once ({w.loader.released})", released_once(w, [0, 1]) and not w.loader.asked_late)
+
+
+def case_stable_model_that_fails_after_the_switch(c: Checker) -> None:
+    """A stable model that fails three requests in a row after its deployment was taken is told as it is (not ready, version 0), is asked until the next pass
+    and is loaded again by that pass. A version that does not load again is ``failed`` until a later pass loads it."""
+    names = hospital_keys(40)
+    for loads_again in (True, False):
+        with world(count=40, percent=50) as w:
+            deploy_versions(w.store, RUN_2, stable=CANDIDATE)
+            w.api.refresh()
+            c.check("the promotion keeps the instance of the canary", w.loader.loaded == [PRODUCTION, CANDIDATE] and stable_seen(w) == (True, CANDIDATE, [4.0]))
+            w.loader.broken_loads.add(1)
+            c.check("two failures change nothing", answered([ask(w, key) for key in names[:2]]) == [(503, "model_unavailable")] * 2 and w.api.ready())
+            w.loader.broken_loads.clear()
+            c.check("an answer ends the row of failures", answered([ask(w, names[2])]) == [(200, CANDIDATE)])
+            w.loader.broken_loads.add(1)
+            c.check("so two more leave it ready", answered([ask(w, key) for key in names[3:5]]) == [(503, "model_unavailable")] * 2 and w.api.ready())
+            ask(w, names[5])
+            found = stable_seen(w)
+            c.check(f"the third failure in a row is told by readiness, health and the metrics ({found})", found == (False, "ejected", [0.0]))
+            asked = len(w.loader.asked)
+            c.check("the model is still asked", answered([ask(w, names[6])]) == [(503, "model_unavailable")] and len(w.loader.asked) == asked + 1)
+            if not loads_again:
+                w.loader.unloadable.add(CANDIDATE)
+            w.api.refresh()
+            found, body = stable_seen(w), w.api.health().body[HAI]
+            if loads_again:
+                c.check(f"the next pass loads the version again ({found})", found == (True, CANDIDATE, [4.0]))
+            else:
+                c.check(f"a version that does not load again is failed ({found})", found == (False, "failed", [0.0]) and body.get("reason") == "RuntimeError")
+                asked = len(w.loader.asked)
+                c.check("and no model is asked", answered([ask(w, names[7])]) == [(503, "model_unavailable")] and len(w.loader.asked) == asked)
+                w.loader.unloadable.clear()
+                w.api.refresh()
+                c.check("a later pass loads it", stable_seen(w) == (True, CANDIDATE, [4.0]))
+            c.check("every request is answered by the new instance", set(answered([ask(w, key) for key in names])) == {(200, CANDIDATE)})
+            c.check("both instances that left were released once and never asked again", released_once(w, [0, 1]) and not w.loader.asked_late)
+            loads = len(w.loader.attempts)
+            w.api.refresh()
+            c.check("a pass over a deployment whose models answer loads nothing", len(w.loader.attempts) == loads)
+    with world(count=40, percent=50) as w:
+        w.loader.broken_loads.add(0)
+        for key in routed_keys(w, "stable")[:3]:
+            ask(w, key)
+        c.check(
+            "a stable model at the failure limit leaves its canary serving",
+            w.api.health().body[HAI] | {"deployment_id": 0} == {"deployment_id": 0, "stable": "ejected", "candidate": CANDIDATE},
+        )
+        w.loader.broken_loads.clear()
+        c.check("one answer of that model makes the API ready again", answered([ask(w, routed_keys(w, "stable")[3])]) == [(200, PRODUCTION)] and w.api.ready())
+        w.api.refresh()
+        c.check("and no pass loads it again", w.loader.loaded == [PRODUCTION, CANDIDATE] and w.loader.released == [])
+
+
+def canary_seen(w: World) -> tuple[Any, Any, list[float]]:
+    """The stable and the candidate model of the health answer and the candidate version of the metrics."""
+    body = w.api.health().body[HAI]
+    return body["stable"], body["candidate"], series(scrape(w.api.metrics.render())[1], "hai_api_served_version", hai_type=HAI, role="candidate")
+
+
+def fail_three_times(w: World, kind: str, number: int) -> None:
+    """Break the model of the load at position ``number`` for good and let three requests that the deployment routes to ``kind`` ask it."""
+    w.loader.broken_loads.add(number)
+    answers_within([partial(ask, w, key) for key in routed_keys(w, kind)[:3]])
+
+
+@contextlib.contextmanager
+def after_loads(w: World, count: int, call: Callable[[], object]) -> Iterator[list[bool]]:
+    """Run ``call`` once in the pass of this thread, just before it takes the lock of the service with ``count`` loads done: after the load, before the switch.
+    The list that it gives holds one item once the call ran."""
+    owner, ran = threading.current_thread(), list[bool]()
+
+    def before() -> None:
+        if not ran and threading.current_thread() is owner and len(w.loader.loaded) == count:
+            ran.append(True)
+            call()
+
+    with mock.patch.object(w.api, "_lock", LockWithCalls(w.api._lock, w.crashes, before=before)):
+        yield ran
+
+
+def check_stays_ejected(c: Checker, w: World, label: str, asked: int = 3) -> None:
+    """The deployment serves its stable version alone, its canary (the load at position 1) stays out over later requests and passes, and nothing loads it."""
+    found = canary_seen(w)
+    c.check(f"{label}: health and the metrics show the canary as ejected ({found})", found == (PRODUCTION, "ejected", [0.0]))
+    replies = [ask(w, key) for key in routed_keys(w, "canary")]
+    c.check(
+        f"{label}: every canary request falls back to the stable model ({sorted(set(answered(replies)))})",
+        {(reply.status, reply.body.get("model_version"), reply.body.get("fallback")) for reply in replies} == {(200, PRODUCTION, True)},
+    )
+    loads = list(w.loader.attempts)
+    w.api.refresh()
+    c.check(f"{label}: the next pass loads nothing and leaves the canary out", w.loader.attempts == loads and canary_seen(w) == found)
+    c.check(f"{label}: the ejected model was asked {asked} times and no more", [number for number, _ in w.loader.asked].count(1) == asked)
+    c.check(f"{label}: no released model was asked", not w.loader.asked_late)
+
+
+def case_ejection_while_the_stable_model_is_replaced(c: Checker) -> None:
+    """A canary that reaches the failure limit while a pass replaces the stable model of the same deployment stays out until the next deployment, whether the
+    pass had already chosen it or not, and also when the canary was ejected first. No pass loads it again."""
+    replaced = [PRODUCTION, CANDIDATE, PRODUCTION]
+    with world(count=40, percent=50) as w:
+        fail_three_times(w, "stable", 0)
+        c.check("the stable model is at the failure limit and the canary serves", canary_seen(w) == ("ejected", CANDIDATE, [4.0]))
+        during: list[Any] = []
+
+        def eject(w: World = w) -> None:
+            fail_three_times(w, "canary", 1)
+            during.append(canary_seen(w)[:2])
+
+        with during_load(w, 2, eject):
+            w.api.refresh()
+        c.check(f"both are ejected while the replacement of the stable model loads ({during})", during == [("ejected", "ejected")])
+        c.check(f"the pass loads the stable version again and not the ejected canary ({w.loader.loaded})", w.loader.loaded == replaced)
+        check_stays_ejected(c, w, "ejected during the load")
+        c.check("the two models that left are released once each", released_once(w, [0, 1]))
+    with world(count=40, percent=50) as w:
+        fail_three_times(w, "stable", 0)
+        with after_loads(w, 3, partial(fail_three_times, w, "canary", 1)) as ran:
+            w.api.refresh()
+        c.check("the canary is ejected between the load of the stable model and the switch", ran == [True])
+        c.check(f"the pass does not load the ejected canary again ({w.loader.loaded})", w.loader.loaded == replaced)
+        check_stays_ejected(c, w, "ejected before the switch")
+        c.check("the two models that left are released once each", released_once(w, [0, 1]))
+    with world(count=40, percent=50) as w:
+        fail_three_times(w, "canary", 1)
+        fail_three_times(w, "stable", 0)
+        w.api.refresh()
+        c.check(f"a pass after both failed replaces the stable model alone ({w.loader.loaded})", w.loader.loaded == replaced)
+        check_stays_ejected(c, w, "ejected before the pass")
+        c.check("the two models that left are released once each", released_once(w, [0, 1]))
+
+
+def case_ejection_belongs_to_its_deployment(c: Checker) -> None:
+    """An ejection ends with its deployment and holds for that deployment alone: the next deployment loads the same candidate version again and asks it, a
+    second ejection there holds as well, the same deployment read again under another token keeps its ejection, and another HAI type has its own."""
+    with world(count=40, percent=50) as w:
+        fail_three_times(w, "stable", 0)
+        with during_load(w, 2, partial(fail_three_times, w, "canary", 1)):
+            w.api.refresh()
+        check_stays_ejected(c, w, "the first deployment")
+        path = w.store.root / "active" / f"{HAI}.json"
+        token = manifests.token_of(path.read_bytes())
+        path.write_text(json.dumps(json.loads(path.read_text()), indent=1))
+        c.check("the record of the same deployment has another token", manifests.token_of(path.read_bytes()) != token)
+        w.api.refresh()
+        check_stays_ejected(c, w, "the same deployment under another token")
+        deploy_versions(w.store, RUN_2, candidate=CANDIDATE)
+        w.api.refresh()
+        c.check("the next deployment loads the same candidate version again", w.loader.loaded == [PRODUCTION, CANDIDATE, PRODUCTION, CANDIDATE])
+        c.check("and serves it", canary_seen(w) == (PRODUCTION, CANDIDATE, [4.0]))
+        c.check("its canary requests are answered by it", set(answered([ask(w, key) for key in routed_keys(w, "canary")])) == {(200, CANDIDATE)})
+        fail_three_times(w, "stable", 2)
+        with during_load(w, 4, partial(fail_three_times, w, "canary", 3)):
+            w.api.refresh()
+        w.api.refresh()
+        found = canary_seen(w)
+        c.check(f"an ejection during a replacement holds in that deployment too ({found})", found == (PRODUCTION, "ejected", [0.0]))
+        c.check("each model that left is released once", released_once(w, [0, 1, 2, 3]) and len(w.loader.attempts) == 5 and not w.loader.asked_late)
+    with world(count=40, percent=50) as w:
+        deploy_versions(w.store, RUN_2, stable="5", candidate=CANDIDATE)
+        with during_load(w, 2, partial(fail_three_times, w, "canary", 1)):
+            w.api.refresh()
+        found = canary_seen(w)
+        c.check(f"an ejection while the next deployment loads does not reach that deployment ({found})", found == ("5", CANDIDATE, [4.0]))
+        c.check("which loaded the version again", w.loader.loaded == [PRODUCTION, CANDIDATE, "5", CANDIDATE] and released_once(w, [0, 1]))
+    with world(count=40) as w:
+        types = (HAI, "HAI_2")
+        with startup_world(types, Loader(), read_marker=online_cases.markers(w.server), read_features=online_cases.reader(w.server)) as s:
+            s.loader.broken_loads.add(1)
+            for key in hospital_keys(40):
+                s.api.predict(KEY_A, None, {"hai_type": HAI, "ccn": key[:6], "window_year": 2022})
+            s.api.refresh()
+            shown = {hai_type: (s.api.deployment(hai_type).deployment_id, s.api.health().body[hai_type]["candidate"]) for hai_type in types}
+            c.check(
+                f"another type whose deployment has the same id and candidate keeps its canary ({shown})",
+                shown == {HAI: (RUN_1, "ejected"), "HAI_2": (RUN_1, CANDIDATE)},
+            )
+
+
+class Draws:
+    """Repeatable draws of one seed: the SHA-256 hash of the seed and of the number of the draw."""
+
+    def __init__(self, seed: int) -> None:
+        self.seed, self.count = seed, 0
+
+    def below(self, bound: int) -> int:
+        """A whole number from 0 up to, but not including, ``bound``."""
+        self.count += 1
+        return int.from_bytes(hashlib.sha256(f"{self.seed}:{self.count}".encode()).digest()[:8], "big") % bound
+
+    def pick[Item](self, items: Sequence[Item]) -> Item:
+        return items[self.below(len(items))]
+
+
+LIFECYCLE_ORDERS = 450
+LIFECYCLE_STEPS = 30
+LIFECYCLE_SECONDS = 20.0
+LIFECYCLE_BROKEN = 3  # the orders that may break a rule before the case ends, so a defect that makes requests wait costs a minute at most
+FAILURE_LIMIT = 3
+
+
+class Lifecycle:
+    """One random order of deployments, refresh passes, requests and model failures over one service. Steps also run while a request reads its features, while
+    a model predicts and while a model loads, so requests end after passes. ``broken`` names each rule that did not hold."""
+
+    def __init__(self, seed: int, w: World, pauses: Pauses) -> None:
+        self.draws, self.w, self.pauses = Draws(seed), w, pauses
+        self.broken: list[str] = []
+        self.under_way = 0  # requests that have begun and not ended
+        self.in_pass = False
+        self.passes, self.deploys, self.counted, self.begun = 0, 0, 0, 0
+        self.row: dict[int, int] = {}  # failures in a row of each load
+        self.limit_since: dict[int, int] = {}  # the loads at the failure limit, with the number of passes that had begun by then
+        self.out: set[int] = set()  # the loads that were at the limit before a pass began that has ended since
+        self.ejected: dict[str, str | None] = {}  # the canary version that each deployment ejected, by deployment id
+        self.taking = ""  # the id of the deployment that the pass under way takes
+        self.seen = {
+            "request over a pass": 0,
+            "limit": 0,
+            "request in a load": 0,
+            "answer": 0,
+            "ejection in a load": 0,
+        }
+
+    def run(self) -> None:
+        self.w.loader.during = self.predicting
+        for _ in range(LIFECYCLE_STEPS):
+            self.step()
+        self.check()
+
+    def predicting(self) -> None:
+        if self.draws.below(3) == 0:
+            self.step()
+
+    def step(self) -> None:
+        if self.broken:
+            return
+        steps = [self.request] * 5 + [self.fail] * 4 + [self.deploy] * 2 + [self.unloadable]
+        steps += [self.wear_out] * 14 if self.in_pass else [self.refresh] * 4 + [self.wear_out] * 2 + [self.replace_stable] * 5
+        self.draws.pick(steps)()
+        self.check()
+
+    def loading(self, load: Callable[..., service.LoadedModel]) -> Callable[..., service.LoadedModel]:
+        def run(hai_type: str, version: str) -> service.LoadedModel:
+            if self.ejected.get(self.taking) == version:
+                self.broken.append("a pass loaded the ejected canary of its deployment")
+            for _ in range(self.draws.below(3)):
+                self.step()
+            return load(hai_type, version)
+
+        return run
+
+    def request(self, key: str | None = None) -> None:
+        """Ask for the hospital-window ``key``, or for a drawn one with up to two steps while it reads its features."""
+        if self.under_way >= 3:
+            return
+        steps, passes = 0 if key else self.draws.below(3), self.passes
+        key = key or self.draws.pick(hospital_keys(40))
+        out = self.w.api.deployment(HAI).deployment_id in self.ejected
+
+        def during() -> None:
+            for _ in range(steps):
+                self.step()
+
+        self.pauses.during = during
+        self.under_way += 1
+        try:
+            if self.in_pass:
+                self.seen["request in a load"] += 1
+                replies = answers_within([partial(ask, self.w, key)])
+            else:
+                replies = [ask(self.w, key)]
+        finally:
+            self.under_way -= 1
+            self.pauses.during = None
+        self.seen["request over a pass"] += self.passes > passes
+        self.seen["answer"] += [reply.status for reply in replies] == [200]
+        if not replies:
+            self.broken.append("a request waited for a model load")
+        elif replies[0].status not in (200, 503):
+            self.broken.append(f"a request was answered with {replies[0].status}")
+        elif out and replies[0].body.get("served_by") == "canary":
+            self.broken.append("an ejected canary answered a request")
+
+    def refresh(self) -> None:
+        self.in_pass, self.passes = True, self.passes + 1
+        stored, before = self.w.store.read_active(HAI), self.w.api.deployment(HAI).deployment_id
+        self.taking = canary.Deployment.parse(stored.body).deployment_id if stored is not None else ""
+        try:
+            self.w.api.refresh()
+        finally:
+            self.in_pass = False
+        body = self.w.api.health().body[HAI]
+        if body["deployment_id"] != before and body["candidate"] == "ejected":
+            self.broken.append("a new deployment began with an ejected canary")
+        self.check()
+        self.out |= {number for number, since in self.limit_since.items() if since < self.passes}
+
+    def fail(self) -> None:
+        number = self.draws.below(len(self.w.loader.loaded))
+        if self.draws.below(10) < 7:
+            self.w.loader.broken_loads.add(number)
+        else:
+            self.w.loader.broken_loads.discard(number)
+
+    def replace_stable(self) -> None:
+        """A pass that finds the stable model at the failure limit."""
+        self.wear_out("stable")
+        self.refresh()
+
+    def wear_out(self, role: str | None = None) -> None:
+        """Break the oldest model in use of the role's version for good and send as many requests to that role as the failure limit."""
+        kind, deployment, loader = role or self.draws.pick(("stable", "canary", "canary")), self.w.api.deployment(HAI), self.w.loader
+        version = deployment.stable_version if kind == "stable" else deployment.candidate_version
+        used = [number for number, model in enumerate(loader.given) if model.version == version and all(model is not gone for gone in loader.returned)]
+        if used:
+            loader.broken_loads.add(used[0])
+            for key in routed_keys(self.w, kind)[:FAILURE_LIMIT]:
+                self.request(key)
+
+    def unloadable(self) -> None:
+        self.w.loader.unloadable ^= {self.draws.pick((PRODUCTION, CANDIDATE, "5"))}
+
+    def deploy(self) -> None:
+        stable = self.draws.pick((PRODUCTION, CANDIDATE, "5"))
+        candidate = self.draws.pick([version for version in (PRODUCTION, CANDIDATE, "5") if version != stable])
+        self.deploys += 1
+        with contextlib.suppress(deploy.DeployRefused):
+            deploy_versions(self.w.store, f"serving_{self.deploys:08x}", stable, candidate if self.draws.below(10) < 6 else None)
+
+    def check(self) -> None:
+        """Count the predictions made since the last check and name the rules that they, the releases or the ejections broke."""
+        loader, body, deployment = self.w.loader, self.w.api.health().body[HAI], self.w.api.deployment(HAI)
+        if body["candidate"] != "ejected" and deployment.deployment_id in self.ejected:
+            self.broken.append("an ejected canary came back without a new deployment")
+        elif body["candidate"] == "ejected" and deployment.deployment_id not in self.ejected:
+            self.ejected[deployment.deployment_id] = deployment.candidate_version
+            self.seen["ejection in a load"] += self.in_pass and self.taking == deployment.deployment_id
+        if self.out.intersection(loader.began[self.begun :]):
+            self.broken.append("a model at the failure limit was asked after the next pass")
+        self.begun = len(loader.began)
+        for number, failed in loader.asked[self.counted :]:
+            self.row[number] = self.row.get(number, 0) + 1 if failed else 0
+            if self.row[number] == FAILURE_LIMIT:
+                self.limit_since[number] = self.passes
+                self.seen["limit"] += 1
+            elif not failed:
+                self.limit_since.pop(number, None)
+        self.counted = len(loader.asked)
+        if loader.asked_late:
+            self.broken.append("a released model predicted")
+        if len(set(map(id, loader.returned))) != len(loader.returned):
+            self.broken.append("a model was released twice")
+        if self.under_way or self.in_pass or self.broken:
+            return
+        serving = [] if body["stable"] == "failed" else [deployment.stable_version]
+        serving += [] if body["candidate"] in (None, "failed", "ejected") else [body["candidate"]]
+        kept = sorted(model.version for model in loader.given if all(model is not gone for gone in loader.returned))
+        if kept != sorted(serving):
+            self.broken.append(f"with no request and no pass under way the models not released are {kept}, and the deployment serves {sorted(serving)}")
+
+
+def lifecycle_order(seed: int) -> tuple[list[str], dict[str, int]]:
+    """Run one random order and return the rules that it broke and how often it met each hard moment."""
+    pauses = Pauses()
+    with world(count=40, percent=50, wrap=pauses.wrap) as w:
+        order = Lifecycle(seed, w, pauses)
+        with mock.patch.object(w.loader, "load", order.loading(w.loader.load)):
+            worker = in_thread(order.run, f"lifecycle_order_seed_{seed}")
+            worker.join(LIFECYCLE_SECONDS)
+        if worker.is_alive():
+            return ["a step did not end, so a pass or a request waits"], order.seen
+        return order.broken, order.seen | {"load": len(w.loader.loaded), "release": len(w.loader.returned)}
+
+
+def case_lifecycle_in_random_order(c: Checker) -> None:
+    """Deployments, refresh passes, requests and model failures in 450 random orders keep the rules of a loaded model: it is released once, never while a
+    request uses it or a deployment serves it; one at the failure limit is asked no more after the next pass; an ejected canary stays out, unloaded and
+    unasked, until the next deployment, which begins without an ejection; and no request waits for a load."""
+    broken: list[tuple[int, str]] = []
+    seen: dict[str, int] = {}
+    for seed in range(LIFECYCLE_ORDERS):
+        found, met = lifecycle_order(seed)
+        broken += [(seed, rule) for rule in found[:1]]
+        seen = {name: seen.get(name, 0) + count for name, count in met.items()}
+        if len(broken) == LIFECYCLE_BROKEN:
+            break
+    c.check(f"every order keeps the rules (the first orders that broke one, by seed: {broken})", not broken)
+    if not broken:
+        c.check(f"the orders hold the hard moments often ({seen})", all(count >= 100 for count in seen.values()))
+
+
+def case_deployment_metrics(c: Checker) -> None:
+    """The model API reports the version of each HAI type that its stable and its candidate model answer with, 0 for a model that answers nothing, and counts
+    each refresh that could not read the deployment record."""
+
+    def versions(api: service.ModelService, hai_type: str = HAI) -> tuple[list[float], list[float]]:
+        _, samples = scrape(api.metrics.render())
+        found = partial(series, samples, "hai_api_served_version", hai_type=hai_type)
+        return found(role="stable"), found(role="candidate")
+
+    def failures(api: service.ModelService, hai_type: str = HAI) -> list[float]:
+        return series(scrape(api.metrics.render())[1], "hai_api_deployment_refresh_failures_total", hai_type=hai_type)
+
+    with world() as w:
+        c.check("a canary deployment shows the stable and the candidate version", versions(w.api) == ([float(PRODUCTION)], [float(CANDIDATE)]))
+        c.check("a refresh that worked counts no failure, and the counter exists before the first one", failures(w.api) == [0.0])
+        with mock.patch.object(w.store, "read_active", side_effect=planned(TimeoutError("synthetic"))):
+            w.api.refresh()
+            w.api.refresh()
+        c.check("each refresh that cannot read the record is counted", failures(w.api) == [2.0])
+        c.check("and the version that keeps serving is still reported", versions(w.api) == ([float(PRODUCTION)], [float(CANDIDATE)]))
+        w.wall.now += TTL_HOURS * 3600
+        c.check("a candidate past its expiry shows 0 at the next scrape", versions(w.api) == ([float(PRODUCTION)], [0.0]))
+    with world(percent=50) as w:
+        w.loader.broken.add(CANDIDATE)
+        for key in hospital_keys(40):
+            ask(w, key)
+        for key in online_cases.KEYS * 8:
+            ask(w, key)
+        ejected = w.api.health().body[HAI]["candidate"] == "ejected"
+        c.check("an ejected candidate shows 0 at the next scrape", ejected and versions(w.api) == ([float(PRODUCTION)], [0.0]))
+    with startup_world((HAI, "HAI_2"), Loader(), canary=False) as s:
+        c.check("a deployment without a candidate shows no candidate", versions(s.api) == ([float(PRODUCTION)], []))
+        s.loader.unloadable.add("5")
+        publish(s, HAI, stable="5", deployment_id=RUN_2)
+        s.api.refresh()
+        c.check("a new stable version that did not load answers nothing and shows 0", versions(s.api) == ([0.0], []))
+        c.check("and the other type keeps its version", versions(s.api, "HAI_2") == ([float(PRODUCTION)], []))
+        s.loader.unloadable.clear()
+        s.api.refresh()
+        c.check("the version is reported once it loads", versions(s.api) == ([5.0], []))
+    with startup_world((HAI,), Loader(), deployed=False) as s:
+        c.check("a served type with no deployment shows 0", versions(s.api) == ([0.0], []))
+    with startup_world((HAI, "HAI_2"), Loader(), deployed=False, defer_first_load=True) as s:
+        publish(s, HAI, canary=True)
+        s.api.refresh()
+        c.check("one type is loaded and the API still answers starting", s.loader.loaded != [] and predict_to(s.api).body.get("error") == "starting")
+        c.check("no version is reported for the loaded type while the API answers starting", versions(s.api) == ([0.0], [0.0]))
+        publish(s, "HAI_2")
+        s.api.refresh()
+        c.check("the versions are reported once the API is ready", versions(s.api) == ([float(PRODUCTION)], [float(CANDIDATE)]))
+    with startup_world((HAI,), Loader(), canary=False, defer_first_load=True) as s:
+        c.check("the served type shows 0 before the first refresh", versions(s.api) == ([0.0], []))
+
+    def serve(running: Running) -> None:
+        c.check("a running API reports the version it loaded", versions(running.s.api) == ([float(PRODUCTION)], []))
+        running.deploy(RUN_2, stable="5")
+        running.pass_ends()
+        c.check("with no request at all it takes and reports the next deployment", versions(running.s.api) == ([5.0], []))
+
+    c.check("main ends with 0", running_api(serve)["exit"] == 0)
 
 
 def case_marker_metrics(c: Checker) -> None:
@@ -4138,7 +5683,7 @@ def case_marker_metrics(c: Checker) -> None:
 
     def unreachable(inner: Any) -> Any:
         def read() -> Mapping[str, str]:
-            raise online.OnlineError("Redis failed at marker read (ConnectionError)")
+            raise planned(online.OnlineError("Redis failed at marker read (ConnectionError)"))
 
         return read
 
@@ -4271,15 +5816,15 @@ def case_metrics(c: Checker) -> None:
         _, samples = scrape(w.api.metrics.render())
         c.check("a rate limited answer is counted as 429", series(samples, "hai_api_requests_total", route="/v1/predict", method="POST", status="429") == [1])
     with world(limiter=BrokenLimiter(rate_per_minute=60, burst=5, clock=Clock())) as w:
-        raised = False
+        raised = ""
         try:
             ask(w)
-        except RuntimeError:
-            raised = True
+        except RuntimeError as error:
+            raised = str(error)
         _, samples = scrape(w.api.metrics.render())
         c.check(
             "an unexpected failure is counted as 500 and still raised",
-            raised and series(samples, "hai_api_requests_total", route="/v1/predict", method="POST", status="500") == [1],
+            raised == "synthetic failure" and series(samples, "hai_api_requests_total", route="/v1/predict", method="POST", status="500") == [1],
         )
     fresh = metrics.Metrics()
     for number in range(1000):
@@ -4340,6 +5885,11 @@ CASES: dict[str, tuple[Callable[[Checker], None], str]] = {
     "parameter_names_agree": (case_parameter_names, "iam services"),
     "predictions_append": (case_predictions, "iceberg"),
     "sink_late_commit": (case_sink_late_commit, "iceberg"),
+    "answer_identity": (case_answer_identity, "iceberg api"),
+    "table_follows_the_contract": (case_table_follows_the_contract, "iceberg"),
+    "stop_signal": (case_stop_signal, "iceberg api"),
+    "last_flush_limit": (case_last_flush_limit, "iceberg timeout"),
+    "thread_crash_fails_its_case": (case_thread_crash_fails_its_case, "harness"),
     "sink_requests_no_vended_credentials": (case_sink_requests_no_vended_credentials, "iceberg polaris"),
     "sink_names_its_region": (case_sink_names_its_region, "iceberg polaris"),
     "sink_stalled_reply_leaves_no_client": (case_sink_stalled_reply_leaves_no_client, "iceberg polaris timeout"),
@@ -4362,6 +5912,12 @@ CASES: dict[str, tuple[Callable[[Checker], None], str]] = {
     "background_refresh_that_fails": (case_background_refresh_that_fails, "api refresh"),
     "background_refresh_stopped_during_a_load": (case_background_refresh_stopped_during_a_load, "api refresh"),
     "background_refresh_stopped_during_a_record_read": (case_background_refresh_stopped_during_a_record_read, "api refresh"),
+    "stop_while_a_failure_is_logged": (case_stop_while_a_failure_is_logged, "api refresh monitoring"),
+    "stop_while_the_service_lock_is_held": (case_stop_while_the_service_lock_is_held, "api refresh"),
+    "stop_while_a_load_failure_blocks_the_log": (case_stop_while_a_load_failure_blocks_the_log, "iceberg api monitoring"),
+    "stop_while_the_flusher_blocks_the_log": (case_stop_while_the_flusher_blocks_the_log, "iceberg api monitoring"),
+    "stop_while_an_append_library_logs": (case_stop_while_an_append_library_logs, "iceberg api monitoring"),
+    "failure_log_holds_no_request": (case_failure_log_holds_no_request, "api monitoring"),
     "startup_lifecycle": (case_startup_lifecycle, "api startup"),
     "startup_manifest_errors": (case_startup_manifest_errors, "api startup"),
     "startup_admitted_prediction_never_waits": (case_startup_admitted_prediction_never_waits, "api startup"),
@@ -4374,6 +5930,15 @@ CASES: dict[str, tuple[Callable[[Checker], None], str]] = {
     "set_model_served": (case_set_model_served, "feast api"),
     "metrics": (case_metrics, "monitoring"),
     "marker_metrics": (case_marker_metrics, "monitoring feast"),
+    "promotion_of_an_ejected_canary": (case_promotion_of_an_ejected_canary, "api deploy"),
+    "interrupted_load_releases_its_pass": (case_interrupted_load_releases_its_pass, "api deploy"),
+    "request_that_ends_after_a_promotion": (case_request_that_ends_after_a_promotion, "api deploy"),
+    "release_after_the_last_prediction": (case_release_after_the_last_prediction, "api deploy"),
+    "stable_model_that_fails_after_the_switch": (case_stable_model_that_fails_after_the_switch, "api deploy"),
+    "ejection_while_the_stable_model_is_replaced": (case_ejection_while_the_stable_model_is_replaced, "api deploy"),
+    "ejection_belongs_to_its_deployment": (case_ejection_belongs_to_its_deployment, "api deploy"),
+    "lifecycle_in_random_order": (case_lifecycle_in_random_order, "api deploy"),
+    "deployment_metrics": (case_deployment_metrics, "monitoring deploy"),
     "dag_contract": (case_dag, "dag"),
     **loader_cases.CASES,
 }

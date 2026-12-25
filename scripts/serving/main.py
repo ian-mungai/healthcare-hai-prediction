@@ -6,27 +6,38 @@ from the secret store through the task definition. Redis calls, the manifest rea
 
 The web server starts before any model is loaded: a thread waits until the server listens (uvicorn sets ``started``), then loads the stable and the canary
 model of every served type (about 80 s each) while /v1/live answers 200 and /v1/health answers 503. The same thread then reads the deployments again
-``MODEL_API_REFRESH_SECONDS`` after each pass, until the stop, so a new deployment is loaded and served without a request (service.py).
+``MODEL_API_REFRESH_SECONDS`` after each pass, so a new deployment is loaded and served without a request (service.py).
+
+After the web server has ended, the process sends the waiting rows until the sink took them or 35 s passed, closes the sink within 5 s and exits with 0.
+Nothing in that path waits for, locks against or tells the background refresh; the end of the process ends it. The refresh thread itself looks at the stop
+signal of the flusher between two passes, and nothing depends on that. The server's own stop, the last flush and the close of the sink fit inside the stop
+limit of the container (``stopTimeout`` in infra/services/model_api.tf). Rows that no append took by then are lost.
+
+From the stop until no row is left or the time is up, the last flush writes no log line and waits for no lock or thread that a log line can hold. The log
+lines of uvicorn and those after the last flush can still block, and the container then ends by its stop time; its task definition uses the non-blocking log
+mode (infra/services/main.tf), so its output does not block.
 """
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 import ipaddress
 import json
 import logging
 import os
+import signal
 import threading
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from scripts.features import serving_contract_client as contract
 from scripts.serving import canary, keys, limiter, manifests, predictions, service
-from scripts.serving.iceberg_sink import IcebergSink
+from scripts.serving.iceberg_sink import IcebergSink, quiet_libraries
 from scripts.serving.mlflow_loader import MlflowLoader
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -35,6 +46,9 @@ SETTINGS_FILE = FEATURE_REPO / "feature_store_aws.yaml"
 COLUMNS = json.loads((ROOT / "data_contracts/serving/predictions.json").read_text())["columns"]
 LOG = logging.getLogger(__name__)
 SINK_CLOSE_SECONDS = 5.0
+SERVER_STOP_SECONDS = 10
+LAST_FLUSH_SECONDS = 35.0
+FLUSH_PAUSE_SECONDS = 1.0
 SERVER_START_SECONDS = 120.0
 
 
@@ -132,8 +146,40 @@ def build(environ: Mapping[str, str], settings: Settings) -> tuple[service.Model
     return api, sink
 
 
+def last_flush(buffer: predictions.PredictionBuffer, end: float) -> None:
+    """Send the pending rows until none is left or the monotonic time ``end`` is reached. Then log once what failed and how many rows no append confirmed."""
+    failed, last = 0, "none"
+    while buffer.pending() and (left := end - time.monotonic()) > 0:
+        sent, failure = buffer.send(left)
+        if failure:
+            failed, last = failed + 1, failure
+        if not sent and (left := end - time.monotonic()) > 0:
+            time.sleep(min(FLUSH_PAUSE_SECONDS, left))
+    if pending := buffer.pending():
+        LOG.error("%d prediction rows were not confirmed before the stop, so they can be lost; %d appends failed, the last: %s", pending, failed, last)
+    elif failed:
+        LOG.warning("%d appends failed at the stop, the last: %s; 0 rows left", failed, last)
+
+
+@contextlib.contextmanager
+def signals_stop(server: Any) -> Iterator[None]:
+    """Until the block ends, SIGTERM and SIGINT only ask the server to stop. uvicorn takes both over while it serves, but before ``run`` returns it puts the
+    earlier handlers back and raises the signal again. The default handler would then end the process before the last flush."""
+
+    def stop(number: int, frame: Any) -> None:
+        server.should_exit = True
+
+    earlier = {number: signal.signal(number, stop) for number in (signal.SIGTERM, signal.SIGINT)}
+    try:
+        yield
+    finally:
+        for number, handler in earlier.items():
+            signal.signal(number, handler)
+
+
 def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    quiet_libraries()
     settings = settings_from(os.environ)
     api, sink = build(os.environ, settings)
     stop = threading.Event()
@@ -142,8 +188,7 @@ def main() -> int:
         while not stop.wait(settings.flush_seconds):
             api.buffer.flush()
 
-    thread = threading.Thread(target=flusher, name="prediction_flush", daemon=True)
-    thread.start()
+    threading.Thread(target=flusher, name="prediction_flush", daemon=True).start()
 
     from scripts.serving.api import create_app
 
@@ -156,12 +201,12 @@ def main() -> int:
             access_log=False,
             timeout_keep_alive=5,
             limit_concurrency=32,
-            timeout_graceful_shutdown=10,
+            timeout_graceful_shutdown=SERVER_STOP_SECONDS,
         )
     )
 
     def load_models() -> None:
-        """Wait until the server listens, load every served model, and refresh again after each interval until the stop."""
+        """Wait until the server listens, load every served model, and refresh again after each interval."""
         end = time.monotonic() + SERVER_START_SECONDS
         while not server.started and time.monotonic() < end and not stop.wait(0.05):
             pass
@@ -172,18 +217,16 @@ def main() -> int:
         while not stop.wait(settings.refresh_seconds):
             api.refresh()
 
-    loader_thread = threading.Thread(target=load_models, name="model_load", daemon=True)
-    loader_thread.start()
-    try:
-        server.run()
-    finally:
-        stop.set()
-        api.stop()
-        thread.join(timeout=5)
-        loader_thread.join(timeout=5)
-        api.buffer.flush()
-        if not sink.close(SINK_CLOSE_SECONDS):
-            LOG.warning("the prediction append worker did not end within %g s, and it may still commit", SINK_CLOSE_SECONDS)
+    threading.Thread(target=load_models, name="model_load", daemon=True).start()
+    with signals_stop(server):
+        try:
+            server.run()
+        finally:
+            end = time.monotonic() + LAST_FLUSH_SECONDS
+            stop.set()
+            last_flush(api.buffer, end)
+            if not sink.close(SINK_CLOSE_SECONDS):
+                LOG.warning("the prediction append worker did not end within %g s, and it may still commit", SINK_CLOSE_SECONDS)
     return 0
 
 

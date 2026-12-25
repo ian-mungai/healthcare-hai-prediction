@@ -4,8 +4,9 @@ Run in the serving image with the repository mounted read-only at its working fo
 
     python -B -m scripts.serving.api_image_cases --output /tmp/serving_image_cases
 
-The service behind the app is the stand-in world of ``serving_cases`` (Redis stand-in, stub models, memory sink), so these cases prove the adapter only: the
-route, the headers, the body limit and the OpenAPI document. Not run in the agent sandbox.
+The service behind the app is the stand-in world of ``serving_cases`` (Redis stand-in, stub models, memory sink), so these cases prove the adapter (the
+route, the headers, the body limit and the OpenAPI document), how main ends at a signal under the pinned uvicorn, and the predictions table under the pinned
+PyIceberg over SQLite. Not run in the agent sandbox.
 """
 
 from __future__ import annotations
@@ -14,9 +15,9 @@ import argparse
 import http.client
 import importlib
 import json
+import signal
 import socket
 import sys
-import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -82,12 +83,9 @@ def case_http(c: Checker) -> None:
 
     uvicorn = importlib.import_module("uvicorn")
     with base.captured_logs() as logs, base.world(rate=60, burst=12) as w:
-        with socket.socket() as probe:
-            probe.bind(("127.0.0.1", 0))
-            port = probe.getsockname()[1]
+        port = free_port()
         server = uvicorn.Server(uvicorn.Config(create_app(w.api), host="127.0.0.1", port=port, access_log=False, log_level="warning"))
-        thread = threading.Thread(target=server.run, daemon=True)
-        thread.start()
+        thread = base.in_thread(server.run, "image_http")
         deadline = time.monotonic() + STARTUP_SECONDS
         while not server.started and time.monotonic() < deadline:
             time.sleep(0.05)
@@ -136,7 +134,29 @@ def case_http(c: Checker) -> None:
         c.check("the server stopped within its deadline", not thread.is_alive())
 
 
-CASES: dict[str, tuple[Callable[[Checker], None], str]] = {"http": (case_http, "api")}
+def free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
+
+
+def case_stop_signal(c: Checker) -> None:
+    """The process of main under the real uvicorn sends its pending rows after SIGTERM and after SIGINT and exits with 0."""
+    for number in (signal.SIGTERM, signal.SIGINT):
+        base.check_stop(c, number, free_port)
+        found = base.stop_api(number, 3, twice=True, port=free_port())
+        c.check(f"a second {number.name} comes while uvicorn waits for a request that is under way", found.served)
+        c.check(
+            f"the pending rows are then sent once each and the process exits with 0 (exit code {found.exit}, {found.seconds:.1f} s)",
+            found.exit == 0 and found.rows == ["row0", "row1", "row2"] and len(found.limits) == 1 and "not confirmed" not in found.logs,
+        )
+
+
+CASES: dict[str, tuple[Callable[[Checker], None], str]] = {
+    "http": (case_http, "api"),
+    "stop_signal": (case_stop_signal, "api iceberg"),
+    "table_follows_the_contract": (base.case_table_follows_the_contract, "iceberg"),
+}
 
 
 def main() -> int:
@@ -144,7 +164,7 @@ def main() -> int:
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
-    report = run_cases(CASES, [])
+    report = run_cases(CASES, [], watch_threads=True)
     (args.output / "report.json").write_text(json.dumps(report, sort_keys=True, indent=2) + "\n")
     for result in report["cases"]:
         for name in result["failed"]:

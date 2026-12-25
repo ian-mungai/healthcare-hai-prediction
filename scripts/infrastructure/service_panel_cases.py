@@ -34,6 +34,7 @@ WANTED_RULES = (
     "GrafanaRuleEvaluationFailing",
     "GrafanaNotificationsFailing",
     "GrafanaSchedulerBehind",
+    "ApiVersionNotProduction",
 )
 
 

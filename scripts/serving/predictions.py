@@ -1,10 +1,16 @@
 """A bounded buffer between answered requests and the predictions Iceberg table.
 
 A request reserves room before it does any work, adds its row when it answers and gives the room back when it ends without a row. A full buffer refuses
-the reservation, so the service answers 503 with a retry time and never drops a row it acknowledged. A flush (the service's background thread, or a case)
+the reservation, so the service answers 503 with a retry time and drops no answered row while it runs. A flush (the service's background thread, or a case)
 sends the pending rows to the sink with a deadline and removes them only when the sink returned, so a failed append is sent again and a successful one is
-never sent twice. Iceberg commits are atomic, so a failed append wrote nothing. An append whose answer was lost may be sent again, and a reader removes
-such rows by ``request_id``.
+never sent twice. It logs a failed append after the append ended, so a log destination that blocks holds no other append.
+
+Iceberg commits are atomic, but an append that raised may still have committed when its reply was lost, and its rows are then sent again. The service gives
+each row an ``answer_id`` once, every attempt keeps it, and a reader removes repeats by that ID alone. ``request_id`` does not name a row, because the caller
+may choose it and use it again.
+
+The buffer is memory only, so answered rows can be lost in two cases. A crash or a kill loses every row that no append took yet, up to the capacity. A stop
+sends the pending rows again until its time is over (``main.py``) and then loses the rows that no append took, and the log counts them.
 """
 
 from __future__ import annotations
@@ -22,6 +28,10 @@ RETRY_AFTER_SECONDS = 10
 
 class RowRefused(ValueError):
     """A row whose columns differ from the table contract."""
+
+
+class TableDiffers(RuntimeError):
+    """The columns of the table are not the columns of the contract. The text names columns only, so it goes into the log."""
 
 
 class BufferFull(Exception):
@@ -67,21 +77,30 @@ class PredictionBuffer:
             return len(self._rows)
 
     def flush(self) -> int:
-        """Send the pending rows once. Return the number appended; 0 when nothing was pending, another flush runs or the sink failed."""
+        """``send`` the pending rows and log a failed append. Return the number appended."""
+        sent, failure = self.send()
+        if failure:
+            LOG.warning("prediction append failed (%s); %d rows kept", failure, self.pending())
+        return sent
+
+    def send(self, timeout: float | None = None) -> tuple[int, str]:
+        """Send the pending rows once, within the buffer's deadline or a shorter ``timeout``, and write no log line. Return the number appended, which is 0
+        when nothing was pending, another append runs or the sink failed, and what made the sink fail."""
         if not self._flushing.acquire(blocking=False):
-            return 0
+            return 0, ""
         try:
             with self._lock:
                 snapshot = list(self._rows)
             if not snapshot:
-                return 0
+                return 0, ""
             try:
-                self._sink.append(snapshot, self.deadline_seconds)
+                self._sink.append(snapshot, self.deadline_seconds if timeout is None else min(timeout, self.deadline_seconds))
+            except TableDiffers as error:
+                return 0, f"{type(error).__name__}: {error}"
             except Exception as error:
-                LOG.warning("prediction append failed (%s); %d rows kept", type(error).__name__, len(snapshot))
-                return 0
+                return 0, type(error).__name__
             with self._lock:
                 del self._rows[: len(snapshot)]
-            return len(snapshot)
+            return len(snapshot), ""
         finally:
             self._flushing.release()

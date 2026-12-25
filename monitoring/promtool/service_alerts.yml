@@ -32,3 +32,7 @@ groups:
     expr: (grafana_alerting_scheduler_behind_seconds{job="grafana"} > bool 60) > 0
     labels:
       severity: warning
+  - alert: ApiVersionNotProduction
+    expr: (max by (hai_type) (hai_api_served_version{role="stable"}) != bool on (hai_type) max by (hai_type) (hai_promotion_version and on (job, phase, model_set, job_type, outcome) (((push_time_seconds{outcome!="running"} and on (job, phase, model_set, job_type, outcome) hai_promotion_version) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) ((push_time_seconds{outcome!="running"} and on (job, phase, model_set, job_type, outcome) hai_promotion_version))) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) ((push_time_seconds{outcome!="running"} and on (job, phase, model_set, job_type, outcome) hai_promotion_version) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) ((push_time_seconds{outcome!="running"} and on (job, phase, model_set, job_type, outcome) hai_promotion_version))) == 1)))) > 0
+    labels:
+      severity: warning

@@ -115,6 +115,10 @@ PROMTOOL_SCENARIOS = (
     "second_integration_first_failure",
     "all_undefined_heap_maxima",
     "three_observed_5xx",
+    "api_serves_the_version_from_before_a_rollback",
+    "api_has_no_loaded_stable_model",
+    "api_differs_after_a_later_failed_promotion",
+    "api_candidate_is_not_compared",
 )
 POLARIS_TERRAFORM = "infra/services/polaris.tf"
 POLARIS_BUCKET = "http_server_requests_seconds_bucket"

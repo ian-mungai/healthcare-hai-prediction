@@ -1,5 +1,5 @@
 {
-  "note": "Contract of the predictions Iceberg table the model API appends to: one row per answered request. The row holds the key's identifier, never the key, and no feature value. A reader removes duplicates by request_id, because an append whose answer was lost may be sent again.",
+  "note": "Contract of the predictions Iceberg table the model API appends to: one row per answered request. The row holds the key's identifier, never the key, and no feature value. The server makes answer_id once for each answer, and every attempt to append the row keeps it. An append whose reply was lost may be sent again, so a reader keeps one row for each answer_id and uses no other column for that. Rows from before that column have no answer_id, and a reader keeps each of them. The caller may choose request_id and use it again, so it does not name a row.",
   "table": "predictions",
   "namespace": "serving",
   "classification": "Public",
@@ -17,6 +17,7 @@
     "deployment_id": "string",
     "api_key_id": "string",
     "feature_schema_sha256": "string",
-    "features_as_of": "date"
+    "features_as_of": "date",
+    "answer_id": "string"
   }
 }

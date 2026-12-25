@@ -24,7 +24,7 @@ def main() -> int:
         json.dumps({"class": 4, "purpose": "Synthetic model API verification", "created": started, "end_condition": "No review or handoff cites this report"})
         + "\n"
     )
-    report = run_cases(serving_cases.CASES, args.case)
+    report = run_cases(serving_cases.CASES, args.case, watch_threads=True)
     report |= {
         "schema": 1,
         "started": started,

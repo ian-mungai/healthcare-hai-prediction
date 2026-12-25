@@ -1,4 +1,5 @@
-# Alerts on the request, error, latency and heap metrics that Polaris and MLflow expose and on Grafana's own alerting metrics.
+# Alerts on the request, error, latency and heap metrics that Polaris and MLflow expose, on Grafana's own alerting metrics and on the model version that
+# the model API serves. The other model API alerts are in rules_api.yml.
 # Names and labels are the ones monitoring/known_metrics.json records from the pinned sources. The up alerts of these services stay in rules_scrapes.yml.
 # The notification policy (policies.yml) sends every alert to the one contact point (contact_points.yml), so no rule names a receiver.
 apiVersion: 1
@@ -317,3 +318,47 @@ groups:
           affects: 'Alerts fire late.'
           next_step: 'Open the HAI host capacity dashboard to see if the host is under load.'
           dashboard: 'HAI Grafana'
+
+      - uid: api_version_not_production
+        title: ApiVersionNotProduction
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: hai_prometheus
+            model:
+              refId: A
+              expr: 'max by (hai_type) (hai_api_served_version{role="stable"}) != bool on (hai_type) max by (hai_type) (hai_promotion_version and on (job, phase, model_set, job_type, outcome) (((push_time_seconds{outcome!="running"} and on (job, phase, model_set, job_type, outcome) hai_promotion_version) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) ((push_time_seconds{outcome!="running"} and on (job, phase, model_set, job_type, outcome) hai_promotion_version))) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) ((push_time_seconds{outcome!="running"} and on (job, phase, model_set, job_type, outcome) hai_promotion_version) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) ((push_time_seconds{outcome!="running"} and on (job, phase, model_set, job_type, outcome) hai_promotion_version))) == 1)))'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings: {mode: dropNN}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: gt, params: [0]}
+        noDataState: OK
+        execErrState: Error
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: The stable version that the model API serves was not the Production version for 30 minutes. The Production version is the one that the latest promotion or rollback set.
+          headline: 'API serves another model version'
+          recovered: 'The model API no longer reports a version other than the Production version. One of the two may also have stopped being reported.'
+          resolved_affects: 'Predictions of that time may have come from another version than the Production version.'
+          resolved_next: 'Open the HAI models dashboard and compare the version that the API serves with the promoted version.'
+          affects: 'Predictions of this infection type do not come from the Production version. When no model is loaded, the API refuses them.'
+          next_step: 'Run serving_deploy_dag for this type with deploy_mode stable. If the alert stays, look for a failed refresh or load in the model API log.'
+          dashboard: 'HAI models'

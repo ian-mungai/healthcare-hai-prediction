@@ -498,7 +498,7 @@ def test_the_table_creation_names_the_key_too() -> None:
 
     def load_catalog(name: str, **properties: Any) -> Any:
         seen.append({"name": name, **properties})
-        return SimpleNamespace(create_namespace_if_not_exists=lambda _name: None, create_table_if_not_exists=lambda *_a, **_k: None)
+        return SimpleNamespace(create_namespace_if_not_exists=lambda _name: None, create_table_if_not_exists=lambda *_a, **_k: mock.MagicMock())
 
     standin = SimpleNamespace(import_module=lambda name: SimpleNamespace(load_catalog=load_catalog) if name == "pyiceberg.catalog" else mock.MagicMock())
     with mock.patch.object(iceberg_sink.reads, "polaris_token", return_value="token"), mock.patch.object(iceberg_sink, "importlib", standin):

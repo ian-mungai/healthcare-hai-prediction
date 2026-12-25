@@ -447,3 +447,113 @@ tests:
     exp_alerts:
     - exp_labels:
         severity: warning
+- name: api_serves_the_version_from_before_a_rollback
+  interval: 30s
+  input_series:
+  - series: push_time_seconds{job="promote",phase="promote",job_type="HAI_1",outcome="succeeded"}
+    values: 100+0x130
+  - series: hai_promotion_version{job="promote",phase="promote",job_type="HAI_1",outcome="succeeded",hai_type="HAI_1"}
+    values: 4+0x130
+  - series: hai_api_served_version{job="hai_api",instance="127.0.0.1:8000",hai_type="HAI_1",role="stable"}
+    values: 5+0x130
+  - series: push_time_seconds{job="promote",phase="promote",job_type="HAI_2",outcome="succeeded"}
+    values: 100+0x130
+  - series: hai_promotion_version{job="promote",phase="promote",job_type="HAI_2",outcome="succeeded",hai_type="HAI_2"}
+    values: 7+0x130
+  - series: hai_api_served_version{job="hai_api",instance="127.0.0.1:8000",hai_type="HAI_2",role="stable"}
+    values: 7+0x130
+  alert_rule_test:
+  - eval_time: 60m
+    alertname: ApiVersionNotProduction
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        hai_type: HAI_1
+- name: api_takes_over_the_promoted_version
+  interval: 30s
+  input_series:
+  - series: push_time_seconds{job="promote",phase="promote",job_type="HAI_1",outcome="succeeded"}
+    values: 100+0x130
+  - series: hai_promotion_version{job="promote",phase="promote",job_type="HAI_1",outcome="succeeded",hai_type="HAI_1"}
+    values: 5+0x130
+  - series: hai_api_served_version{job="hai_api",instance="127.0.0.1:8000",hai_type="HAI_1",role="stable"}
+    values: 4+0x59 5+0x70
+  alert_rule_test:
+  - eval_time: 60m
+    alertname: ApiVersionNotProduction
+- name: api_has_no_loaded_stable_model
+  interval: 30s
+  input_series:
+  - series: push_time_seconds{job="promote",phase="promote",job_type="HAI_1",outcome="succeeded"}
+    values: 100+0x130
+  - series: hai_promotion_version{job="promote",phase="promote",job_type="HAI_1",outcome="succeeded",hai_type="HAI_1"}
+    values: 5+0x130
+  - series: hai_api_served_version{job="hai_api",instance="127.0.0.1:8000",hai_type="HAI_1",role="stable"}
+    values: 0+0x130
+  alert_rule_test:
+  - eval_time: 60m
+    alertname: ApiVersionNotProduction
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        hai_type: HAI_1
+- name: api_differs_after_a_later_failed_promotion
+  interval: 30s
+  input_series:
+  - series: push_time_seconds{job="promote",phase="promote",job_type="HAI_1",outcome="succeeded"}
+    values: 100+0x130
+  - series: hai_promotion_version{job="promote",phase="promote",job_type="HAI_1",outcome="succeeded",hai_type="HAI_1"}
+    values: 5+0x130
+  - series: push_time_seconds{job="promote",phase="promote",job_type="HAI_1",outcome="failed"}
+    values: 200+0x130
+  - series: hai_api_served_version{job="hai_api",instance="127.0.0.1:8000",hai_type="HAI_1",role="stable"}
+    values: 4+0x130
+  alert_rule_test:
+  - eval_time: 60m
+    alertname: ApiVersionNotProduction
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        hai_type: HAI_1
+- name: api_is_compared_with_the_newest_reported_version
+  interval: 30s
+  input_series:
+  - series: push_time_seconds{job="promote",phase="promote",job_type="HAI_1",outcome="failed"}
+    values: 100+0x130
+  - series: hai_promotion_version{job="promote",phase="promote",job_type="HAI_1",outcome="failed",hai_type="HAI_1"}
+    values: 6+0x130
+  - series: push_time_seconds{job="promote",phase="promote",job_type="HAI_1",outcome="succeeded"}
+    values: 200+0x130
+  - series: hai_promotion_version{job="promote",phase="promote",job_type="HAI_1",outcome="succeeded",hai_type="HAI_1"}
+    values: 5+0x130
+  - series: hai_api_served_version{job="hai_api",instance="127.0.0.1:8000",hai_type="HAI_1",role="stable"}
+    values: 5+0x130
+  alert_rule_test:
+  - eval_time: 60m
+    alertname: ApiVersionNotProduction
+- name: api_candidate_is_not_compared
+  interval: 30s
+  input_series:
+  - series: push_time_seconds{job="promote",phase="promote",job_type="HAI_1",outcome="succeeded"}
+    values: 100+0x130
+  - series: hai_promotion_version{job="promote",phase="promote",job_type="HAI_1",outcome="succeeded",hai_type="HAI_1"}
+    values: 5+0x130
+  - series: hai_api_served_version{job="hai_api",instance="127.0.0.1:8000",hai_type="HAI_1",role="stable"}
+    values: 5+0x130
+  - series: hai_api_served_version{job="hai_api",instance="127.0.0.1:8000",hai_type="HAI_1",role="candidate"}
+    values: 6+0x130
+  alert_rule_test:
+  - eval_time: 60m
+    alertname: ApiVersionNotProduction
+- name: api_serves_a_type_with_no_recorded_promotion
+  interval: 30s
+  input_series:
+  - series: hai_api_served_version{job="hai_api",instance="127.0.0.1:8000",hai_type="HAI_1",role="stable"}
+    values: 5+0x130
+  - series: push_time_seconds{job="promote",phase="promote",job_type="HAI_2",outcome="succeeded"}
+    values: 100+0x130
+  - series: hai_promotion_version{job="promote",phase="promote",job_type="HAI_2",outcome="succeeded",hai_type="HAI_2"}
+    values: 6+0x130
+  alert_rule_test:
+  - eval_time: 60m
+    alertname: ApiVersionNotProduction

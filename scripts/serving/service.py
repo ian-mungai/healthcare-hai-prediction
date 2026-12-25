@@ -5,10 +5,26 @@ back. One process holds, for each HAI type, the stable model and at most one can
 load or keeps failing affects only itself. A canary that fails three requests in a row is ejected until the next deployment. Its requests fall back to
 the stable model, and the row records both versions.
 
+Each loaded model is one ``Instance``. A deployment's roles (``Slot``) point to instances, and a request holds the instances of the deployment that it began
+under until it ends. The failures in a row are counted on the instance, whoever asked it, so a request that ends after a promotion counts for the model that
+is now stable. An instance at the failure limit leaves the canary role at once. In the stable role it is still asked, because no other model can answer,
+while /v1/health and the version metric tell that it does not answer, and the next pass loads the version again. An instance at the limit that left its
+role predicts no more. An instance is released once, when no deployment serves it and no request holds it.
+
+An ejection belongs to the deployment. The service keeps one record of the ejected versions by HAI type and deployment id, and it only adds to it. Every
+choice of a role's instance, every load and every answer about a role reads that record then, so a pass that began before an ejection cannot bring the canary
+back. The next deployment has another id, so it begins with no ejection.
+
 No request reads a deployment record or loads a model: the caller runs ``refresh`` in a thread of its own, again and again while the process serves
 (main.py), so a new deployment is taken without traffic. A pass loads one model at a time while the last good deployment answers. The new deployment replaces
-it when the loads ended, also when one failed: that version is ``failed`` and the next pass tries it again. A request and a pass share no lock, so no request
-waits for a load.
+it when the loads ended, also when one failed: that version is ``failed`` and the next pass tries it again. The pass chooses the instances under the lock,
+in the same step as the replacement: an instance that serves and is below the failure limit, else the one that the pass loaded. When a version has neither,
+the pass loads it and chooses again, so it loads each version once at most. A pass holds the lock that a request needs only for the choice and for the
+replacement, so no request waits for a load.
+
+The service has no stop. After the web server has ended, the process sends the waiting rows until the sink took them or 35 s passed, closes the sink within
+5 s and exits with 0. Nothing in that path waits for, locks against or tells the background refresh; the end of the process ends it. Until then a pass may
+still load a model or take a deployment that nobody can use.
 
 The first load of every version (the stable and the canary model of every served type) can run after the web server started: ``defer_first_load``
 leaves the constructor without a load. The service is first ready when a pass read the record of every listed type, at least one type has a deployment and
@@ -30,7 +46,7 @@ import re
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from typing import Any, Literal, Protocol
 
@@ -78,21 +94,46 @@ class Admitted:
     started: float
 
 
-@dataclass
+@dataclass(eq=False)
+class Instance:
+    """One loaded model. The deployments that serve it and the requests that hold it share this object, and the service's lock guards its fields."""
+
+    model: LoadedModel
+    limit: int
+    failures: int = 0  # failed predictions in a row, whoever asked
+    users: int = 0  # requests that hold it now
+    serving: bool = False  # the active deployment points to it
+    released: bool = False
+
+    @property
+    def worn(self) -> bool:
+        """True at the failure limit."""
+        return self.failures >= self.limit
+
+
+@dataclass(frozen=True)
 class Slot:
+    """A role of one deployment: the version and the instance that answers in the role. It has no instance when the load failed or the canary was ejected.
+    ``ModelService._state`` tells which."""
+
     version: str
-    model: LoadedModel | None
-    state: Literal["loaded", "failed", "ejected"]
-    failures: int = 0
+    instance: Instance | None
     reason: str = ""  # the type of the error that made a load fail, never its text
 
 
 @dataclass(frozen=True)
 class Active:
     deployment: canary.Deployment
-    token: str
     stable: Slot
-    candidate: Slot | None
+    candidate: Slot | None = None
+
+    @property
+    def slots(self) -> tuple[Slot, ...]:
+        return (self.stable,) if self.candidate is None else (self.stable, self.candidate)
+
+    @property
+    def instances(self) -> tuple[Instance, ...]:
+        return tuple(slot.instance for slot in self.slots if slot.instance is not None)
 
 
 def describe(error: contract.ServingError) -> str:
@@ -133,9 +174,10 @@ class ModelService:
         self._wall = wall  # the epoch clock a canary's expiry is read against; ``clock`` is monotonic and has no date
         self._hai_types, self._failure_limit = tuple(hai_types), failure_limit
         self._active: dict[str, Active] = {}
+        self._ejected: set[tuple[str, str, str]] = set()  # HAI type, deployment id and version of each ejected canary; an entry is never removed
         self._refresh_lock = threading.Lock()  # one pass, and so one model load, at a time
-        self._failures_lock = threading.Lock()
-        self._stopped = threading.Event()
+        self._lock = threading.Lock()  # guards the active deployments, the ejections and the fields of every instance; held for these only
+        self.metrics.served_versions = lambda: {hai_type: self._versions(hai_type) for hai_type in self._hai_types}
         self._first_load_seconds, self._dependency_seconds, self._created = first_load_seconds, dependency_seconds, clock()
         self._deferred = defer_first_load
         self._first_pass_done, self._ever_ready, self._refreshing, self._pass_started = False, False, False, clock()
@@ -146,10 +188,6 @@ class ModelService:
     def deployment(self, hai_type: str) -> canary.Deployment:
         return self._active[hai_type].deployment
 
-    def stop(self) -> None:
-        """End the refresh passes: the load that runs ends, no other begins and a deployment whose models are not all loaded is not taken."""
-        self._stopped.set()
-
     def refresh(self) -> None:
         """Read each active deployment and load or release models to match. A record that cannot be read or parsed leaves the last good deployment serving.
 
@@ -159,22 +197,37 @@ class ModelService:
             self._refreshing = True
             try:
                 for hai_type in self._hai_types:
-                    if self._stopped.is_set():
-                        break
                     try:
                         self._refresh_one(hai_type)
                         self._record_errors.pop(hai_type, None)
+                        self.metrics.deployment_refreshed(hai_type, failed=False)
                     except Exception as error:
                         self._record_errors[hai_type] = (type(error).__name__, self._record_errors.get(hai_type, ("", self._clock()))[1])
                         LOG.warning("deployment refresh failed for %s (%s); the last good deployment keeps serving", hai_type, type(error).__name__)
+                        self.metrics.deployment_refreshed(hai_type, failed=True)
             finally:
                 self._refreshing = False
                 self._first_pass_done = True
-                every_record_read = not self._stopped.is_set() and not self._record_errors
-                if not self._ever_ready and every_record_read and self._stables_loaded():
+                if not self._ever_ready and not self._record_errors and self._stables_loaded():
                     self._ever_ready = True
                     versions = {hai_type: active.stable.version for hai_type, active in self._active.items()}
                     LOG.info("model API ready: %s", ", ".join(f"{hai_type}={versions.get(hai_type, 'no deployment')}" for hai_type in self._hai_types))
+
+    def _versions(self, hai_type: str) -> dict[str, int]:
+        """The version that would answer now in each role of the HAI type, for the metrics. It is 0 for a model that is not loaded or was ejected, for a
+        candidate past its expiry and for every role while the service still answers ``starting``."""
+        active, starting = self._active.get(hai_type), self._starting()
+        if active is None:
+            return {"stable": 0}
+        found = {"stable": int(active.stable.version) if self._state(active, active.stable) == "loaded" and not starting else 0}
+        if active.candidate is not None:
+            answers = self._state(active, active.candidate) == "loaded" and active.deployment.live(self._wall()) and not starting
+            found["candidate"] = int(active.candidate.version) if answers else 0
+        return found
+
+    def _starting(self) -> bool:
+        """True while every prediction is refused with ``starting``: the first load is deferred and the service was not ready yet."""
+        return self._deferred and not self._ever_ready
 
     def ready(self) -> bool:
         """True after the first readiness, while every deployed type has its stable model loaded."""
@@ -183,58 +236,79 @@ class ModelService:
     def _stables_loaded(self) -> bool:
         """True when at least one type is deployed and every deployed type has its stable model."""
         deployed = [active for active in map(self._active.get, self._hai_types) if active is not None]
-        return bool(deployed) and all(active.stable.state == "loaded" for active in deployed)
+        return bool(deployed) and all(self._state(active, active.stable) == "loaded" for active in deployed)
+
+    def _is_ejected(self, deployment: canary.Deployment, version: str) -> bool:
+        return (deployment.hai_type, deployment.deployment_id, version) in self._ejected
+
+    def _state(self, active: Active, slot: Slot) -> Literal["loaded", "failed", "ejected"]:
+        """What the role can do now. ``ejected`` also names a stable model at the failure limit, which keeps its role until a pass replaces it."""
+        if self._is_ejected(active.deployment, slot.version):
+            return "ejected"
+        if slot.instance is None:
+            return "failed"
+        return "ejected" if slot.instance.worn else "loaded"
 
     def _refresh_one(self, hai_type: str) -> None:
         stored = self._manifests.read_active(hai_type)
-        before = self._active.get(hai_type)
         if stored is None:
-            return
-        if before is not None and before.token == stored.token:
-            self._retry_failed(hai_type, before)
             return
         deployment = canary.Deployment.parse(stored.body)
         if deployment.hai_type != hai_type:
             raise canary.DeploymentInvalid("the record belongs to another HAI type")
-        held = {} if before is None else {slot.version: slot for slot in (before.stable, before.candidate) if slot is not None}
+        versions = [version for version in (deployment.stable_version, deployment.candidate_version) if version is not None]
+        mine: dict[str, Slot] = {}  # what this pass loaded or failed to load, by version
+        left: tuple[Instance, ...] = ()
+        try:
+            while True:  # one load for each version at most, because ``_choose`` finds what this pass loaded
+                with self._lock:
+                    chosen = {version: slot for version in versions if (slot := self._choose(deployment, version, mine)) is not None}
+                    missing = [version for version in versions if version not in chosen]
+                    if not missing:
+                        left = self._switch(hai_type, Active(deployment, *chosen.values()))
+                        break
+                mine[missing[0]] = self._load(hai_type, missing[0])
+        finally:
+            self._release(*(slot.instance for slot in mine.values() if slot.instance is not None), *left)
 
-        def slot_for(version: str) -> Slot:
-            """A slot of the new deployment's own, so that a failure counted for the one it replaces, while the pass still loads, never reaches it."""
-            if version in held and held[version].state == "loaded":
-                return Slot(version, held[version].model, "loaded")
-            if self._stopped.is_set():
-                return Slot(version, None, "failed", reason="stopped")
-            try:
-                return Slot(version, self._loader.load(hai_type, version), "loaded")
-            except Exception as error:
-                LOG.warning("model version %s of %s did not load (%s)", version, hai_type, type(error).__name__)
-                return Slot(version, None, "failed", reason=type(error).__name__)
+    def _choose(self, deployment: canary.Deployment, version: str, mine: Mapping[str, Slot]) -> Slot | None:
+        """The slot that the version has in the deployment now, or None when a pass must load it first. The caller holds the lock."""
+        if self._is_ejected(deployment, version):
+            return Slot(version, None)
+        if version in mine:
+            return mine[version]
+        active = self._active.get(deployment.hai_type)
+        serving = [slot for slot in active.slots if slot.version == version] if active is not None else []
+        return next((slot for slot in serving if slot.instance is not None and not slot.instance.worn), None)
 
-        stable = slot_for(deployment.stable_version)
-        candidate = None if deployment.candidate_version is None else slot_for(deployment.candidate_version)
-        if self._stopped.is_set():
-            return
-        self._active[hai_type] = Active(deployment, stored.token, stable, candidate)
-        kept = {slot.version for slot in (stable, candidate) if slot is not None}
-        for version, slot in held.items():
-            if version not in kept and slot.model is not None:
-                self._loader.release(slot.model)
+    def _load(self, hai_type: str, version: str) -> Slot:
+        try:
+            return Slot(version, Instance(self._loader.load(hai_type, version), self._failure_limit))
+        except Exception as error:
+            LOG.warning("model version %s of %s did not load (%s)", version, hai_type, type(error).__name__)
+            return Slot(version, None, type(error).__name__)
 
-    def _retry_failed(self, hai_type: str, active: Active) -> None:
-        """Load again each model that failed to load, once per refresh. A loaded model stays, and an ejected one stays out until the next deployment."""
-        for slot in (active.stable, active.candidate):
-            if slot is None or slot.state != "failed" or self._stopped.is_set():
-                continue
-            try:
-                slot.model = self._loader.load(hai_type, slot.version)
-            except Exception as error:
-                slot.reason = type(error).__name__
-                LOG.warning("model version %s of %s still did not load (%s)", slot.version, hai_type, type(error).__name__)
-                continue
-            slot.failures = 0
-            slot.reason = ""
-            slot.state = "loaded"
-            LOG.info("model version %s of %s loaded on retry", slot.version, hai_type)
+    def _switch(self, hai_type: str, active: Active) -> tuple[Instance, ...]:
+        """Make ``active`` the deployment that answers and return the instances that it serves no more. The caller holds the lock."""
+        before = self._active.get(hai_type)
+        self._active[hai_type] = active
+        left = tuple(old for old in (before.instances if before is not None else ()) if all(old is not kept for kept in active.instances))
+        for instance in active.instances:
+            instance.serving = True
+        for instance in left:
+            instance.serving = False
+        return left
+
+    def _release(self, *instances: Instance, ended: bool = False) -> None:
+        """Release each instance that no deployment serves and no request holds, once. ``ended`` first counts the end of a request that held them."""
+        with self._lock:
+            for instance in instances if ended else ():
+                instance.users -= 1
+            unused = [instance for instance in instances if not (instance.serving or instance.users or instance.released)]
+            for instance in unused:
+                instance.released = True
+        for instance in unused:
+            self._loader.release(instance.model)
 
     def live(self) -> Reply:
         """Answer 200 while the process serves, whatever the models. The container health check asks this route; /v1/health stays the readiness signal.
@@ -259,7 +333,7 @@ class ModelService:
         expired = any(now - since > self._dependency_seconds for _, since in list(self._record_errors.values()))
         if self._refreshing or not self._first_pass_done:
             return "dependency_failed" if expired else None
-        if any(active is not None and active.stable.state == "failed" for active in map(self._active.get, self._hai_types)):
+        if any(active is not None and self._state(active, active.stable) == "failed" for active in map(self._active.get, self._hai_types)):
             return "load_failed"
         return "dependency_failed" if expired else None
 
@@ -279,11 +353,12 @@ class ModelService:
                 stable = "retrying" if error else ("loading" if loading else None)
                 body[hai_type] = {"deployment_id": None, "stable": stable, "candidate": None} | ({"reason": error} if error else {})
                 continue
+            shown = [slot.version if (state := self._state(active, slot)) == "loaded" else state for slot in active.slots]
             body[hai_type] = {
                 "deployment_id": active.deployment.deployment_id,
-                "stable": active.stable.version if active.stable.state == "loaded" else active.stable.state,
-                "candidate": None if active.candidate is None else (active.candidate.version if active.candidate.state == "loaded" else active.candidate.state),
-            } | ({"reason": active.stable.reason} if active.stable.state != "loaded" and active.stable.reason else {})
+                "stable": shown[0],
+                "candidate": shown[1] if active.candidate is not None else None,
+            } | ({"reason": active.stable.reason} if active.stable.reason else {})
         return Reply(200 if self.ready() else 503, body)
 
     def admit(self, api_key: str | None) -> Admitted | Reply:
@@ -344,17 +419,28 @@ class ModelService:
         return reply
 
     def _serve(self, key_id: str, request_id: str | None, hai_type: str, ccn: str, window_year: int) -> tuple[Reply, dict[str, Any] | None]:
-        """Route, read the features and predict. The row is returned with a 200 reply and is None for every other reply."""
+        """Answer under the deployment that is active now. The request holds the instances of that deployment until it ends, so none is released before."""
         rid = request_id if request_id is not None and SAFE_REQUEST_ID.fullmatch(request_id) else self._new_id()
-        if self._deferred and not self._ever_ready:
+        if self._starting():
             return refusal(503, "starting", request_id=rid), None
-        active = self._active.get(hai_type)
+        with self._lock:
+            active = self._active.get(hai_type)
+            for instance in active.instances if active is not None else ():
+                instance.users += 1
         if active is None:
             return refusal(503, "no_deployment", request_id=rid), None
+        try:
+            return self._routed(active, key_id, rid, ccn, window_year)
+        finally:
+            self._release(*active.instances, ended=True)
+
+    def _routed(self, active: Active, key_id: str, rid: str, ccn: str, window_year: int) -> tuple[Reply, dict[str, Any] | None]:
+        """Route, read the features and predict. The row is returned with a 200 reply and is None for every other reply."""
+        hai_type = active.deployment.hai_type
         routed = canary.route(active.deployment, ccn, window_year, self._wall())
         slot, fallback = active.stable, False
         if routed == "canary":
-            if active.candidate is not None and active.candidate.state == "loaded":
+            if active.candidate is not None and self._state(active, active.candidate) == "loaded":
                 slot = active.candidate
             else:
                 fallback = True
@@ -377,6 +463,7 @@ class ModelService:
         routed_version = candidate_version if routed == "canary" and candidate_version is not None else active.stable.version
         served_by = "canary" if slot is active.candidate else "stable"
         row = {
+            "answer_id": self._new_id(),
             "request_id": rid,
             "predicted_at": datetime.now(UTC),
             "hai_type": hai_type,
@@ -412,35 +499,45 @@ class ModelService:
 
         Store errors propagate as serving errors. A feature error that belongs to a canary model counts as that model's failure.
         """
-        if slot.model is None or slot.state != "loaded":
+        instance = slot.instance
+        if instance is None or self._spent(instance):
             return None
-        feature_set = slot.model.feature_set
+        feature_set = instance.model.feature_set
         try:
             read_marker, read_features = self._readers(feature_set)
             served = contract.serve(
                 read_marker,
                 read_features,
-                references=slot.model.references,
-                schema_hash=slot.model.schema_hash,
+                references=instance.model.references,
+                schema_hash=instance.model.schema_hash,
                 ccn=ccn,
                 window_year=window_year,
                 feature_set=feature_set,
             )
         except contract.ModelMismatch as error:
-            self._failed(active, slot, error)
+            self._failed(active.deployment.hai_type, instance, error)
             if slot is active.stable:
                 raise
             return None
+        if self._spent(instance):
+            return None
         try:
-            value = float(slot.model.predict(served.values))
+            value = float(instance.model.predict(served.values))
             if not math.isfinite(value):
                 raise ValueError("the model returned a number that is not finite")
         except Exception as error:
-            self._failed(active, slot, error)
+            self._failed(active.deployment.hai_type, instance, error)
             return None
-        with self._failures_lock:
-            slot.failures = 0
+        with self._lock:
+            if instance.serving or not instance.worn:  # an answer that comes after the instance left its role at the limit does not bring it back
+                instance.failures = 0
         return value, served
+
+    def _spent(self, instance: Instance) -> bool:
+        """True for an instance that predicts no more, for good: it is at the failure limit and the active deployment does not serve it. A stable one at the
+        limit is served, and so asked, until a pass replaces it."""
+        with self._lock:
+            return instance.worn and not instance.serving
 
     def _readers(self, feature_set: str) -> tuple[contract.MarkerReader, contract.FeatureReader]:
         """The readers of the model's layout: the single path's with no feature set, else the set's."""
@@ -474,13 +571,19 @@ class ModelService:
         except Exception:
             return
 
-    def _failed(self, active: Active, slot: Slot, error: Exception) -> None:
-        with self._failures_lock:
-            slot.failures += 1
-            kind = f"{type(error).__name__}, {error.reason}" if isinstance(error, contract.ServingError) else type(error).__name__
-            LOG.warning("model version %s failed a prediction (%s), %d in a row", slot.version, kind, slot.failures)
-            if slot.failures >= self._failure_limit and slot is not active.stable:
-                slot.state = "ejected"
+    def _failed(self, hai_type: str, instance: Instance, error: Exception) -> None:
+        """Count the failure on the instance. At the limit it leaves the canary role of the deployment that is active now, whichever one the request began
+        under, which records the ejection, and it is released when the last request that holds it ends."""
+        with self._lock:
+            instance.failures += 1
+            failures = instance.failures
+            active = self._active.get(hai_type)
+            if instance.worn and active is not None and active.candidate is not None and active.candidate.instance is instance:
+                version = active.candidate.version
+                self._ejected.add((hai_type, active.deployment.deployment_id, version))
+                self._switch(hai_type, replace(active, candidate=Slot(version, None)))
+        kind = f"{type(error).__name__}, {error.reason}" if isinstance(error, contract.ServingError) else type(error).__name__
+        LOG.warning("model version %s failed a prediction (%s), %d in a row", instance.model.version, kind, failures)
 
     def _parse(self, payload: Any) -> tuple[str, str, int] | Reply:
         if not isinstance(payload, dict) or set(payload) != FIELDS:

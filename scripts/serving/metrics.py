@@ -1,15 +1,17 @@
 """The model API's Prometheus metrics, kept in this process and rendered in the text exposition format.
 
-The families are the contract with the monitoring stack (``data_contracts/serving/metrics.json``): a request counter with the labels ``route``, ``method`` and
-``status``, a duration histogram with the label ``route``, the state of the online feature store's marker as the API last read it (per feature set) and a
-counter of features refusals by one closed reason. Every label value comes from a closed set, so the number of series stays bounded however many paths a
-scanner tries. No key, hospital, request id or load ID ever becomes a label. The state is a few small tables behind one lock.
+The families are the contract with the monitoring stack (``data_contracts/serving/metrics.json``): a request counter with the labels ``route``, ``method``
+and ``status``, a duration histogram with the label ``route``, the state of the online feature store's marker as the API last read it (per feature set), a
+counter of features refusals by one closed reason, the model versions that would answer each HAI type at the scrape and a counter of the failed deployment
+refreshes. Every label value comes from a closed set, so the number of series stays bounded however many paths a scanner tries. No key, hospital, request id
+or load ID ever becomes a label. The state is a few small tables behind one lock.
 """
 
 from __future__ import annotations
 
 import re
 import threading
+from collections.abc import Callable, Mapping
 
 ROUTES = ("/v1/predict", "/v1/health", "/v1/live", "/metrics")
 METHODS = ("GET", "POST", "HEAD", "OPTIONS")
@@ -42,6 +44,8 @@ MARKER_MATERIALIZED = "hai_api_marker_materialized_timestamp_seconds"
 MARKER_ENTITIES = "hai_api_marker_entities"
 MARKER_READ = "hai_api_marker_read_timestamp_seconds"
 REFUSALS = "hai_api_feature_refusals_total"
+SERVED_VERSION = "hai_api_served_version"
+REFRESH_FAILURES = "hai_api_deployment_refresh_failures_total"
 REQUESTS = "hai_api_requests_total"
 DURATION = "hai_api_request_duration_seconds"
 
@@ -76,6 +80,9 @@ class Metrics:
         self._durations: dict[str, tuple[list[int], float, int]] = {}
         self._refusals: dict[str, int] = {}
         self._markers: dict[str, tuple[str, float | None, int | None, float]] = {}
+        # The version by role (``stable``, ``candidate``) that would answer now, by HAI type. The service sets it, and each scrape asks it.
+        self.served_versions: Callable[[], Mapping[str, Mapping[str, int]]] = dict
+        self._refresh_failures: dict[str, int] = {}
         self._lock = threading.Lock()
 
     def observe(self, route: str, method: str, status: str, seconds: float) -> None:
@@ -105,10 +112,17 @@ class Metrics:
                 return
             self._markers[label] = (state_label(state), materialized_at, entities, at)
 
+    def deployment_refreshed(self, hai_type: str, *, failed: bool) -> None:
+        """Count a refresh of the HAI type when it failed. The counter exists from the first refresh on."""
+        with self._lock:
+            self._refresh_failures[hai_type] = self._refresh_failures.get(hai_type, 0) + int(failed)
+
     def render(self) -> str:
+        versions = self.served_versions()
         with self._lock:
             requests, durations = dict(self._requests), {route: (list(counts), total, count) for route, (counts, total, count) in self._durations.items()}
             refusals, markers = dict(self._refusals), dict(self._markers)
+            refresh_failures = dict(self._refresh_failures)
         lines = [f"# HELP {REQUESTS} Requests answered by the model API.", f"# TYPE {REQUESTS} counter"]
         for (route, method, status), value in sorted(requests.items()):
             lines.append(f'{REQUESTS}{{route="{route}",method="{method}",status="{status}"}} {value}')
@@ -137,4 +151,12 @@ class Metrics:
                     lines.append(f'{metric}{{feature_set="{name}"}} {found[position]!r}')
         lines += [f"# HELP {REFUSALS} Features refusals of the model API by reason.", f"# TYPE {REFUSALS} counter"]
         lines += [f'{REFUSALS}{{reason="{reason}"}} {value}' for reason, value in sorted(refusals.items())]
+        lines += [
+            f"# HELP {SERVED_VERSION} Model version that answers the requests of the HAI type in this role, 0 when no model answers in it.",
+            f"# TYPE {SERVED_VERSION} gauge",
+        ]
+        for name, roles in sorted(versions.items()):
+            lines += [f'{SERVED_VERSION}{{hai_type="{name}",role="{role}"}} {version}' for role, version in sorted(roles.items())]
+        lines += [f"# HELP {REFRESH_FAILURES} Refreshes that could not take over the deployment record of the HAI type.", f"# TYPE {REFRESH_FAILURES} counter"]
+        lines += [f'{REFRESH_FAILURES}{{hai_type="{name}"}} {value}' for name, value in sorted(refresh_failures.items())]
         return "\n".join(lines) + "\n"

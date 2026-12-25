@@ -467,6 +467,7 @@ def real_label_sets(root: Path) -> dict[str, list[dict[str, str]]]:
             *({"dag_id": name, "task_id": task} for name in chain_dag_ids(root) for task in sorted(graph.COLLAPSED_UPSTREAM)),
         ],
         "promotion_rolled_back": [{"hai_type": key} for key in training_contract.HAI_TYPES],
+        "api_version_not_production": [{"hai_type": key} for key in training_contract.HAI_TYPES],
         "online_reload_failed": [{"feature_set": key} for key in training_contract.MODELS],
         "drift_triggered": [
             {"job": "drift", "phase": "check", "model_set": model, "job_type": key} for model in training_contract.MODELS for key in training_contract.HAI_TYPES

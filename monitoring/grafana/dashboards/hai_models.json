@@ -316,7 +316,7 @@
       "id": 11,
       "type": "timeseries",
       "title": "Executed promotions and rollbacks, by HAI type",
-      "description": "Latest action and the version it made Production. The lines read the latest finished attempt. A line that starts with last reported is the action or version of an earlier attempt, because the latest finished attempt reported none. The latest finished attempt line gives its outcome.",
+      "description": "Latest action and the version it made Production. The lines read the latest finished attempt. A line that starts with last reported is the action or version of an earlier attempt, because the latest finished attempt reported none. The latest finished attempt line gives its outcome. A line that starts with API is the version that the model API serves in that role, and 0 means that no model answers in it.",
       "datasource": {
         "type": "prometheus",
         "uid": "hai_prometheus"
@@ -372,6 +372,15 @@
           },
           "expr": "max by (hai_type) (((hai_promotion_version and on (job, phase, model_set, job_type, outcome) (((push_time_seconds{outcome!=\"running\"} and on (job, phase, model_set, job_type, outcome) hai_promotion_version) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) ((push_time_seconds{outcome!=\"running\"} and on (job, phase, model_set, job_type, outcome) hai_promotion_version))) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) ((push_time_seconds{outcome!=\"running\"} and on (job, phase, model_set, job_type, outcome) hai_promotion_version) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) ((push_time_seconds{outcome!=\"running\"} and on (job, phase, model_set, job_type, outcome) hai_promotion_version))) == 1))) unless on (job, phase, model_set, job_type, outcome) ((push_time_seconds{outcome!=\"running\"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!=\"running\"})) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) (push_time_seconds{outcome!=\"running\"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!=\"running\"})) == 1))) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) (push_time_seconds{outcome!=\"running\"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!=\"running\"})) == 1))",
           "legendFormat": "last reported {{hai_type}} version"
+        },
+        {
+          "refId": "F",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "hai_prometheus"
+          },
+          "expr": "max by (hai_type, role) (hai_api_served_version)",
+          "legendFormat": "API {{role}} {{hai_type}} version"
         }
       ],
       "fieldConfig": {

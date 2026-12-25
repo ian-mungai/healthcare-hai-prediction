@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from unittest import mock
 
 from scripts.features.publication_reads import REPO_ROOT, ReadError
@@ -79,8 +79,46 @@ def settle_threads(c: Checker, label: str, before: set[threading.Thread], timeou
     c.check(f"{label} leaves no thread running" + (f" ({', '.join(alive)} still runs)" if alive else ""), not alive)
 
 
-def run_cases(cases: dict[str, tuple[Callable[[Checker], None], str]], selected: Sequence[str]) -> dict[str, Any]:
-    """Run the selected cases (all when none is named); an unexpected exception fails the case, names the innermost project frame and keeps its traceback."""
+@contextlib.contextmanager
+def thread_crashes() -> Iterator[list[tuple[str, str]]]:
+    """Keep the end of each thread that an exception ends while the block runs, whoever started the thread and whether something joins it or not: a line with
+    the name of the thread, and the traceback. ``SystemExit`` counts as well, which Python passes over in a thread."""
+    found: list[tuple[str, str]] = []
+
+    def keep(crash: threading.ExceptHookArgs) -> None:
+        error = cast(BaseException, crash.exc_value)
+        name = "without a name" if crash.thread is None else crash.thread.name
+        found.append((f"the thread {name} ended with an unexpected {site(error)}", "".join(traceback.format_exception(error))))
+
+    with mock.patch.object(threading, "excepthook", keep):
+        yield found
+
+
+def site(error: BaseException) -> str:
+    """The type of the error and the innermost project frame that it came from."""
+    frames = traceback.extract_tb(error.__traceback__)
+    own = [frame for frame in frames if "scripts/features/" in frame.filename]
+    frame = (own or frames)[-1]
+    return f"{type(error).__name__} at {Path(frame.filename).name}:{frame.lineno}"
+
+
+def run_cases(cases: dict[str, tuple[Callable[[Checker], None], str]], selected: Sequence[str], *, watch_threads: bool = False) -> dict[str, Any]:
+    """Run the selected cases (all when none is named); an unexpected exception fails the case, names the innermost project frame and keeps its traceback.
+
+    With ``watch_threads`` an exception that ends a thread fails the case that runs then, and so does a ``SystemExit`` of the case itself. A thread that
+    crashes after its case ended fails the next case, under the name of the thread."""
+    if not watch_threads:
+        return run_selected(cases, selected, Exception, [])
+    with thread_crashes() as crashed:
+        return run_selected(cases, selected, (Exception, SystemExit), crashed)
+
+
+def run_selected(
+    cases: dict[str, tuple[Callable[[Checker], None], str]],
+    selected: Sequence[str],
+    unexpected: type[Exception] | tuple[type[BaseException], ...],
+    crashed: list[tuple[str, str]],
+) -> dict[str, Any]:
     names = list(selected) or list(cases)
     unknown = [name for name in names if name not in cases]
     if unknown:
@@ -93,14 +131,16 @@ def run_cases(cases: dict[str, tuple[Callable[[Checker], None], str]], selected:
         details = ""
         try:
             function(checker)
-        except Exception as error:
-            frames = traceback.extract_tb(error.__traceback__)
-            own = [frame for frame in frames if "scripts/features/" in frame.filename]
-            frame = (own or frames)[-1]
-            checker.results.append((f"the case ended with an unexpected {type(error).__name__} at {Path(frame.filename).name}:{frame.lineno}", False))
+        except unexpected as error:
+            checker.results.append((f"the case ended with an unexpected {site(error)}", False))
             # Local evidence only: the cases hold no secrets, and the full traceback is the only way to find the cause of a failure inside an image run.
             details = traceback.format_exc()
             sys.stderr.write(f"--- traceback of case {name}\n{details}")
+        while crashed:
+            crash, trace = crashed.pop(0)
+            checker.results.append((crash, False))
+            details += trace
+            sys.stderr.write(f"--- traceback of a thread in case {name}\n{trace}")
         failed = [check for check, passed in checker.results if not passed]
         results.append(
             {

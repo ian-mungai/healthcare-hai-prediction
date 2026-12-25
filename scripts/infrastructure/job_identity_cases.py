@@ -193,6 +193,8 @@ def dashboard_result_panels_keep_the_newest_reporting_group(root: Path) -> dict[
         "every target that reads a pushed result is the expected expression and legend": result_panels_read_one_newest_group(found) == [],
         "an inverted comparison in one target is found": any("Challenger registered" in problem for problem in result_panels_read_one_newest_group(parent)),
         "the parent expression of the owner notice is found": any("Owner notice" in problem for problem in result_panels_read_one_newest_group(parent)),
+        "the panel of the promoted version also shows the versions that the API serves": found.get((MODELS, EXECUTED, "F"))
+        == ("max by (hai_type, role) (hai_api_served_version)", "API {{role}} {{hai_type}} version"),
         "a retained result is labelled last reported": all(
             legend.startswith("last reported ") for key, (_, legend) in found.items() if key[0] == MODELS and key[2] in ("D", "E")
         ),
