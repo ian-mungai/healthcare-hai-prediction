@@ -38,7 +38,7 @@ configured bronze tables (silver) or, as a contract check, the tables of the sil
 checks run beside them: the staged code objects keep their recorded versions and the backup stored in the bucket equals its record. ``upload``, ``maintain``
 and ``feast`` run only for a run that passed them. Any failed check exits 1 and names the phase. Features uploads its run records before ``feast``, because the
 commit is already done and a Feast failure must not lose its evidence. ``feast`` then adds the records of its own two steps. ``upload`` also copies the run's
-dbt files once to ``metadata/dbt/<layer>/<run>/`` for the catalog (best effort).
+dbt files once to ``metadata/dbt/<layer>/<run>/`` for the catalog, and the run's Glue mirror record on every upload (both best effort).
 
 One publish of a target runs at a time. ``publish`` holds the target's lease from before its input checks until after the record step, and ``maintain``
 holds the gold lease while it runs (``publish_lease``). The target is the namespace that the layer's contract gives the run's mode, so an E2E namespace never
@@ -149,6 +149,7 @@ STAGED_INPUTS = ("code.tar.gz", "code.sha256")  # the objects the fetch containe
 DBT_ARTIFACTS = ("manifest.json", "catalog.json", "run_results.json")
 DBT_ARTIFACT_PREFIX = "metadata/dbt/"
 INPUTS_RECORD = "table_inputs.json"  # beside the dbt copy of a run: each published table with the tables its model reads
+MIRROR_RECORD = "mirror.json"  # in the publish folder, copied beside the dbt copy of a run: how the Glue registration of each published table ended
 DBT_RUN_PREFIX = "metadata/dbt/{layer}/{run}/"  # each layer run's own write-once copy for the catalog, one dbt workflow per layer run
 # The code copy, the bulk input extracts, the build file the sealed copy repeats and the working databases of the features build, which hold a copy of gold.
 NOT_UPLOADED = ("snapshot", "silver_input", "gold_input", "staging.duckdb", "features_work")
@@ -1381,6 +1382,22 @@ def upload_dbt_run_artifacts(job: Job, bucket: str, client: Any, tables: Mapping
     return sent
 
 
+def upload_mirror_record(job: Job, bucket: str, client: Any) -> bool:
+    """Copy the run's Glue mirror record beside its dbt copy, where the catalog job's read-back (``openmetadata_lineage_check``) may read it, and return whether
+    it was sent. A repeat replaces the copy, because a repeated publish step can repair the mirror. Best effort like the dbt copies: a failed copy is one line
+    on standard error, and the read-back then fails for want of the record."""
+    path = job.publish_folder / MIRROR_RECORD
+    if not path.is_file():
+        return False
+    key = DBT_RUN_PREFIX.format(layer=job.layer, run=job.run) + MIRROR_RECORD
+    try:
+        client.upload_file(str(path), bucket, key, ExtraArgs=data_key.upload_extra_args())
+    except Exception as error:
+        sys.stderr.write(f"layer_run: the mirror record was not copied to {key}: {type(error).__name__}\n")
+        return False
+    return True
+
+
 def carried_inputs(job: Job) -> bytes:
     """The per-table inputs record of a carried run: schema 1, this layer and run, and no table. A carried run ran no model and wrote no snapshot, so it
     claims no table edge; the events of the snapshots it names are the built run's that wrote them."""
@@ -1786,9 +1803,11 @@ def dispatch(job: Job, phase: str, args: argparse.Namespace) -> None:
         client = s3_client()
         uploaded = upload(job, args.bucket, client)
         dbt_files = upload_dbt_artifacts(job, args.bucket, client)  # the fixed-key copy the catalog reads today; the per-run copy below replaces it later
+        # The mirror record goes first: the catalog's read-back reads a run folder without one as a failed mirror, never as an upload that is still running.
+        mirror = upload_mirror_record(job, args.bucket, client)
         found = carried(job)  # a carried run built no dbt files: it forwards its source's and states that it built no table
         run_files = upload_dbt_run_artifacts(job, args.bucket, client) if found is None else upload_carried_dbt_copies(job, args.bucket, client, found)
-        sys.stdout.write(json.dumps({"uploaded": uploaded, "dbt_files": dbt_files, "dbt_run_files": run_files}) + "\n")
+        sys.stdout.write(json.dumps({"uploaded": uploaded, "dbt_files": dbt_files, "dbt_run_files": run_files, "mirror_record": mirror}) + "\n")
     elif phase == RELEASE_RUNNER and launch_phase() == RELEASE_PHASE:
         release(job)
     elif phase == RELEASE_RUNNER and launch_phase() == RELOAD_PHASE:

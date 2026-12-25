@@ -1,9 +1,10 @@
-"""Start the on-demand OpenMetadata catalog task through the direct ECS launch library and wait for it to end.
+"""Ingest one chain's metadata into the persistent OpenMetadata catalog: launch the metadata job through the direct ECS launch library and wait for it to end.
 
-The task rebuilds the catalog on each start from Polaris and dbt, then serves the browsing UI privately until its own deadline and stops itself. The
-one step launches the task and waits for it. The step has no retry: a retry would start a second task that costs money, and the launch library refuses a
-second launch for the same run anyway. The step's limit is the longest task lifetime plus the job deadline's grace and a margin, so the step ends in Airflow.
-A training run starts this DAG without waiting for it, so a failed catalog task never fails a training run.
+The job (``scripts.infrastructure.openmetadata_host_ingest``) reads the Glue registrations, the dbt copies of the layer runs that ``features_run`` records, the
+raw files, the model registry and the data dictionaries, then reads the catalog back and fails when the chain is not in it. It serves nothing: the catalog and
+its UI are a service of their own. The one step launches the job and waits for it. The step has no retry: the launch library refuses a second launch for the
+same run. The step's limit is the job's own deadline plus a margin for the wait for host room and the confirmed stop, so a job that hangs ends in Airflow and
+gives its pool slots back. A training run starts this DAG without waiting for it, so a failed metadata job never fails a training run.
 """
 
 from __future__ import annotations
@@ -15,9 +16,8 @@ from airflow.sdk import DAG, Param, task
 from orchestration.dag_runtime import pool_settings, run_step
 from orchestration.training_contract import BASE_RUN, run_id_pattern
 
-# The longest the metadata step may run. The job deadline adds 900 seconds of grace.
-LIFETIME_CEILING_SECONDS = 14400
-STEP_LIMIT = timedelta(seconds=LIFETIME_CEILING_SECONDS + 1800)
+JOB_DEADLINE_SECONDS = 8100  # deadline_seconds of the metadata job in config/orchestration/ecs_broker_jobs.json
+STEP_LIMIT = timedelta(seconds=JOB_DEADLINE_SECONDS + 1800)
 
 with DAG(
     dag_id="metadata_ingest_dag",

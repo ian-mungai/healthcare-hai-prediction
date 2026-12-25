@@ -105,6 +105,7 @@ MAIN_SNAPSHOT = "SELECT snapshot_id FROM {table}.refs WHERE name = 'main'"
 MERGE_RUN = "MERGE INTO {table} AS t USING {view} AS s ON t.run_id = s.run_id WHEN NOT MATCHED THEN INSERT *"
 SELECT_RUN = "SELECT {columns} FROM {table} WHERE run_id = '{run_id}'"
 SELECT_HEAD = "SELECT {columns} FROM {table} ORDER BY committed_at DESC, run_id DESC LIMIT 1"
+REFRESH_TABLE = "REFRESH TABLE {table}"
 SELECT_ALL_RUNS = "SELECT {columns} FROM {table} ORDER BY committed_at ASC, run_id ASC"
 
 
@@ -1304,47 +1305,87 @@ def commit_publish(ctx: Context) -> dict[str, Any]:
     }
 
 
+class LedgerOrder:
+    """Where a run stands in the ``publish_runs`` ledger, for the Glue registrations of its tables. The order of the rows is the order of the publishes.
+
+    The ledger is read once, inside ``budget``, and the run's own row must be in it. ``published`` is the snapshot set of that row. ``keep`` is the guard of
+    ``glue_mirror.mirror``. A run writes its row before its first registration, so a registration that names a run which the copy does not hold may come from a
+    newer publish. The ledger is then read again, once for each such run."""
+
+    def __init__(self, ctx: Context, budget: glue_mirror.Budget) -> None:
+        self.ctx, self.budget = ctx, budget
+        self.asked: dict[str, Exception | None] = {}
+        self.read()
+
+    def read(self) -> None:
+        rows = self.budget.run("reading the committed sets", live_runs, self.ctx)
+        place = next((index for index, row in enumerate(rows) if row["run_id"] == self.ctx.run_id), None)
+        if place is None:
+            raise glue_mirror.MirrorError(f"{self.ctx.plan.runs_table} holds no row of run {self.ctx.run_id}")
+        invalid = [row["run_id"] for row in rows[place + 1 :] if not isinstance(row["run_id"], str) or not STORED_RUN.fullmatch(row["run_id"])]
+        if invalid:
+            raise glue_mirror.MirrorError(f"a newer committed set has no valid run ID ({invalid[0]!r}), so no run can be named as its publisher")
+        self.published = {str(name): int(snapshot) for name, snapshot in rows[place]["snapshot_set"].items()}
+        self.known = {row["run_id"] for row in rows}
+        self.later = rows[place + 1 :]
+
+    def newer(self, table: str) -> str | None:
+        """The newest later run that published ``table``. No row names the glossary, which every publish of the layer rebuilds: any later run counts for it."""
+        return next((row["run_id"] for row in reversed(self.later) if table in row["snapshot_set"] or table not in self.published), None)
+
+    def keep(self, table: str, existing: Mapping[str, Any] | None, snapshot_id: int) -> str | None:
+        """Leave ``table`` to a newer run that published it. Any other registration may be replaced."""
+        holder = (existing or {}).get("Parameters", {}).get("hai_run_id")
+        if self.newer(table) is None and holder and holder != glue_mirror.S3_RUN_ID and holder not in self.known:
+            self.ask(holder)
+        newer = self.newer(table)
+        return None if newer is None else f"{glue_mirror.SUPERSEDED}{newer}"
+
+    def ask(self, holder: str) -> None:
+        """Read the ledger again for a run that it did not hold. A read that failed refuses every table of that run and is not repeated."""
+        if holder not in self.asked:
+            try:
+                self.read()
+                self.asked[holder] = None
+            except Exception as error:
+                self.asked[holder] = error
+        failure = self.asked[holder]
+        if failure is not None:
+            raise failure
+
+
 def mirror_after_commit(ctx: Context, source: Any = None, glue: Any = None, config: Any = None) -> dict[str, Any]:
-    """Register the newest committed snapshot set of the plan's layer (gold or features) in Glue.
+    """Register the committed snapshot set of this run in Glue.
 
     The publish is already committed, so this never raises and never undoes it.
 
-    The set comes from the newest ``publish_runs`` row, not from the live main: a later publish that failed halfway cannot move the mirror to a set that
-    was not committed. Only the run that this row names mirrors: a retry of a run that a later commit superseded is skipped and its record stays as it is,
-    because a record names the registration of its own run. A retry that cannot read that row writes over no record either. One absolute deadline starts
-    here, before the first Spark read. It bounds the read of the set, the Glue client setup and every Spark and Glue call, so no step blocks the job past it
-    and no write is issued after it. The report goes to ``mirror.json`` in the publish folder, to standard error when it failed, and into the step's JSON
-    line. Skipped runs write nothing.
+    The set comes from the run's own ``publish_runs`` row, not from the live main: a later publish that failed halfway cannot move the mirror to a set that
+    was not committed. A table that a newer row names is left to that run (``LedgerOrder``), and the report is then ``superseded`` and names the run. The model
+    sets share one ledger and publish different tables, so a newer row of other tables changes nothing. One absolute deadline starts here, before the first
+    Spark read. It bounds the read of the ledger, the Glue client setup and every Spark and Glue call, so no step blocks the job past it and no write is issued
+    after it. The report goes to ``mirror.json`` in the publish folder, to standard error when it failed, and into the step's JSON line. A retry that is
+    superseded or cannot read the ledger keeps the record that the run has. Skipped runs write nothing.
     """
     entered = time.monotonic()
     layer = ctx.plan.namespaces["real"]
-    head_is_this_run = False
+    order: LedgerOrder | None = None
     try:
         config = config or glue_mirror.load_config()
         wanted, reason = glue_mirror.tables_to_mirror(config, layer, ctx.mode, list(ctx.plan.tables))
         if not wanted:
             return {"status": "skipped", "reason": reason, "tables": {}}
         budget = glue_mirror.Budget(config.mirror_seconds, started=entered)
-        head = budget.run("reading the newest committed set", published_head, ctx)
-        if head is None:
-            raise glue_mirror.MirrorError("no committed snapshot set exists")
-        head_run = head.get("run_id")
-        if not isinstance(head_run, str) or not STORED_RUN.fullmatch(head_run):
-            raise glue_mirror.MirrorError(f"the newest committed set has no valid run ID ({head_run!r}), so no run can be named as its publisher")
-        if head_run != ctx.run_id:
-            reason = f"run {ctx.run_id} is superseded by the committed run {head_run}, whose publish mirrors the tables"
-            return {"status": "skipped", "reason": reason, "tables": {}}
-        head_is_this_run = True
+        order = LedgerOrder(ctx, budget)
         if source is None:
             source = glue_mirror.SparkSource(ctx.spark, CATALOG, ctx.namespace)
         if glue is None:
             glue = budget.run("creating the Glue client", glue_mirror.glue_client)
-        snapshots = {name: int(snapshot) for name, snapshot in dict(head["snapshot_set"]).items()}
-        report = glue_mirror.mirror(config, layer, ctx.mode, snapshots, source, glue, ctx.run_id, budget)
+        report = glue_mirror.mirror(config, layer, ctx.mode, order.published, source, glue, ctx.run_id, budget, order.keep)
     except Exception as error:
         report = {"status": "failed", "reason": glue_mirror.explain(error), "tables": {}}
+    superseded = any(outcome.startswith(glue_mirror.SUPERSEDED) for outcome in report["tables"].values())
     try:
-        if head_is_this_run or not ctx.path("mirror.json").exists():
+        if (order is not None and not superseded) or not ctx.path("mirror.json").exists():
             write_record(ctx.path("mirror.json"), {"schema": SCHEMA, "run_id": ctx.run_id, **report})
     except OSError as error:
         report["record"] = f"mirror.json was not written: {error.__class__.__name__}"
@@ -1377,18 +1418,20 @@ def cause(error: Exception) -> str:
 def mirror_dictionaries(
     ctx: Context, space: str, names: Sequence[str], run_id: str, source: Any = None, glue: Any = None, config: Any = None
 ) -> dict[str, Any]:
-    """Register the newest snapshot of each rebuilt dictionary in the layer's dictionary Glue database, under a mirror deadline of its own. Never raises."""
+    """Register the newest snapshot of each rebuilt dictionary in the layer's dictionary Glue database, under a mirror deadline of its own. The dictionaries
+    of a newer publish keep their registration (``LedgerOrder``). Never raises."""
     try:
         config = config or glue_mirror.load_config()
         wanted, reason = glue_mirror.tables_to_mirror(config, space, ctx.mode, names)
         if not wanted:
             return {"status": "skipped", "reason": reason, "tables": {}}
         budget = glue_mirror.Budget(config.mirror_seconds)
+        order = LedgerOrder(ctx, budget)
         snapshots = {name: main_snapshot(ctx, space, name, budget) for name in wanted}
         if glue is None:
             glue = budget.run("creating the Glue client", glue_mirror.glue_client)
         source = source or glue_mirror.SparkSource(ctx.spark, CATALOG, space)
-        return glue_mirror.mirror(config, space, ctx.mode, snapshots, source, glue, run_id, budget)
+        return glue_mirror.mirror(config, space, ctx.mode, snapshots, source, glue, run_id, budget, order.keep)
     except Exception as error:
         return {"status": "failed", "reason": glue_mirror.explain(error), "tables": {}}
 
@@ -1518,6 +1561,19 @@ def published_runs(ctx: Context) -> list[dict[str, Any]]:
     if not table_exists(ctx, ctx.plan.runs_table):
         return []
     return [run_row(row) for row in ctx.sql(SELECT_ALL_RUNS, columns=runs_select(ctx), table=ctx.fq(ctx.plan.runs_table)).collect()]
+
+
+def live_runs(ctx: Context) -> list[dict[str, Any]]:
+    """Every committed set of now, oldest first. The Iceberg catalog of a Spark session keeps a loaded table for at least 30 seconds, so without the refresh a
+    second read misses the row that another job committed since the first one."""
+    if table_exists(ctx, ctx.plan.runs_table):
+        ctx.sql(REFRESH_TABLE, table=ctx.fq(ctx.plan.runs_table))
+    return published_runs(ctx)
+
+
+def newest_rows(rows: Sequence[Mapping[str, Any]]) -> dict[str, Mapping[str, Any]]:
+    """The newest committed row that names each table. ``rows`` are in commit order, oldest first (``published_runs``)."""
+    return {name: row for row in rows for name in row["snapshot_set"]}
 
 
 def build_store(plan: Plan, local: Path | None) -> BackupStore | None:

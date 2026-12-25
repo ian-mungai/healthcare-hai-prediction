@@ -54,6 +54,8 @@
     "scripts/acquisition/transport.py",
     "scripts/command_flags.py",
     "scripts/data_key.py",
+    "scripts/features/__init__.py",
+    "scripts/features/feature_schema.py",
     "scripts/lakehouse/__init__.py",
     "scripts/lakehouse/aws_bronze.py",
     "scripts/lakehouse/bootstrap_supersession.py",

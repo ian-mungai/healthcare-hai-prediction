@@ -51,10 +51,10 @@ LAYERS = ("bronze", "silver", "gold")
 DEADLINE_SECONDS = 900.0
 REPORT_KEY = "lakehouse/metadata_checks/lineage/{run}/dictionaries.json"
 SHOWN = 20
-REGISTERED = frozenset({"created", "updated", "unchanged"})  # the outcomes of a registration that stands (glue_mirror.register); unchanged also as a status
 Post = Callable[..., int]
 SNAPSHOT_IDS = range(1, 2**63)  # Iceberg's snapshot ID: a positive signed 64-bit long
-MIRROR_STATUSES = ("ok", "unchanged", "failed", "skipped", "unavailable")  # the statuses a Glue mirror reports (bronze_mirror.MIRROR_STATUSES)
+# The statuses a Glue mirror reports: those of a bronze load (bronze_mirror.MIRROR_STATUSES), and superseded for a publish that left a table to a newer one.
+MIRROR_STATUSES = ("ok", "unchanged", "failed", "skipped", "unavailable", "superseded")
 ROWS_WRITTEN = re.compile(r"[0-9]+ rows")  # the outcome of a dictionary that a silver or gold publish rebuilt
 FAILED = "failed: "  # how the outcome of one that it could not rebuild begins
 
@@ -204,7 +204,7 @@ def failed_rebuilds(record: Mapping[str, Any]) -> str:
 def unregistered_problem(mirror: Mapping[str, Any], names: Collection[str]) -> str:
     """Why ``mirror``, the Glue registration that a valid record holds, has no registration that stands of the dictionary of each of ``names``, or ``""``."""
     outcomes = mirror["tables"]
-    unregistered = sorted(name for name in names if outcomes.get(name) not in REGISTERED)
+    unregistered = sorted(name for name in names if outcomes.get(name) not in lineage_check.REGISTERED)
     if len(unregistered) == 0:
         return ""
     named = "; ".join(f"{name}: {outcomes.get(name, 'no outcome')[:300]}" for name in unregistered[:SHOWN])

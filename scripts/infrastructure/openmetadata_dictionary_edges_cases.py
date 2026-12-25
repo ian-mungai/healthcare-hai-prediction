@@ -478,6 +478,7 @@ def a_layer_record_without_a_successful_glue_registration_fails_acceptance() -> 
         outcomes: list[tuple[Any, str]] = [
             ({"status": "failed", "reason": "AccessDeniedException", "tables": {}}, "AccessDeniedException"),
             ({"status": "skipped", "reason": "the mirror is off", "tables": {}}, "the mirror is off"),
+            ({"status": "superseded", "reason": "3 of 3 tables superseded by run gold_4567cdef", "tables": {}}, "superseded by run gold_4567cdef"),
             (None, "no Glue registration"),
             ({"status": "ok", "tables": {}}, "Glue registration"),
             ({"status": "ok", "tables": dict.fromkeys(written[:-1], "created")}, "glossary"),

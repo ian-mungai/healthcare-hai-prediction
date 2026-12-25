@@ -5,13 +5,16 @@ After a publish commits, ``gold_publish.mirror_after_commit`` calls ``mirror``; 
 ``silver_dictionary`` and ``gold_dictionary`` databases (``gold_publish.mirror_dictionaries``). After a bronze load commits,
 ``bronze_mirror.mirror_after_load`` calls it for the loaded tables and for the dictionary of each (the ``bronze_dictionary`` layer, a Glue database of its own).
 For every table that the publish contract names, all Public research data, the mirror makes one Glue table. Its ``metadata_location`` is the metadata
-file of the table's committed snapshot, taken from the newest ``publish_runs`` row. A repeat with the same file, snapshot and run writes nothing. Only mode
-``real`` and the layers of ``config/lakehouse/athena_mirror.json`` are mirrored, so test namespaces and the runs
-table never reach Glue (``violations``). The Glue registrations are also what the OpenMetadata Glue connector reads (owner decision of Nov 7 2026), because
-OpenMetadata 2.0.7 has no Iceberg connector. The mirror never raises and stops at ``mirror_seconds``: a failure comes back in the report.
+file of the table's committed snapshot, taken from the ``publish_runs`` row of the run. A repeat with the same file, snapshot and run writes nothing. A run
+never replaces the registration of a newer publish of the same table: every write carries the version of the registration that was judged by the ledger
+(``gold_publish.LedgerOrder``), and Glue refuses it when another run wrote in between. Only mode ``real`` and the layers of
+``config/lakehouse/athena_mirror.json`` are mirrored, so test namespaces and the runs table never reach Glue (``violations``). The Glue registrations are also
+what the OpenMetadata Glue connector reads (owner decision of Nov 7 2026), because OpenMetadata 2.0.7 has no Iceberg connector. The mirror never raises and
+stops at ``mirror_seconds``: a failure comes back in the report.
 
 ``python -m scripts.lakehouse.glue_mirror check --layer silver|gold|features`` compares each registration with Polaris and exits 1 on any difference.
-It writes nothing.
+Each table of the layer is compared at the newest run that published it, the tables of the model sets included. A table that no run published is named and is
+no difference. It writes nothing.
 
 ``python -m scripts.lakehouse.glue_mirror register --source s3 --layer silver|gold|features|bronze|all [--dry-run] [--bucket NAME]`` registers the tables
 that are already published, without Spark and without Polaris. The bronze layer has no publish step and no ``publish_runs`` table, so it has no
@@ -19,12 +22,15 @@ that are already published, without Spark and without Polaris. The bronze layer 
 ``config/lakehouse/bronze_tables.json`` lists and the bronze tables that silver's dbt sources name (so every silver input resolves). It does not take the
 ``bronze_dictionary`` layer: only the bronze load registers the dictionaries. A bronze table that a complete bronze run record
 (``lakehouse/bronze_runs/<run>/check.json``) skipped for lack of a source object, that no record loaded and that has no metadata file in S3 has no table
-yet and is named as left out, unless silver reads it.
+yet and is named as left out, unless silver reads it. Every other table without a metadata file, or whose newest one has no main branch, fails with ``no
+committed publish found`` and the command exits 1, also before the first publish of a model set: the command reads no publish ledger, so it cannot tell a
+table that was never published from one that is lost. ``check`` reads the ledger. The other tables are registered in the same run.
 It reads each table's metadata files in S3 and registers the snapshot that the main branch of the newest metadata file points to, never a staged or audit
-branch snapshot. A table whose metadata cannot be resolved
-without doubt is refused and named: no file, two files with one version number, a file name that is not numbered, a location that is not the table folder,
-a main that is missing or not a branch, or a type the mirror cannot map. The registration records the run ``registered_from_s3``. A later publish replaces
-it, and a registration that a publish wrote is kept. A rerun with unchanged metadata writes nothing. ``--dry-run`` plans and writes nothing. The caller
+branch snapshot. A table whose metadata cannot be resolved without doubt is refused and named: no file, two files with one version number, a file name that
+is not numbered, a file that Iceberg cannot read (``PARTS`` lists its fields), a location that is not the table folder, a main that is missing or not a
+branch, or a type the mirror cannot map. The registration records the run ``registered_from_s3``. A later publish replaces it. A registration that a publish
+wrote is kept when it names its run, is whole for an Iceberg reader (``registration_gap``) and names a file of the table with the registered snapshot
+committed (``table_state``). It fails by name otherwise. A rerun with unchanged metadata writes nothing. ``--dry-run`` plans and writes nothing. The caller
 needs Glue write access (the administrator profile; the project user has none) and read access to the bucket.
 """
 
@@ -32,7 +38,9 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import functools
 import importlib
+import itertools
 import json
 import os
 import re
@@ -42,7 +50,7 @@ import time
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Literal, NamedTuple, Protocol
 
 from scripts import s3_listing
 from scripts.command_flags import Once
@@ -76,7 +84,17 @@ POINTER = re.compile(r"s3://[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]/(?:[^/]+/)*metadata
 COMMITTED_METADATA_FILE = "SELECT file FROM {table}.metadata_log_entries WHERE latest_snapshot_id = {snapshot} ORDER BY timestamp DESC LIMIT 1"
 CONNECT_SECONDS = 5
 READ_SECONDS = 20
-CALL_ATTEMPTS = 2
+# The AWS library sends a Glue call once: the rounds of ``current`` and ``register`` own the repeats, because only they stop at the deadline.
+GLUE_ATTEMPTS = 1
+S3_ATTEMPTS = 2
+READ_ROUNDS = 2
+WRITE_ROUNDS = 3
+REPEAT_PAUSE = 0.5
+# The Iceberg formats that write a table ID and the branches into every metadata file.
+FORMATS = (2, 3)
+# What makes a Glue table an Iceberg registration for a reader: Iceberg refuses another ``table_type``.
+TABLE_TYPE = "EXTERNAL_TABLE"
+TABLE_FORMAT = "ICEBERG"
 TABLE_NAME = re.compile(r"[a-z][a-z0-9_]{0,127}")
 LOCATION_CUT = "/metadata/"
 S3_RUN_ID = "registered_from_s3"
@@ -113,31 +131,38 @@ class Budget:
     """One absolute deadline, started when the hook is entered. Every blocking step runs through ``run``, so none can hold the publish job past it.
 
     A step that is still running at the deadline is abandoned: its result is discarded and no later step starts. A step cannot be interrupted once it
-    is inside a Spark or Glue call, so ``run`` reports that and a write that was already issued is reported as possibly landed. The worker checks the
-    deadline again as its first act, so a worker that the system starts after the deadline begins no read and no write.
+    is inside a Spark or Glue call, so ``run`` reports that and a write that was already issued is reported as possibly landed. ``end`` is fixed before any
+    worker exists. A worker marks itself with that same number as its first act and then checks it again, so one that the system starts or resumes after the
+    deadline begins no read and no write, and a client of ``guarded_client`` refuses a request that the AWS library is still preparing at the deadline
+    (``sdk_logs.request_deadline``). A request that left the library before the deadline can still open its connection and land after it.
     """
 
-    def __init__(self, seconds: float, clock: Callable[[], float] = time.monotonic, started: float | None = None) -> None:
+    def __init__(self, seconds: float, started: float | None = None) -> None:
         self.seconds = seconds
-        self.clock = clock
-        self.end = (clock() if started is None else started) + seconds
+        self.end = (time.monotonic() if started is None else started) + seconds
         self.stopped = threading.Event()
 
     def remaining(self) -> float:
-        return self.end - self.clock()
+        return self.end - time.monotonic()
 
     def run(self, label: str, work: Callable[..., Any], *arguments: Any, write: bool = False, **keywords: Any) -> Any:
         """Run ``work`` in a helper thread and wait for it until the deadline. Every call, read or write, checks the deadline again as the worker starts."""
+        from scripts.sdk_logs import DeadlineReached, request_deadline
+
+        passed = f"the mirror deadline of {self.seconds:g} seconds passed before {label}"
         left = self.remaining()
         if left <= 0 or self.stopped.is_set():
-            raise MirrorDeadline(f"the mirror deadline of {self.seconds:g} seconds passed before {label}")
+            raise MirrorDeadline(passed)
         box: dict[str, Any] = {}
 
         def target() -> None:
             try:
-                if self.stopped.is_set() or self.remaining() <= 0:
-                    raise MirrorDeadline(f"the mirror deadline of {self.seconds:g} seconds passed before {label}")
-                box["value"] = work(*arguments, **keywords)
+                with request_deadline(self.end):
+                    if self.stopped.is_set() or self.remaining() <= 0:
+                        raise MirrorDeadline(passed)
+                    box["value"] = work(*arguments, **keywords)
+            except DeadlineReached:
+                box["error"] = MirrorDeadline(passed)
             except BaseException as error:
                 box["error"] = error
 
@@ -148,7 +173,7 @@ class Budget:
             self.stopped.set()
             if write:
                 raise MirrorDeadline(
-                    f"the mirror deadline of {self.seconds:g} seconds passed during {label}: the write may have landed, "
+                    f"the mirror deadline of {self.seconds:g} seconds passed during {label}: the write may have landed or may still land, "
                     "so rerun the step to register again and, for a published layer, run check"
                 )
             raise MirrorDeadline(f"the mirror deadline of {self.seconds:g} seconds passed during {label}")
@@ -200,8 +225,8 @@ class SparkSource:
         return [(str(name), "timestamp" if kind == "timestamp_ntz" else str(kind)) for name, kind in self.spark.table(self.fq(table)).dtypes]
 
 
-def glue_type(kind: Any) -> str:
-    """The Glue column type of an Iceberg type; a type the mirror cannot map is refused."""
+def glue_type(kind: Any, path: str = "type") -> str:
+    """The Glue column type of the Iceberg type at ``path``; a type the mirror cannot map is refused."""
     if isinstance(kind, str):
         if kind in SCALAR_TYPES:
             return SCALAR_TYPES[kind]
@@ -211,24 +236,282 @@ def glue_type(kind: Any) -> str:
         if FIXED_TYPE.fullmatch(kind):
             return "binary"
     elif isinstance(kind, dict):
-        try:
-            if kind["type"] == "list":
-                return f"array<{glue_type(kind['element'])}>"
-            if kind["type"] == "map":
-                return f"map<{glue_type(kind['key'])},{glue_type(kind['value'])}>"
-            if kind["type"] == "struct":
-                return "struct<" + ",".join(f"{field['name']}:{glue_type(field['type'])}" for field in kind["fields"]) + ">"
-        except KeyError as error:
-            raise MirrorError(f"an Iceberg type lacks its {error} entry") from error
-    raise MirrorError(f"the Iceberg type {kind!r} has no Glue type")
+        if kind["type"] == "list":
+            return f"array<{glue_type(kind['element'], f'{path}.element')}>"
+        if kind["type"] == "map":
+            return f"map<{glue_type(kind['key'], f'{path}.key')},{glue_type(kind['value'], f'{path}.value')}>"
+        if kind["type"] == "struct":
+            parts = [f"{field['name']}:{glue_type(field['type'], f'{path}.fields[{index}].type')}" for index, field in enumerate(kind["fields"])]
+            return f"struct<{','.join(parts)}>"
+    raise MirrorError(f"{path} has no Glue type")
+
+
+class NoMainBranch(MirrorError):
+    """A whole metadata file of a table to which nothing was ever committed."""
+
+
+def whole_number(low: int, high: int) -> Callable[[Any], bool]:
+    return lambda value: type(value) is int and low <= value <= high
+
+
+def word(names: str) -> Callable[[Any], bool]:
+    pattern = re.compile(names, re.IGNORECASE)
+    return lambda value: isinstance(value, str) and pattern.fullmatch(value) is not None
+
+
+INTEGER, LONG = 2**31, 2**63
+# The plain types of a metadata field, each with its test.
+PLAIN: dict[str, Callable[[Any], bool]] = {
+    "integer": whole_number(-INTEGER, INTEGER - 1),
+    "positive integer": whole_number(1, INTEGER - 1),
+    "long": whole_number(-LONG, LONG - 1),
+    "count": whole_number(0, LONG - 1),
+    "positive long": whole_number(1, LONG - 1),
+    "text": lambda value: isinstance(value, str),
+    "flag": lambda value: isinstance(value, bool),
+    "branch or tag": word("branch|tag"),
+    "struct": lambda value: value == "struct",
+    "asc or desc": word("asc|desc"),
+    "nulls-first or nulls-last": word("nulls-first|nulls-last"),
+    "type name": word(
+        "|".join(SCALAR_TYPES)
+        + r"|unknown|variant|geometry\s*(\([^)]*\))?|geography\s*(\([^,]*(,\s*\w*\s*)?\))?|fixed\[\s*\d+\s*\]|decimal\(\s*\d+\s*,\s*\d+\s*\)"
+    ),
+}
+
+
+# What the parser does without a field: it refuses the file, it accepts a field that is left out, or it also accepts a null.
+REFUSED, ACCEPTED, NULL = "refused", "accepted", "null"
+
+
+class Field(NamedTuple):
+    """A field that the parser of Iceberg reads: its name, its type and what the parser does without it. The parser reads it in ``formats`` only, and not at
+    all beside the field ``instead``, None for a field without one: no name in a file is None."""
+
+    name: str
+    kind: str
+    absent: str = REFUSED
+    formats: tuple[int, ...] = FORMATS
+    instead: str | None = None
+
+
+# Every part of a metadata file with the fields that the parsers of Iceberg 1.11.0 read (``TableMetadataParser`` and the parsers that it calls). A type is a
+# plain one, the name of a part, or a list, a map or a log of one. ``table_state`` judges the format version, which picks the fields, and the location.
+PARTS: dict[str, tuple[Field, ...]] = {
+    "metadata": (
+        Field("table-uuid", "text"),
+        Field("last-sequence-number", "long"),
+        Field("last-updated-ms", "long"),
+        Field("last-column-id", "integer"),
+        Field("current-schema-id", "integer"),
+        Field("schemas", "list of schema"),
+        Field("default-spec-id", "integer"),
+        Field("partition-specs", "list of partition spec"),
+        Field("last-partition-id", "integer"),
+        Field("default-sort-order-id", "integer"),
+        Field("sort-orders", "list of sort order"),
+        Field("next-row-id", "long", formats=(3,)),
+        Field("properties", "map of text", ACCEPTED),
+        Field("current-snapshot-id", "long", NULL),
+        Field("refs", "map of ref", ACCEPTED),
+        Field("snapshots", "list of snapshot", ACCEPTED),
+        Field("encryption-keys", "list of encryption key", ACCEPTED),
+        Field("statistics", "list of statistics file", ACCEPTED),
+        Field("partition-statistics", "list of partition statistics file", ACCEPTED),
+        Field("snapshot-log", "log of snapshot entry", ACCEPTED),
+        Field("metadata-log", "log of metadata entry", ACCEPTED),
+    ),
+    "snapshot": (
+        Field("snapshot-id", "long"),
+        Field("timestamp-ms", "long"),
+        Field("manifest-list", "text", ACCEPTED),
+        Field("manifests", "list of text", instead="manifest-list"),
+        Field("sequence-number", "long", ACCEPTED),
+        Field("parent-snapshot-id", "long", ACCEPTED),
+        Field("summary", "map of text", ACCEPTED),
+        Field("schema-id", "integer", NULL),
+        Field("first-row-id", "count", NULL),
+        Field("added-rows", "count", NULL),
+        Field("key-id", "text", NULL),
+    ),
+    "ref": (
+        Field("snapshot-id", "long"),
+        Field("type", "branch or tag"),
+        Field("min-snapshots-to-keep", "positive integer", NULL),
+        Field("max-snapshot-age-ms", "positive long", NULL),
+        Field("max-ref-age-ms", "positive long", NULL),
+    ),
+    "schema": (
+        Field("type", "struct"),
+        Field("schema-id", "integer", NULL),
+        Field("identifier-field-ids", "list of integer", NULL),
+        Field("fields", "list of column"),
+    ),
+    "column": (Field("id", "integer"), Field("name", "text"), Field("required", "flag"), Field("type", "type"), Field("doc", "text", NULL)),
+    "struct type": (Field("fields", "list of column"),),
+    "list type": (Field("element-id", "integer"), Field("element", "type"), Field("element-required", "flag")),
+    "map type": (
+        Field("key-id", "integer"),
+        Field("key", "type"),
+        Field("value-id", "integer"),
+        Field("value", "type"),
+        Field("value-required", "flag"),
+    ),
+    "partition spec": (Field("spec-id", "integer"), Field("fields", "list of partition field")),
+    "partition field": (Field("name", "text"), Field("transform", "text"), Field("source-id", "integer"), Field("field-id", "integer", ACCEPTED)),
+    "sort order": (Field("order-id", "integer"), Field("fields", "list of sort field")),
+    "sort field": (
+        Field("transform", "text"),
+        Field("source-id", "integer"),
+        Field("direction", "asc or desc"),
+        Field("null-order", "nulls-first or nulls-last"),
+    ),
+    "encryption key": (
+        Field("key-id", "text"),
+        Field("key-metadata", "text"),
+        Field("encrypted-by-id", "text", NULL),
+        Field("properties", "map of text", ACCEPTED),
+    ),
+    "statistics file": (
+        Field("snapshot-id", "long"),
+        Field("statistics-path", "text"),
+        Field("file-size-in-bytes", "long"),
+        Field("file-footer-size-in-bytes", "long"),
+        Field("blob-metadata", "list of statistics blob"),
+    ),
+    "statistics blob": (
+        Field("type", "text"),
+        Field("snapshot-id", "long"),
+        Field("sequence-number", "long"),
+        Field("fields", "list of integer"),
+        Field("properties", "map of text", ACCEPTED),
+    ),
+    "partition statistics file": (Field("snapshot-id", "long"), Field("statistics-path", "text"), Field("file-size-in-bytes", "long")),
+    "snapshot entry": (Field("timestamp-ms", "long"), Field("snapshot-id", "long")),
+    "metadata entry": (Field("timestamp-ms", "long"), Field("metadata-file", "text")),
+}
+# The parser takes two times of a log for ordered within this clock skew.
+CLOCK_SKEW_MS = 60_000
+
+
+def entries_of(value: Any) -> list[Any]:
+    """The entries of a list or an object. The parser takes a log of any other type for an empty one."""
+    return list(value.values()) if isinstance(value, dict) else value if isinstance(value, list) else []
+
+
+def unreadable(value: Any, kind: str, version: int, path: str = "") -> str | None:
+    """The first part of ``value`` that the parser of Iceberg refuses in a file of format ``version``, as its path and why. None when it reads ``value`` as a
+    ``kind``, one of ``PLAIN``, of ``PARTS`` or a list, map or log of one. The answer repeats no value and no name that the file chose, so an entry of an
+    object is named by its position."""
+    if kind in PLAIN:
+        return None if PLAIN[kind](value) else f"{path} is not {kind}"
+    if kind == "type":
+        if not isinstance(value, dict):
+            return unreadable(value, "type name", version, path)
+        if value.get("type") not in ("struct", "list", "map"):
+            return f"{path}.type is not struct, list or map"
+        kind = f"{value['type']} type"
+    shape, _, item = kind.partition(" of ")
+    if (shape == "list" and not isinstance(value, list)) or (shape not in ("list", "log") and not isinstance(value, dict)):
+        return f"{path} is not a {shape}"
+    if not item:
+        read = [field for field in PARTS[kind] if version in field.formats and (field.instead is None or field.instead not in value)]
+        missing = [field.instead or field.name for field in read if field.absent == REFUSED and field.name not in value]
+        if missing:
+            return f"{path}.{missing[0]} is missing".removeprefix(".")
+        held = [field for field in read if field.name in value and not (field.absent == NULL and value[field.name] is None)]
+        parts = [(f"{path}.{field.name}".removeprefix("."), value[field.name], field.kind) for field in held]
+    else:
+        parts = [(f"{path}[{index}]", entry, item) for index, entry in enumerate(entries_of(value))]
+    return next((found for name, entry, part in parts if (found := unreadable(entry, part, version, name)) is not None), None)
+
+
+def branches(document: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The branches and tags of a readable ``document``. Without the field, Iceberg takes the current snapshot for main."""
+    current = document.get("current-snapshot-id")
+    derived = {} if current in (None, -1) else {"main": {"snapshot-id": current, "type": "branch"}}
+    refs: Mapping[str, Any] = document.get("refs", derived)
+    return refs
+
+
+def contradiction(document: Mapping[str, Any]) -> str | None:
+    """The first rule between the fields of a readable ``document`` that Iceberg refuses to break, as the path of a field and why. None when all hold."""
+    snapshots, refs, current = document.get("snapshots", []), branches(document), document.get("current-snapshot-id")
+    listed, schemas = {item["snapshot-id"] for item in snapshots}, {item.get("schema-id") or 0 for item in document["schemas"]}
+    rules: list[tuple[bool, str]] = [
+        (document["current-schema-id"] in schemas, "current-schema-id names no schema of the file"),
+        (len(schemas) == len(document["schemas"]), "schemas holds one ID twice"),
+        (len(listed) == len(snapshots), "snapshots holds one ID twice"),
+        ("main" not in refs or refs["main"]["snapshot-id"] == current != -1, "current-snapshot-id is not the snapshot of main"),
+    ]
+    for name, key in (("partition-specs", "spec-id"), ("sort-orders", "order-id")):
+        rules.append((bool(document[name]), f"{name} is empty"))
+        rules.append((len({item[key] for item in document[name]}) == len(document[name]), f"{name} holds one ID twice"))
+    for index, item in enumerate(document["partition-specs"]):
+        numbered = sum("field-id" in field for field in item["fields"])
+        rules.append((numbered in (0, len(item["fields"])), f"partition-specs[{index}].fields has a field-id for some fields only"))
+    for index, item in enumerate(document["sort-orders"]):
+        rules.append(((item["order-id"] == 0) == (not item["fields"]), f"sort-orders[{index}].order-id is not 0 for an order without fields only"))
+    for index, item in enumerate(snapshots):
+        newer = item.get("sequence-number", 0) > document["last-sequence-number"]
+        rules.append((not newer, f"snapshots[{index}].sequence-number is higher than last-sequence-number"))
+        lineage = "manifest-list" not in item or item.get("first-row-id") is None or item.get("added-rows") is not None
+        rules.append((lineage, f"snapshots[{index}].added-rows is missing beside first-row-id"))
+    rules.append((current is None or current < 0 or current in listed, "current-snapshot-id names no snapshot of the file"))
+    for index, ref in enumerate(refs.values()):
+        rules.append((ref["snapshot-id"] in listed, f"refs[{index}] names no snapshot of the file"))
+        kept = [ref.get(rule) for rule in ("min-snapshots-to-keep", "max-snapshot-age-ms")]
+        rules.append((ref["type"].lower() == "branch" or kept == [None, None], f"refs[{index}] is a tag with a rule for the snapshots of a branch"))
+    for name in ("snapshot-log", "metadata-log"):
+        times = [*(entry["timestamp-ms"] for entry in entries_of(document.get(name))), document["last-updated-ms"]]
+        ordered = all(late - early >= -CLOCK_SKEW_MS for early, late in itertools.pairwise(times))
+        rules.append((ordered, f"{name} is not in the order of time up to last-updated-ms"))
+    return next((why for right, why in rules if not right), None)
+
+
+@dataclass(frozen=True)
+class TableState:
+    """The committed state of a table as one of its metadata files holds it."""
+
+    file: str
+    uuid: str
+    main: int
+    snapshots: Mapping[int, Mapping[str, Any]]
+    fields: Sequence[Mapping[str, Any]]
+
+
+def table_state(document: Mapping[str, Any], location: str, file: str) -> TableState:
+    """Read the metadata document of ``file`` as the committed state of the table at ``location``. The one judge of a metadata file: a new registration, one
+    that is kept and one that is unchanged all rest on it. A file that the parser of Iceberg refuses is refused by the field (``PARTS`` and
+    ``contradiction``). A field that the parser can do without may be missing, but a broken one is refused, because the parser reads it and no reader could
+    then open the table. That column IDs, default values and transforms fit the schema is not judged. The mirror adds five rules of its own: format 2 or 3, a
+    table ID, the location of the table, a schema with columns and a main that is a branch."""
+
+    def require(right: bool, why: str) -> None:
+        if not right:
+            raise MirrorError(f"{file}: {why}")
+
+    version = document.get("format-version")
+    require(type(version) is int and version in FORMATS, "format-version is not 2 or 3")
+    broken = unreadable(document, "metadata", int(version or 0)) or contradiction(document)
+    require(broken is None, str(broken))
+    require(document["table-uuid"] != "", "table-uuid is empty")
+    require(document.get("location") == location, f"location is not {location}")
+    fields = next(item["fields"] for item in document["schemas"] if (item.get("schema-id") or 0) == document["current-schema-id"])
+    require(bool(fields), "current-schema-id names a schema without columns")
+    main = branches(document).get("main")
+    if main is None:
+        raise NoMainBranch(f"{file} has no main branch")
+    require(main["type"].lower() == "branch", "refs.main is not a branch")
+    return TableState(file, document["table-uuid"], main["snapshot-id"], {item["snapshot-id"]: item for item in document["snapshots"]}, fields)
 
 
 class S3Source:
     """The table side read from the metadata files in S3, with no Spark and no Polaris. It only reads.
 
     The folder of a table is exactly ``lakehouse/<namespace>/<table>``. Its metadata files are the numbered ``<version>-<uuid>.metadata.json`` files in
-    ``metadata/``; the highest version is the newest. The committed snapshot is the one that the main branch of the newest file points to. The file for a
-    snapshot is the newest one whose main branch points to it, the same rule as the Polaris query. Anything that leaves the answer open is a ``MirrorError``.
+    ``metadata/``; the highest version is the newest. The committed snapshot is the one that the main branch of the newest file points to, and that file is the
+    one to register, the same rule as the Polaris query. Anything that leaves the answer open is a ``MirrorError``.
     """
 
     def __init__(self, s3: Any, bucket: str, namespace: str) -> None:
@@ -264,7 +547,7 @@ class S3Source:
                         raise MirrorError(f"{table}: {name} is not a numbered metadata file name")
                     found.append((int(match["version"]), item["Key"]))
             if not found:
-                raise MirrorError(f"{table}: no metadata file under {prefix}")
+                raise MirrorError(f"{NO_PUBLISH}no metadata file under {prefix}")
             if len({version for version, _ in found}) != len(found):
                 raise MirrorError(f"{table}: two metadata files carry the same version number")
             self.listed[table] = sorted(found, reverse=True)
@@ -282,27 +565,35 @@ class S3Source:
             self.documents[key] = document
         return self.documents[key]
 
-    @staticmethod
-    def main_snapshot(document: Mapping[str, Any]) -> int | None:
-        """The snapshot of the main branch, or None when the document has no branch named main."""
-        main = (document.get("refs") or {}).get("main")
-        if not isinstance(main, dict) or main.get("type", "branch") != "branch" or not isinstance(main.get("snapshot-id"), int):
-            return None
-        return int(main["snapshot-id"])
+    def read_state(self, table: str, key: str) -> TableState:
+        return table_state(self.document(key), f"s3://{self.bucket}/{self.folder(table)}", f"s3://{self.bucket}/{key}")
 
-    def committed(self, table: str) -> int:
-        """The snapshot of the main branch in the newest metadata file, after the checks that tie the file to this table."""
-        document = self.document(self.files(table)[0][1])
-        if document.get("location") != f"s3://{self.bucket}/{self.folder(table)}":
-            raise MirrorError(f"{table}: the metadata names another table location")
-        snapshot = self.main_snapshot(document)
-        if snapshot is None:
-            raise MirrorError(f"{table}: the newest metadata file has no main branch")
-        if document.get("current-snapshot-id") != snapshot:
-            raise MirrorError(f"{table}: the current snapshot is not the snapshot of main")
-        if snapshot not in [item.get("snapshot-id") for item in document.get("snapshots") or [] if isinstance(item, dict)]:
-            raise MirrorError(f"{table}: the snapshot of main is not in the snapshot list")
-        return snapshot
+    def newest(self, table: str) -> TableState:
+        """The committed state of the table now, from its newest metadata file. Without one, or without a main branch in it, there is no committed publish."""
+        try:
+            return self.read_state(table, self.files(table)[0][1])
+        except NoMainBranch as error:
+            raise MirrorError(f"{NO_PUBLISH}{error}") from error
+
+    def registered(self, config: MirrorConfig, table: str, existing: Mapping[str, Any]) -> None:
+        """Refuse the registration ``existing`` unless it is whole and names a file of this table that has the registered snapshot committed."""
+        gap = registration_gap(config, existing)
+        if gap is not None:
+            raise MirrorError(f"the registration is not whole ({gap}): nothing was changed")
+        held, root = existing["Parameters"], f"s3://{self.bucket}/"
+        file = held["metadata_location"]
+        if table_folder(file) != f"{root}{self.folder(table)}":
+            raise MirrorError(f"the registration names no metadata file of the table ({file!r}): nothing was changed")
+        try:
+            state = self.read_state(table, file.removeprefix(root))
+        except Exception as error:
+            if glue_error_code(error) != "NoSuchKey":
+                raise
+            raise MirrorError(f"the metadata file of the registration does not exist ({file}): nothing was changed") from error
+        if str(state.main) != held["hai_snapshot_id"]:
+            raise MirrorError(f"the metadata file of the registration does not have the registered snapshot on main ({file}): nothing was changed")
+        if state.uuid != self.newest(table).uuid:
+            raise MirrorError(f"the metadata file of the registration has another table-uuid than the newest one ({file}): nothing was changed")
 
     def relation(self, table: str, held: int, wanted: int) -> str:
         """How the snapshot ``held`` stands to ``wanted`` in the newest metadata file: same, ancestor, newer, unlisted or unrelated.
@@ -313,33 +604,27 @@ class S3Source:
         """
         if held == wanted:
             return "same"
-        entries = {item.get("snapshot-id"): item for item in self.document(self.files(table)[0][1]).get("snapshots") or [] if isinstance(item, dict)}
+        entries = self.newest(table).snapshots
         if held not in entries:
             return "unlisted"
         step: Any = wanted
         seen: set[Any] = set()
         while step is not None and step not in seen:
             seen.add(step)
-            step = entries.get(step, {}).get("parent-snapshot-id")
+            step = entries[step].get("parent-snapshot-id") if step in entries else None
             if step == held:
                 return "ancestor"
-        if entries[held].get("sequence-number", 0) > entries.get(wanted, {}).get("sequence-number", 0):
+        if entries[held].get("sequence-number", 0) > entries[wanted].get("sequence-number", 0):
             return "newer"
         return "unrelated"
 
     def pointer(self, table: str, snapshot_id: int) -> str | None:
-        for _, key in self.files(table):
-            if self.main_snapshot(self.document(key)) == snapshot_id:
-                return f"s3://{self.bucket}/{key}"
-        return None
+        state = self.newest(table)
+        return state.file if state.main == snapshot_id else None
 
     def columns(self, table: str) -> list[tuple[str, str]]:
-        document = self.document(self.files(table)[0][1])
-        schemas = {schema.get("schema-id"): schema for schema in document.get("schemas") or [] if isinstance(schema, dict)}
-        schema = schemas.get(document.get("current-schema-id")) or document.get("schema")
-        if not isinstance(schema, dict) or not schema.get("fields"):
-            raise MirrorError(f"{table}: the metadata has no current schema")
-        return [(str(field["name"]), glue_type(field["type"])) for field in schema["fields"]]
+        state = self.newest(table)
+        return [(field["name"], glue_type(field["type"], f"{state.file}: current schema, fields[{index}].type")) for index, field in enumerate(state.fields)]
 
 
 class DryRunGlue:
@@ -434,79 +719,204 @@ def explain(error: Exception, service: str = "Glue") -> str:
         return kind
 
 
-def current(glue: Any, database: str, table: str) -> dict[str, Any] | None:
-    try:
-        table_document: dict[str, Any] = at("Glue", glue.get_table, DatabaseName=database, Name=table)["Table"]
-        return table_document
-    except Exception as error:
-        if glue_error_code(error) == "EntityNotFoundException":
-            return None
-        raise
+# The service codes of a fault that passes, beside every answer with a server status (500 or higher).
+PASSING_CODES = frozenset({"ThrottlingException", "Throttling", "TooManyRequestsException", "OperationTimeoutException"})
 
 
-def client_config() -> Any:
-    """Short timeouts and few retries for every Glue call, so a missing network path fails fast instead of holding the publish job."""
+def passing(error: Exception) -> bool:
+    """Whether a call may work when it is sent again: no connection, no answer, a server error or a throttled call. A write that ended this way may
+    have landed."""
+    from botocore.exceptions import ConnectionError as NoConnection
+    from botocore.exceptions import HTTPClientError
+
+    response = getattr(error, "response", None)
+    answer = response.get("ResponseMetadata") if isinstance(response, Mapping) else None
+    status = answer.get("HTTPStatusCode") if isinstance(answer, Mapping) else None
+    return isinstance(error, NoConnection | HTTPClientError) or glue_error_code(error) in PASSING_CODES or (status or 0) >= 500
+
+
+def pause(budget: Budget | None) -> None:
+    """Wait before a call is repeated, never past the deadline."""
+    time.sleep(REPEAT_PAUSE if budget is None else max(0.0, min(REPEAT_PAUSE, budget.remaining())))
+
+
+def current(glue: Any, database: str, table: str, budget: Budget | None = None) -> dict[str, Any] | None:
+    """The registration of ``table``, None without one. A read that met a passing fault is sent again, ``READ_ROUNDS`` reads in all, each inside ``budget``."""
+    sent = 0
+    while True:
+        sent += 1
+        try:
+            read = functools.partial(at, "Glue", glue.get_table, DatabaseName=database, Name=table)
+            answer = read() if budget is None else budget.run(f"reading the registration of {table}", read)
+            table_document: dict[str, Any] = answer["Table"]
+            return table_document
+        except Exception as error:
+            if glue_error_code(error) == "EntityNotFoundException":
+                return None
+            if sent == READ_ROUNDS or not passing(error):
+                raise
+            pause(budget)
+
+
+def client_config(attempts: int) -> Any:
+    """Short timeouts and at most ``attempts`` requests for each call, so a missing network path fails fast instead of holding the publish job."""
     from botocore.config import Config
 
-    return Config(connect_timeout=CONNECT_SECONDS, read_timeout=READ_SECONDS, retries={"total_max_attempts": CALL_ATTEMPTS, "mode": "standard"})
+    return Config(connect_timeout=CONNECT_SECONDS, read_timeout=READ_SECONDS, retries={"total_max_attempts": attempts, "mode": "standard"})
+
+
+def guarded_client(service: Literal["glue", "s3"], attempts: int) -> Any:
+    """A client that sends no request of a ``Budget`` step after the deadline of that step."""
+    import boto3
+
+    from scripts.sdk_logs import guard_client
+
+    client = boto3.Session(region_name=os.environ["AWS_REGION"]).client(service, config=client_config(attempts))
+    guard_client(client)
+    return client
 
 
 def glue_client() -> Any:
-    import boto3
-
-    return boto3.Session(region_name=os.environ["AWS_REGION"]).client("glue", config=client_config())
+    return guarded_client("glue", GLUE_ATTEMPTS)
 
 
 def s3_client() -> Any:
-    import boto3
-
-    return boto3.Session(region_name=os.environ["AWS_REGION"]).client("s3", config=client_config())
+    return guarded_client("s3", S3_ATTEMPTS)
 
 
-# Decides, on the registration just read and before any write, whether to leave it: an outcome string keeps it, None goes on and a MirrorError refuses.
-Guard = Callable[[str, Mapping[str, Any], int], str | None]
+# Judges the registration that was just read, None for a table without one, before any write. An outcome string leaves the table as it is, None lets the write
+# go on and a MirrorError refuses it.
+Guard = Callable[[str, Mapping[str, Any] | None, int], str | None]
+# How Glue refuses a write that lost its race: the update carries an old version, the table to create exists or the table to update is gone.
+LOST_RACE = frozenset({"ConcurrentModificationException", "AlreadyExistsException", "EntityNotFoundException"})
+SUPERSEDED = "superseded by run "
+NOT_PUBLISHED = "not published yet: "
+# The one name of a table that ``register`` finds without a committed publish: never published or lost, it cannot tell which.
+NO_PUBLISH = "no committed publish found: "
+
+
+def read_again(glue: Any, database: str, table: str, budget: Budget, refused: Exception | None) -> dict[str, Any] | None:
+    """The registration for the next round of ``register``. When the write before it ended with ``refused``, a fault that leaves open whether it landed, a
+    read that fails says so."""
+    try:
+        return current(glue, database, table, budget)
+    except Exception as error:
+        if refused is None or not passing(refused):
+            raise
+        cause = str(error) if isinstance(error, MirrorError) else explain(error)
+        raise MirrorError(
+            f"a write of {database}.{table} got no usable answer ({explain(refused)}) and the registration could not be read again ({cause}): "
+            "the write may have landed, so rerun the step to register again"
+        ) from error
 
 
 def register(
     config: MirrorConfig, spec: Layer, table: str, snapshot_id: int, run_id: str, source: Source, glue: Any, budget: Budget, guard: Guard | None = None
 ) -> str:
-    """Create or move one registration to the committed snapshot's metadata file; returns created, updated or unchanged.
+    """Create or move one registration to the committed snapshot's metadata file; returns created, updated, unchanged or the outcome of ``guard``.
 
-    ``guard`` sees the registration that this call just read, the one it would replace, so a registration that lands after an earlier check is still seen.
+    ``guard`` judges the registration that each round reads, and the write of that round carries the version of the same registration, so Glue refuses it when
+    another writer came between. The table is then read and judged again, for at most ``WRITE_ROUNDS`` writes and one last read inside ``budget``. That read
+    also finds a write that landed although its answer was lost. Without a guard nothing judges what another writer registered, so the write is only repeated
+    while the registration keeps the version of the round before, and any other one ends it with the error of the write.
     """
     if not TABLE_NAME.fullmatch(table):
         raise MirrorError("the table name is not a plain lower-case name")
     pointer = budget.run(f"reading the metadata file of {table}", source.pointer, table, snapshot_id)
-    if pointer is None:
-        raise MirrorError(f"Polaris holds no metadata file for the committed snapshot {snapshot_id}: the registration was not changed")
-    if not POINTER.fullmatch(pointer):
+    if pointer is not None and not POINTER.fullmatch(pointer):
         raise MirrorError("the metadata file is not an s3:// path that ends in .metadata.json")
-    existing = budget.run(f"reading the registration of {table}", current, glue, spec.database, table)
-    if existing is not None:
-        held = existing.get("Parameters", {})
-        if held.get(config.marker) != "true":
+    columns: list[tuple[str, str]] = []
+    judged: str | None = None
+    refused: Exception | None = None
+    for sent in range(WRITE_ROUNDS + 1):
+        existing = read_again(glue, spec.database, table, budget, refused)
+        held = {} if existing is None else existing.get("Parameters", {})
+        if existing is not None and held.get(config.marker) != "true":
             raise MirrorError(f"Glue already holds {spec.database}.{table} and it is not a mirror: nothing was changed")
         kept = guard(table, existing, snapshot_id) if guard is not None else None
         if kept is not None:
             return kept
-        if held.get("metadata_location") == pointer and held.get("hai_snapshot_id") == str(snapshot_id) and held.get("hai_run_id") == run_id:
+        if pointer is None:
+            raise MirrorError(f"Polaris holds no metadata file for the committed snapshot {snapshot_id}: the registration was not changed")
+        if existing is not None and registration_gap(config, existing, pointer, snapshot_id, run_id) is None:
             return "unchanged"
-    columns = [{"Name": name, "Type": kind} for name, kind in budget.run(f"reading the columns of {table}", source.columns, table)]
-    parameters = {"table_type": "ICEBERG", "metadata_location": pointer, config.marker: "true", "hai_snapshot_id": str(snapshot_id), "hai_run_id": run_id}
-    if existing is not None and existing["Parameters"].get("metadata_location") != pointer:
-        parameters["previous_metadata_location"] = existing["Parameters"]["metadata_location"]
-    document = {
+        version = None if existing is None else existing.get("VersionId")
+        if refused is not None and guard is None and version != judged:
+            raise refused
+        if sent == WRITE_ROUNDS:
+            break
+        judged = version
+        columns = columns or budget.run(f"reading the columns of {table}", source.columns, table)
+        try:
+            return write_registration(glue, spec.database, table_input(config, table, snapshot_id, run_id, pointer, columns, existing), existing, budget)
+        except Exception as error:
+            refused = error
+            if passing(error):
+                pause(budget)
+            elif glue_error_code(error) not in LOST_RACE:
+                raise
+    cause = "" if refused is None else explain(refused)
+    raise MirrorError(f"{WRITE_ROUNDS} writes of {spec.database}.{table} did not land, the last one with {cause}: rerun the step to register it")
+
+
+def registration_parameters(config: MirrorConfig, pointer: str, snapshot: int | str, run_id: str) -> dict[str, str]:
+    return {"table_type": TABLE_FORMAT, "metadata_location": pointer, config.marker: "true", "hai_snapshot_id": str(snapshot), "hai_run_id": run_id}
+
+
+def table_folder(pointer: str) -> str:
+    return pointer.rsplit(LOCATION_CUT, 1)[0]
+
+
+def registration_gap(
+    config: MirrorConfig, existing: Mapping[str, Any], pointer: str | None = None, snapshot: int | None = None, run_id: str | None = None
+) -> str | None:
+    """The first part of the Glue table ``existing`` that an Iceberg reader or the mirror cannot use, None for a whole registration. ``pointer``, ``snapshot``
+    and ``run_id`` are the values that it must hold. Without them, any metadata file, snapshot ID and run that it names will do. It judges what ``table_input``
+    writes, so the two cannot differ. The columns are not compared."""
+    held = existing.get("Parameters") or {}
+    file, folder = str(held.get("metadata_location", "")), (existing.get("StorageDescriptor") or {}).get("Location")
+    if existing.get("TableType") != TABLE_TYPE:
+        return f"TableType is {existing.get('TableType')!r}, not {TABLE_TYPE!r}"
+    if not POINTER.fullmatch(file):
+        return f"metadata_location is no metadata file: {file!r}"
+    if folder != table_folder(file):
+        return f"Location is {folder!r}, not the table folder of {file!r}"
+    snapshot_id, run = held.get("hai_snapshot_id") if snapshot is None else snapshot, held.get("hai_run_id") if run_id is None else run_id
+    if not str(snapshot_id).isdigit():
+        return f"hai_snapshot_id is no snapshot ID: {snapshot_id!r}"
+    if not isinstance(run, str) or (run_id is None and not run):
+        return "hai_run_id is missing"
+    for name, value in registration_parameters(config, pointer or file, str(snapshot_id), run).items():
+        if held.get(name) != value:
+            return f"{name} is {held.get(name)!r}, not {value!r}"
+    return None
+
+
+def table_input(
+    config: MirrorConfig, table: str, snapshot_id: int, run_id: str, pointer: str, columns: Sequence[tuple[str, str]], existing: Mapping[str, Any] | None
+) -> dict[str, Any]:
+    """The Glue table that registers ``pointer`` in the place of ``existing``."""
+    parameters = registration_parameters(config, pointer, snapshot_id, run_id)
+    replaced = None if existing is None else existing["Parameters"].get("metadata_location")
+    if replaced is not None and replaced != pointer:
+        parameters["previous_metadata_location"] = replaced
+    return {
         "Name": table,
-        "TableType": "EXTERNAL_TABLE",
+        "TableType": TABLE_TYPE,
         "Parameters": parameters,
-        "StorageDescriptor": {"Columns": columns, "Location": pointer.rsplit(LOCATION_CUT, 1)[0]},
+        "StorageDescriptor": {"Columns": [{"Name": name, "Type": kind} for name, kind in columns], "Location": table_folder(pointer)},
     }
+
+
+def write_registration(glue: Any, database: str, document: Mapping[str, Any], existing: Mapping[str, Any] | None, budget: Budget) -> str:
+    """Send one write: a create for a table without a registration, or an update at the version of ``existing``. Returns created or updated."""
+    table = document["Name"]
     if existing is None:
         try:
-            budget.run(f"creating the registration of {table}", at, "Glue", glue.create_table, write=True, DatabaseName=spec.database, TableInput=document)
+            budget.run(f"creating the registration of {table}", at, "Glue", glue.create_table, write=True, DatabaseName=database, TableInput=document)
         except Exception as error:
             if glue_error_code(error) == "EntityNotFoundException":
-                raise MirrorError(f"database {spec.database} does not exist: apply the Athena mirror stack first") from error
+                raise MirrorError(f"database {database} does not exist: apply the Athena mirror stack first") from error
             raise
         return "created"
     budget.run(
@@ -515,7 +925,7 @@ def register(
         "Glue",
         glue.update_table,
         write=True,
-        DatabaseName=spec.database,
+        DatabaseName=database,
         TableInput=document,
         VersionId=existing["VersionId"],
     )
@@ -537,7 +947,8 @@ def mirror(
 
     ``snapshots`` maps each table to its committed snapshot ID. Each registration points at the metadata file of that snapshot, not at the live main,
     which a later publish that failed halfway may have moved. Every Spark read and Glue call runs under one absolute deadline (``budget``, which the hook
-    starts when it is entered). After it passes, no further step starts and the tables not reached are reported failed.
+    starts when it is entered). After it passes, no further step starts and the tables not reached are reported failed. The status is failed when a table
+    failed, else superseded when ``guard`` left a table to a newer run, else ok or unchanged.
     """
     wanted, reason = tables_to_mirror(config, layer, mode, list(snapshots))
     if not wanted:
@@ -550,15 +961,18 @@ def mirror(
         except Exception as error:
             outcomes[table] = "failed: " + (str(error) if isinstance(error, MirrorError) else explain(error))
     failed = [table for table, outcome in outcomes.items() if outcome.startswith("failed")]
-    status = "failed" if failed else "unchanged" if set(outcomes.values()) == {"unchanged"} else "ok"
+    superseded = [outcome for outcome in outcomes.values() if outcome.startswith(SUPERSEDED)]
+    status = "failed" if failed else "superseded" if superseded else "unchanged" if set(outcomes.values()) == {"unchanged"} else "ok"
     report: dict[str, Any] = {"status": status, "tables": outcomes}
     if failed:
         report["reason"] = "; ".join(f"{table} {outcomes[table]}" for table in failed)
+    elif superseded:
+        report["reason"] = "; ".join(f"{superseded.count(outcome)} of {len(outcomes)} tables {outcome}" for outcome in dict.fromkeys(superseded))
     return report
 
 
 def check(config: MirrorConfig, layer: str, snapshots: Mapping[str, int], source: Source, glue: Any, run_id: str) -> dict[str, Any]:
-    """Compare each table's Glue registration with the committed snapshot set's metadata file, snapshot and run. Reads only."""
+    """Compare each table's Glue registration with the committed snapshot set's metadata file, snapshot and run, and judge whether it is whole. Reads only."""
     spec = config.layers[layer]
     outcomes: dict[str, str] = {}
     for table, snapshot_id in snapshots.items():
@@ -575,23 +989,36 @@ def check(config: MirrorConfig, layer: str, snapshots: Mapping[str, int], source
                 held = found["Parameters"].get("metadata_location")
                 same_snapshot = found["Parameters"].get("hai_snapshot_id") == str(snapshot_id)
                 held_run = found["Parameters"].get("hai_run_id")
-                if held == wanted and same_snapshot and held_run == run_id:
+                gap = registration_gap(config, found, wanted, snapshot_id, run_id)
+                if gap is None:
                     outcomes[table] = "match"
-                elif held == wanted and same_snapshot:
+                elif held != wanted or not same_snapshot:
+                    outcomes[table] = f"differs: committed {wanted} (snapshot {snapshot_id}), Glue {held}"
+                elif held_run != run_id:
                     outcomes[table] = f"stale run: Glue records run {held_run}, the committed run is {run_id}"
                 else:
-                    outcomes[table] = f"differs: committed {wanted} (snapshot {snapshot_id}), Glue {held}"
+                    outcomes[table] = f"differs: {gap}"
         except Exception as error:
             outcomes[table] = "unreadable: " + (str(error) if isinstance(error, MirrorError) else explain(error))
     return {"ok": all(outcome == "match" for outcome in outcomes.values()), "tables": outcomes}
+
+
+def names_publish_run(run: Any) -> bool:
+    """Whether a registration's run is one that a publish or a bronze load records: a run ID, one of the form before the present one or a load by hand."""
+    from scripts.lakehouse import bronze_mirror
+    from scripts.lakehouse.gold_publish_record import STORED_RUN
+
+    return isinstance(run, str) and (run == bronze_mirror.HAND_RUN or any(form.fullmatch(run) for form in (STORED_RUN, bronze_mirror.RUN_ID)))
 
 
 def register_from_s3(config: MirrorConfig, layer: str, tables: Sequence[str], s3: Any, bucket: str, glue: Any, dry_run: bool = False) -> dict[str, Any]:
     """Register the published tables of one layer from their metadata files in S3. Never raises: each table's outcome is in the report.
 
     The tables are the ones the layer's publish contract names. One absolute deadline bounds every S3 read and Glue call. A table that cannot be resolved
-    is reported failed and the others go on. A registration that a publish wrote stays as it is, also when the publish lands while the metadata is read.
-    A registration is replaced only when its snapshot is an ancestor of the one to write. With ``dry_run`` nothing is written.
+    is reported failed and the others go on, also a table without a committed publish. A registration that a publish wrote stays as it is, also when the
+    publish lands while the metadata is read. One that names no run or that ``S3Source.registered`` refuses stays too and is reported failed: a rerun of the
+    publish's commit step writes it again. A registration of this command is replaced when its snapshot is an ancestor of the one to write, or when it names
+    the same snapshot and is refused. With ``dry_run`` nothing is written.
     """
     wanted, reason = tables_to_mirror(config, layer, "real", tables)
     if not wanted:
@@ -601,36 +1028,53 @@ def register_from_s3(config: MirrorConfig, layer: str, tables: Sequence[str], s3
     source = S3Source(s3, bucket, spec.namespace)
     outcomes: dict[str, str] = {}
     snapshots: dict[str, int] = {}
+
+    def keep_publish(table: str, existing: Mapping[str, Any]) -> str:
+        """The outcome of a table that a publish registered, after the proof that the registration is whole."""
+        run = existing.get("Parameters", {}).get("hai_run_id")
+        if not names_publish_run(run):
+            raise MirrorError(f"the registration names no publish run ({run!r}): nothing was changed")
+        budget.run(f"reading the registered metadata file of {table}", source.registered, config, table, existing)
+        return f"kept: registered by publish run {run}"
+
     for table in wanted:
         try:
-            held = budget.run(f"reading the registration of {table}", current, glue, spec.database, table) if TABLE_NAME.fullmatch(table) else None
-            run = (held or {}).get("Parameters", {}).get("hai_run_id")
-            if held is not None and held.get("Parameters", {}).get(config.marker) == "true" and run != S3_RUN_ID:
-                outcomes[table] = f"kept: registered by publish run {run}"
+            held = current(glue, spec.database, table, budget) if TABLE_NAME.fullmatch(table) else None
+            parameters = {} if held is None else held.get("Parameters", {})
+            if parameters.get(config.marker) == "true" and parameters.get("hai_run_id") != S3_RUN_ID:
+                outcomes[table] = keep_publish(table, held or {})
                 continue
-            snapshots[table] = budget.run(f"reading the metadata of {table}", source.committed, table)
+            snapshots[table] = budget.run(f"reading the metadata of {table}", source.newest, table).main
         except Exception as error:
             outcomes[table] = "failed: " + (str(error) if isinstance(error, MirrorError) else explain(error))
 
-    def keep_or_refuse(table: str, existing: Mapping[str, Any], snapshot_id: int) -> str | None:
-        """Leave a publish's registration, an identical snapshot and anything that is not provably older; only an ancestor registration is replaced."""
+    def keep_or_refuse(table: str, existing: Mapping[str, Any] | None, snapshot_id: int) -> str | None:
+        """Leave a publish's registration, an identical one and anything that is not provably older. Only an ancestor registration is replaced, and one at the
+        same snapshot that is not whole."""
+        if existing is None:
+            return None
         held = existing.get("Parameters", {})
-        run = held.get("hai_run_id")
-        if run != S3_RUN_ID:
-            return f"kept: registered by publish run {run}"
+        if held.get("hai_run_id") != S3_RUN_ID:
+            return keep_publish(table, existing)
         theirs = str(held.get("hai_snapshot_id", ""))
         if not theirs.isdigit():
             raise MirrorError(
-                f"the registration holds no readable snapshot ID ({theirs!r}), and cannot be shown older than snapshot {snapshot_id}: nothing was changed"
+                f"the registration holds no readable snapshot ID ({theirs!r}), and cannot be shown older than the one to write: nothing was changed"
             )
         relation = source.relation(table, int(theirs), snapshot_id)
         if relation == "same":
+            try:
+                budget.run(f"reading the registered metadata file of {table}", source.registered, config, table, existing)
+            except MirrorDeadline:
+                raise
+            except MirrorError:
+                return None
             return "unchanged"
         if relation != "ancestor":
             why = {"newer": "is newer than", "unlisted": "is not listed in the newest metadata, so it cannot be shown to be an ancestor of"}.get(
                 relation, "is not an ancestor of"
             )
-            raise MirrorError(f"the registration holds snapshot {theirs}, which {why} snapshot {snapshot_id} that register would write: nothing was changed")
+            raise MirrorError(f"the registration holds snapshot {theirs}, which {why} the snapshot that register would write: nothing was changed")
         return None
 
     if snapshots:
@@ -697,7 +1141,7 @@ def omission_decision(
 
     def in_glue() -> None:
         for name in rest:
-            if name not in kept and current(glue, database, name) is not None:
+            if name not in kept and current(glue, database, name, budget) is not None:
                 kept[name] = "a Glue table of that name exists"
 
     def in_sources() -> None:
@@ -729,12 +1173,21 @@ def bronze_table_set(tables: Iterable[str], loader_tables: Iterable[str] | None 
     return sorted({*tables, *(bronze_loader_tables() if loader_tables is None else loader_tables)})
 
 
+def model_set_tables() -> list[str]:
+    """The table of each model set of the features layer. Each set has a publish of its own, after the publish of the contract's tables."""
+    from scripts.features import feature_schema
+
+    return sorted(str(spec["table"]) for spec in feature_schema.load_schema()["model_sets"].values())
+
+
 def layer_tables(layer: str) -> list[str]:
-    """The tables a layer mirrors: those of its publish contract, and for bronze the listed tables, the loader side tables and the sources of silver."""
+    """The tables a layer mirrors: those of its publish contract, for features also the table of each model set, and for bronze the listed tables, the loader
+    side tables and the sources of silver."""
     if layer == "bronze":
         listed = {str(item["table"]) for item in json.loads(BRONZE_TABLES.read_text())["tables"]}
         return sorted({*bronze_table_set(listed), *silver_bronze_sources()})
-    return list(layer_plan(layer).tables)
+    tables = list(layer_plan(layer).tables)
+    return [*tables, *model_set_tables()] if layer == "features" else tables
 
 
 def has_metadata(s3: Any, bucket: str, table: str) -> bool:
@@ -805,15 +1258,19 @@ def layer_plan(layer: str) -> Any:
     return gold_publish.load_plan(LAYER_CONTRACTS[layer])
 
 
-def committed_set(spark: Any, layer: str) -> tuple[dict[str, int], str]:
-    """The newest committed snapshot set of the layer: the publish_runs row that a reader reads first."""
+def committed_sets(spark: Any, layer: str) -> list[tuple[dict[str, int], str]]:
+    """What the layer's ledger says is published now: for each run that is the newest to publish any table of the layer, those tables' snapshots and the run."""
     from scripts.lakehouse import gold_publish
 
-    ctx = gold_publish.Context(spark, layer_plan(layer), "00000000T000000Z-00000000", "real", Path("/nonexistent"), "", needs_sealed=False)
-    head = gold_publish.published_head(ctx)
-    if head is None:
+    ctx = gold_publish.Context(spark, layer_plan(layer), f"{layer}_00000000", "real", Path("/nonexistent"), "", needs_sealed=False)
+    newest = gold_publish.newest_rows(gold_publish.published_runs(ctx))
+    found: dict[str, dict[str, int]] = {}
+    for table in layer_tables(layer):
+        if table in newest:
+            found.setdefault(str(newest[table]["run_id"]), {})[table] = int(newest[table]["snapshot_set"][table])
+    if not found:
         raise MirrorError(f"no committed {layer} snapshot set exists")
-    return {str(name): int(snapshot) for name, snapshot in dict(head["snapshot_set"]).items()}, str(head["run_id"])
+    return [(snapshots, run) for run, snapshots in found.items()]
 
 
 def register_main(
@@ -887,18 +1344,28 @@ def main(
 
             spark = spark_session(f"glue_mirror_{args.command}", None)
             source = source or SparkSource(spark, CATALOG, config.layers[args.layer].namespace)
-            if snapshots is None or run_id is None:
-                snapshots, run_id = committed_set(spark, args.layer)
+        unpublished: list[str] = []
+        sets: Sequence[tuple[Mapping[str, int], str]]
+        if snapshots is None or run_id is None:
+            sets = committed_sets(spark, args.layer)
+            published = {table for tables_of_run, _ in sets for table in tables_of_run}
+            unpublished = [table for table in layer_tables(args.layer) if table not in published]
+        else:
+            sets = [(snapshots, run_id)]
         glue = glue or glue_client()
-        result = check(config, args.layer, snapshots, source, glue, run_id)
+        results = [check(config, args.layer, tables_of_run, source, glue, run) for tables_of_run, run in sets]
     finally:
         if spark is not None:
             spark.stop()
-    for table, outcome in result["tables"].items():
-        sys.stdout.write(f"{args.layer}.{table}: {outcome}\n")
-    if not result["ok"]:
-        sys.stderr.write(f"glue mirror check: {args.layer} differs from the committed snapshot set\n")
-    return 0 if result["ok"] else 1
+    for result in results:
+        for table, outcome in result["tables"].items():
+            sys.stdout.write(f"{args.layer}.{table}: {outcome}\n")
+    for table in unpublished:
+        sys.stdout.write(f"{args.layer}.{table}: {NOT_PUBLISHED}the publish ledger names no run that published it\n")
+    passed = all(result["ok"] for result in results)
+    if not passed:
+        sys.stderr.write(f"glue mirror check: {args.layer} differs from the committed snapshot sets\n")
+    return 0 if passed else 1
 
 
 if __name__ == "__main__":

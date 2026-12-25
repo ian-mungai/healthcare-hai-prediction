@@ -583,7 +583,7 @@ def run_host_ingest(args: list[str], env: dict[str, str], workflow: Callable[[di
     return code, out.getvalue(), err.getvalue()
 
 
-SILVER_RUN, GOLD_RUN, FEATURES_RUN = "features_5111e201", "silver_601d0001", "silver_feed0001"
+SILVER_RUN, GOLD_RUN, FEATURES_RUN = "silver_5111e201", "gold_601d0001", "features_feed0001"
 
 
 def chain_keys(**change: Any) -> dict[str, bytes]:
@@ -1163,9 +1163,9 @@ def host_ingest_ingests_the_three_recorded_layers() -> None:
 
 
 def host_ingest_fails_when_a_chain_run_names_the_old_mirror_schemas() -> None:
-    """A chain run saved before the mirror rename fails the dbt step: exit 1, no dbt workflow and no raw files write. The steps
-    before the dbt downloads still run: the chain pin reads, the bronze run lookup and the Glue source (it reads nothing of the dbt copies). Each form of the
-    old name is refused: a node placement, three-part and two-part SQL, the raw SQL fields and a key."""
+    """A chain run saved before the mirror rename fails the dbt step: exit 1 and no dbt workflow. The sources beside it still run: the Glue source before
+    it and the raw files after it (they read nothing of the dbt copies). Each form of the old name is refused: a node placement, three-part and two-part SQL,
+    the raw SQL fields and a key."""
     forms: dict[str, dict[str, Any]] = {
         "node placement": {
             "schema": "hai_mirror_silver",
@@ -1194,7 +1194,7 @@ def host_ingest_fails_when_a_chain_run_names_the_old_mirror_schemas() -> None:
                 code = host_ingest.main([*args, "raw_files"], env=env, workflow=seen.append, s3_client=FakeS3(keys), http=catalog)
         types = [config["source"]["sourceConfig"]["config"]["type"] for config in seen]
         require(code == 1 and types == ["DatabaseMetadata"], f"{label}: glue ran, dbt did not: code {code}, workflows {types}")
-        require(not catalog.calls, f"{label}: the raw files step ran after the refusal: {catalog.calls}")
+        require(catalog.patches() == 1, f"{label}: the raw files step did not run after the refusal: {catalog.calls}")
         require(f"silver/{SILVER_RUN}" in err.getvalue() and "model.hai.int_x" in err.getvalue() and "hai_mirror_silver" in err.getvalue(), err.getvalue())
 
 
@@ -1316,7 +1316,53 @@ def host_ingest_refuses_a_missing_token() -> None:
         require("OM_INGESTION_TOKEN" in err, f"{label}: {err}")
 
 
-def host_ingest_stops_at_the_first_failing_source() -> None:
+def host_ingest_runs_every_source_after_a_failing_one_and_still_fails() -> None:
+    """Whatever a source does wrong (a failure code, a refusal, a skipped dbt layer or an error it does not catch), every later source runs once, in order, and
+    the job ends with the code of the first failure."""
+    from scripts.infrastructure import (
+        openmetadata_dictionary_edges,
+        openmetadata_host_ingest,
+        openmetadata_ingest,
+        openmetadata_lineage_check,
+        openmetadata_mlmodel_edges,
+        openmetadata_raw_files,
+    )
+
+    order = ["glue", "dbt", "raw_files", "mlflow", "mlmodel_edges", "dictionary_edges", "lineage_check"]
+    keys = chain_keys() | {SILVER_CLAIM_KEY: silver_claim(BRONZE_RUN)}
+    scenarios: list[tuple[dict[str, Any], int]] = [({}, 0)]
+    scenarios += [({name: 1}, 1) for name in order]
+    scenarios += [({"raw_files": RuntimeError(BEARER_VALUE)}, 1), ({"raw_files": 1, "lineage_check": 1}, 1), ({"glue": 2, "raw_files": 1}, 2)]
+    scenarios += [({"dbt": MISSING_MANIFEST_EXIT, "raw_files": 1}, 1), ({"dbt": MISSING_MANIFEST_EXIT}, MISSING_MANIFEST_EXIT)]
+    for failures, expected in scenarios:
+        called: list[str] = []
+
+        def answer(name: str, failures: dict[str, Any] = failures, called: list[str] = called) -> int:
+            called.append(name)
+            result = failures.get(name, 0)
+            if isinstance(result, Exception):
+                raise result
+            return int(result)
+
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            mock.patch.object(openmetadata_ingest, "main", lambda arguments, **_: answer(arguments[0])),
+            mock.patch.object(openmetadata_raw_files, "write_runs", lambda *_: answer("raw_files")),
+            mock.patch.object(openmetadata_mlmodel_edges, "run", lambda *_: answer("mlmodel_edges")),
+            mock.patch.object(openmetadata_dictionary_edges, "run", lambda *_: answer("dictionary_edges")),
+            mock.patch.object(openmetadata_lineage_check, "run", lambda *_: answer("lineage_check")),
+            quiet() as (out, err),
+        ):
+            args, env = host_ingest_environment(Path(folder))
+            code = openmetadata_host_ingest.main([*args[:-2], *order], env=env, s3_client=FakeS3(dict(keys)))
+        require(called == order, f"{failures}: ran {called}")
+        require(code == expected, f"{failures}: exit {code}, not {expected}")
+        named = [name for name, result in failures.items() if result != MISSING_MANIFEST_EXIT]
+        require(all(f"{name} failed" in err.getvalue() for name in named), f"{failures}: the log names each failed source: {err.getvalue()}")
+        require(BEARER_VALUE not in out.getvalue() + err.getvalue(), "the text of an error reached the output")
+
+
+def host_ingest_reports_a_failing_workflow_by_its_class() -> None:
     seen: list[dict[str, Any]] = []
 
     def broken(config: dict[str, Any]) -> None:
@@ -1326,7 +1372,7 @@ def host_ingest_stops_at_the_first_failing_source() -> None:
     with tempfile.TemporaryDirectory() as folder:
         args, env = host_ingest_environment(Path(folder))
         code, out, err = run_host_ingest(args, env, broken, s3_client=FakeS3(chain_keys()))
-    require(code == 1 and len(seen) == 1, (code, len(seen)))
+    require(code == 1 and [item["source"]["type"] for item in seen] == ["glue", "dbt"], (code, len(seen)))
     require("RuntimeError" in err and BEARER_VALUE not in out + err, err)
 
 
@@ -1726,7 +1772,13 @@ def dag_runs_one_broker_step_with_bounds_and_no_schedule() -> None:
         f"features_run is a required run ID with no default (never latest): {features}",
     )
     require(calls == [], "importing the DAG must not start a step")
-    require(loaded.LIFETIME_CEILING_SECONDS == 14400, "the DAG bound must follow the Terraform lifetime ceiling")
+    deadline = json.loads((REPO / "config/orchestration/ecs_broker_jobs.json").read_text())["jobs"]["metadata"]["deadline_seconds"]
+    from orchestration import ecs_launch
+
+    limit = step["execution_timeout"].total_seconds()
+    shortest = deadline + ecs_launch.FIT_WAIT_SECONDS + ecs_launch.STOP_WAIT_SECONDS
+    require(limit == deadline + 1800, f"the step ends 1800 seconds after the job's own deadline of {deadline} seconds, not at {limit}")
+    require(shortest < limit, f"the step leaves room for the wait for the host and the confirmed stop: {shortest} seconds, not {limit}")
 
 
 def images_file_names_exactly_the_images_the_task_definition_takes() -> None:
@@ -1840,7 +1892,8 @@ CASES: list[Callable[[], None]] = [
     host_ingest_refuses_an_unusable_catalog_address,
     host_ingest_accepts_each_private_range_on_the_catalog_port,
     host_ingest_refuses_a_missing_token,
-    host_ingest_stops_at_the_first_failing_source,
+    host_ingest_runs_every_source_after_a_failing_one_and_still_fails,
+    host_ingest_reports_a_failing_workflow_by_its_class,
     host_ingest_keeps_the_profiler_refusal,
     bootstrap_changes_the_default_password_once_and_hands_over_a_token,
     bootstrap_marks_an_abort_when_the_server_never_gets_healthy,

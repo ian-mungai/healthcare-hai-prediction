@@ -2214,7 +2214,8 @@ def parse_committed(text: str) -> datetime:
 
 
 def reader_discovery(h: Harness) -> Check:
-    """A reader reads publish_runs first and then only the named snapshots, also while a newer publish writes its candidates."""
+    """A reader reads publish_runs first and then only the named snapshots, also while a newer publish writes its candidates. The Glue mirror reads a row that
+    another Spark session committed after its first read (``live_runs``), although the catalog of its own session keeps the table it loaded."""
     committed_baseline(h)
     spark = h.restore("r1")
     ctx = h.context(2, 2)
@@ -2223,7 +2224,11 @@ def reader_discovery(h: Harness) -> Check:
     while_writing = publish.published_head(ctx)
     view = reader_view(ctx)
     live = {n: int(m) for n, m in mains(ctx).items() if m is not None}
+    before = [row["run_id"] for row in publish.live_runs(ctx)]
+    run_steps(replace(ctx, spark=spark.newSession()), STEP_ORDER[1:])
+    after = [row["run_id"] for row in publish.live_runs(ctx)]
     return {
+        "a row that another session committed is in the next read of the ledger": bool(before) and after == [*before, ctx.run_id],
         "the head row does not change while candidates are written": bool(head["snapshot_set"]) and while_writing == head,
         "the named snapshots read the first publish's content": bool(view) and view["set"] == head["snapshot_set"],
         "the head's snapshots equal main for every table before the commit": live == head["snapshot_set"],

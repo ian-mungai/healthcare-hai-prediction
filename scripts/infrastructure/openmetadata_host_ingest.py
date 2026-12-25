@@ -6,13 +6,14 @@ copy. The ``raw_files`` source, last, writes the raw files of the bronze run tha
 onto the bronze tables (``openmetadata_raw_files``); a silver run started on ``latest`` names none, which is said and not an error. The job is a bridge
 task that holds only this one container, so the catalog is not on loopback: ``OM_API`` names the catalog API on the host's private address, and the bot token
 arrives in ``OM_INGESTION_TOKEN`` as a task secret. The token is never written to a file. Each source goes through ``openmetadata_ingest.main``, so its refusal
-of a profiling or sampling configuration, its variable check and its dbt download stay the ones of the catalog task. A dbt layer run without a
-``manifest.json`` is skipped by that source (exit 3 there); the later sources still run and the task then ends with 3, so the task fails and its alert fires.
+of a profiling or sampling configuration, its variable check and its dbt download stay the ones of the catalog task. A source that fails hides no other: every
+later source still runs, the last one writes its report, and the task ends with the code of the first failure. A dbt layer run without a ``manifest.json`` is
+skipped by that source (exit 3 there) and the task then ends with 3 when nothing else failed, so the task fails and its alert fires.
 The ``mlmodel_edges`` source draws the edges from the feature tables to the registered models. The ``dictionary_edges`` source replays the lineage events of
 the data dictionaries that the chain's bronze, silver and gold runs rebuilt, now that the Glue source has catalogued them, and reads each edge back
-(``openmetadata_dictionary_edges``); a failure fails the task by rule name after the later sources have run. The ``lineage_check`` source, last, reads the
-catalog back (``openmetadata_lineage_check``): it fails the task by rule name when a layer lists no table or no sampled table has its edge, when no pipeline
-exists or when a registered model lacks its feature set edge, and it writes its report where the project user can read it.
+(``openmetadata_dictionary_edges``). The ``lineage_check`` source, last, reads the catalog back (``openmetadata_lineage_check``): it fails the task by rule
+name when a layer lists no table, lacks a table that the chain published or has no sampled table with its edge, when the Glue mirror of a chain run did not
+succeed, when no pipeline exists or when a registered model lacks its feature set edge, and it writes its report where the project user can read it.
 Exit codes: 0 done, 1 a source failed, 2 refused, 3 done but a dbt layer was skipped for want of its manifest.json.
 Output names variables and exception classes and never prints a value.
 """
@@ -87,6 +88,7 @@ def main(
         return 1
     run = ingest.run_workflow if workflow is None else workflow
     layers: dict[str, str] = {}
+    client: Any = None
     bronze: str | None = None
     silver_digest: str | None = None  # the code digest the silver launch claim bound: the dictionary acceptance reads silver's manifest by it
     if "dbt" in options.sources or {RAW_FILES, DICTIONARY_EDGES, LINEAGE_CHECK} & set(options.sources):
@@ -118,47 +120,32 @@ def main(
         server["securityConfig"]["jwtToken"] = token
         run(config)
 
-    skipped_layers = False
-    missing_edges = 0
-    for source in options.sources:
+    def ingest_source(source: str) -> int:
+        """Run one source and return its code."""
+        from scripts.infrastructure import openmetadata_raw_files as raw_files  # imports this module, so it is loaded here
+
+        request = raw_files.http_request if http is None else http
         if source == RAW_FILES:
             if bronze is None:
                 sys.stderr.write(
                     "openmetadata_host_ingest: the silver run was started without a bronze run, so no bronze run is recorded and no raw files are written\n"
                 )
-                continue
-            from scripts.infrastructure import openmetadata_raw_files as raw_files  # imports this module, so it is loaded here
-
-            code = raw_files.write_runs(api, token, client, environment.get("DATA_BUCKET_NAME", ""), [bronze], raw_files.http_request if http is None else http)
-            if code:
-                return code
-            continue
+                return 0
+            return raw_files.write_runs(api, token, client, environment.get("DATA_BUCKET_NAME", ""), [bronze], request)
         if source == MLMODEL_EDGES:
             from scripts.infrastructure import openmetadata_mlmodel_edges as mlmodel_edges  # imports this module, so it is loaded here
-            from scripts.infrastructure import openmetadata_raw_files as raw_files
 
-            code = mlmodel_edges.run(api, token, environment, raw_files.http_request if http is None else http)
-            if code:
-                return code
-            continue
+            return mlmodel_edges.run(api, token, environment, request)
         if source == DICTIONARY_EDGES:
             from scripts.infrastructure import openmetadata_dictionary_edges as dictionary_edges
-            from scripts.infrastructure import openmetadata_raw_files as raw_files
 
-            missing_edges = dictionary_edges.run(
-                api, token, environment, raw_files.http_request if http is None else http, client, layers, bronze, silver_digest
-            )
-            continue
+            return dictionary_edges.run(api, token, environment, request, client, layers, bronze, silver_digest)
         if source == LINEAGE_CHECK:
             from scripts.infrastructure import openmetadata_lineage_check as lineage_check
-            from scripts.infrastructure import openmetadata_raw_files as raw_files
 
-            code = lineage_check.run(api, token, environment, raw_files.http_request if http is None else http, client, layers)
-            if code:
-                return code
-            continue
+            return lineage_check.run(api, token, environment, request, client, layers)
         # The empty device stands in for the token file: the token comes from the variable and is set in ``aimed`` after the placeholders are filled.
-        code = ingest.main(
+        return ingest.main(
             [
                 source,
                 "--config-dir",
@@ -174,12 +161,22 @@ def main(
             s3_client=s3_client,
             stored_layer_runs=True,
         )
-        if code == ingest.MISSING_MANIFEST_EXIT:
+
+    skipped_layers = False
+    failure = 0
+    for source in options.sources:
+        try:
+            code = ingest_source(source)
+        except Exception as error:
+            sys.stderr.write(f"openmetadata_host_ingest: {source} ended with {type(error).__name__}\n")
+            code = 1
+        if source == "dbt" and code == ingest.MISSING_MANIFEST_EXIT:
             skipped_layers = True
         elif code:
-            return code
-    if missing_edges:
-        return missing_edges
+            sys.stderr.write(f"openmetadata_host_ingest: {source} failed with exit code {code}; the later sources still run and the task then fails\n")
+            failure = failure or code
+    if failure:
+        return failure
     return ingest.MISSING_MANIFEST_EXIT if skipped_layers else 0
 
 

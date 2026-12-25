@@ -438,6 +438,31 @@ class FileUploads:
         self.objects[key] = Path(path).read_bytes()
 
 
+def the_mirror_record_is_copied_and_a_repair_replaces_it() -> None:
+    """The catalog's read-back judges a layer run by its Glue mirror record, so the upload copies it beside the run's dbt copy. A repeat after a repaired mirror
+    replaces the copy, a run without a record copies nothing and a refused copy is reported and never fails the phase."""
+    import contextlib
+    import io
+    import tempfile
+
+    from scripts.lakehouse import layer_run
+
+    for layer, run in RUNS.items():
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ, KEY_ENVIRONMENT):
+            job = layer_run.Job(layer=layer, run=run, mode="real", code=Path(folder))
+            uploads, key = FileUploads(), f"metadata/dbt/{layer}/{run}/mirror.json"
+            require(layer_run.upload_mirror_record(job, BUCKET, uploads) is False and not uploads.objects, f"{layer}: a run without a record")
+            job.publish_folder.mkdir(parents=True)
+            for status in ("failed", "ok"):
+                (job.publish_folder / "mirror.json").write_text(json.dumps({"run_id": run, "status": status}))
+                require(layer_run.upload_mirror_record(job, BUCKET, uploads) is True, f"{layer}: the record is copied")
+                require(json.loads(uploads.objects[key])["status"] == status, f"{layer}: the copy is the {status} record")
+            errors = io.StringIO()
+            with contextlib.redirect_stderr(errors), mock.patch.object(uploads, "upload_file", side_effect=OSError("denied")):
+                require(layer_run.upload_mirror_record(job, BUCKET, uploads) is False, f"{layer}: a refused copy is not reported as sent")
+            require(key in errors.getvalue() and "OSError" in errors.getvalue(), f"{layer}: {errors.getvalue()}")
+
+
 def copies_name_the_published_tables() -> None:
     """The per-run copy of every layer and gold's fixed-key copy hold the rewritten artifacts, so the catalog reads each model at its published table and
     no staging.main relation of a published model. A model with no published table is reported and left as built."""
@@ -743,6 +768,7 @@ CASES: dict[str, Callable[[], None]] = {
     "connector_config_places_the_models": connector_config_places_the_models,
     "rewrite_and_placement_agree": rewrite_and_placement_agree,
     "layer_upload_is_write_once": layer_upload_is_write_once,
+    "the_mirror_record_is_copied_and_a_repair_replaces_it": the_mirror_record_is_copied_and_a_repair_replaces_it,
     "copies_name_the_published_tables": copies_name_the_published_tables,
     "table_inputs_follow_manifest_dependencies": table_inputs_follow_manifest_dependencies,
     "ingestion_runs_once_per_layer": ingestion_runs_once_per_layer,

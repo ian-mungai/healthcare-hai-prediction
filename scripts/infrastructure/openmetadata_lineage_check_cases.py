@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import os
 import socketserver
 import tempfile
@@ -63,7 +64,12 @@ def schema_fqn(layer: str) -> str:
     return f"{found.service}.{found.database}.{found.schemas[layer]}"
 
 
+BASE_TABLES = ("feature_matrix_hospital", "feature_matrix_operations")  # two tables of the features contract, which the base run publishes
+PUBLISHED_SETS = {"m1": "features_ols_feed0001", "m2": "features_elastic_net_feed0001", "m3": "features_mixed_effects_feed0001"}  # the sets that have run
+
+
 def feature_tables() -> list[str]:
+    """The table of each model set, which the set's own features run publishes and the base run does not."""
     return sorted(spec["table"] for spec in model_sets().values())
 
 
@@ -84,7 +90,7 @@ def healthy_tables() -> dict[str, list[str]]:
         "bronze": ["raw_a", "raw_b", "raw_unread"],
         "silver": ["silver_a", "silver_b"],
         "gold": ["dim_a", "fct_b"],
-        "features": [*feature_tables(), "feature_view_x"],
+        "features": [*BASE_TABLES, *feature_tables(), "feature_view_x"],
     }
 
 
@@ -95,8 +101,8 @@ def healthy_edges() -> set[tuple[str, str]]:
         (table_fqn("bronze", "raw_b"), table_fqn("silver", "silver_b")),
         (table_fqn("silver", "silver_a"), table_fqn("gold", "dim_a")),
         (table_fqn("silver", "silver_b"), table_fqn("gold", "fct_b")),
-        (table_fqn("gold", "dim_a"), table_fqn("features", feature_tables()[0])),
-        (table_fqn("gold", "fct_b"), table_fqn("features", feature_tables()[1])),
+        (table_fqn("gold", "dim_a"), table_fqn("features", BASE_TABLES[0])),
+        (table_fqn("gold", "fct_b"), table_fqn("features", BASE_TABLES[1])),
     }
     for index, name in enumerate(model_names()):
         edges.add((table_fqn("features", feature_tables()[index % len(feature_tables())]), f"{MODEL_SERVICE}.{name}"))
@@ -225,7 +231,7 @@ def run_records(missing: tuple[str, ...] = ()) -> dict[str, bytes]:
     """The ``table_inputs.json`` of the three layer runs of the chain, naming what each published table reads, as the layer jobs leave them."""
     chain = base()
     runs = {"silver": chain.SILVER_RUN, "gold": chain.GOLD_RUN, "features": chain.FEATURES_RUN}
-    first, second = feature_tables()[:2]
+    first, second = BASE_TABLES
     tables = {
         "silver": {"silver_a": [("bronze", "raw_a")], "silver_b": [("bronze", "raw_b")]},
         "gold": {"dim_a": [("silver", "silver_a")], "fct_b": [("silver", "silver_b")]},
@@ -245,8 +251,47 @@ def run_records(missing: tuple[str, ...] = ()) -> dict[str, bytes]:
     return keys
 
 
+def mirror_key(layer: str) -> str:
+    chain = base()
+    run = {"silver": chain.SILVER_RUN, "gold": chain.GOLD_RUN, "features": chain.FEATURES_RUN}[layer]
+    return f"metadata/dbt/{layer}/{run}/mirror.json"
+
+
+def mirror_records(**change: Any) -> dict[str, bytes]:
+    """The Glue mirror record of each layer run as the publish writes it and the upload copies it. ``change`` maps a layer to fields that replace the record's,
+    or to None for a run without a record."""
+    keys: dict[str, bytes] = {}
+    for layer, tables in {"silver": ["silver_a", "silver_b"], "gold": ["dim_a", "fct_b"], "features": BASE_TABLES}.items():
+        changed = change.get(layer, {})
+        if changed is None:
+            continue
+        run_id = mirror_key(layer).split("/")[3]
+        keys[mirror_key(layer)] = json.dumps({"schema": 1, "run_id": run_id, "status": "ok", "tables": dict.fromkeys(tables, "updated"), **changed}).encode()
+    return keys
+
+
+def set_mirror_key(name: str) -> str:
+    return f"metadata/dbt/features/{PUBLISHED_SETS[name]}/mirror.json"
+
+
+def set_records(**change: Any) -> dict[str, bytes]:
+    """What the upload of each model set run in ``PUBLISHED_SETS`` leaves for the catalog: its dbt manifest, its inputs record (which names the tables of the
+    features contract and not the set's own) and its Glue mirror record. ``change`` maps a set to fields that replace the mirror record's, or to None for a
+    run whose mirror record is not there."""
+    keys: dict[str, bytes] = {}
+    for name, run_id in PUBLISHED_SETS.items():
+        folder = f"metadata/dbt/features/{run_id}"
+        inputs = {"schema": 1, "layer": "features", "run_id": run_id, "tables": {table: [] for table in BASE_TABLES}}
+        keys |= {f"{folder}/manifest.json": b"{}", f"{folder}/table_inputs.json": json.dumps(inputs).encode()}
+        changed = change.get(name, {})
+        if changed is not None:
+            record = {"schema": 1, "run_id": run_id, "status": "ok", "tables": {model_sets()[name]["table"]: "updated"}, **changed}
+            keys[set_mirror_key(name)] = json.dumps(record).encode()
+    return keys
+
+
 def store(**change: Any) -> Any:
-    return base().FakeS3({**base().chain_keys(), **run_records(), **change})
+    return base().FakeS3({**base().chain_keys(), **run_records(), **mirror_records(), **set_records(), **change})
 
 
 def run(
@@ -336,7 +381,7 @@ def a_layer_without_tables_fails_by_name() -> None:
     tables["gold"] = []
     # The features tables keep their upstream edges from the gold tables the features run read, so only gold fails.
     edges = {edge for edge in healthy_edges() if edge[1] not in (table_fqn("gold", "dim_a"), table_fqn("gold", "fct_b"))}
-    failed_rules(Catalog(tables=tables, edges=edges), expect=("tables_listed:gold", "upstream_edge:gold"))
+    failed_rules(Catalog(tables=tables, edges=edges), expect=("tables_listed:gold", "published_in_catalog:gold", "upstream_edge:gold"))
 
 
 def a_layer_with_tables_but_no_upstream_edge_fails_by_name() -> None:
@@ -419,7 +464,7 @@ def a_table_list_longer_than_one_page_is_counted_in_full() -> None:
 
 def the_sample_falls_back_to_the_listing_when_a_run_record_is_missing() -> None:
     require = base().require
-    s3 = base().FakeS3({**base().chain_keys(), **run_records(missing=("silver",))})
+    s3 = base().FakeS3({**base().chain_keys(), **run_records(missing=("silver",)), **mirror_records()})
     code, out, err, s3 = run(Catalog(), s3)
     require(code == 0, f"{code} {err}")
     report = report_of(s3)
@@ -432,10 +477,10 @@ def the_sample_falls_back_to_the_listing_when_a_run_record_is_missing() -> None:
 def the_sample_is_capped_per_layer() -> None:
     require = base().require
     tables = healthy_tables()
-    tables["silver"] = [f"silver_{index:03d}" for index in range(60)]
+    tables["silver"] = ["silver_a", "silver_b", *(f"silver_{index:03d}" for index in range(58))]
     edges = {*healthy_edges(), *((table_fqn("bronze", "raw_a"), table_fqn("silver", name)) for name in tables["silver"])}
     catalog = Catalog(tables=tables, edges=edges)
-    s3 = base().FakeS3(base().chain_keys())
+    s3 = base().FakeS3({**base().chain_keys(), **mirror_records()})
     code, out, err, s3 = run(catalog, s3)
     require(code == 0, f"{code} {err}")
     silver = report_of(s3)["layers"]["silver"]
@@ -444,20 +489,175 @@ def the_sample_is_capped_per_layer() -> None:
     require(len(lineage_calls) <= 4 * check().SAMPLE_LIMIT, f"{len(lineage_calls)} lineage reads")
 
 
-def published_tables_missing_from_the_catalog_are_reported_not_failed() -> None:
+def a_published_table_missing_from_the_catalog_fails_by_name() -> None:
+    """One good edge proves nothing about the other tables: a table that the run published, by its inputs record or by its mirror record, must be listed."""
     require = base().require
     tables = healthy_tables()
     tables["gold"] = ["dim_a"]
     edges = {edge for edge in healthy_edges() if table_fqn("gold", "fct_b") not in edge}
-    code, out, err, s3 = run(Catalog(tables=tables, edges=edges))
+    _, err, s3 = failed_rules(Catalog(tables=tables, edges=edges), expect=("published_in_catalog:gold",))
+    require(report_of(s3)["layers"]["gold"]["published_not_in_catalog"] == ["fct_b"] and "fct_b" in err, report_of(s3)["layers"]["gold"])
+    # The inputs record of the run is missing: its mirror record still names what it published.
+    s3 = base().FakeS3({**base().chain_keys(), **run_records(missing=("gold",)), **mirror_records()})
+    failed_rules(Catalog(tables=tables, edges=edges), expect=("published_in_catalog:gold",), s3=s3)
+
+
+def a_bronze_table_that_silver_reads_must_be_in_the_catalog_unless_it_left_the_scope() -> None:
+    require = base().require
+    tables = healthy_tables()
+    tables["bronze"] = ["raw_a", "raw_unread"]
+    edges = {edge for edge in healthy_edges() if edge[0] != table_fqn("bronze", "raw_b")}
+    _, err, _ = failed_rules(Catalog(tables=tables, edges=edges), expect=("published_in_catalog:bronze",))
+    require("raw_b" in err, err)
+    left = json.loads((Path(__file__).resolve().parents[2] / "config/lakehouse/bronze_leaving_scope.json").read_text())["tables"][0]["table"]
+    records = {key: body.replace(b"raw_b", left.encode()) for key, body in run_records().items()}
+    code, _, err, s3 = run(Catalog(tables=tables, edges=edges), base().FakeS3({**base().chain_keys(), **records, **mirror_records()}))
+    require(code == 0, f"a table that left the bronze scope is not registered on purpose: {code} {err}")
+    require(report_of(s3)["layers"]["bronze"]["published_not_in_catalog"] == [], report_of(s3)["layers"]["bronze"])
+
+
+def a_run_whose_mirror_did_not_succeed_fails_by_name() -> None:
+    """The publish stays committed when its Glue mirror fails, so the catalog can hold the registrations of an earlier run: the run's record must say ok or
+    unchanged, for this run and for each of its tables."""
+    require = base().require
+    broken: dict[str, dict[str, Any] | None] = {
+        "missing": None,
+        "deadline passed": {"status": "failed", "reason": "the mirror deadline of 300 seconds passed", "tables": {}},
+        "superseded": {
+            "status": "superseded",
+            "reason": "1 of 2 tables superseded by run gold_4567cdef",
+            "tables": {"dim_a": "superseded by run gold_4567cdef", "fct_b": "updated"},
+        },
+        "of another run": {"run_id": base().SILVER_RUN},
+        "no tables": {"tables": {}},
+        "one table failed under an ok status": {"tables": {"dim_a": "updated", "fct_b": "failed: AccessDeniedException from Glue"}},
+        "not a table map": {"tables": ["dim_a"]},
+        "no status": {"status": None},
+        "a published table without an outcome": {"tables": {"dim_a": "updated"}},
+        "an outcome that is a list": {"tables": {"dim_a": "updated", "fct_b": ["updated"]}},
+        "an outcome that is an object": {"tables": {"dim_a": "updated", "fct_b": {"updated": "updated"}}},
+        "an outcome that is null": {"tables": {"dim_a": "updated", "fct_b": None}},
+    }
+    for label, change in broken.items():
+        s3 = base().FakeS3({**base().chain_keys(), **run_records(), **mirror_records(gold=change)})
+        _, err, s3 = failed_rules(Catalog(), expect=("mirror_registered:gold",), s3=s3)
+        require(mirror_key("gold") in err, f"{label}: the failure names the record: {err}")
+    s3 = base().FakeS3({**base().chain_keys(), **run_records(), **mirror_records(), mirror_key("features"): b"not json"})
+    failed_rules(Catalog(), expect=("mirror_registered:features",), s3=s3)
+    code, _, err, _ = run(Catalog(), store(**mirror_records(gold={"status": "unchanged", "tables": {"dim_a": "unchanged", "fct_b": "unchanged"}})))
+    require(code == 0, f"a repeat that found nothing to change is a success: {code} {err}")
+
+
+def a_published_table_without_a_mirror_outcome_fails_by_name() -> None:
+    """The mirror record must name every table that the run published by its inputs record: a record that leaves one out proves nothing about it, although the
+    catalog still lists the table from an earlier run."""
+    require = base().require
+    for layer, tables in {"silver": ("silver_a", "silver_b"), "gold": ("dim_a", "fct_b"), "features": BASE_TABLES}.items():
+        s3 = store(**mirror_records(**{layer: {"tables": {tables[0]: "updated"}}}))
+        _, err, _ = failed_rules(Catalog(), expect=(f"mirror_registered:{layer}",), s3=s3)
+        require(tables[1] in err and mirror_key(layer) in err, f"{layer}: the failure names the table and the record: {err}")
+
+
+def a_correct_run_whose_published_names_are_not_recorded_passes_and_says_so() -> None:
+    """The inputs record is copied best effort and a carried silver run records no table, so neither fails a run whose mirror record is good. The rule then
+    says that the names were not compared. A first publish registers every table as created."""
+    require = base().require
+    silver = json.dumps({"schema": 1, "layer": "silver", "run_id": base().SILVER_RUN, "tables": {}}).encode()
+    created = mirror_records(gold={"tables": {"dim_a": "created", "fct_b": "created"}})
+    missing = {key: body for key, body in store(**created).keys.items() if key != f"metadata/dbt/gold/{base().GOLD_RUN}/table_inputs.json"}
+    code, _, err, s3 = run(Catalog(), base().FakeS3(missing))
+    require(code == 0, f"a run without an inputs record: {code} {err}")
+    details = {item["rule"]: item["detail"] for item in report_of(s3)["rules"]}
+    require("names no published table" in details["mirror_registered:gold"], details["mirror_registered:gold"])
+    require("names no published table" not in details["mirror_registered:silver"], details["mirror_registered:silver"])
+    carried = store(**{f"metadata/dbt/silver/{base().SILVER_RUN}/table_inputs.json": silver})
+    code, _, err, s3 = run(Catalog(), carried)
+    found = verdicts(report_of(s3))
+    require(found["mirror_registered:silver"] == "pass" and found["published_in_catalog:silver"] == "pass", f"a carried silver run: {err}")
+
+
+def a_model_set_that_published_without_a_good_mirror_fails_by_its_name() -> None:
+    """Each model set publishes its one table in a run of its own, named after the base run. Its mirror record is judged like a layer's, so a table that an
+    earlier run registered hides no failed registration."""
+    require = base().require
+    code, _, err, s3 = run(Catalog())
     require(code == 0, f"{code} {err}")
-    require(report_of(s3)["layers"]["gold"]["published_not_in_catalog"] == ["fct_b"], report_of(s3)["layers"]["gold"])
+    found = {rule.split(":")[1] for rule in verdicts(report_of(s3)) if rule.startswith("mirror_registered:")}
+    require(found == {"silver", "gold", "features", "ols", "elastic_net", "mixed_effects"}, f"only the sets that have run are judged: {found}")
+    sets = {item["set"]: item["published"] for item in report_of(s3)["model_sets"]}
+    require(sets == {name: name in PUBLISHED_SETS for name in model_sets()}, f"the report says which sets have run: {sets}")
+    broken: dict[str, dict[str, Any] | None] = {
+        "missing": None,
+        "failed": {"status": "failed", "reason": "the mirror deadline of 300 seconds passed", "tables": {}},
+        "of the base run": {"run_id": base().FEATURES_RUN},
+        "the table of another set": {"tables": {"feature_matrix_m1": "updated"}},
+        "a failed outcome": {"tables": {"feature_matrix_m2": "failed: AccessDeniedException from Glue"}},
+        "an outcome that is a list": {"tables": {"feature_matrix_m2": ["updated"]}},
+    }
+    for label, change in broken.items():
+        keys = {key: body for key, body in store().keys.items() if key != set_mirror_key("m2")}
+        records = set_records(m2=change)
+        s3 = base().FakeS3({**keys, **records})
+        _, err, _ = failed_rules(Catalog(), expect=("mirror_registered:elastic_net",), s3=s3)
+        require("m2 (Elastic Net)" in err and set_mirror_key("m2") in err, f"{label}: the failure names the set and the record: {err}")
+
+
+def a_features_run_that_is_no_base_run_fails_by_name() -> None:
+    """The DAG takes only a base run. A start by hand with the run of one model set ends with a named rule and a report, not with an exception."""
+    from scripts.infrastructure import openmetadata_lineage_check as check
+
+    require = base().require
+    client = check.Client(lambda *_, **__: (200, {}), {}, math.inf)
+    try:
+        check.read_sets(client, store(), "example-data-bucket", PUBLISHED_SETS["m2"])
+    except check.CheckFailed as error:
+        require(error.rule == "model_sets" and PUBLISHED_SETS["m2"] in str(error), f"{error.rule}: {error}")
+    else:
+        raise AssertionError("the run of a model set was read as a base run")
+
+
+def a_model_set_folder_that_cannot_be_listed_is_not_read_as_a_set_that_has_not_run() -> None:
+    from botocore.exceptions import ClientError
+
+    require = base().require
+    folder = f"metadata/dbt/features/{PUBLISHED_SETS['m2']}/"
+    for label, answer in {"refused": ClientError({"Error": {"Code": "AccessDenied"}}, "ListObjectsV2"), "incomplete": {"KeyCount": 0}}.items():
+        s3 = store()
+        listing = s3.list_objects_v2
+
+        def list_objects(answer: Any = answer, listing: Any = listing, **arguments: Any) -> Any:
+            if arguments["Prefix"] != folder:
+                return listing(**arguments)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        s3.list_objects_v2 = list_objects
+        _, err, _ = failed_rules(Catalog(), expect=("mirror_registered:elastic_net",), s3=s3)
+        require("cannot be listed" in err and folder in err, f"{label}: {err}")
+
+
+def a_mirror_that_the_configuration_switches_off_fails_no_run() -> None:
+    """With the mirror off in ``config/lakehouse/athena_mirror.json`` a publish writes no record and registers no table, on purpose."""
+    require = base().require
+    from orchestration import ecs_lineage
+
+    document = json.loads((ecs_lineage.ROOT / ecs_lineage.MIRROR_FILE).read_text())
+    tables = healthy_tables()
+    tables["gold"] = ["dim_a"]
+    edges = {edge for edge in healthy_edges() if table_fqn("gold", "fct_b") not in edge}
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "athena_mirror.json"
+        path.write_text(json.dumps({**document, "enabled": False}))
+        with mock.patch.object(ecs_lineage, "MIRROR_FILE", path):
+            code, _, err, _ = run(Catalog(tables=tables, edges=edges), base().FakeS3({**base().chain_keys(), **run_records(), **set_records(m2=None)}))
+    require(code == 0, f"{code} {err}")
 
 
 def a_refused_report_write_fails_the_task_and_still_prints_the_summary() -> None:
     require = base().require
     key = f"lakehouse/metadata_checks/lineage/{base().FEATURES_RUN}/report.json"
-    s3 = base().FakeS3({**base().chain_keys(), **run_records()}, deny_put={key})
+    s3 = base().FakeS3({**base().chain_keys(), **run_records(), **mirror_records()}, deny_put={key})
     code, out, err, s3 = run(Catalog(), s3)
     require(code == 1, f"{code} {err}")
     summary = summary_of(out)
@@ -531,7 +731,7 @@ def a_bronze_table_needs_an_edge_to_a_silver_table_and_a_silver_table_one_from_i
     edges |= {(table_fqn("gold", "dim_a"), table_fqn("silver", "silver_a")), (table_fqn("gold", "fct_b"), table_fqn("silver", "silver_b"))}
     failed_rules(Catalog(edges=edges), expect=("upstream_edge:bronze", "upstream_edge:silver"))
     # Without a run record the listing is sampled, and a bronze table still needs a silver table downstream.
-    s3 = base().FakeS3(base().chain_keys())
+    s3 = base().FakeS3({**base().chain_keys(), **mirror_records()})
     failed_rules(Catalog(edges=edges), expect=("upstream_edge:bronze",), s3=s3)
 
 
@@ -604,7 +804,7 @@ def a_table_the_run_record_lists_without_inputs_counts_no_stale_edge() -> None:
     chain = base()
     silver = {"schema": 1, "layer": "silver", "run_id": chain.SILVER_RUN, "tables": {"silver_a": [], "silver_b": []}}
     records = {**run_records(), f"metadata/dbt/silver/{chain.SILVER_RUN}/table_inputs.json": json.dumps(silver).encode()}
-    s3 = chain.FakeS3({**chain.chain_keys(), **records})
+    s3 = chain.FakeS3({**chain.chain_keys(), **records, **mirror_records()})
     # The catalog still holds the stale bronze to silver edges: a record that says silver reads nothing makes them no evidence of a resolved input.
     failed_rules(Catalog(), expect=("upstream_edge:silver", "upstream_edge:bronze"), s3=s3)
 
@@ -805,7 +1005,15 @@ CASES: list[Callable[[], None]] = [
     a_table_list_longer_than_one_page_is_counted_in_full,
     the_sample_falls_back_to_the_listing_when_a_run_record_is_missing,
     the_sample_is_capped_per_layer,
-    published_tables_missing_from_the_catalog_are_reported_not_failed,
+    a_published_table_missing_from_the_catalog_fails_by_name,
+    a_bronze_table_that_silver_reads_must_be_in_the_catalog_unless_it_left_the_scope,
+    a_run_whose_mirror_did_not_succeed_fails_by_name,
+    a_published_table_without_a_mirror_outcome_fails_by_name,
+    a_correct_run_whose_published_names_are_not_recorded_passes_and_says_so,
+    a_model_set_that_published_without_a_good_mirror_fails_by_its_name,
+    a_features_run_that_is_no_base_run_fails_by_name,
+    a_model_set_folder_that_cannot_be_listed_is_not_read_as_a_set_that_has_not_run,
+    a_mirror_that_the_configuration_switches_off_fails_no_run,
     a_refused_report_write_fails_the_task_and_still_prints_the_summary,
     a_task_without_the_data_key_writes_no_report_and_still_prints_the_summary,
     a_rerun_reads_only_and_writes_the_same_key,

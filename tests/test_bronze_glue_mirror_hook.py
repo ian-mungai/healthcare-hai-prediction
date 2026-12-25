@@ -860,11 +860,12 @@ def deadline_on(clock: Any = None) -> Any:
 
     def make(seconds: float, *arguments: Any, **keywords: Any) -> Any:
         keywords.pop("started", None)
-        budget = real(seconds, clock=clock, started=clock(), **keywords) if clock is not None else real(seconds, *arguments, **keywords)
+        budget = real(seconds, *arguments, **keywords)
         made.append(budget)
         return budget
 
-    with mock.patch.object(glue_mirror, "Budget", side_effect=make):
+    mirror_time = glue_mirror.time if clock is None else SimpleNamespace(monotonic=clock, sleep=glue_mirror.time.sleep)
+    with mock.patch.object(glue_mirror, "Budget", side_effect=make), mock.patch.object(glue_mirror, "time", mirror_time):
         yield made
 
 
@@ -1032,13 +1033,13 @@ def test_a_worker_that_is_dispatched_after_the_deadline_starts_neither_a_read_no
     ready, release, done = threading.Event(), threading.Event(), threading.Event()
     started: list[float] = []
     workers: list[Any] = []
-    clock = SimpleNamespace(now=100.0)
+    budget = glue_mirror.Budget(0.12)
 
     def make_thread(*, target: Any, daemon: bool) -> Any:
         def held() -> None:
             ready.set()
             if caller_waits:
-                clock.now = 102.0
+                time.sleep(max(0.0, budget.end - time.monotonic()) + 0.01)
             else:
                 release.wait(3)
             try:
@@ -1046,10 +1047,12 @@ def test_a_worker_that_is_dispatched_after_the_deadline_starts_neither_a_read_no
             finally:
                 done.set()
 
-        workers.append(real_thread(target=held, daemon=daemon))
-        return workers[-1]
+        worker = real_thread(target=held, daemon=daemon)
+        workers.append(worker)
+        if caller_waits:
+            return SimpleNamespace(start=worker.start, join=lambda _: worker.join(3), is_alive=worker.is_alive)
+        return worker
 
-    budget = glue_mirror.Budget(2, clock=lambda: clock.now) if caller_waits else glue_mirror.Budget(0.12)
     with mock.patch.object(glue_mirror.threading, "Thread", side_effect=make_thread):
         try:
             budget.run("a probe", lambda: started.append(time.monotonic()), write=write)

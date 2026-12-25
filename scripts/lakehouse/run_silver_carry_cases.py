@@ -230,7 +230,7 @@ class CatalogSpark:
 
     def sql(self, text: str) -> Rows:
         self.statements.append(text)
-        if text.startswith(("DESCRIBE NAMESPACE", "CREATE NAMESPACE")):
+        if text.startswith(("DESCRIBE NAMESPACE", "CREATE NAMESPACE")) or re.fullmatch(r"REFRESH TABLE [\w.]+\.publish_runs", text):
             return Rows([])
         if text.startswith("CREATE TABLE IF NOT EXISTS"):
             require(text.split()[5].endswith(".publish_runs"), text)

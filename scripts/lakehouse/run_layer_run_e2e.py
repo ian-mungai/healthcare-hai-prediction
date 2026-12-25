@@ -664,6 +664,8 @@ def commit(job: Job, publish: Path, namespace: str) -> None:
         bucket_write(key)
     receipt = {"run_id": job.run, "backup_sha256": sha_of(publish / "backup.json"), "snapshot_set": snapshot_set, "state": "committed"}
     (publish / "commit.json").write_text(json.dumps(receipt, sort_keys=True) + "\n")
+    mirror = {"run_id": job.run, "status": "ok", "tables": dict.fromkeys(snapshot_set, "updated")}
+    (publish / "mirror.json").write_text(json.dumps(mirror, sort_keys=True) + "\n")
 
 
 def plan_backup_prefix(job: Job) -> str:
@@ -757,6 +759,7 @@ class FakeS3:
             if Key in DBT_COPIES:
                 raise BotoClientError({"Error": {"Code": "PreconditionFailed"}}, "PutObject")  # what S3 answers a write-once put of a stored key
             DBT_COPIES[Key] = Body.encode() if isinstance(Body, str) else Body
+            shared_write("dbt_copy", key=Key)
             return {}
         require(Bucket == BUCKET and Key.startswith("lakehouse/layer_runs/"), (Bucket, Key))
         if IfNoneMatch == "*" and Key in STATE:
@@ -967,7 +970,10 @@ def case_silver_chain(case: Case) -> None:
     require(len(model("publish_runs.json", [])) == 1, "one publish_runs row")
     require(kinds().index("publish_runs") > max(index for index, kind in enumerate(kinds()) if kind == "table"), "publish_runs is the last catalog write")
     prefix = f"lakehouse/layer_runs/silver/{SILVER_RUN}/"
-    require(bool(UPLOADS) and all(key.startswith(prefix) for _, key in UPLOADS), UPLOADS)
+    outside = [key for _, key in UPLOADS if not key.startswith(prefix)]
+    require(
+        len(UPLOADS) > 1 and outside == [f"metadata/dbt/silver/{SILVER_RUN}/mirror.json"], f"only the catalog's mirror copy is outside the prefix: {outside}"
+    )
     require(not any("/snapshot/" in key or "staging.duckdb" in key or "silver_input" in key for _, key in UPLOADS), "bulk files are not uploaded")
     require("publish acceptance passed" in case.out, case.out)
 
@@ -987,8 +993,15 @@ def case_gold_and_features_chain(case: Case) -> None:
     require(not any(name.startswith(("features_work/", "gold_input/", "snapshot/")) for name in sent), f"bulk files are not uploaded: {sent}")
     order = [(item["kind"], item.get("key", "").rsplit("/", 1)[-1]) for item in writes()]
     require(order.index(("upload", "commit.json")) < order.index(("feast", "")), "the evidence of a committed publish is uploaded before Feast can fail")
-    dbt_keys = sorted(key for _, key in UPLOADS if key.startswith("metadata/dbt/"))
+    mirrors = [f"metadata/dbt/{layer}/{run}/mirror.json" for layer, run in (("silver", SILVER_RUN), ("gold", GOLD_RUN), ("features", FEATURES_RUN))]
+    dbt_uploads = [key for _, key in UPLOADS if key.startswith("metadata/dbt/")]
+    require([key for key in dbt_uploads if key.endswith("/mirror.json")] == mirrors, f"each run's mirror record is copied for the catalog: {dbt_uploads}")
+    dbt_keys = sorted(set(dbt_uploads) - set(mirrors))
     require(dbt_keys == ["metadata/dbt/manifest.json", "metadata/dbt/run_results.json"], f"the gold run publishes its dbt files for the catalog: {dbt_keys}")
+    catalog = [item["key"] for item in writes() if item["kind"] in ("upload", "dbt_copy") and item["key"].startswith("metadata/dbt/")]
+    for layer, run in (("silver", SILVER_RUN), ("gold", GOLD_RUN), ("features", FEATURES_RUN)):
+        first = next(key for key in catalog if key.startswith(f"metadata/dbt/{layer}/{run}/"))
+        require(first in mirrors, f"the mirror record is the first copy of a run, so a listed folder without one is a failure: {first}")
     for layer in ("silver", "gold", "features"):
         copies = sorted(key.rsplit("/", 1)[1] for key in DBT_COPIES if key.startswith(f"metadata/dbt/{layer}/"))
         require(
@@ -1037,7 +1050,9 @@ def case_dbt_upload_failure_does_not_fail_the_gold_upload(case: Case) -> None:
         codes = case.chain("gold")
     require(codes == [0] * 7, (codes, case.err))
     require(any(key.startswith("lakehouse/layer_runs/gold/") for _, key in UPLOADS), "the run folder still uploads")
-    require(not any(key.startswith("metadata/dbt/") for _, key in UPLOADS), "the refused dbt files are not recorded as uploaded")
+    accepted = [key for _, key in UPLOADS if key.startswith("metadata/dbt/")]
+    require(accepted == [f"metadata/dbt/silver/{SILVER_RUN}/mirror.json"], f"the refused files of the gold run are not recorded as uploaded: {accepted}")
+    require(f"the mirror record was not copied to metadata/dbt/gold/{GOLD_RUN}/mirror.json" in case.err, case.err)
     require("dbt" in case.err and "not uploaded" in case.err, f"the failure must be reported: {case.err}")
 
 
