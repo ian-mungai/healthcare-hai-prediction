@@ -20,21 +20,33 @@ The report of silver is the input of the gold report (a passed report). Every wa
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import logging
 import os
 import stat
 import tempfile
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from botocore.exceptions import BotoCoreError, ClientError
-
 from orchestration import archive_reader
-from orchestration.ecs_adapter import FamilyNames, end_reason, stored_failure
+from orchestration.ecs_adapter import (
+    FamilyNames,
+    MalformedAnswer,
+    body_bytes,
+    end_reason,
+    error_code,
+    mapping,
+    member,
+    members,
+    next_token,
+    optional_member,
+    refusal_code,
+    stored_failure,
+)
 from orchestration.ecs_launch import S3LaunchStore, launch_record_prefix
 from orchestration.ecs_preflight import CODE_RUN
 from scripts.lakehouse import layer_acceptance as acceptance
@@ -42,6 +54,7 @@ from scripts.lakehouse import layer_acceptance as acceptance
 LAYERS = ("silver", "gold")
 DEFAULT_DIRECTORY = Path("/opt/airflow/logs/layer_reports")
 LISTING_PREFIX = "lakehouse/"
+VERSION_MARKERS = (("KeyMarker", "NextKeyMarker"), ("VersionIdMarker", "NextVersionIdMarker"))  # each request argument and the member that names it
 LISTING_LIMIT = acceptance.LIMIT
 ARCHIVE_LIMIT = acceptance.ARCHIVE_LIMIT
 DEADLINE_SECONDS = 720.0  # the evidence task stops at 15 minutes
@@ -76,8 +89,24 @@ class ReportAccess:
 
 
 def aws_error(action: str, error: Exception) -> ReportError:
-    code = str(error.response.get("Error", {}).get("Code", "")) if isinstance(error, ClientError) else type(error).__name__
-    return ReportError(f"{action} failed ({code or 'ClientError'})")
+    return ReportError(f"{action} failed ({error if isinstance(error, MalformedAnswer) else error_code(error)})")
+
+
+def asked(action: str, call: Callable[..., Any], **arguments: Any) -> Any:
+    """The answer of one client call. Whatever the client raises is a ``ReportError``."""
+    try:
+        return call(**arguments)
+    except Exception as error:
+        raise aws_error(action, error) from None
+
+
+@contextlib.contextmanager
+def answered(action: str) -> Iterator[None]:
+    """The checks of one answer: an answer in another form is a ``ReportError``, because it is no evidence."""
+    try:
+        yield
+    except MalformedAnswer as error:
+        raise aws_error(action, error) from None
 
 
 def folder_of(access: ReportAccess, layer: str, run: str) -> Path:
@@ -120,24 +149,29 @@ def list_versions(s3: Any, bucket: str, limit: int, deadline: float) -> tuple[li
     deleted: list[dict[str, Any]] = []
     markers: dict[str, str] = {}
     size = 0
+    what = "the lakehouse version listing"
     while True:
-        try:
-            reply = s3.list_object_versions(Bucket=bucket, Prefix=LISTING_PREFIX, **markers)
-        except (ClientError, BotoCoreError) as error:
-            raise aws_error("the lakehouse version listing", error) from None
-        for item in reply.get("Versions") or []:
-            versions.append({"key": item["Key"], "version": item["VersionId"], "etag": item.get("ETag", ""), "bytes": item.get("Size", 0)})
-            size += 96 + len(item["Key"]) + len(item["VersionId"]) + len(item.get("ETag", ""))
-        for item in reply.get("DeleteMarkers") or []:
-            deleted.append({"key": item["Key"], "version": item["VersionId"]})
-            size += 48 + len(item["Key"]) + len(item["VersionId"])
+        reply = asked(what, s3.list_object_versions, Bucket=bucket, Prefix=LISTING_PREFIX, **markers)
+        with answered(what):
+            truncated = member(reply, "IsTruncated", bool)
+            # S3 leaves out a list that would be empty, and names the next markers on a truncated page only.
+            for item in members(reply, "Versions", dict) if "Versions" in reply else []:
+                key, version, etag = (member(item, name, str) for name in ("Key", "VersionId", "ETag"))
+                versions.append({"key": key, "version": version, "etag": etag, "bytes": member(item, "Size", int)})
+                size += 96 + len(key) + len(version) + len(etag)
+            for item in members(reply, "DeleteMarkers", dict) if "DeleteMarkers" in reply else []:
+                key, version = (member(item, name, str) for name in ("Key", "VersionId"))
+                deleted.append({"key": key, "version": version})
+                size += 48 + len(key) + len(version)
+            markers = {argument: optional_member(reply, name, str) or "" for argument, name in VERSION_MARKERS}
         if size > limit:
             raise ReportError("the lakehouse version listing is larger than the report limit")
         if time.monotonic() > deadline:
             raise ReportError("the lakehouse version listing did not finish before its deadline")
-        if not reply.get("IsTruncated"):
+        if any(markers.values()) != truncated or all(markers.values()) != truncated:
+            raise ReportError(f"{what} does not say whether a page is the last one")
+        if not truncated:
             return versions, deleted
-        markers = {"KeyMarker": reply["NextKeyMarker"], "VersionIdMarker": reply["NextVersionIdMarker"]}
 
 
 def listing_document(layer: str, run: str, listed: tuple[list[dict[str, Any]], list[dict[str, Any]]]) -> dict[str, Any]:
@@ -194,13 +228,10 @@ def save_before_listing(access: ReportAccess, layer: str, run: str, limit: int =
 
 def read_object(access: ReportAccess, key: str, limit: int, what: str) -> bytes:
     try:
-        reply = access.s3.get_object(Bucket=access.bucket, Key=key)
-        data: bytes = reply["Body"].read(limit + 1)
-    except ClientError as error:
-        if str(error.response.get("Error", {}).get("Code", "")) == "NoSuchKey":
+        data = body_bytes(access.s3.get_object(Bucket=access.bucket, Key=key), limit + 1)
+    except Exception as error:
+        if refusal_code(error) == "NoSuchKey":
             raise ReportError(f"{what} is missing") from None
-        raise aws_error(f"the read of {what}", error) from None
-    except BotoCoreError as error:
         raise aws_error(f"the read of {what}", error) from None
     if len(data) > limit:
         raise ReportError(f"{what} is larger than its limit")
@@ -213,14 +244,14 @@ def code_run_of(identity: Mapping[str, Any], task: Mapping[str, Any]) -> str:
     recorded = identity.get("code_run")
     if not isinstance(recorded, str) or not CODE_RUN.fullmatch(recorded):
         raise ReportError("the recorded code run of the job's layer_run.json is missing or malformed")
-    overrides = task.get("overrides")
-    containers = overrides.get("containerOverrides") if isinstance(overrides, dict) else None
     named: list[object] = []
-    for item in containers if isinstance(containers, list) else []:
-        environment = item.get("environment") if isinstance(item, dict) else None
-        if environment is not None and not isinstance(environment, list):
-            raise ReportError("the environment overrides of the stopped task are malformed")
-        named += [entry.get("value") for entry in environment or [] if isinstance(entry, dict) and entry.get("name") == "CODE_RUN_ID"]
+    try:
+        overrides = optional_member(task, "overrides", dict) or {}  # ECS leaves out each part of the overrides that a task was started without
+        for item in members(overrides, "containerOverrides", dict) if "containerOverrides" in overrides else []:
+            for entry in members(item, "environment", dict) if "environment" in item else []:
+                named += [entry.get("value")] if member(entry, "name", str) == "CODE_RUN_ID" else []
+    except MalformedAnswer:
+        raise ReportError("the environment overrides of the stopped task are malformed") from None
     if not named or any(value != recorded for value in named):
         raise ReportError("the CODE_RUN_ID overrides of the stopped task do not all name the code run that the job recorded in its layer_run.json")
     return recorded
@@ -233,21 +264,22 @@ def staged_contract(access: ReportAccess, run: str, digest: str, limit: int, dea
     key = f"lakehouse/run_stage/{run}/inputs/code.tar.gz"
     try:
         reply = access.s3.get_object(Bucket=access.bucket, Key=key)
-    except ClientError as error:
-        if str(error.response.get("Error", {}).get("Code", "")) == "NoSuchKey":
+    except Exception as error:
+        if refusal_code(error) == "NoSuchKey":
             raise ReportError("the staged code archive is missing") from None
         raise aws_error("the read of the staged code archive", error) from None
-    except BotoCoreError as error:
-        raise aws_error("the read of the staged code archive", error) from None
-    body = reply["Body"]
-    if int(reply.get("ContentLength", 0)) > limit:
+    with answered("the read of the staged code archive"):
+        body, length = mapping(reply).get("Body"), member(reply, "ContentLength", int)
+    if not hasattr(body, "read"):
+        raise ReportError("the staged code archive was answered without a body")
+    if length > limit:
         archive_reader.release(body, archive_reader.LIMITS.close_seconds)
         raise ReportError("the staged code archive is larger than its limit")
     try:
         return acceptance.contract_from_source(body, digest, deadline, limit)
     except acceptance.AcceptanceError as error:
         raise ReportError(str(error)) from None
-    except (ClientError, BotoCoreError) as error:
+    except Exception as error:
         raise aws_error("the read of the staged code archive", error) from None
 
 
@@ -284,34 +316,37 @@ def launch_files(access: ReportAccess, layer: str, run: str, target: Path) -> st
 
 def task_description(access: ReportAccess, task_arn: str) -> dict[str, Any]:
     """The description of the one task, in the form the report reads: the fields the checks use and the exit state of each container."""
-    try:
-        reply = access.ecs.describe_tasks(cluster=access.cluster, tasks=[task_arn])
-    except (ClientError, BotoCoreError) as error:
-        raise aws_error("the ECS task description", error) from None
-    tasks = reply.get("tasks") or []
-    if reply.get("failures") or len(tasks) != 1:
-        raise ReportError("ECS describes no single task for the started task ARN")
-    task = tasks[0]
-    kept = {name: task.get(name) for name in ("taskArn", "taskDefinitionArn", "lastStatus", "overrides")}
-    kept["containers"] = [{name: item.get(name) for name in ("name", "lastStatus", "exitCode")} for item in task.get("containers") or []]
+    what = "the ECS task description"
+    reply = asked(what, access.ecs.describe_tasks, cluster=access.cluster, tasks=[task_arn])
+    with answered(what):
+        tasks = members(reply, "tasks", dict)
+        if members(reply, "failures", dict) or len(tasks) != 1:
+            raise ReportError("ECS describes no single task for the started task ARN")
+        task = tasks[0]
+        kept: dict[str, Any] = {name: member(task, name, str) for name in ("taskArn", "taskDefinitionArn", "lastStatus")}
+        # ECS leaves out the overrides of a task without any, and the status and the exit code of a container that never ran.
+        kept["overrides"] = optional_member(task, "overrides", dict)
+        kept["containers"] = [
+            {"name": member(item, "name", str), "lastStatus": optional_member(item, "lastStatus", str), "exitCode": optional_member(item, "exitCode", int)}
+            for item in members(task, "containers", dict)
+        ]
     return {"failures": [], "tasks": [kept]}
 
 
 def running_facts(access: ReportAccess, layer: str, deadline: float) -> dict[str, Any]:
     """The ECS tasks of the layer's host family that run now."""
     arns: list[str] = []
-    token: dict[str, str] = {}
+    token: str | None = None
     while True:
-        try:
-            reply = access.ecs.list_tasks(cluster=access.cluster, family=access.names.of(layer), desiredStatus="RUNNING", **token)
-        except (ClientError, BotoCoreError) as error:
-            raise aws_error("the ECS task list", error) from None
-        arns += [str(arn) for arn in reply.get("taskArns") or []]
-        if not reply.get("nextToken"):
+        page = {"nextToken": token} if token else {}
+        reply = asked("the ECS task list", access.ecs.list_tasks, cluster=access.cluster, family=access.names.of(layer), desiredStatus="RUNNING", **page)
+        with answered("the ECS task list"):
+            arns += members(reply, "taskArns", str)
+            token = next_token(reply)
+        if token is None:
             break
         if time.monotonic() > deadline:
             raise ReportError("the ECS task list did not finish before its deadline")
-        token = {"nextToken": str(reply["nextToken"])}
     return {"taskArns": arns}
 
 
@@ -320,11 +355,13 @@ def container_instance_ids(access: ReportAccess, arns: list[str]) -> list[str]:
     ids: list[str] = []
     for start in range(0, len(arns), 100):
         batch = arns[start : start + 100]
-        described = access.ecs.describe_container_instances(cluster=access.cluster, containerInstances=batch)
-        items = described.get("containerInstances") or []
-        if described.get("failures") or sorted(str(item.get("containerInstanceArn")) for item in items) != sorted(batch):
-            raise ReportError("the description of the active container instances does not resolve every listed container instance")
-        ids += [str(item["ec2InstanceId"]) for item in items]
+        what = "the description of the active container instances"
+        described = asked(what, access.ecs.describe_container_instances, cluster=access.cluster, containerInstances=batch)
+        with answered(what):
+            items = members(described, "containerInstances", dict)
+            if members(described, "failures", dict) or sorted(member(item, "containerInstanceArn", str) for item in items) != sorted(batch):
+                raise ReportError(f"{what} does not resolve every listed container instance")
+            ids += [member(item, "ec2InstanceId", str) for item in items]
     return ids
 
 
@@ -333,30 +370,27 @@ def host_facts(access: ReportAccess, deadline: float) -> dict[str, Any]:
     requested after ``deadline`` (a ``time.monotonic`` value)."""
     if not access.host_group:
         raise ReportError("HAI_LAUNCH_HOST_GROUP is not set in the Airflow service environment")
-    try:
-        groups = access.autoscaling.describe_auto_scaling_groups(AutoScalingGroupNames=[access.host_group]).get("AutoScalingGroups") or []
+    what = "the host description"
+    reply = asked(what, access.autoscaling.describe_auto_scaling_groups, AutoScalingGroupNames=[access.host_group])
+    with answered(what):
+        groups = members(reply, "AutoScalingGroups", dict)
         if len(groups) != 1:
             raise ReportError("the host auto scaling group is not found exactly once")
-        containers: list[str] = []
-        token: dict[str, str] = {}
-        while True:
-            if time.monotonic() > deadline:
-                raise ReportError("the host description did not finish before its deadline")
-            reply = access.ecs.list_container_instances(cluster=access.cluster, status="ACTIVE", **token)
-            containers += container_instance_ids(access, [str(arn) for arn in reply.get("containerInstanceArns") or []])
-            if not reply.get("nextToken"):
-                break
-            token = {"nextToken": str(reply["nextToken"])}
-    except (ClientError, BotoCoreError) as error:
-        raise aws_error("the host description", error) from None
-    except KeyError:
-        raise ReportError("the description of a container instance lacks its EC2 instance ID") from None
-    group = groups[0]
-    return {
-        "desired_capacity": group.get("DesiredCapacity"),
-        "group_instances": [str(item["InstanceId"]) for item in group.get("Instances") or []],
-        "container_instances": containers,
-    }
+        desired = member(groups[0], "DesiredCapacity", int)
+        instances = [member(item, "InstanceId", str) for item in members(groups[0], "Instances", dict)]
+    containers: list[str] = []
+    token: str | None = None
+    while True:
+        if time.monotonic() > deadline:
+            raise ReportError("the host description did not finish before its deadline")
+        page = {"nextToken": token} if token else {}
+        reply = asked(what, access.ecs.list_container_instances, cluster=access.cluster, status="ACTIVE", **page)
+        with answered(what):
+            arns, token = members(reply, "containerInstanceArns", str), next_token(reply)
+        containers += container_instance_ids(access, arns)
+        if token is None:
+            break
+    return {"desired_capacity": desired, "group_instances": instances, "container_instances": containers}
 
 
 def save_closing_evidence(access: ReportAccess, layer: str, run: str, limit: int = LISTING_LIMIT, seconds: float = DEADLINE_SECONDS) -> Path:
@@ -418,13 +452,10 @@ def carry_record(access: ReportAccess, layer: str, run: str) -> bytes | None:
         return None
     key = f"lakehouse/layer_runs/{layer}/{run}/{acceptance.CARRY_RECORD}"
     try:
-        reply = access.s3.get_object(Bucket=access.bucket, Key=key)
-        data: bytes = reply["Body"].read(acceptance.LIMIT + 1)
-    except ClientError as error:
-        if str(error.response.get("Error", {}).get("Code", "")) in ("NoSuchKey", "AccessDenied"):
+        data = body_bytes(access.s3.get_object(Bucket=access.bucket, Key=key), acceptance.LIMIT + 1)
+    except Exception as error:
+        if refusal_code(error) in ("NoSuchKey", "AccessDenied"):
             return None
-        raise aws_error(f"the read of the run record {acceptance.CARRY_RECORD}", error) from None
-    except BotoCoreError as error:
         raise aws_error(f"the read of the run record {acceptance.CARRY_RECORD}", error) from None
     if len(data) > acceptance.LIMIT:
         raise ReportError(f"the run record {acceptance.CARRY_RECORD} is larger than its limit")

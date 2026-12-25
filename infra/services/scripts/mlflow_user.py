@@ -179,14 +179,19 @@ def quiet_sdk_logs() -> Iterator[None]:
 
 
 def parameter(ssm: Any, name: str) -> str | None:
-    """The decrypted value of a parameter, or None when it does not exist."""
+    """The decrypted value of a parameter, or None when it does not exist. A failed read and an answer without a text value are refused by the name alone."""
     try:
         with quiet_sdk_logs():
-            return str(ssm.get_parameter(Name=name, WithDecryption=True)["Parameter"]["Value"])
+            answer = ssm.get_parameter(Name=name, WithDecryption=True)
     except Exception as error:
         if type(error).__name__ == "ParameterNotFound":
             return None
-        raise
+        raise Refused(f"the parameter {name} could not be read ({type(error).__name__})") from None
+    found = answer.get("Parameter") if isinstance(answer, dict) else None
+    value = found.get("Value") if isinstance(found, dict) else None
+    if not isinstance(value, str):
+        raise Refused(f"the parameter {name} was answered without a text value")
+    return value
 
 
 def ensure_user(url: str, admin: tuple[str, str], user: str, credential: str, deadline: float) -> None:

@@ -59,30 +59,19 @@ import sys
 import threading
 import time
 import urllib.parse
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
 from botocore.config import Config
-from botocore.exceptions import BotoCoreError, ClientError
 
 from orchestration.ecs_adapter import FamilyNames
 from scripts import data_key, resource_peaks
 from scripts.infrastructure import secret_store
+from scripts.infrastructure.aws_answers import error_code, refusal_code
 from scripts.lakehouse import bronze_writer, catalog_restore, polaris_writer, principal_credentials
-from scripts.lakehouse.catalog_setup_state import (
-    RESOLVE,
-    CatalogState,
-    Deadline,
-    LaunchGuard,
-    LaunchSpec,
-    PendingMark,
-    StateError,
-    client_options,
-    error_code,
-    run_bounded,
-)
+from scripts.lakehouse.catalog_setup_state import RESOLVE, CatalogState, Deadline, LaunchGuard, LaunchSpec, PendingMark, StateError, client_options, run_bounded
 
 CATALOG = catalog_restore.CATALOG
 POLARIS_HOST = "127.0.0.1"
@@ -169,20 +158,43 @@ def writable_names() -> frozenset[str]:
     return frozenset(name for pair in configured_pairs().values() for name in pair)
 
 
-class UnconfirmedWrite(secret_store.SecretStoreError):
+class UnconfirmedWrite(secret_store.UnansweredWrite):
     """A pair write that may still commit after the step gave up on it; the launch hold stays until the owner clears it."""
 
 
 class PairVault(secret_store.SecretStore):
-    """Parameter Store through the project profile: writes only the fourteen AWS Polaris pair names and reads those and the Polaris root secret."""
+    """Parameter Store through the project profile: writes only the fourteen AWS Polaris pair names and reads those and the Polaris root secret.
 
-    def __init__(self, parameters: Any, deadline: float | None = None, clock: Clock = time.monotonic, pending: PendingMark | None = None) -> None:
-        super().__init__(parameters)
-        self.deadline, self.clock, self.pending = deadline, clock, pending
+    ``confirm_hold`` refuses unless the launch hold of this run, which is the services apply lock, still has the run's token. With it a pair is written under
+    that hold; without it a write takes the lock itself, as every other secret write does.
+    """
 
-    def bounded(self, deadline: float, clock: Clock = time.monotonic, pending: PendingMark | None = None) -> PairVault:
+    def __init__(
+        self,
+        parameters: Any,
+        deadline: float | None = None,
+        clock: Clock = time.monotonic,
+        pending: PendingMark | None = None,
+        writer: Any = None,
+        confirm_hold: Callable[[], None] | None = None,
+    ) -> None:
+        super().__init__(parameters, writer=writer)
+        self.deadline, self.clock, self.pending, self.confirm_hold = deadline, clock, pending, confirm_hold
+
+    def bounded(
+        self, deadline: float, clock: Clock = time.monotonic, pending: PendingMark | None = None, confirm_hold: Callable[[], None] | None = None
+    ) -> PairVault:
         """The same store with every pair read and write held to the absolute deadline; ``pending`` is the principal's pending-write mark."""
-        return PairVault(self.parameters, deadline, clock, pending or self.pending)
+        return PairVault(self.parameters, deadline, clock, pending or self.pending, self.writer, confirm_hold or self.confirm_hold)
+
+    @contextlib.contextmanager
+    def locked(self, name: str, token: str) -> Iterator[None]:
+        if self.confirm_hold is None:
+            with super().locked(name, token):
+                yield
+            return
+        self.confirm_hold()
+        yield
 
     def within_deadline[T](self, call: Callable[[], T], what: str) -> T:
         if self.deadline is None:
@@ -250,18 +262,15 @@ class PairVault(secret_store.SecretStore):
             raise secret_store.SecretStoreError(f"{name} is not an AWS Polaris pair name")
         try:
             reply = self.parameters.get_parameter(Name=name, WithDecryption=False)
-        except (ClientError, BotoCoreError) as error:
-            if self.code(error) == "ParameterNotFound":
+        except Exception as error:
+            if refusal_code(error) == "ParameterNotFound":
                 return {"name": name, "present": False}
             raise self.failure("describing", name, error) from None
-        parameter = reply.get("Parameter") or {}
-        return {
-            "name": name,
-            "present": True,
-            "type": parameter.get("Type"),
-            "version": parameter.get("Version"),
-            "data_type": parameter.get("DataType"),
-        }
+        kind, data_type = (secret_store.answer_text(reply, "Parameter", member) for member in ("Type", "DataType"))
+        version = reply["Parameter"].get("Version") if kind is not None else None
+        if kind is None or data_type is None or type(version) is not int:
+            raise secret_store.SecretStoreError(f"secret {name} was answered without its type, version and data type")
+        return {"name": name, "present": True, "type": kind, "version": version, "data_type": data_type}
 
 
 class CatalogRequest:
@@ -777,13 +786,13 @@ def ensure_principal(
                 outcome = principal_credentials.ensure_credentials(
                     principal=role,
                     names=configured_pairs()[identity],
-                    vault=vault.bounded(until, request.clock, pending=state.pending(role)),
+                    vault=vault.bounded(until, request.clock, pending=state.pending(role), confirm_hold=functools.partial(guard.confirm, hold.token, deadline)),
                     request=request.bounded(until),
                     access=access,
                     check=check,
                     lock=contextlib.nullcontext(),
                 )
-            except UnconfirmedWrite as error:
+            except secret_store.UnansweredWrite as error:
                 hold.keep()
                 raise UnconfirmedWrite(
                     f"{error}; the host launch hold stays so no job starts on an unknown pair: clear it with {RESOLVE} {hold.token}"
@@ -940,13 +949,13 @@ class HostServices:
         try:
             left = deadline.left("the caller identity")
             reply = run_bounded(lambda: self.bounded_client("sts", left).get_caller_identity(), deadline, "the caller identity")
-            arn = str(reply["Arn"])
         except StateError as error:
             raise SetupError("deadline", str(error)) from None
-        except (ClientError, BotoCoreError, KeyError) as error:
-            raise SetupError(
-                "identity", f"the caller identity could not be read ({error_code(error) if isinstance(error, ClientError | BotoCoreError) else 'KeyError'})"
-            ) from None
+        except Exception as error:
+            raise SetupError("identity", f"the caller identity could not be read ({error_code(error)})") from None
+        arn = secret_store.answer_text(reply, "Arn")
+        if arn is None:
+            raise SetupError("identity", "the caller identity was answered without an ARN")
         if not arn.startswith(self.expected_identity):
             raise SetupError("identity", "the caller is not the catalog setup task role")
 
@@ -956,7 +965,7 @@ class HostServices:
         return self.root
 
     def vault(self) -> PairVault:
-        return PairVault(self.client("ssm"))
+        return PairVault(self.client("ssm"), writer=self.session.client("ssm", config=secret_store.write_config()))
 
     def backup_store(self, window: Deadline) -> catalog_restore.Store:
         return catalog_restore.LiveStore(self.bounded_client("s3", window.left("the backup store")), self.bucket, deadline=window.end, clock=window.clock)

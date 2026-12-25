@@ -39,6 +39,7 @@ from orchestration.training_contract import RUN_ID as RUN_ID_PATTERN
 from scripts import s3_listing
 from scripts.acquisition.raw_root import RAW_ROOT
 from scripts.infrastructure import openmetadata_host_ingest as host_ingest
+from scripts.infrastructure.aws_answers import MalformedAnswer, body_bytes, error_code, mapping, member, members, refusal_code
 from scripts.lakehouse.dbt_catalog_artifacts import mirror_schemas
 
 START = "<!-- hai-raw-files:start -->"
@@ -90,8 +91,6 @@ def acquisition_index(s3: Any, bucket: str) -> dict[tuple[str, str], dict[str, A
     a refused one
     stops the write by its key.
     """
-    from botocore.exceptions import BotoCoreError, ClientError
-
     from scripts.acquisition import completion_record as records
 
     found: list[tuple[str, str]] = []
@@ -101,27 +100,26 @@ def acquisition_index(s3: Any, bucket: str) -> dict[tuple[str, str], dict[str, A
         seen: list[dict[str, str]] = []
         while options is not None:
             try:
-                page = s3.list_objects_v2(Bucket=bucket, Prefix=prefix, **options)
-            except ClientError as error:
-                raise WriteFailed(f"{prefix}: {error.response.get('Error', {}).get('Code', 'ClientError')}") from None
-            except BotoCoreError as error:
-                raise WriteFailed(f"{prefix}: {type(error).__name__}") from None
+                page = mapping(s3.list_objects_v2(Bucket=bucket, Prefix=prefix, **options))
+            except Exception as error:
+                raise WriteFailed(f"{prefix}: {error_code(error)}") from None
 
             def refuse(reason: str, prefix: str = prefix) -> WriteFailed:
                 return WriteFailed(f"{prefix}: {reason}")
 
             options = s3_listing.following(page, s3_listing.OBJECTS, refuse, seen)
-            found += [(root, item["Key"]) for item in page.get("Contents", [])]
+            try:  # S3 leaves out a list that would be empty
+                found += [(root, member(item, "Key", str)) for item in (members(page, "Contents", dict) if "Contents" in page else [])]
+            except MalformedAnswer:
+                raise WriteFailed(f"{prefix}: the listing holds a malformed record") from None
             if len(found) > MAX_RECORDS:
                 raise WriteFailed(f"{prefix}: more than {MAX_RECORDS} completion records")
     index: dict[tuple[str, str], dict[str, Any]] = {}
     for root, key in sorted(found):
         try:
-            body = s3.get_object(Bucket=bucket, Key=key)["Body"].read(RECORD_BYTES + 1)
-        except ClientError as error:
-            raise WriteFailed(f"{key}: {error.response.get('Error', {}).get('Code', 'ClientError')}") from None
-        except BotoCoreError as error:
-            raise WriteFailed(f"{key}: {type(error).__name__}") from None
+            body = body_bytes(s3.get_object(Bucket=bucket, Key=key), RECORD_BYTES + 1)
+        except Exception as error:
+            raise WriteFailed(f"{key}: {error_code(error)}") from None
         if len(body) > RECORD_BYTES:
             raise WriteFailed(f"{key}: larger than {RECORD_BYTES} bytes")
         try:
@@ -193,8 +191,6 @@ def merged(description: str, block: str) -> str:
 
 def run_blocks(s3: Any, bucket: str, run: str) -> dict[str, str]:
     """The block of each table the bronze run loaded, from its run record."""
-    from botocore.exceptions import BotoCoreError, ClientError
-
     from orchestration import raw_lineage
     from orchestration.ecs_lineage import EvidenceUnavailable, LineageRefused, S3Evidence
 
@@ -206,8 +202,6 @@ def run_blocks(s3: Any, bucket: str, run: str) -> dict[str, str]:
         objects, snapshots = raw_lineage.loaded_objects(record, key, run)
     except (LineageRefused, EvidenceUnavailable) as error:
         raise WriteFailed(str(error)) from None
-    except (ClientError, BotoCoreError) as error:
-        raise WriteFailed(f"{key}: {type(error).__name__}") from None
     acquisition = acquisition_index(s3, bucket)
     return {
         table: block_text(table, run, key, [item for item in objects if item["table"] == table], snapshots[table], acquisition, bucket)
@@ -268,18 +262,14 @@ def recorded_order(s3: Any, bucket: str, runs: Sequence[str]) -> list[str]:
     """
     from datetime import UTC, datetime
 
-    from botocore.exceptions import BotoCoreError, ClientError
-
     stored = []
     for run in sorted(set(runs)):
         try:
-            moment = s3.head_object(Bucket=bucket, Key=RECORD_KEY.format(run=run))["LastModified"]
-        except ClientError as error:
-            if str(error.response.get("Error", {}).get("Code")) not in ("404", "NoSuchKey", "NotFound"):
-                raise WriteFailed(f"{RECORD_KEY.format(run=run)}: {type(error).__name__}") from None
+            moment = member(s3.head_object(Bucket=bucket, Key=RECORD_KEY.format(run=run)), "LastModified", datetime)
+        except Exception as error:
+            if refusal_code(error) not in ("404", "NoSuchKey", "NotFound"):
+                raise WriteFailed(f"{RECORD_KEY.format(run=run)}: {error_code(error)}") from None
             moment = datetime.min.replace(tzinfo=UTC)
-        except BotoCoreError as error:
-            raise WriteFailed(f"{RECORD_KEY.format(run=run)}: {type(error).__name__}") from None
         stored.append((moment, run))
     return [run for _, run in sorted(stored)]
 

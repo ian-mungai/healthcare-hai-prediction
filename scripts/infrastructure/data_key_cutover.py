@@ -86,10 +86,10 @@ from typing import Any
 
 import boto3
 from botocore.config import Config
-from botocore.exceptions import BotoCoreError, ClientError
 
 from scripts import data_key
 from scripts.infrastructure import data_key_policy
+from scripts.infrastructure.aws_answers import body_bytes, mapping, member, refusal_code, refused
 from scripts.infrastructure.policy_form import PolicyFormError, PolicyStatement, parse_policy
 from scripts.infrastructure.render_project_config import (
     CREDENTIAL_VARIABLES,
@@ -179,7 +179,7 @@ def parse(data: bytes, digest: str) -> Record:
     refusal = f"the data key cutover record cannot be trusted ({RECORD_KEY} in the project bucket); find out what wrote it before any other step"
     try:
         document = json.loads(data)
-    except ValueError:
+    except (ValueError, RecursionError):
         raise Refused(refusal) from None
     if not isinstance(document, dict) or set(document) != FIELDS or not all(isinstance(value, str) for value in document.values()):
         raise Refused(refusal)
@@ -196,12 +196,10 @@ def fetch(target: Deployment) -> tuple[Record, str] | None:
     unreadable = f"the data key cutover record could not be read from the project bucket ({RECORD_KEY}), so no step that depends on it may run"
     try:
         answer = s3_client(target).get_object(Bucket=target.bucket, Key=RECORD_KEY)
-        data, tag = answer["Body"].read(), str(answer["ETag"])
-    except ClientError as error:
-        if error.response.get("Error", {}).get("Code") == "NoSuchKey":
+        data, tag = body_bytes(answer), member(answer, "ETag", str)
+    except Exception as error:
+        if refusal_code(error) == "NoSuchKey":
             return None
-        raise Refused(unreadable) from None
-    except (BotoCoreError, OSError, KeyError):
         raise Refused(unreadable) from None
     return parse(data, target.digest), tag
 
@@ -245,20 +243,29 @@ def load(root: Path, target: Deployment) -> Record | None:
 
 def keep(root: Path, target: Deployment, held: Record, tag: str | None) -> None:
     """Write the durable record: a create when ``tag`` is None, else a replacement of exactly the object that was read. The write names the data key once the
-    record names one. The cache follows."""
+    record names one. The cache follows. Only a refusal of S3 and a request that was never sent show that nothing was written."""
     condition = {"IfNoneMatch": "*"} if tag is None else {"IfMatch": tag}
     body = encoded(held, target.digest)
+    writer = s3_client(target, once=True)
     try:
-        s3_client(target).put_object(
-            Bucket=target.bucket,
-            Key=RECORD_KEY,
-            Body=body,
-            **condition,
-            **(data_key.put_arguments({data_key.VARIABLE: held.data_key_arn}) if held.data_key_arn else {}),
+        mapping(
+            writer.put_object(
+                Bucket=target.bucket,
+                Key=RECORD_KEY,
+                Body=body,
+                **condition,
+                **(data_key.put_arguments({data_key.VARIABLE: held.data_key_arn}) if held.data_key_arn else {}),
+            )
         )
-    except (BotoCoreError, ClientError):
+    except data_key.DataKeyError as error:
+        raise Refused(f"the data key cutover record was not written: {error}") from None
+    except Exception as error:
         raise Refused(
-            f"the data key cutover record could not be written to the project bucket ({RECORD_KEY}), or it changed meanwhile; run the command again"
+            f"the data key cutover record was not written to the project bucket ({RECORD_KEY}: the write was refused, the record changed meanwhile or the "
+            "request was not sent), so nothing was written; run the command again"
+            if refused(error)
+            else f"the write of the data key cutover record to the project bucket is unconfirmed ({RECORD_KEY}): it got no answer that shows its outcome, so "
+            "the bucket may hold the new record; run the command again, which reads the record first"
         ) from None
     cache(root, held, target.digest)
 
@@ -316,11 +323,11 @@ def live_key_policy(target: Deployment, key: str) -> str:
     )
     try:
         client = kms_client(target)
-        described = client.describe_key(KeyId=key)["KeyMetadata"]["Arn"]
-        policy = client.get_key_policy(KeyId=key, PolicyName="default")["Policy"]
-    except (BotoCoreError, ClientError, KeyError, TypeError):
+        described = member(member(client.describe_key(KeyId=key), "KeyMetadata", dict), "Arn", str)
+        policy = member(client.get_key_policy(KeyId=key, PolicyName="default"), "Policy", str)
+    except Exception:
         raise Refused(refusal) from None
-    if described != key or not isinstance(policy, str):
+    if described != key:
         raise Refused(refusal)
     return policy
 

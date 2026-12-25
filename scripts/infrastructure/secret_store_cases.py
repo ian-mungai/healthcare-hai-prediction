@@ -25,6 +25,7 @@ import threading
 import time
 from collections.abc import Callable, Iterable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
@@ -140,6 +141,11 @@ def refusal(call: Callable[[], Any]) -> str | None:
     return None
 
 
+def secrets_only(simulated: Callable[..., Any], real: Callable[..., Any]) -> Callable[..., Any]:
+    """A put that behaves as ``simulated`` for a secret and as the service does for the apply lock."""
+    return lambda **arguments: real(**arguments) if arguments["Name"] == secret_store.APPLY_LOCK else simulated(**arguments)
+
+
 def store_behaviour(root: Path) -> dict[str, bool]:
     """First use creates, a rerun changes nothing, each write is read back, a missing permission names the secret and no value is in any message."""
     began = time.time() - 1
@@ -177,19 +183,19 @@ def store_behaviour(root: Path) -> dict[str, bool]:
         stand_in.denied.add("GetParameter")
         denied_read = refusal(lambda: store.get(NAME))
         stand_in.denied.clear()
-        real_put = store.parameters.put_parameter
+        real_put = store.writer.put_parameter
 
         def racing(**arguments: Any) -> Any:
             stand_in.values[arguments["Name"]] = "winner-" + sentinel
             return real_put(**arguments)
 
-        store.parameters.put_parameter = racing
+        store.writer.put_parameter = secrets_only(racing, real_put)
         raced, raced_created = store.ensure(secret_store.POLARIS_READER_CLIENT_ID, lambda: "loser-" + sentinel)
 
         def altering(**arguments: Any) -> Any:
             return real_put(**{**arguments, "Value": arguments["Value"] + "-altered"})
 
-        store.parameters.put_parameter = altering
+        store.writer.put_parameter = secrets_only(altering, real_put)
         readback = refusal(lambda: store.put(secret_store.POLARIS_GOLD_CLIENT_ID, sentinel + "-readback"))
         retyped_name = next(name for name in secret_store.MANAGED if name not in stand_in.values)
 
@@ -199,9 +205,9 @@ def store_behaviour(root: Path) -> dict[str, bool]:
                 stand_in.types[arguments["Name"]] = "String"
             return reply
 
-        store.parameters.put_parameter = retyping
+        store.writer.put_parameter = secrets_only(retyping, real_put)
         retyped = refusal(lambda: store.put(retyped_name, sentinel + "-retyped"))
-        store.parameters.put_parameter = real_put
+        store.writer.put_parameter = real_put
         written_types = {(item["type"], item["tier"]) for item in stand_in.writes_seen}
         stored_names = set(stand_in.values)
         refused_endpoint = refusal(lambda: secret_store.open_store(root, "http://example.org:4566"))
@@ -271,14 +277,14 @@ def store_races(root: Path) -> dict[str, bool]:
         store = secret_store.open_store(root, stand_in.endpoint)
         barrier = threading.Barrier(2)
         returned: dict[str, tuple[str, bool]] = {}
-        real_put = store.parameters.put_parameter
+        real_put = store.writer.put_parameter
 
         def meet(**arguments: Any) -> Any:
             with contextlib.suppress(threading.BrokenBarrierError):
                 barrier.wait(timeout=5)
             return real_put(**arguments)
 
-        store.parameters.put_parameter = meet
+        store.writer.put_parameter = secrets_only(meet, real_put)
 
         def initialize(label: str) -> None:
             returned[label] = store.ensure(NAME, lambda: f"{sentinel}-{label}")
@@ -301,7 +307,7 @@ def store_races(root: Path) -> dict[str, bool]:
             timers[0].start()
             raise ClientError({"Error": {"Code": "ParameterAlreadyExists", "Message": "exists"}}, "PutParameter")
 
-        store.parameters.put_parameter = collide_late
+        store.writer.put_parameter = secrets_only(collide_late, real_put)
         began = time.monotonic()
         waited, waited_created = store.ensure(slow, lambda: "must-not-be-used", wait=5)
         waited_seconds = time.monotonic() - began
@@ -313,7 +319,7 @@ def store_races(root: Path) -> dict[str, bool]:
         def collide(**arguments: Any) -> Any:
             raise ClientError({"Error": {"Code": "ParameterAlreadyExists", "Message": "exists"}}, "PutParameter")
 
-        store.parameters.put_parameter = collide
+        store.writer.put_parameter = secrets_only(collide, real_put)
         changes_before = len(stand_in.changed())
         began = time.monotonic()
         never = refusal(lambda: store.ensure(stuck, lambda: sentinel + "-never", wait=0.6))
@@ -326,9 +332,9 @@ def store_races(root: Path) -> dict[str, bool]:
                 stand_in.values[plain], stand_in.types[plain] = "plain-" + sentinel, "String"
             raise ClientError({"Error": {"Code": "ParameterAlreadyExists", "Message": "exists"}}, "PutParameter")
 
-        store.parameters.put_parameter = collide_plain
+        store.writer.put_parameter = secrets_only(collide_plain, real_put)
         plain_winner = refusal(lambda: store.ensure(plain, lambda: sentinel + "-plain", wait=0.6))
-        store.parameters.put_parameter = real_put
+        store.writer.put_parameter = real_put
     return {
         "two initializers return one value": len(values) == 1 and stored in values,
         "exactly one initializer created the secret and the stored value is the one returned": created_flags == [False, True] and len(creates) == 1,
@@ -346,6 +352,260 @@ def store_races(root: Path) -> dict[str, bool]:
     }
 
 
+HOLDER = "other-host:4242:20261224T220000Z:0badc0de"  # an apply lock value in the token shape, not a credential
+RESOLVE = "services_apply resolve"
+
+
+def write_refusal(root: Path, stand_in: StandIn, write: Callable[[secret_store.SecretStore], Any]) -> str | None:
+    """The refusal of one write through a new store on the stand-in, or ``None`` when it succeeds."""
+    store = secret_store.open_store(root, stand_in.endpoint)
+    return refusal(lambda: write(store))
+
+
+def store_apply_lock(root: Path) -> dict[str, bool]:
+    """A secret is written only under the services apply lock: its writer takes the lock first, checks it just before the write and keeps it through the write.
+
+    The other holder acts inside the stand-in, just before the request that the case names is carried out, so each window is hit exactly.
+    """
+    sentinel = "locked-" + os.urandom(8).hex()
+    name = secret_store.AIRFLOW_JWT_SECRET
+    checks: dict[str, bool] = {}
+    default = secret_store.launch_hold_names(root / secret_store.VARIABLES)["SERVICES_APPLY_LOCK_PARAMETER_NAME"]
+    checks["the lock is the parameter that the services apply command creates"] = default == secret_store.APPLY_LOCK
+    for label, write in (
+        ("a put", lambda store: store.put(name, sentinel)),
+        ("a create", lambda store: store.ensure(name, lambda: sentinel, wait=1.0)),
+    ):
+        with StandIn() as stand_in:
+            store = secret_store.open_store(root, stand_in.endpoint)
+            write(store)
+            checks[f"{label} takes the lock, writes and gives the lock back"] = (
+                stand_in.values.get(name) == sentinel and stand_in.apply_lock is None and stand_in.lock_requests[:1] == ["CreateLock"]
+            )
+        with StandIn() as stand_in:
+            stand_in.apply_lock = HOLDER
+            refused = write_refusal(root, stand_in, write) or ""
+            checks[f"{label} is refused while another holder has the lock, and names the holder and the command that clears it"] = (
+                name in refused and HOLDER in refused and RESOLVE in refused and not stand_in.values and stand_in.apply_lock == HOLDER
+            )
+        with StandIn() as stand_in:
+            taken: list[bool] = []
+
+            def take(stand_in: StandIn = stand_in, taken: list[bool] = taken) -> None:
+                taken.append(stand_in.take_lock(HOLDER))
+
+            stand_in.before = {"OverwriteParameter": take, "CreateParameter": take}
+            write_refusal(root, stand_in, write)
+            checks[f"a holder that takes the lock between the lock read of {label} and its write is refused"] = taken == [False]
+        with StandIn() as stand_in:
+
+            def replace(stand_in: StandIn = stand_in) -> None:
+                stand_in.apply_lock = HOLDER
+
+            stand_in.before = {"ReadLock": replace}
+            refused = write_refusal(root, stand_in, write) or ""
+            checks[f"{label} whose lock another holder replaced before the write is refused and leaves that lock"] = (
+                name in refused and "lock" in refused and not stand_in.values and stand_in.apply_lock == HOLDER
+            )
+    return checks | store_lock_answers(root, name, sentinel) | store_lock_recovery(root, name, sentinel)
+
+
+def store_lock_answers(root: Path, name: str, sentinel: str) -> dict[str, bool]:
+    """A lock create, a secret write and a lock delete that get no answer keep the token and name it with its command; none of them is sent twice."""
+    checks: dict[str, bool] = {}
+    with StandIn() as stand_in:
+        stand_in.server_errors = {"CreateLock"}
+        refused = refusal(lambda: secret_store.open_store(root, stand_in.endpoint).put(name, sentinel)) or ""
+        token = re.search(r"--token '([^']+)'", refused)
+        checks["a lock create without an answer is sent once and names its token and the command"] = (
+            stand_in.lock_requests.count("CreateLock") == 1 and RESOLVE in refused and token is not None and not stand_in.values
+        )
+    with StandIn() as stand_in:
+        stand_in.lose_replies = {"CreateLock"}
+        refused = refusal(lambda: secret_store.open_store(root, stand_in.endpoint).put(name, sentinel)) or ""
+        checks["a lock create whose answer is lost names the token that the lock holds, and writes nothing"] = (
+            stand_in.apply_lock is not None and stand_in.apply_lock in refused and RESOLVE in refused and not stand_in.values
+        )
+    for fault in ("server_errors", "lose_replies"):
+        with StandIn() as stand_in:
+            setattr(stand_in, fault, {"PutParameter"})
+            refused = write_refusal(root, stand_in, lambda store: store.put(name, sentinel)) or ""
+            checks[f"a secret write without an answer ({fault}) is sent once, keeps the lock and names its token"] = (
+                stand_in.writes() == 1 and stand_in.apply_lock is not None and stand_in.apply_lock in refused and RESOLVE in refused and sentinel not in refused
+            )
+    with StandIn() as stand_in:
+        stand_in.server_errors = {"DeleteLock"}
+        refused = refusal(lambda: secret_store.open_store(root, stand_in.endpoint).put(name, sentinel)) or ""
+        checks["a lock delete without an answer is sent once and names the token that stays"] = (
+            stand_in.lock_requests.count("DeleteLock") == 1 and stand_in.apply_lock is not None and stand_in.apply_lock in refused and RESOLVE in refused
+        )
+    for action, code in (
+        ("CreateLock", "ParameterAlreadyExists"),
+        ("ReadLock", "ParameterNotFound"),
+        ("CreateParameter", "ParameterAlreadyExists"),
+        ("DeleteLock", "ParameterNotFound"),
+    ):
+        with StandIn() as stand_in:
+            stand_in.server_errors, stand_in.server_codes = {action}, {action: code}
+            refused = refusal(lambda: secret_store.open_store(root, stand_in.endpoint).ensure(name, lambda: sentinel, wait=5.0)) or ""
+            first = stand_in.lock_tokens[0] if stand_in.lock_tokens else "no lock was created"
+            checks[f"{code} in a server error to {action} proves nothing: the first try ends and names its token"] = (
+                len(stand_in.lock_tokens) == 1 and first in refused and RESOLVE in refused and (action == "CreateLock" or stand_in.apply_lock == first)
+            )
+    with StandIn() as stand_in:
+        stand_in.server_errors, stand_in.server_codes = {"GetParameter"}, {"GetParameter": "ParameterNotFound"}
+        refused = refusal(lambda: secret_store.open_store(root, stand_in.endpoint).ensure(name, lambda: sentinel, wait=5.0)) or ""
+        checks["ParameterNotFound in a server error to a read does not make a secret absent"] = bool(refused) and not stand_in.lock_tokens
+    with StandIn() as stand_in, mock.patch.object(secret_store, "COLLISION_WAIT_SECONDS", 0.1):
+        stand_in.apply_lock = "secret-store:1:20261224T220000Z:0badc0de"
+        refused = refusal(lambda: secret_store.open_store(root, stand_in.endpoint).put(name, sentinel)) or ""
+        checks["a put starts no new try that would end its waiting time"] = len(stand_in.lock_tokens) == 1 and "another secret write" in refused
+    real_sleep = time.sleep
+    late = SimpleNamespace(monotonic=time.monotonic, sleep=lambda seconds: real_sleep(seconds + 0.3))
+    with StandIn() as stand_in, mock.patch.multiple(secret_store, COLLISION_WAIT_SECONDS=0.5, COLLISION_POLL_SECONDS=0.25, time=late):
+        stand_in.apply_lock = "secret-store:1:20261224T220000Z:0badc0de"
+        refused = refusal(lambda: secret_store.open_store(root, stand_in.endpoint).put(name, sentinel)) or ""
+        checks["a put that wakes after its waiting time starts no new try"] = len(stand_in.lock_tokens) == 1 and "another secret write" in refused
+    with StandIn() as stand_in:
+        stand_in.apply_lock = "secret-store:1:20261224T220000Z:0badc0de"
+        refused = refusal(lambda: secret_store.open_store(root, stand_in.endpoint).ensure(name, lambda: sentinel, wait=1.0)) or ""
+        checks["a create that waited for the lock to its end names the holder"] = "another secret write" in refused and stand_in.apply_lock in refused
+    with StandIn() as stand_in:
+        stand_in.denied = {"PutParameter"}
+        refused = refusal(lambda: secret_store.open_store(root, stand_in.endpoint).put(name, sentinel)) or ""
+        checks["a refused secret write gives the lock back"] = "AccessDeniedException" in refused and stand_in.apply_lock is None
+    with StandIn() as stand_in:
+        stand_in.throttled = {"CreateLock", "OverwriteParameter", "DeleteLock"}
+        refused_text = refusal(lambda: secret_store.open_store(root, stand_in.endpoint).put(name, sentinel))
+        checks["a write whose requests are throttled is tried again as a whole and ends"] = (
+            refused_text is None and stand_in.values.get(name) == sentinel and stand_in.apply_lock is None
+        )
+        checks["every try after a throttling answer creates the lock with a token of its own"] = len(set(stand_in.lock_tokens)) == len(stand_in.lock_tokens) > 1
+    for action in ("CreateLock", "OverwriteParameter", "DeleteLock"):
+        with StandIn() as stand_in:
+            stand_in.throttled, stand_in.throttle_status = {action}, 500
+            refused = refusal(lambda: secret_store.open_store(root, stand_in.endpoint).put(name, sentinel)) or ""
+            sent = stand_in.writes() if action == "OverwriteParameter" else stand_in.lock_requests.count(action)
+            checks[f"a throttling code in a server error is no refusal: {action} is sent once and the error names the token"] = (
+                sent == 1 and "ThrottlingException" in refused and RESOLVE in refused and "--token" in refused
+            )
+    with StandIn() as stand_in:
+        stand_in.throttled = {"OverwriteParameter"}
+
+        def next_create_finds_a_holder(stand_in: StandIn = stand_in) -> None:
+            stand_in.before["CreateLock"] = lambda: setattr(stand_in, "apply_lock", HOLDER)
+
+        stand_in.before["OverwriteParameter"] = next_create_finds_a_holder
+        refused = refusal(lambda: secret_store.open_store(root, stand_in.endpoint).put(name, sentinel)) or ""
+        checks["after a throttled secret write a new holder of the lock is respected"] = (
+            stand_in.writes() == 1 and "holds the services apply lock" in refused and stand_in.apply_lock == HOLDER and not stand_in.values
+        )
+    with StandIn() as stand_in:
+        stand_in.throttled = {"DeleteLock"}
+
+        def next_read_finds_a_holder(stand_in: StandIn = stand_in) -> None:
+            stand_in.before["ReadLock"] = lambda: setattr(stand_in, "apply_lock", HOLDER)
+
+        stand_in.before["DeleteLock"] = next_read_finds_a_holder
+        refused_text = refusal(lambda: secret_store.open_store(root, stand_in.endpoint).put(name, sentinel))
+        checks["after a throttled lock delete a new holder of the lock keeps it"] = (
+            refused_text is None and stand_in.apply_lock == HOLDER and stand_in.lock_requests.count("DeleteLock") == 1
+        )
+    with StandIn() as stand_in:
+        stand_in.apply_lock = "foreign-value-of-another-form"
+        refused = refusal(lambda: secret_store.open_store(root, stand_in.endpoint).put(name, sentinel)) or ""
+        checks["a lock value without the token form is not repeated and gets no resolve command"] = (
+            "unknown form" in refused and "foreign-value" not in refused and "--token" not in refused and not stand_in.values
+        )
+    with StandIn() as stand_in:
+        stand_in.stalled = {"CreateParameter"}
+        refused = refusal(lambda: secret_store.open_store(root, stand_in.endpoint).ensure(name, lambda: sentinel, wait=1.0)) or ""
+        checks["a create abandoned at its deadline keeps the lock and names its token"] = (
+            "did not finish within" in refused and stand_in.apply_lock is not None and stand_in.apply_lock in refused and RESOLVE in refused
+        )
+    for label, method in (("taken", "put_parameter"), ("given back", "delete_parameter")):
+        with StandIn() as stand_in:
+            store = secret_store.open_store(root, stand_in.endpoint)
+            whole = getattr(store.writer, method)
+            asked: list[str] = []
+
+            def interrupted(whole: Any = whole, asked: list[str] = asked, stand_in: StandIn = stand_in, **request: Any) -> None:
+                if request["Name"] == secret_store.APPLY_LOCK:
+                    asked.append(request.get("Value") or stand_in.apply_lock or "no lock")
+                    raise KeyboardInterrupt
+                whole(**request)
+
+            shown = io.StringIO()
+            with mock.patch.object(store.writer, method, interrupted), contextlib.redirect_stderr(shown), contextlib.suppress(KeyboardInterrupt):
+                store.put(name, sentinel)
+            checks[f"an interrupt while the lock is {label} names the token"] = RESOLVE in shown.getvalue() and len(asked) == 1 and asked[0] in shown.getvalue()
+    with StandIn() as stand_in:
+        stand_in.stalled = {"CreateParameter"}
+        store, shown = secret_store.open_store(root, stand_in.endpoint), io.StringIO()
+        whole_within = secret_store.within
+
+        def interrupted_wait(seconds: float, call: Any, what: str, end: float | None = None) -> Any:
+            if not what.startswith("creating"):
+                return whole_within(seconds, call, what, end)
+            with contextlib.suppress(secret_store.CallAbandoned):
+                whole_within(1.0, call, what, end)
+            raise KeyboardInterrupt
+
+        with mock.patch.object(secret_store, "within", interrupted_wait), contextlib.redirect_stderr(shown), contextlib.suppress(KeyboardInterrupt):
+            store.ensure(name, lambda: sentinel, wait=5.0)
+        checks["an interrupt while a create runs in its own thread names the token of its lock"] = (
+            stand_in.apply_lock is not None and stand_in.apply_lock in shown.getvalue() and RESOLVE in shown.getvalue()
+        )
+    return checks
+
+
+def store_lock_recovery(root: Path, name: str, sentinel: str) -> dict[str, bool]:
+    """Two secret writers take turns, and ``services_apply resolve`` gives back the lock of a secret write that stopped, without services or a hold change."""
+    from scripts.infrastructure import services_apply
+
+    checks: dict[str, bool] = {}
+    for label, write in (("put", lambda store: store.put(name, sentinel)), ("ensure", lambda store: store.ensure(name, lambda: sentinel, wait=5.0))):
+        with StandIn() as stand_in:
+            stand_in.apply_lock = "secret-store:1:20261224T220000Z:0badc0de"
+
+            def give_back(stand_in: StandIn = stand_in) -> None:
+                stand_in.apply_lock = None
+
+            timer = threading.Timer(0.5, give_back)
+            timer.start()
+            refused = write_refusal(root, stand_in, write)
+            timer.join(timeout=5)
+            checks[f"{label} waits for the lock of another secret write"] = refused is None and stand_in.values.get(name) == sentinel
+    with StandIn() as stand_in:
+        stand_in.lose_replies = {"PutParameter"}
+        refusal(lambda: secret_store.open_store(root, stand_in.endpoint).put(name, sentinel))
+        token = stand_in.apply_lock or ""
+        hold = {"value": "held by services_apply"}
+
+        def services() -> bool:
+            raise render_project_config.ConfigurationError("the services stack has no outputs")
+
+        def delete() -> None:
+            stand_in.apply_lock = None
+
+        steps = services_apply.Steps(
+            put=lambda value: hold.update(value=value),
+            get=lambda: hold["value"],
+            stable=services,
+            report=lambda line: None,
+            lock=services_apply.LockStore(create=lambda value: None, get=lambda: stand_in.apply_lock, delete=delete),
+        )
+        try:
+            steps.resolve("checked the secret", token)
+            resolved = True
+        except (services_apply.ServicesApplyError, render_project_config.ConfigurationError):
+            resolved = False
+        checks["resolve gives back the lock of a stopped secret write before any services stack exists and leaves the hold as it was"] = (
+            resolved and bool(token) and stand_in.apply_lock is None and hold["value"] == "held by services_apply"
+        )
+    return checks
+
+
 def store_late_winner(root: Path) -> dict[str, bool]:
     """A read of the winner's value still unanswered when the wait ends is refused, its late answer is not accepted and no read starts after the wait.
 
@@ -356,7 +616,7 @@ def store_late_winner(root: Path) -> dict[str, bool]:
     name = secret_store.POLARIS_ROOT_SECRET
     with StandIn(shared={}) as stand_in:
         store = secret_store.open_store(root, stand_in.endpoint)
-        real_get, real_put = store.parameters.get_parameter, store.parameters.put_parameter
+        real_get, real_put = store.parameters.get_parameter, store.writer.put_parameter
         reads: list[int] = []
         blocked, release = threading.Event(), threading.Event()
         watchdog_fired: list[bool] = []
@@ -365,6 +625,8 @@ def store_late_winner(root: Path) -> dict[str, bool]:
             raise ClientError({"Error": {"Code": "ParameterAlreadyExists", "Message": "exists"}}, "PutParameter")
 
         def held_get(**arguments: Any) -> Any:
+            if arguments["Name"] == secret_store.APPLY_LOCK:
+                return real_get(**arguments)
             reads.append(len(reads) + 1)
             if len(reads) > 1:
                 blocked.set()
@@ -373,7 +635,7 @@ def store_late_winner(root: Path) -> dict[str, bool]:
                 stand_in.values[name] = sentinel
             return real_get(**arguments)
 
-        store.parameters.put_parameter, store.parameters.get_parameter = collide, held_get
+        store.writer.put_parameter, store.parameters.get_parameter = secrets_only(collide, real_put), held_get
         try:
             late = refusal(lambda: store.ensure(name, lambda: "must-not-be-used", wait=1.0))
             refused_while_held = not release.is_set() and not watchdog_fired
@@ -383,7 +645,7 @@ def store_late_winner(root: Path) -> dict[str, bool]:
         for thread in threading.enumerate():
             if thread.name == "secret-call":
                 thread.join(timeout=WATCHDOG_SECONDS + 2)
-        store.parameters.put_parameter, store.parameters.get_parameter = real_put, real_get
+        store.writer.put_parameter, store.parameters.get_parameter = real_put, real_get
     return {
         "a read that is still unanswered at the end of the wait is refused with the deadline error, naming the secret, and its value is not returned": late
         is not None
@@ -2106,6 +2368,7 @@ CASES: dict[str, Case] = {
     "store_behaviour": store_behaviour,
     "store_races": store_races,
     "store_late_winner": store_late_winner,
+    "store_apply_lock": store_apply_lock,
     "store_deadline": store_deadline,
     "terraform_names": terraform_names,
     "saved_plan": saved_plan,

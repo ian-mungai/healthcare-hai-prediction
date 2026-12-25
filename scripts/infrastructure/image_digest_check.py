@@ -17,9 +17,9 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import Any
 
 from scripts.infrastructure import push_images
+from scripts.infrastructure.aws_answers import member, members
 from scripts.process import TimeoutExpired, run_command
 
 DEFAULT_SECONDS = 30.0
@@ -40,10 +40,10 @@ def ecr_status(url: str, digest: str, profile: str, region: str, seconds: float)
     if result.returncode != 0:
         return "missing" if any(word in result.stderr for word in NOT_FOUND) else "failed"
     try:
-        details: Any = json.loads(result.stdout).get("imageDetails", [])
-    except (ValueError, AttributeError):
+        held = [member(item, "imageDigest", str) for item in members(json.loads(result.stdout), "imageDetails", dict)]
+    except ValueError:  # not JSON, or a malformed answer
         return "failed"
-    return "present" if any(isinstance(item, dict) and item.get("imageDigest") == digest for item in details) else "missing"
+    return "present" if digest in held else "missing"
 
 
 def main(argv: list[str] | None = None) -> int:

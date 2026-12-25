@@ -20,6 +20,8 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
+from scripts.infrastructure.secret_store import APPLY_LOCK
+
 OM_HOST = "http://10.0.1.20:8585/api"
 MLFLOW_URI = "http://10.0.1.20:5100"
 READER = ("metadata_reader", "Synthetic-Reader-1!")
@@ -650,23 +652,38 @@ SYNTHETIC_ROLE_BASE = 100  # the role ID of ``__user_<id>__`` is this plus the u
 
 
 class FakeParameters:
-    """The two Parameter Store calls of the setup, in memory. A put without Overwrite refuses an existing name, as the service does."""
+    """The Parameter Store calls of the setup, in memory. A put without Overwrite refuses an existing name, as the service does. The services apply lock is
+    kept apart in ``lock``, and a password can be put only while the lock exists."""
 
     def __init__(self, **values: str) -> None:
         self.values = {ADMIN_PARAMETER: ADMIN[1], **{name: value for name, value in values.items()}}
         self.puts: list[dict[str, Any]] = []
+        self.lock: dict[str, str] = {}
 
     def get_parameter(self, **kwargs: Any) -> dict[str, Any]:
         from botocore.exceptions import ClientError
 
-        base().require(kwargs.get("WithDecryption") is True, "a SecureString was read without decryption")
-        if kwargs["Name"] not in self.values:
+        found = self.lock if kwargs["Name"] == APPLY_LOCK else self.values
+        if kwargs["Name"] not in found:
             raise ClientError({"Error": {"Code": "ParameterNotFound", "Message": "missing"}}, "GetParameter")
-        return {"Parameter": {"Name": kwargs["Name"], "Value": self.values[kwargs["Name"]]}}
+        if found is self.values and kwargs.get("WithDecryption") is not True:
+            return {"Parameter": {"Name": kwargs["Name"], "Type": "SecureString", "Value": "ciphertext"}}
+        return {"Parameter": {"Name": kwargs["Name"], "Type": "String" if found is self.lock else "SecureString", "Value": found[kwargs["Name"]]}}
+
+    def delete_parameter(self, **kwargs: Any) -> dict[str, Any]:
+        base().require(kwargs["Name"] == APPLY_LOCK, "only the apply lock is ever deleted")
+        self.lock.clear()
+        return {}
 
     def put_parameter(self, **kwargs: Any) -> dict[str, Any]:
         from botocore.exceptions import ClientError
 
+        if kwargs["Name"] == APPLY_LOCK:
+            if self.lock:
+                raise ClientError({"Error": {"Code": "ParameterAlreadyExists", "Message": "exists"}}, "PutParameter")
+            self.lock[APPLY_LOCK] = kwargs["Value"]
+            return {"Version": 1}
+        base().require(bool(self.lock), "a password was put without the services apply lock")
         self.puts.append({key: value for key, value in kwargs.items() if key != "Value"})
         if kwargs["Name"] in self.values and not kwargs.get("Overwrite"):
             raise ClientError({"Error": {"Code": "ParameterAlreadyExists", "Message": "exists"}}, "PutParameter")
@@ -882,10 +899,20 @@ def the_setup_creates_the_reader_once_with_a_stored_password_and_wildcard_grants
     stored = ssm.values[READER_PARAMETER]
     require(len(stored) >= 32 and registry.reader_login == stored, "the MLflow user must carry the stored value")
     require(
-        ssm.puts == [{"Name": READER_PARAMETER, "Type": "SecureString", "Overwrite": False}], f"the parameter is created once and never overwritten: {ssm.puts}"
+        ssm.puts == [{"Name": READER_PARAMETER, "Type": "SecureString", "Tier": "Standard", "Overwrite": False}],
+        f"the parameter is created once and never overwritten: {ssm.puts}",
     )
     require(registry.granted == {"registered_model", "experiment", "logged_model"}, registry.granted)
+    require(not ssm.lock, "the services apply lock is given back")
     values_absent(ssm, out, err)
+
+
+def the_setup_writes_no_password_while_a_services_apply_runs() -> None:
+    registry, ssm = Registry(), FakeParameters()
+    ssm.lock[APPLY_LOCK] = holder = "other-host:4242:20261224T220000Z:0badc0de"
+    code, out, err = run_setup(registry, ssm)
+    base().require(code == 1 and holder in err and "services_apply resolve" in err, f"the refusal names the holder and the command: {(code, err)}")
+    base().require(not ssm.puts and ssm.lock == {APPLY_LOCK: holder} and not writes(registry), "nothing is written and the lock stays")
 
 
 def a_competing_reader_create_keeps_the_winner() -> None:
@@ -893,13 +920,14 @@ def a_competing_reader_create_keeps_the_winner() -> None:
 
     class CompetingParameters(FakeParameters):
         def put_parameter(self, **kwargs: Any) -> dict[str, Any]:
-            self.values[READER_PARAMETER] = winner
+            if kwargs["Name"] == READER_PARAMETER:
+                self.values[READER_PARAMETER] = winner
             return super().put_parameter(**kwargs)
 
     registry, ssm = Registry(), CompetingParameters()
     code, out, err = run_setup(registry, ssm)
     base().require(code == 0 and registry.reader_login == ssm.values[READER_PARAMETER] == winner, "the competing reader password must win")
-    base().require(ssm.puts == [{"Name": READER_PARAMETER, "Type": "SecureString", "Overwrite": False}], "one non-overwriting put")
+    base().require(ssm.puts == [{"Name": READER_PARAMETER, "Type": "SecureString", "Tier": "Standard", "Overwrite": False}], "one non-overwriting put")
     values_absent(ssm, out, err)
 
 
@@ -1517,6 +1545,7 @@ CASES = [
     the_mlflow_source_config_is_metadata_only_and_holds_no_login,
     the_host_ingest_runs_the_mlflow_source_and_then_the_edges,
     the_setup_creates_the_reader_once_with_a_stored_password_and_wildcard_grants,
+    the_setup_writes_no_password_while_a_services_apply_runs,
     a_competing_reader_create_keeps_the_winner,
     a_second_setup_changes_nothing,
     a_user_with_another_password_is_set_to_the_stored_value,

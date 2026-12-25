@@ -437,7 +437,7 @@
       "^scripts/quality/(static_checks|install_tools)\\.py$",
       "^config/quality_tools\\.json$",
       "^scripts/ci/groups/terraform_replace_proofs\\.sh$",
-      "^scripts/infrastructure/(run_secret_metadata_e2e|secret_metadata_(apply|proof|root_cases|structure)|secret_store|secret_store_stand_in)\\.py$",
+      "^scripts/infrastructure/(run_secret_metadata_e2e|aws_answers|secret_metadata_(apply|proof|root_cases|structure)|secret_store|secret_store_stand_in)\\.py$",
       "^scripts/infrastructure/run_(platform_groups|serving_release_real|serving_transition|jobs_replace_order|services_replace_order|iam_upgrade_plan)_e2e\\.py$",
       "^tests/fixtures/bronze_writer_policies_applied_state\\.json$",
       "^config/aws/serving_release\\.json$"

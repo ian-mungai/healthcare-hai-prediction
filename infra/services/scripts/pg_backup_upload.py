@@ -4,12 +4,14 @@ It is the command of the ``postgres_backup_upload`` container (training image, `
 ``<run>.ready`` folders in BACKUP_DIR, each with one ``<database>.dump`` and a ``manifest.tsv`` of ``database<TAB>tables<TAB>bytes``. This step checks
 every dump again (the custom-format header, the size in the manifest and at least one table), uploads it to ``pg_backups/<database>/<run>.dump`` with
 ``IfNoneMatch="*"`` so a key is created once and never replaced, and only then writes ``pg_backups/complete/<run>.json`` the same way. A restore reads
-only sets that have a marker, so a set that stopped half way is never used. The role may not read, so a key that already exists is accepted only when
-the set's own ``uploaded.tsv`` records that an earlier try wrote it with the same hash, which makes a rerun after an interruption safe.
+only sets that have a marker, so a set that stopped half way is never used. The role may not read, so a try can never tell whose object holds a key: an
+earlier try's (its answer may be lost, or the process may have ended) or another set's. No try asks. Every try after the first one adds its number to the
+run ID (``<run>-2``, ``<run>-3``) and sends the whole set under new keys, so a marker names only objects that its own try wrote. A restore sorts these IDs
+beside ``<run>`` and before every later set, so a late try of an older set never becomes the restore point over a later dump.
 A set whose manifest does not list exactly the databases of PG_DATABASES is refused before anything is uploaded, so a marker never stands for a set that
 omits a database. The marker records that membership (``members``), so the restore can tell a set that was whole when it was written from one that is
-not, after a database is enabled later. A set that fails three times is set aside as ``<run>.failed``. A dump that is empty or truncated is set aside at
-once as ``<run>.refused`` and nothing of it is uploaded. Every set has a deadline and every S3 call has timeouts.
+not, after a database is enabled later. A set whose third try did not end well, crashes included, is set aside as ``<run>.failed``. A dump that is empty
+or truncated is set aside at once as ``<run>.refused`` and nothing of it is uploaded. Every set has a deadline and every S3 call has timeouts.
 With PG_BACKUP_ONCE=1 (the final backup one-shot) it uploads only the set that the dump step of the same task has just written, named by ``last_result.json``,
 and its exit code is that of this one set: an older set that stays in the folder is the service's to upload and neither changes the exit code nor is read.
 The pointer must carry the task ID that the launch passed in PG_BACKUP_TASK_ID to both containers, so a pointer left by an earlier dump is refused.
@@ -40,6 +42,7 @@ RUN_SECONDS = 1800
 POLL_SECONDS = 60
 ATTEMPTS = 3
 EXISTS = ("PreconditionFailed", "412")
+ERROR_CODE = re.compile(r"[A-Za-z0-9]+")
 
 
 DATA_KEY = re.compile(r"arn:aws:kms:[a-z0-9-]+:[0-9]{12}:key/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -107,33 +110,37 @@ def check_dump(folder: Path, name: str, tables: int, size: int) -> None:
         raise Refused(f"database {name}: the dump is larger than {MAX_BYTES} bytes")
 
 
-def put_once(client: Any, bucket: str, key: str, path: Path, digest: str, record: Path) -> None:
-    """Create ``key`` from ``path`` once. The role may write and may not read, so a key that exists is accepted only when this folder's own record
-    (``uploaded.tsv``, written after a confirmed put) says an earlier try of this same set wrote the same hash; otherwise the set is refused."""
-    from botocore.exceptions import BotoCoreError, ClientError
+def put_once(client: Any, bucket: str, key: str, path: Path, digest: str) -> None:
+    """Create ``key`` from ``path``. Every other outcome than the service's own yes fails the try, a key that exists too: the role may not read it, and a
+    repeat inside the SDK can meet the object of its own first request."""
+    from botocore.exceptions import ClientError
 
-    line = f"{key}\t{digest}"
-    done = record.read_text(encoding="utf-8").splitlines() if record.exists() else []
     try:
-        with path.open("rb") as body:
-            client.put_object(Bucket=bucket, Key=key, Body=body, IfNoneMatch="*", ChecksumAlgorithm="SHA256", Metadata={"sha256": digest}, **key_arguments())
-    except ClientError as error:
-        code = error.response.get("Error", {}).get("Code", "error")
-        if code not in EXISTS:
-            raise Failed(f"upload of {key} failed ({code})") from None
-        if line not in done:
-            raise Refused(f"the key {key} already exists and this set did not write it") from None
-        return
-    except (OSError, BotoCoreError) as error:
+        source = path.open("rb")
+    except OSError as error:
         raise Failed(f"upload of {key} failed ({type(error).__name__})") from None
-    if line not in done:
-        with record.open("a", encoding="utf-8") as handle:
-            handle.write(line + "\n")
+    try:
+        with source as body:
+            reply = client.put_object(
+                Bucket=bucket, Key=key, Body=body, IfNoneMatch="*", ChecksumAlgorithm="SHA256", Metadata={"sha256": digest}, **key_arguments()
+            )
+    except ClientError as error:
+        found = error.response.get("Error", {}).get("Code")
+        code = found if isinstance(found, str) and ERROR_CODE.fullmatch(found) else type(error).__name__
+        status = error.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 400)
+        if type(status) is not int or not 300 <= status < 500:  # only such an answer shows that nothing was stored
+            raise Failed(f"upload of {key} is unconfirmed ({code})") from None
+        raise Failed(f"the key {key} already exists" if code in EXISTS else f"upload of {key} failed ({code})") from None
+    except Refused:
+        raise
+    except Exception as error:
+        raise Failed(f"upload of {key} is unconfirmed ({type(error).__name__})") from None
+    if not isinstance(reply, dict):
+        raise Failed(f"upload of {key} is unconfirmed (the answer is not a mapping)")
 
 
-def upload_set(folder: Path, bucket: str, client: Any, clock: Callable[[], float], expected: tuple[str, ...]) -> str:
-    """Check and upload one ready set, then write its marker; returns the run ID. The manifest must list exactly the ``expected`` databases."""
-    run = folder.name.removesuffix(".ready")
+def upload_set(folder: Path, run: str, bucket: str, client: Any, clock: Callable[[], float], expected: tuple[str, ...]) -> str:
+    """Check and upload one ready set as ``run``, then write its marker; returns the run ID. The manifest must list exactly the ``expected`` databases."""
     deadline = clock() + RUN_SECONDS
     manifest = read_manifest(folder)
     if set(manifest) != set(expected):
@@ -146,7 +153,7 @@ def upload_set(folder: Path, bucket: str, client: Any, clock: Callable[[], float
             raise Failed(f"the deadline of {RUN_SECONDS} seconds passed before database {name}")
         key = f"{PREFIX}/{name}/{run}.dump"
         digest = sha256_of(folder / f"{name}.dump")
-        put_once(client, bucket, key, folder / f"{name}.dump", digest, folder / "uploaded.tsv")
+        put_once(client, bucket, key, folder / f"{name}.dump", digest)
         entries[name] = {"key": key, "bytes": size, "sha256": digest, "tables": tables}
     if clock() > deadline:
         raise Failed(f"the deadline of {RUN_SECONDS} seconds passed before the marker")
@@ -158,7 +165,7 @@ def upload_set(folder: Path, bucket: str, client: Any, clock: Callable[[], float
         ),
         encoding="utf-8",
     )
-    put_once(client, bucket, f"{PREFIX}/complete/{run}.json", marker, sha256_of(marker), folder / "uploaded.tsv")
+    put_once(client, bucket, f"{PREFIX}/complete/{run}.json", marker, sha256_of(marker))
     return run
 
 
@@ -168,10 +175,17 @@ def note(backups: Path, result: str, run: str, reason: str = "") -> None:
     sys.stdout.write(f"pg_backup_upload: {result} {run} {reason}".rstrip() + "\n")
 
 
-def tried(folder: Path) -> int:
-    path = folder / "attempts"
-    count = int(path.read_text(encoding="utf-8").strip() or 0) + 1 if path.exists() else 1
-    path.write_text(f"{count}\n", encoding="utf-8")
+def next_try(folder: Path) -> int:
+    """The number of the next try of a set. It is kept in ``tries`` before the first request, so a try whose process ended counts too, and the file is
+    replaced as a whole, so no crash starts the count again. A set that the version before this one had started (``attempts``, ``uploaded.tsv``,
+    ``marker.json``) has no try left, because its folder does not show every try."""
+    path, partial = folder / "tries", folder / "tries.partial"
+    if path.exists():
+        count = int(path.read_text(encoding="utf-8")) + 1
+    else:
+        count = ATTEMPTS + 1 if any((folder / name).exists() for name in ("attempts", "uploaded.tsv", "marker.json")) else 1
+    partial.write_text(f"{count}\n", encoding="utf-8")
+    partial.replace(path)
     return count
 
 
@@ -196,6 +210,8 @@ def run(backups: Path, bucket: str, client: Any, expected: tuple[str, ...], cloc
     """Upload every ready set, oldest first, once; returns 1 when any set failed or was refused. With ``only`` it takes just the set of that run ID and
     returns 1 when that set is not there."""
     status = 0
+    for done in sorted(backups.glob("*.uploaded")):  # a set whose removal stopped half way
+        shutil.rmtree(done)
     folders = sorted(item for item in backups.glob("*.ready") if item.is_dir() and RUN.fullmatch(item.name.removesuffix(".ready")))
     if only is not None:
         folders = [item for item in folders if item.name == f"{only}.ready"]
@@ -203,17 +219,19 @@ def run(backups: Path, bucket: str, client: Any, expected: tuple[str, ...], cloc
             note(backups, "failed", only, "the set of this dump is not in the backup folder")
             return 1
     for folder in folders:
-        name = folder.name.removesuffix(".ready")
+        name, count = folder.name.removesuffix(".ready"), next_try(folder)
         try:
-            note(backups, "uploaded", upload_set(folder, bucket, client, clock, expected))
-            shutil.rmtree(folder)
+            if count > ATTEMPTS:
+                raise Failed(f"none of the {ATTEMPTS} tries is left")
+            note(backups, "uploaded", upload_set(folder, name if count == 1 else f"{name}-{count}", bucket, client, clock, expected))
+            shutil.rmtree(folder.rename(backups / f"{name}.uploaded"))
         except Refused as refusal:
             status = 1
             folder.rename(backups / f"{name}.refused")
             note(backups, "refused", name, str(refusal))
         except Failed as failure:
             status = 1
-            if tried(folder) >= ATTEMPTS:
+            if count >= ATTEMPTS:
                 folder.rename(backups / f"{name}.failed")
             note(backups, "failed", name, str(failure))
     return status

@@ -167,6 +167,7 @@ def main() -> int:
         Path(__file__),
         REPO / "infra/iam/scripts/render_policy.py",
         REPO / "scripts/infrastructure/policy_evaluator.py",
+        REPO / "scripts/infrastructure/aws_answers.py",
         REPO / "scripts/infrastructure/secret_store.py",
         REPO / "scripts/infrastructure/job_writer_policy_cases.py",
         REPO / "scripts/infrastructure/dvc_policy_cases.py",

@@ -121,9 +121,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from botocore.exceptions import BotoCoreError, ClientError
-
-from orchestration.ecs_launch import LaunchError, LaunchRefused, S3LaunchStore, launch_record_prefix
+from orchestration.ecs_launch import LaunchRefused, S3LaunchStore, launch_record_prefix
 from orchestration.ecs_preflight import load_tables, require_publisher_request
 from orchestration.ingestion_schedule import RETRY_KIND, retry_run_id
 from orchestration.interface import SubmissionRequest
@@ -869,7 +867,9 @@ def require_reservation(conf: dict[str, Any], deadline: float) -> None:
         return
     try:
         found = reservation_of(conf["run_id"], model, deadline)
-    except (LaunchError, BotoCoreError, ClientError, OSError, ValueError, KeyError) as error:
+    except TriggerError:
+        raise
+    except Exception as error:
         raise TriggerError(f"refused: the launch store cannot be read ({type(error).__name__}), so no run was created") from None
     base = None if features == "latest" else base_run_of(features)
     if problem := reservation_problem(found, conf["run_id"], reservation_scope(conf, base), group_training_run(conf["run_id"], conf)):

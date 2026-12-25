@@ -9,6 +9,9 @@ It also answers the calls that the Terraform AWS provider makes for ``aws_ssm_pa
 never return a value, as the service does not, and ``DescribeParameters`` answers in pages. A parameter's version rises with each put. ``GetParameter`` takes a
 parameter ARN in place of the name, as the service does (the ephemeral ``aws_ssm_parameter`` resource of the provider reads by ARN).
 
+The services apply lock (``secret_store.APPLY_LOCK``) is a plain String parameter that every secret write takes and gives back. It is kept in ``apply_lock``,
+apart from ``values``, and its requests are kept in ``lock_requests``, apart from the other records, so a case about secrets counts secret calls only.
+
 The same server answers the read-only calls of the secret metadata apply: ``DescribeAutoScalingGroups`` of Auto Scaling, ``DescribeClusters`` of ECS and
 ``GetCallerIdentity`` of STS (the provider asks for the account).
 """
@@ -21,6 +24,7 @@ import secrets
 import sys
 import threading
 import time
+from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, cast
 from urllib.parse import parse_qs
@@ -42,6 +46,7 @@ CLUSTER_ACTIONS = ("DescribeClusters",)
 ECS_SERVICE = "AmazonEC2ContainerServiceV20141113"
 QUERY_ACTIONS = ("GetCallerIdentity", "DescribeAutoScalingGroups")
 DESCRIBE_PAGE = 10
+LOCK_ACTIONS = {"PutParameter": "CreateLock", "GetParameter": "ReadLock", "DeleteParameter": "DeleteLock"}
 STALL_LIMIT_SECONDS = 60.0
 CIPHERTEXT_MARKER = "AQECAHg-ciphertext-"
 ARN_PREFIX = "arn:aws:ssm:"
@@ -102,6 +107,11 @@ class StandInHandler(BaseHTTPRequestHandler):
         """Send a 400 answer with the given error code."""
         self.reply(400, {"__type": error, "message": message}, error)
 
+    def fail(self, stand_in: StandIn, action: str) -> None:
+        """Send a 500 answer, with the code that a case set for this action."""
+        code = stand_in.server_codes.get(action, "InternalServerError")
+        self.reply(500, {"__type": code, "message": "internal failure"}, code)
+
     def do_POST(self) -> None:
         stand_in = cast(StandInServer, self.server).stand_in
         target = self.headers.get("X-Amz-Target", "")
@@ -112,6 +122,9 @@ class StandInHandler(BaseHTTPRequestHandler):
             return
         request = json.loads(body or b"{}")
         name = str(request.get("Name") or request.get("SecretId") or request.get("ResourceId") or "")
+        if name == secret_store.APPLY_LOCK and action in LOCK_ACTIONS:
+            self.apply_lock(stand_in, LOCK_ACTIONS[action], request)
+            return
         stand_in.raw_requests.append((action, name))
         if action == "GetParameter" and name.startswith(ARN_PREFIX):
             name = "/" + name.removeprefix(ARN_PREFIX).split(":parameter/", 1)[-1]
@@ -125,6 +138,7 @@ class StandInHandler(BaseHTTPRequestHandler):
             time.sleep(delay)
         if action in stand_in.stalled or logical in stand_in.stalled or (action == "PutParameter" and name in stand_in.stalled_names):
             stand_in.released.wait(STALL_LIMIT_SECONDS)
+        stand_in.run_before(logical)
         with stand_in.lock:
             if action == "PutParameter" and (answer := stand_in.answered.get(self.headers.get("amz-sdk-invocation-id", ""))) is not None:
                 self.reply(200, answer)
@@ -135,8 +149,11 @@ class StandInHandler(BaseHTTPRequestHandler):
                 or (service == "secretsmanager" and action in SECRET_ACTIONS)
                 or (service == ECS_SERVICE and action in CLUSTER_ACTIONS)
             )
-            if action in stand_in.server_errors or logical in stand_in.server_errors:
-                self.reply(500, {"__type": "InternalServerError", "message": "internal failure"}, "InternalServerError")
+            if logical in stand_in.throttled:
+                stand_in.throttled.discard(logical)
+                self.reply(stand_in.throttle_status, {"__type": "ThrottlingException", "message": "slow down"}, "ThrottlingException")
+            elif action in stand_in.server_errors or logical in stand_in.server_errors:
+                self.fail(stand_in, logical)
             elif not known or action in stand_in.denied or logical in stand_in.denied or (action == "PutParameter" and name in stand_in.refused_names):
                 echoed = f" for value {request.get('Value')}" if stand_in.echo_values and action == "PutParameter" else ""
                 self.refuse("AccessDeniedException", f"not allowed: {action}{echoed}")
@@ -158,7 +175,9 @@ class StandInHandler(BaseHTTPRequestHandler):
                     value = stand_in.values[name] if request.get("WithDecryption") is True else CIPHERTEXT_MARKER + secrets.token_hex(8)
                     kind = stand_in.types.get(name, "SecureString")
                     version = stand_in.versions.get(name, 1)
-                    self.reply(200, {"Parameter": {"Name": name, "Type": kind, "Value": value, "Version": version, "ARN": parameter_arn(name)}})
+                    self.reply(
+                        200, {"Parameter": {"Name": name, "Type": kind, "Value": value, "Version": version, "ARN": parameter_arn(name), "DataType": "text"}}
+                    )
             elif action == "DescribeParameters":
                 self.describe_parameters(stand_in, request)
             elif action == "DeleteParameter":
@@ -172,6 +191,39 @@ class StandInHandler(BaseHTTPRequestHandler):
                 self.tags(stand_in, action, str(request.get("ResourceId", "")), request)
             else:
                 self.put_parameter(stand_in, name, request, overwrite)
+
+    def apply_lock(self, stand_in: StandIn, action: str, request: dict[str, Any]) -> None:
+        """One call on the services apply lock: a create without overwrite, a read or a delete, with the same faults as the other actions."""
+        self.mute = action in stand_in.lose_replies
+        stand_in.run_before(action)
+        with stand_in.lock:
+            stand_in.lock_requests.append(action)
+            if action == "CreateLock":
+                stand_in.lock_tokens.append(str(request.get("Value")))
+            throttled = action in stand_in.throttled
+            stand_in.throttled.discard(action)
+            if throttled:
+                self.reply(stand_in.throttle_status, {"__type": "ThrottlingException", "message": "slow down"}, "ThrottlingException")
+            elif action in stand_in.server_errors:
+                self.fail(stand_in, action)
+            elif action in stand_in.denied:
+                self.refuse("AccessDeniedException", f"not allowed: {action}")
+            elif action == "CreateLock" and (request.get("Type") != "String" or request.get("Overwrite") or not request.get("Value")):
+                self.refuse("ValidationException", "the apply lock is a String that is created without overwrite")
+            elif action == "CreateLock" and stand_in.apply_lock is not None:
+                self.refuse("ParameterAlreadyExists", "exists")
+            elif action == "CreateLock":
+                stand_in.apply_lock = str(request["Value"])
+                self.reply(200, {"Version": 1, "Tier": "Standard"})
+            elif stand_in.apply_lock is None:
+                self.refuse("ParameterNotFound", "missing")
+            elif action == "ReadLock":
+                self.reply(
+                    200, {"Parameter": {"Name": secret_store.APPLY_LOCK, "Type": "String", "Value": stand_in.apply_lock, "Version": 1, "DataType": "text"}}
+                )
+            else:
+                stand_in.apply_lock = None
+                self.reply(200, {})
 
     def query(self, stand_in: StandIn, form: dict[str, list[str]]) -> None:
         """STS ``GetCallerIdentity`` and Auto Scaling ``DescribeAutoScalingGroups``: form-encoded requests with XML answers."""
@@ -303,7 +355,8 @@ class StandIn:
     ``groups`` maps an Auto Scaling group name to its desired capacity and the lifecycle states of its instances, and ``clusters`` maps an ECS cluster name to
     its running and pending task counts. ``writes_before`` maps a parameter name to a value that another writer stores just before the next put of that name is
     carried out, and ``unversioned_names`` holds names whose puts do not raise the version. ``bare_replies`` answers an
-    action with HTTP 200 and an empty body, as a misbehaving endpoint could. ``server_errors`` answers an action with HTTP 500 and does not carry it out;
+    action with HTTP 200 and an empty body, as a misbehaving endpoint could.
+    ``server_errors`` answers an action with HTTP 500 and does not carry it out (``server_codes`` maps an action to the code of that answer);
     a test that wants the call to land late makes the change itself. ``raw_requests`` keeps every request's action and name exactly as it arrived
     (a parameter ARN stays an ARN).
     ``late_commits`` maps an action to seconds the stand-in waits before it carries the call out, so a client that gave up has left when the change lands.
@@ -312,6 +365,10 @@ class StandIn:
     ``answered`` keeps the answer of every successful put that names the client's own ID of the call (``amz-sdk-invocation-id``, the same in each retry). A put
     that arrives again gets that answer and writes nothing, because a loaded computer can lose an answer that no case wanted lost. A reply in ``lose_replies``
     is not kept.
+    ``before`` maps a logical action to a call that runs once, just before the next such request is carried out: what another party does at that moment.
+    ``throttled`` takes logical actions whose next call is refused with ThrottlingException and the HTTP status ``throttle_status``.
+    The calls on the apply lock are the logical actions ``CreateLock``, ``ReadLock`` and ``DeleteLock``,
+    which ``denied``, ``server_errors``, ``lose_replies`` and ``throttled`` take too.
     ``echo_values`` makes a refused put name its value in the error text, as a careless service message could. ``refused_names`` holds parameter names whose
     puts are refused while every other put works. ``denied`` and ``stalled`` take an API action
     (``GetParameter``, ``PutParameter``, ``GetSecretValue``) or a logical one: ``CreateParameter``
@@ -342,6 +399,13 @@ class StandIn:
         self.unversioned_names: set[str] = set()
         self.bare_replies: set[str] = set()
         self.server_errors: set[str] = set()
+        self.server_codes: dict[str, str] = {}
+        self.throttled: set[str] = set()
+        self.throttle_status = 400
+        self.before: dict[str, Callable[[], None]] = {}
+        self.apply_lock: str | None = None
+        self.lock_requests: list[str] = []
+        self.lock_tokens: list[str] = []
         self.raw_requests: list[tuple[str, str]] = []
         self.echo_values = False
         self.stalled: set[str] = set()
@@ -360,6 +424,20 @@ class StandIn:
     def endpoint(self) -> str:
         """The base URL clients use."""
         return f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def run_before(self, action: str) -> None:
+        """Run and drop the call that a case set for the next request of this action."""
+        call = self.before.pop(action, None)
+        if call is not None:
+            call()
+
+    def take_lock(self, token: str) -> bool:
+        """What another holder does: create the apply lock without overwrite. False when it exists."""
+        with self.lock:
+            if self.apply_lock is None:
+                self.apply_lock = token
+                return True
+            return False
 
     def forget(self, name: str) -> None:
         """Remove one parameter and everything kept about it; the caller holds the lock."""

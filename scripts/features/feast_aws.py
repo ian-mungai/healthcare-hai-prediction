@@ -224,8 +224,12 @@ class SsmSecretReader:
         if name != redis_secret_name():
             raise ReadError("the AWS profile reads the Redis password secret only")
         with quiet_sdk_logs():
-            value = self.client.get_parameter(Name=name, WithDecryption=True)["Parameter"]["Value"]
-        return str(value)
+            answer = self.client.get_parameter(Name=name, WithDecryption=True)
+        parameter = answer.get("Parameter") if isinstance(answer, dict) else None
+        value = parameter.get("Value") if isinstance(parameter, dict) else None
+        if not isinstance(value, str):
+            raise ReadError(f"the secret {name} is present but its record holds no text value")
+        return value
 
 
 def open_ssm(region: str) -> SecretReader:

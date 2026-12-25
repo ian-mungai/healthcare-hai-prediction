@@ -8,7 +8,9 @@ and runs ``resolve`` with a statement. A later GitHub Actions apply can run the 
 
 One services apply runs at a time, across machines: ``lock`` creates the apply lock parameter (``services_apply_lock_parameter_name`` of the IAM
 stack, default ``/healthcare_hai_prediction/services_apply_lock``) without overwrite, valued with a unique token, before the hold. While another apply
-holds it AWS refuses the create and the apply does not start. ``settle`` and ``resolve`` delete the lock only with its own token.
+holds it AWS refuses the create and the apply does not start. ``settle`` and ``resolve`` delete the lock only with its own token. The create and the delete are
+sent once, because a repeat of a request without an answer could land after the lock was released. A create without an answer can still land, so its error
+names the token and the ``resolve`` command. Every secret write (``secret_store``) and the AWS catalog setup take the same lock.
 
 The hold is one Parameter Store value, ``host_launch_hold_parameter_name`` of the services stack (default ``/healthcare_hai_prediction/host_launch_hold``,
 and ``/<PROJECT_NAME>/host_launch_hold`` for another project, which the renderers also put into that stack's inputs).
@@ -109,13 +111,12 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
-import secrets
 import socket
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -124,8 +125,10 @@ from typing import Any
 from orchestration.ecs_adapter import FamilyNames
 from orchestration.ecs_preflight import LAUNCH_HOLD_CLEAR
 from scripts.acquisition.s3_store import AwsCli, StorageError
+from scripts.infrastructure.aws_answers import MalformedAnswer, member, members, optional_member
 from scripts.infrastructure.host_session import tolerant_runner
 from scripts.infrastructure.render_project_config import REPO_ROOT, ConfigurationError, load_configuration
+from scripts.infrastructure.secret_store import LOCK_HOLDER, LOCK_TOKEN, RESOLVE_COMMAND, answer_text, clear_command, lock_token, shown_holder
 from scripts.infrastructure.stack_settings import parameter_name
 
 SERVICES_VARIABLES = REPO_ROOT / "infra" / "services" / "variables.tf"
@@ -136,8 +139,7 @@ HOLD_SETTLE_SECONDS = 30
 STABLE_SECONDS = 1200
 POLL_SECONDS = 15
 CALL_SECONDS = 60
-TOKEN = re.compile(r"[A-Za-z0-9._-]+:[0-9]+:[0-9]{8}T[0-9]{6}Z:[0-9a-f]{8}")
-RESOLVE_COMMAND = "python -m scripts.infrastructure.services_apply resolve --statement '<what you checked>'"
+TOKEN = LOCK_TOKEN
 # The hold of a host job cap change names it, so no plain settle or resolve ends it: only finish does, after the jobs apply registered every host revision.
 MIGRATION_HOLD = "held for a host job cap change"
 FINISH_STATEMENT = "jobs applied at the new cap"
@@ -170,6 +172,31 @@ def finish_command(token: str) -> str:
     return f"python -m scripts.infrastructure.services_apply finish --token '{token}' --statement '{FINISH_STATEMENT}'"
 
 
+def resolve_command(token: str) -> str:
+    """The exact command that ends a failed step under the apply lock ``token``."""
+    return f"{RESOLVE_COMMAND} --token '{token}'"
+
+
+@contextmanager
+def lock_named(token: str, pending: str | None = None) -> Iterator[None]:
+    """Run the part of a step that owns the apply lock ``token``. Every stop inside it, an interrupt included, names the token and the command that ends each
+    state: ``pending`` (default: ``finish``) while the hold is for a host job cap change, ``resolve`` otherwise. A stop cannot know which of its requests
+    still landed, so the message depends on what ``status`` shows and never says what the store holds."""
+    left = (
+        f"If status shows the apply lock {token}, check what stopped the step. While the launch hold is for a host job cap change, run "
+        f"{pending or finish_command(token)}. Otherwise run {resolve_command(token)}"
+    )
+    try:
+        yield
+    except (ServicesApplyError, HoldStoreError, ConfigurationError) as error:
+        if token in str(error):
+            raise
+        raise (ConfigurationError if isinstance(error, ConfigurationError) else ServicesApplyError)(f"{str(error).rstrip('.')}. {left}") from None
+    except BaseException:
+        sys.stderr.write(f"The step was stopped. {left}\n")
+        raise
+
+
 def reserved_memory(family: str, names: FamilyNames) -> int | None:
     """The task memory in MiB that the host table gives a family that reserves its own size (such as a model set or a training), or None for a family that
     reserves the whole job room. ``family`` is the full definition family name, ``<project>_job_<job>_host_<environment>``."""
@@ -186,18 +213,22 @@ def registration_problem(definitions: dict[str, dict[str, Any]], binding: str, n
     if not definitions:
         return "no host job revision is registered"
     for family, found in sorted(definitions.items()):
-        init = next((item for item in found.get("containerDefinitions") or [] if isinstance(item, dict) and item.get("name") == "init"), {})
-        labels = init.get("dockerLabels")
-        label = str(labels.get(HOST_CAPACITY_LABEL) or "") if isinstance(labels, dict) else ""
-        if found.get("status") != "ACTIVE":
-            return f"{family} has no active revision"
+        try:
+            if optional_member(found, "status", str) != "ACTIVE":  # a family without a revision has no description
+                return f"{family} has no active revision"
+            held = member(found, "memory", str)
+            containers = {member(item, "name", str): item for item in members(found, "containerDefinitions", dict)}
+            labels = optional_member(containers.get("init", {}), "dockerLabels", dict) or {}  # ECS leaves out the labels of a container without any
+            label = optional_member(labels, HOST_CAPACITY_LABEL, str) or ""
+        except MalformedAnswer as error:
+            return f"the description of {family} was not understood ({error})"
         own = reserved_memory(family, names)  # a family with its own row reserves that memory; every other family the whole job room
         expected = binding if own is None else JOB_MEMORY.sub(f"job_memory_mib={own} ", binding, count=1)
         if label != expected:
             return f"{family} is bound to {label[:120] or 'no capacity binding'}, but the services give {expected}"
         memory = job[1] if own is None else str(own)
-        if str(found.get("memory", "")) != memory:
-            return f"{family} is registered at {str(found.get('memory', ''))[:20]} MiB, the services give a job {memory} MiB"
+        if held != memory:
+            return f"{family} is registered at {held[:20]} MiB, the services give a job {memory} MiB"
     return None
 
 
@@ -364,15 +395,17 @@ def jobs_registration_problem(cli: Any, settings: dict[str, str], frozen: dict[s
     expected = sorted(frozen["families"])
     try:
         listed = cli.call_bounded("ecs", "list-task-definition-families", ["--family-prefix", names.prefix, "--status", "ACTIVE"], timeout=CALL_SECONDS)
-        active = {str(name) for name in listed.get("families", [])}
+        active = members(listed, "families", str)
         definitions = {
-            name: cli.call_bounded("ecs", "describe-task-definition", ["--task-definition", name], timeout=CALL_SECONDS).get("taskDefinition", {})
+            name: member(cli.call_bounded("ecs", "describe-task-definition", ["--task-definition", name], timeout=CALL_SECONDS), "taskDefinition", dict)
             if name in active
             else {}
             for name in expected
         }
-    except StorageError as error:
-        raise ServicesApplyError(f"the registered host revisions could not be read ({error.code})") from None
+    except (StorageError, MalformedAnswer) as error:
+        raise ServicesApplyError(
+            f"the registered host revisions could not be read ({error.code if isinstance(error, StorageError) else 'invalid_response'})"
+        ) from None
     problem = registration_problem(definitions, binding, names)
     if problem is not None:
         return problem
@@ -415,7 +448,7 @@ def lock_parameter_name(project: str) -> str:
 def new_token() -> str:
     """A unique apply lock token: host, process ID, UTC time and a random part."""
     host = re.sub(r"[^A-Za-z0-9._-]", "-", socket.gethostname())[:60] or "host"
-    return f"{host}:{os.getpid()}:{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}:{secrets.token_hex(4)}"
+    return lock_token(host)
 
 
 @dataclass(frozen=True)
@@ -429,7 +462,7 @@ class LockStore:
 
 
 class LockHeld(Exception):
-    """Another services apply holds the apply lock."""
+    """Another holder has the apply lock."""
 
 
 class Clock:
@@ -497,7 +530,9 @@ class Steps:
     @staticmethod
     def pending_refusal(action: str, token: str | None) -> ServicesApplyError:
         """The refusal of a plain ``action`` while a host job cap change awaits its jobs apply, with the exact command that ends it."""
-        end = f"After the jobs apply, run {finish_command(token)}" if token else "The apply lock is missing; read status and start a new services apply"
+        end = "The apply lock is missing; read status and start a new services apply"
+        if token:
+            end = f"After the jobs apply, run {finish_command(token)}" if TOKEN.fullmatch(token) else "The apply lock has a value of an unknown form; read it"
         return ServicesApplyError(
             f"{action} does not clear the launch hold of a host job cap change, because the jobs apply is pending. The hold stays set. {end}"
         )
@@ -547,16 +582,22 @@ class Steps:
             self.lock_store.create(token)
         except LockHeld:
             holder = self.lock_store.get()
-            if holder and self.pending_change():
+            if holder and TOKEN.fullmatch(holder) and self.pending_change():
                 raise ServicesApplyError(
                     f"a host job cap change holds the apply lock ({holder}), so this apply did not start. After its jobs apply, run {finish_command(holder)}"
                 ) from None
             raise ServicesApplyError(
-                f"another services apply holds the apply lock ({holder}), so this apply did not start. Wait for it to finish. If it failed, check it "
-                f"and run {RESOLVE_COMMAND} --token '{holder}'"
+                f"another services apply, a catalog setup or a secret write holds the apply lock ({shown_holder(holder)}), so this apply did not start. "
+                f"Wait for it to finish. If it failed, check it and {clear_command(holder)}"
             ) from None
-        except Exception as error:  # a refused or failed create: the lock is not known to be this apply's
-            raise ServicesApplyError(f"the apply lock could not be taken ({type(error).__name__}: {str(error)[:200]})") from None
+        except Exception as error:  # a refused create, or one without an answer, which can still land
+            raise ServicesApplyError(
+                f"the apply lock could not be taken ({type(error).__name__}: {str(error)[:200]}), so nothing was changed. A create without an answer can "
+                f"still land: if status shows the apply lock {token}, run {resolve_command(token)}"
+            ) from None
+        except BaseException:
+            sys.stderr.write(f"The apply lock was not confirmed. If status shows the apply lock {token}, run {resolve_command(token)}\n")
+            raise
         return token
 
     def require_lock(self, token: str | None) -> tuple[LockStore, str]:
@@ -567,15 +608,20 @@ class Steps:
             raise ServicesApplyError(f"{token!r} is not an apply lock token. Nothing was changed")
         found = self.lock_store.get()
         if found != token:
-            raise ServicesApplyError(f"the apply lock is held by {found or 'no apply'}, not by {token}. Nothing was changed")
+            raise ServicesApplyError(f"the apply lock is held by {shown_holder(found) if found else 'no apply'}, not by {token}. Nothing was changed")
         return self.lock_store, token
 
     def release(self, token: str) -> None:
         """Delete the apply lock only while it still holds this token. While it holds this token no other apply can create it (the create has no
         overwrite), so the read and the delete cannot remove another apply's lock. The one window left: someone deletes the lock by hand (outside
         this command) and another apply creates it between this read and this delete; then this delete removes that apply's lock."""
-        store, _ = self.require_lock(token)
-        store.delete()
+        try:
+            store, _ = self.require_lock(token)
+            store.delete()
+        except HoldStoreError as error:
+            raise ServicesApplyError(
+                f"the apply lock could not be deleted ({error}). If status still shows the apply lock {token}, run {resolve_command(token)}"
+            ) from None
         self.report("apply lock: released")
 
     def services_settled(self) -> bool:
@@ -587,7 +633,7 @@ class Steps:
         except Exception as error:  # the same refusal as in wait_stable
             raise ServicesApplyError(f"the services are not stable ({type(error).__name__}). The launch hold stays set") from None
 
-    def wait_stable(self, token: str) -> None:
+    def wait_stable(self) -> None:
         """Poll until every ECS service is settled, within ``STABLE_SECONDS``; a failed rollout or the deadline raises and the hold stays."""
         end = self.clock.monotonic() + STABLE_SECONDS
         while True:
@@ -597,16 +643,12 @@ class Steps:
                 raise  # the services outputs are missing: a configuration error (exit 2), and the hold stays
             except Exception as error:  # a failed rollout or a failed describe call: the services are not known to be stable
                 raise ServicesApplyError(
-                    f"the services did not reach steady state ({type(error).__name__}: {str(error)[:200]}). The launch hold stays set; check the "
-                    f"services, then run {RESOLVE_COMMAND} --token '{token}'"
+                    f"the services did not reach steady state ({type(error).__name__}: {str(error)[:200]}). The launch hold stays set; check the services"
                 ) from None
             if settled:
                 return
             if self.clock.monotonic() + POLL_SECONDS > end:
-                raise ServicesApplyError(
-                    f"the services did not reach steady state within {STABLE_SECONDS} s. The launch hold stays set; check the services, then run "
-                    f"{RESOLVE_COMMAND} --token '{token}'"
-                )
+                raise ServicesApplyError(f"the services did not reach steady state within {STABLE_SECONDS} s. The launch hold stays set; check the services")
             self.clock.sleep(POLL_SECONDS)
 
     def settle(self, token: str | None, keep_hold: bool = False) -> None:
@@ -614,15 +656,16 @@ class Steps:
         No token, a malformed one or a lock held by another token changes nothing. With ``keep_hold`` it waits for steady state and then leaves the
         hold and the lock set, for a change that needs the jobs stack applied next (the host job cap); ``finish`` with the token ends them."""
         _, token = self.require_lock(token)
-        if not keep_hold and self.pending_change():
-            raise self.pending_refusal("settle", token)
-        self.wait_stable(token)
-        if keep_hold:
-            self.hold_for_change(token)
-            return
-        self.write(LAUNCH_HOLD_CLEAR)
-        self.report("launch hold: cleared after the services reached steady state")
-        self.release(token)
+        with lock_named(token, f"python -m scripts.infrastructure.services_apply settle --token '{token}' --keep-hold" if keep_hold else None):
+            if not keep_hold and self.pending_change():
+                raise self.pending_refusal("settle", token)
+            self.wait_stable()
+            if keep_hold:
+                self.hold_for_change(token)
+                return
+            self.write(LAUNCH_HOLD_CLEAR)
+            self.report("launch hold: cleared after the services reached steady state")
+            self.release(token)
 
     def hold_for_change(self, token: str) -> None:
         """Rewrite the hold to the host job cap change form after the services reached steady state, and keep the lock until ``finish``. The frozen record
@@ -640,60 +683,72 @@ class Steps:
         if not statement.strip():
             raise ServicesApplyError("finish needs --statement with what you checked. The launch hold stays set")
         _, token = self.require_lock(token)
-        if not self.pending_change():
-            raise ServicesApplyError(
-                "no host job cap change is pending, so there is nothing to finish. Use settle after an apply or resolve after a failed one"
-            )
-        if not self.services_settled():
-            raise ServicesApplyError(f"the services are not stable yet. The launch hold stays set; run {finish_command(token)} again once they are")
-        if self.registered is None:
-            raise ServicesApplyError("no check of the registered host revisions is configured, so the launch hold stays set")
-        try:
-            problem = self.registered()
-        except ServicesApplyError:
-            raise
-        except Exception as error:  # a refused read or an unreadable services output leaves the registration unknown
-            raise ServicesApplyError(
-                f"the registered host revisions could not be checked ({type(error).__name__}: {str(error)[:200]}). The launch hold stays set"
-            ) from None
-        if problem is not None:
-            raise ServicesApplyError(
-                f"the jobs apply has not registered every host revision at the current services ({problem}). The launch hold stays set; apply the jobs "
-                f"stack, then run {finish_command(token)}"
-            )
-        self.write(LAUNCH_HOLD_CLEAR)
-        self.report(f"launch hold: cleared after the host revisions matched the services ({statement.strip()[:200]})")
-        self.release(token)
+        with lock_named(token):
+            if not self.pending_change():
+                raise ServicesApplyError(
+                    "no host job cap change is pending, so there is nothing to finish. Use settle after an apply or resolve after a failed one"
+                )
+            if not self.services_settled():
+                raise ServicesApplyError(f"the services are not stable yet. The launch hold stays set; run {finish_command(token)} again once they are")
+            if self.registered is None:
+                raise ServicesApplyError("no check of the registered host revisions is configured, so the launch hold stays set")
+            try:
+                problem = self.registered()
+            except ServicesApplyError:
+                raise
+            except Exception as error:  # a refused read or an unreadable services output leaves the registration unknown
+                raise ServicesApplyError(
+                    f"the registered host revisions could not be checked ({type(error).__name__}: {str(error)[:200]}). The launch hold stays set"
+                ) from None
+            if problem is not None:
+                raise ServicesApplyError(
+                    f"the jobs apply has not registered every host revision at the current services ({problem}). The launch hold stays set; apply the jobs "
+                    f"stack, then run {finish_command(token)}"
+                )
+            self.write(LAUNCH_HOLD_CLEAR)
+            self.report(f"launch hold: cleared after the host revisions matched the services ({statement.strip()[:200]})")
+            self.release(token)
 
     def resolve(self, statement: str, token: str | None = None) -> None:
         """After a failed apply or settle, with the owner's statement of what was checked. No path writes "clear" without owning the apply lock:
         with ``token`` the lock must hold it (the failed apply's lock); without one, resolve takes the lock itself first (create without
         overwrite), so while another apply holds it nothing changes. Then, only while every service is settled, it clears the hold and deletes the
-        lock it owns. A lock resolve took itself is deleted again when the services are not settled; the failed apply's lock stays."""
+        lock it owns. A lock resolve took itself is deleted again when the services are not settled; the failed apply's lock stays. The lock of a stopped
+        secret write is only deleted: such a write sets no hold and can stop before any service exists."""
         if not statement.strip():
             raise ServicesApplyError("resolve needs --statement with what you checked. The launch hold stays set")
         if token is not None:
             self.require_lock(token)
-            if self.pending_change():
-                raise self.pending_refusal("resolve", token)
-            owned, taken = token, False
-        else:
-            if self.pending_change():
-                raise self.pending_refusal("resolve", self.lock_store.get() if self.lock_store is not None else None)
-            owned, taken = self.lock(), True
-        try:
-            settled = self.services_settled()
-        except BaseException:
-            if taken:
+            with lock_named(token):
+                if token.startswith(f"{LOCK_HOLDER}:"):
+                    self.release(token)
+                    return
+                if self.pending_change():
+                    raise self.pending_refusal("resolve", token)
+                self.require_settled()
+                self.clear_and_release(token, statement)
+            return
+        if self.pending_change():
+            raise self.pending_refusal("resolve", self.lock_store.get() if self.lock_store is not None else None)
+        owned = self.lock()
+        with lock_named(owned):
+            try:
+                self.require_settled()
+            except BaseException:
                 self.release(owned)
-            raise
-        if not settled:
-            if taken:
-                self.release(owned)
+                raise
+            self.clear_and_release(owned, statement)
+
+    def require_settled(self) -> None:
+        """Refuse unless every ECS service is settled now."""
+        if not self.services_settled():
             raise ServicesApplyError("the services are not stable yet. The launch hold stays set; run resolve again once they are")
+
+    def clear_and_release(self, token: str, statement: str) -> None:
+        """Clear the hold with the owner's statement and delete the lock."""
         self.write(LAUNCH_HOLD_CLEAR)
         self.report(f"launch hold: cleared by the owner ({statement.strip()[:200]})")
-        self.release(owned)
+        self.release(token)
 
 
 def open_steps() -> Steps:
@@ -704,18 +759,30 @@ def open_steps() -> Steps:
     cli = AwsCli(settings, tolerant_runner)
     name = hold_parameter_name(settings["project_name"])
 
-    def call(operation: str, arguments: list[str]) -> dict[str, Any]:
+    def sent_once(command: list[str], **options: Any) -> Any:
+        """The runner of ``cli`` without the repeats of the AWS command line: a repeat of a request without an answer could land after a later change."""
+        return cli.runner(command, **{**options, "env": {**options["env"], "AWS_MAX_ATTEMPTS": "1"}})
+
+    once = AwsCli(settings, sent_once)
+
+    def call(operation: str, arguments: list[str], aws: AwsCli = cli) -> dict[str, Any]:
         try:
-            return cli.call_bounded("ssm", operation, ["--name", name, *arguments], timeout=CALL_SECONDS)
+            return aws.call_bounded("ssm", operation, ["--name", name, *arguments], timeout=CALL_SECONDS)
         except StorageError as error:
             raise HoldStoreError(error.code) from None
 
+    def value_of(answer: dict[str, Any]) -> str:
+        value = answer_text(answer)
+        if value is None:
+            raise HoldStoreError("invalid_response")
+        return value
+
     def put(value: str) -> None:
-        call("put-parameter", ["--type", "String", "--value", value, "--overwrite"])
+        call("put-parameter", ["--type", "String", "--value", value, "--overwrite"], once)
 
     def get() -> str | None:
         try:
-            return str(call("get-parameter", [])["Parameter"]["Value"])
+            return value_of(call("get-parameter", []))
         except HoldStoreError as error:
             if error.code == "ParameterNotFound":
                 return None
@@ -723,15 +790,15 @@ def open_steps() -> Steps:
 
     lock_name = lock_parameter_name(settings["project_name"])
 
-    def lock_call(operation: str, arguments: list[str]) -> dict[str, Any]:
+    def lock_call(operation: str, arguments: list[str], aws: AwsCli = cli) -> dict[str, Any]:
         try:
-            return cli.call_bounded("ssm", operation, ["--name", lock_name, *arguments], timeout=CALL_SECONDS)
+            return aws.call_bounded("ssm", operation, ["--name", lock_name, *arguments], timeout=CALL_SECONDS)
         except StorageError as error:
             raise HoldStoreError(error.code) from None
 
     def lock_create(value: str) -> None:
         try:
-            lock_call("put-parameter", ["--type", "String", "--value", value])  # no --overwrite: AWS refuses while the lock exists
+            lock_call("put-parameter", ["--type", "String", "--value", value], once)  # no --overwrite: AWS refuses while the lock exists
         except HoldStoreError as error:
             if error.code == "ParameterAlreadyExists":
                 raise LockHeld from None
@@ -739,7 +806,7 @@ def open_steps() -> Steps:
 
     def lock_get() -> str | None:
         try:
-            return str(lock_call("get-parameter", [])["Parameter"]["Value"])
+            return value_of(lock_call("get-parameter", []))
         except HoldStoreError as error:
             if error.code == "ParameterNotFound":
                 return None
@@ -747,7 +814,7 @@ def open_steps() -> Steps:
 
     def lock_delete() -> None:
         try:
-            lock_call("delete-parameter", [])
+            lock_call("delete-parameter", [], once)
         except HoldStoreError as error:
             if error.code != "ParameterNotFound":
                 raise
@@ -844,11 +911,11 @@ def main(argv: list[str] | None = None) -> int:
             steps.resolve(arguments.statement, arguments.token)
         else:
             lock = steps.lock_store.get() if steps.lock_store is not None else None
-            sys.stdout.write(f"launch hold: {steps.get()}\napply lock: {lock}\n")
+            sys.stdout.write(f"launch hold: {steps.get()}\napply lock: {lock if lock is None else shown_holder(lock)}\n")
     except ConfigurationError as error:
         sys.stderr.write(f"configuration: {error}\n")
         return 2
-    except ServicesApplyError as error:
+    except (ServicesApplyError, HoldStoreError) as error:
         sys.stderr.write(f"services_apply {arguments.command}: {error}\n")
         return 1
     return 0

@@ -42,8 +42,8 @@ from typing import Any
 
 import boto3
 from botocore.config import Config
-from botocore.exceptions import BotoCoreError, ClientError
 
+from scripts.infrastructure.aws_answers import MalformedAnswer, mapping, member, members, refusal_code
 from scripts.infrastructure.render_project_config import OWNER_PRINCIPAL_RULE, ConfigurationError, load_configuration, owner_principal
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -64,6 +64,7 @@ PENDING, VERIFIED = "pending", "verified"
 NO_POLICY = ("NoSuchBucketPolicy", "NoSuchBucket")
 CLIENT_CONFIG = Config(retries={"max_attempts": 2, "mode": "standard"}, connect_timeout=10, read_timeout=60)
 LOOPBACK_CONFIG = Config(retries={"max_attempts": 2, "mode": "standard"}, connect_timeout=10, read_timeout=60, s3={"addressing_style": "path"})
+ONE_REQUEST = Config(retries={"total_max_attempts": 1, "mode": "standard"})
 
 
 # Groups of bucket policy statements, as JSON objects, that a policy may hold beside the ones of the state prefix.
@@ -133,9 +134,12 @@ def write(path: Path, principal: str, digest: str, status: str) -> None:
     os.replace(temporary, path)
 
 
-def s3_client(target: Deployment) -> Any:
+def s3_client(target: Deployment, once: bool = False) -> Any:
+    """The S3 client of the project profile. With ``once`` it sends each request once, for a conditional write: a repeat could meet the object that a first
+    request without an answer wrote, and its refusal would then read as nothing written."""
     session = boto3.Session(profile_name=target.profile, region_name=target.region)
-    return session.client("s3", config=LOOPBACK_CONFIG if os.environ.get("AWS_ENDPOINT_URL_S3") else CLIENT_CONFIG)
+    config = LOOPBACK_CONFIG if os.environ.get("AWS_ENDPOINT_URL_S3") else CLIENT_CONFIG
+    return session.client("s3", config=config.merge(ONE_REQUEST) if once else config)
 
 
 class Unmappable(Exception):
@@ -296,12 +300,12 @@ def normal_policy(text: str) -> Policy:
 def policy_text(s3: Any, bucket: str) -> str | None:
     """The bucket policy as S3 answers it, or None when the bucket has none. Any other failure to read it is a refusal."""
     try:
-        return str(s3.get_bucket_policy(Bucket=bucket)["Policy"])
-    except ClientError as error:
-        if error.response.get("Error", {}).get("Code") in NO_POLICY:
+        return member(s3.get_bucket_policy(Bucket=bucket), "Policy", str)
+    except MalformedAnswer:
+        raise Refused("the live bucket policy was answered without its text, so the state protection cannot be checked") from None
+    except Exception as error:
+        if refusal_code(error) in NO_POLICY:
             return None
-        raise Refused("the live bucket policy could not be read, so the state protection cannot be checked") from None
-    except (BotoCoreError, KeyError):
         raise Refused("the live bucket policy could not be read, so the state protection cannot be checked") from None
 
 
@@ -783,12 +787,13 @@ def check_lifecycle(rules: list[Rule]) -> None:
 def live_rules(s3: Any, bucket: str) -> list[Rule]:
     """The live lifecycle rules in canonical form. A failed read, and an answer or a rule that cannot be mapped exactly, are refusals."""
     try:
-        answer = s3.get_bucket_lifecycle_configuration(Bucket=bucket)
-    except (BotoCoreError, ClientError):
+        answer = mapping(s3.get_bucket_lifecycle_configuration(Bucket=bucket))
+        rules = members(answer, "Rules", dict)  # always sent: S3 answers an error for a bucket without rules
+    except Exception:
         raise Refused("lifecycle: the state rules could not be read") from None
     if not set(answer) <= ANSWER_FIELDS:
         raise Refused("lifecycle: the answer of S3 holds an unknown field")
-    return normal_rules(answer.get("Rules", []), planned=False)
+    return normal_rules(rules, planned=False)
 
 
 def policy_back(target: Deployment, principal: str, root: Path) -> None:

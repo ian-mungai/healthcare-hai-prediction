@@ -31,11 +31,11 @@ from io import StringIO
 from pathlib import Path
 from typing import Any, Protocol
 
-from botocore.exceptions import BotoCoreError, ClientError
 from dotenv import dotenv_values
 from dotenv.parser import parse_stream
 
 from scripts.infrastructure import secret_store
+from scripts.infrastructure.aws_answers import error_code, member, refusal_code
 from scripts.infrastructure.render_project_config import DOCKER_ID, DOCKER_ID_KEY, SECRET_NAME, SECRET_NAME_SETTINGS, ConfigurationError, require_distinct_names
 from scripts.sdk_logs import quiet_sdk_logs
 
@@ -231,12 +231,9 @@ def probe(client: SecretReader, name: str) -> str:
     """Read one secret with the project profile and drop the value: ``readable``, ``missing`` or ``not readable (<error code>)``. The reply is never kept."""
     try:
         with quiet_sdk_logs():
-            client.get_secret_value(SecretId=name)
-    except ClientError as error:
-        code = secret_store.SecretStore.code(error)
-        return "missing" if code == MISSING else f"not readable ({code})"
-    except BotoCoreError as error:
-        return f"not readable ({type(error).__name__})"
+            member(client.get_secret_value(SecretId=name), "SecretString", str)
+    except Exception as error:
+        return "missing" if refusal_code(error) == MISSING else f"not readable ({error_code(error)})"
     return "readable"
 
 

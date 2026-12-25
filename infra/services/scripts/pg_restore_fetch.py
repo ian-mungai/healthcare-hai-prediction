@@ -25,8 +25,9 @@ from pathlib import Path
 from typing import Any
 
 PREFIX = "pg_backups"
-RUN = re.compile(r"[0-9]{8}T[0-9]{6}Z")
+RUN = re.compile(r"[0-9]{8}T[0-9]{6}Z(?:-[23])?")  # the dump time and, from the second try of an upload on, the number of the try
 DATABASE = re.compile(r"[a-z][a-z0-9_]{0,62}")
+MARKER = re.compile(rf"{PREFIX}/complete/{RUN.pattern}\.json")
 BUCKET = re.compile(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")
 FALLBACKS = 5
 CHUNK = 1 << 20
@@ -63,7 +64,7 @@ def marker_keys(client: Any, bucket: str) -> list[str]:
         if truncated and token in seen:
             raise IncompleteListing("a listing page names a next marker that an earlier page named, so the listing would not end")
         seen.add(token)
-        keys += [item["Key"] for item in page.get("Contents", []) if RUN.fullmatch(item["Key"].rsplit("/", 1)[-1].removesuffix(".json"))]
+        keys += [item["Key"] for item in page.get("Contents", []) if MARKER.fullmatch(item["Key"])]
         if not truncated:
             return sorted(keys, reverse=True)
 

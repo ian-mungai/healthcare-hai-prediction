@@ -25,21 +25,31 @@ from __future__ import annotations
 
 import contextlib
 import json
-import os
-import secrets
 import socket
 import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError, ConnectTimeoutError, ReadTimeoutError
 
 from orchestration.ecs_adapter import FamilyNames
 from scripts import data_key
+from scripts.infrastructure.aws_answers import (
+    MalformedAnswer,
+    body_bytes,
+    error_code,
+    mapping,
+    member,
+    members,
+    next_token,
+    optional_member,
+    refusal_code,
+    refused,
+)
+from scripts.infrastructure.secret_store import answer_text, lock_token, shown_holder
 from scripts.lakehouse import object_lease
 from scripts.lakehouse.object_lease import utc
 
@@ -80,8 +90,19 @@ class StateError(RuntimeError):
         self.code, self.unconfirmed = code, unconfirmed
 
 
-def error_code(error: ClientError | BotoCoreError) -> str:
-    return str(error.response.get("Error", {}).get("Code", "unknown")) if isinstance(error, ClientError) else type(error).__name__
+def write_error(code: str, what: str, error: Exception) -> StateError:
+    """The error of a failed write. Only a refusal of S3 and a request that was never sent show that nothing was written."""
+    if refused(error):
+        return StateError(code, f"{what} failed ({error_code(error)})")
+    return StateError(code, f"{what} is unconfirmed ({error_code(error)})", unconfirmed=True)
+
+
+def version_of(reply: dict[str, Any], key: str, *, unconfirmed: bool) -> str:
+    """The version (ETag) in the answer of a read or a write. Without it no later write can name the version that it replaces."""
+    found = reply.get("ETag")
+    if not isinstance(found, str) or not found:
+        raise StateError("state", f"{key} was answered without its version", unconfirmed=unconfirmed)
+    return found
 
 
 def client_options(left: float) -> dict[str, Any]:
@@ -182,9 +203,13 @@ class CatalogState:
         bound = self.bound(window)
         left = bound.left(operation)
         try:
-            return run_bounded(lambda: getattr(self.clients("s3", left), operation)(Bucket=self.bucket, **arguments), bound, operation)
+            return mapping(run_bounded(lambda: getattr(self.clients("s3", left), operation)(Bucket=self.bucket, **arguments), bound, operation))
         except TIMEOUTS:
             raise StateError("deadline", f"{operation} got no answer before the step deadline", unconfirmed=True) from None
+        except (ClientError, BotoCoreError, StateError):
+            raise
+        except Exception as error:  # an answer that the client cannot parse: the work may be done
+            raise StateError("state", f"{operation} got an unreadable answer ({type(error).__name__})", unconfirmed=True) from None
 
     def key(self, kind: str, name: str) -> str:
         return f"{PREFIX}/{kind}/{name}.json"
@@ -193,37 +218,40 @@ class CatalogState:
         """The record and its version, or None when S3 answers that the key is absent. A denied or failed read is never read as absent."""
         try:
             reply = self.call("get_object", Key=key)
-            body = reply["Body"]
-            document = json.loads(run_bounded(body.read, self.bound(), f"reading {key}", abort=lambda: hang_up(body)))
-        except (ClientError, BotoCoreError) as error:
-            if error_code(error) in MISSING_CODES:
+            data = run_bounded(lambda: body_bytes(reply), self.bound(), f"reading {key}", abort=lambda: hang_up(reply["Body"]))
+        except StateError:
+            raise
+        except Exception as error:
+            if refusal_code(error) in MISSING_CODES:
                 return None
             raise StateError("state", f"reading {key} failed ({error_code(error)})") from None
-        except (ValueError, KeyError, TypeError):
+        try:
+            document = json.loads(data)
+        except (ValueError, RecursionError):
             raise StateError("state", f"{key} is not a record") from None
         if not isinstance(document, dict):
             raise StateError("state", f"{key} is not a record")
-        return document, str(reply.get("ETag", ""))
+        return document, version_of(reply, key, unconfirmed=False)
 
     def create(self, key: str, document: dict[str, Any]) -> str | None:
         """Create the record only while the key is absent: its version, or None when it exists."""
         try:
             reply = self.call("put_object", Key=key, Body=json.dumps(document, sort_keys=True).encode(), IfNoneMatch="*", **data_key_arguments())
         except (ClientError, BotoCoreError) as error:
-            if error_code(error) in REFUSED_CODES:
+            if refusal_code(error) in REFUSED_CODES:
                 return None
-            raise StateError("state", f"writing {key} failed ({error_code(error)})") from None
-        return str(reply.get("ETag", ""))
+            raise write_error("state", f"writing {key}", error) from None
+        return version_of(reply, key, unconfirmed=True)
 
     def replace(self, key: str, document: dict[str, Any], version: str, *, window: Deadline | None = None) -> str | None:
         """Replace the record only while it is still at this version: the new version, or None when another run replaced it since."""
         try:
             reply = self.call("put_object", window=window, Key=key, Body=json.dumps(document, sort_keys=True).encode(), IfMatch=version, **data_key_arguments())
         except (ClientError, BotoCoreError) as error:
-            if error_code(error) in (*REFUSED_CODES, *MISSING_CODES):
+            if refusal_code(error) in (*REFUSED_CODES, *MISSING_CODES):
                 return None
-            raise StateError("state", f"writing {key} failed ({error_code(error)})") from None
-        return str(reply.get("ETag", ""))
+            raise write_error("state", f"writing {key}", error) from None
+        return version_of(reply, key, unconfirmed=True)
 
     def forget(self, key: str) -> None:
         """Delete a record only this run writes (a pending mark); a failed delete leaves a mark that expires by its own time."""
@@ -319,7 +347,7 @@ class PendingMark:
                 **data_key_arguments(),
             )
         except (ClientError, BotoCoreError) as error:
-            raise StateError("credentials", f"the pending-write mark of principal {self.role} could not be written ({error_code(error)})") from None
+            raise write_error("credentials", f"writing the pending-write mark of principal {self.role}", error) from None
 
     def clear(self) -> None:
         self.state.forget(self.state.key("pending", self.role))
@@ -346,8 +374,8 @@ class Hold:
 
 
 def new_token() -> str:
-    """A hold token in the form ``services_apply resolve`` accepts: holder, process ID, UTC time and a random part."""
-    return f"{HOLD_HOLDER}:{os.getpid()}:{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}:{secrets.token_hex(4)}"
+    """A hold token in the form ``services_apply resolve`` accepts."""
+    return lock_token(HOLD_HOLDER)
 
 
 class LaunchGuard:
@@ -367,9 +395,13 @@ class LaunchGuard:
     def call(self, service: str, operation: str, window: Deadline, **arguments: Any) -> Any:
         left = window.left(f"{service} {operation}")
         try:
-            return run_bounded(lambda: getattr(self.clients(service, left), operation)(**arguments), window, f"{service} {operation}")
+            return mapping(run_bounded(lambda: getattr(self.clients(service, left), operation)(**arguments), window, f"{service} {operation}"))
         except TIMEOUTS:
             raise StateError("writer_try", f"{service} {operation} got no answer before its bound", unconfirmed=True) from None
+        except (ClientError, BotoCoreError, StateError):
+            raise
+        except Exception as error:  # an answer that the client cannot parse: the work may be done
+            raise StateError("writer_try", f"{service} {operation} got an unreadable answer ({type(error).__name__})", unconfirmed=True) from None
 
     @contextlib.contextmanager
     def no_live_writer_try(self, deadline: Deadline) -> Iterator[Hold]:
@@ -405,8 +437,10 @@ class LaunchGuard:
         try:
             self.call("ssm", "put_parameter", deadline, Name=self.spec.lock_parameter, Value=token, Type="String", Overwrite=False)
         except ClientError as error:
-            if error_code(error) != "ParameterAlreadyExists":
-                raise StateError("writer_try", f"taking the host launch hold failed ({error_code(error)})") from None
+            if refusal_code(error) != "ParameterAlreadyExists":
+                raise StateError(
+                    "writer_try", f"taking the host launch hold failed ({error_code(error)}); if it exists, clear it with {RESOLVE} {token}"
+                ) from None
             raise StateError("writer_try", self.held_by_another(deadline)) from None
         except (BotoCoreError, StateError) as error:
             if isinstance(error, StateError) and not error.unconfirmed:
@@ -417,10 +451,21 @@ class LaunchGuard:
                 "writer_try", f"taking the host launch hold got no answer; if it exists, clear it with {RESOLVE} {token}", unconfirmed=True
             ) from None
 
+    def confirm(self, token: str, deadline: Deadline) -> None:
+        """Refuse unless the hold still has this token. A pair write runs this just before it sends the value."""
+        try:
+            held = answer_text(self.call("ssm", "get_parameter", deadline, Name=self.spec.lock_parameter))
+        except (ClientError, BotoCoreError) as error:
+            raise StateError("writer_try", f"the host launch hold could not be read before a pair write ({error_code(error)}), so nothing is written") from None
+        if held is None:
+            raise StateError("writer_try", "the host launch hold was answered without a text value before a pair write, so nothing is written")
+        if held != token:
+            raise StateError("writer_try", "another holder has the host launch hold, so the pair is not written; rerun the step after that holder ends")
+
     def held_by_another(self, deadline: Deadline) -> str:
         holder = "an unreadable value"
-        with contextlib.suppress(ClientError, BotoCoreError, StateError, KeyError):
-            holder = str(self.call("ssm", "get_parameter", deadline, Name=self.spec.lock_parameter)["Parameter"]["Value"])[:120]
+        with contextlib.suppress(ClientError, BotoCoreError, StateError):
+            holder = shown_holder(answer_text(self.call("ssm", "get_parameter", deadline, Name=self.spec.lock_parameter)))
         if holder.startswith(f"{HOLD_HOLDER}:"):
             leftover = f"a catalog setup holds or left the host launch hold ({holder})"
             return f"{leftover}; if no catalog setup task runs, confirm that and clear it with {RESOLVE} {holder}"
@@ -430,16 +475,18 @@ class LaunchGuard:
         """Delete the hold only while it still holds this token, in its own window."""
         window = Deadline.after(RELEASE_SECONDS, self.clock)
         try:
-            held = self.call("ssm", "get_parameter", window, Name=self.spec.lock_parameter)["Parameter"]["Value"]
+            held = answer_text(self.call("ssm", "get_parameter", window, Name=self.spec.lock_parameter))
+            if held is None:
+                raise StateError("writer_try", "the host launch hold was answered without a text value")
             if held == token:
                 self.call("ssm", "delete_parameter", window, Name=self.spec.lock_parameter)
         except ClientError as error:
-            if error_code(error) == "ParameterNotFound":
+            if refusal_code(error) == "ParameterNotFound":
                 return
             raise StateError(
                 "writer_try", f"the host launch hold stays; confirm that no catalog setup task runs, then clear it with {RESOLVE} {token}"
             ) from None
-        except (BotoCoreError, KeyError, StateError):
+        except (BotoCoreError, StateError):
             raise StateError(
                 "writer_try", f"the host launch hold stays; confirm that no catalog setup task runs, then clear it with {RESOLVE} {token}"
             ) from None
@@ -465,9 +512,9 @@ class LaunchGuard:
                 token: str | None = None
                 for _ in range(MAX_PAGES):
                     page = self.call("ecs", "list_tasks", deadline, cluster=self.spec.cluster, desiredStatus=desired, **({"nextToken": token} if token else {}))
-                    arns |= dict.fromkeys(page.get("taskArns", []))
-                    token = page.get("nextToken")
-                    if not token:
+                    arns |= dict.fromkeys(members(page, "taskArns", str))
+                    token = next_token(page)
+                    if token is None:
                         break
                 else:
                     raise StateError("writer_try", f"list-tasks has more than {MAX_PAGES} pages, so no live writer try can be ruled out")
@@ -476,24 +523,28 @@ class LaunchGuard:
             for start in range(0, len(names), DESCRIBE_LIMIT):
                 chunk = names[start : start + DESCRIBE_LIMIT]
                 described = self.call("ecs", "describe_tasks", deadline, cluster=self.spec.cluster, tasks=chunk)
-                answered = {task.get("taskArn") for task in described.get("tasks", [])} | {failure.get("arn") for failure in described.get("failures", [])}
-                unknown += len(described.get("failures", [])) + sum(1 for arn in chunk if arn not in answered)
-                for task in described.get("tasks", []):
+                tasks, failures = members(described, "tasks", dict), members(described, "failures", dict)
+                answered = [member(task, "taskArn", str) for task in tasks] + [member(failure, "arn", str) for failure in failures]
+                unknown += len(failures) + sum(1 for arn in chunk if arn not in answered)
+                for task in tasks:
                     kind = self.kind(task)
-                    ended = task.get("lastStatus") in TERMINAL
+                    ended = member(task, "lastStatus", str) in TERMINAL
                     if kind == "job" and not ended:
                         live += 1
                     elif kind is None and not ended:
                         unknown += 1
         except (ClientError, BotoCoreError) as error:
             raise StateError("writer_try", f"listing the job tasks failed ({error_code(error)}), so no live writer try can be ruled out") from None
+        except MalformedAnswer as error:  # an empty list is the proof that no task runs, so nothing malformed may read as one
+            raise StateError("writer_try", f"listing the job tasks failed ({error}), so no live writer try can be ruled out") from None
         return live, unknown
 
     def kind(self, task: dict[str, Any]) -> str | None:
-        """``job`` for a task of a project job family, ``other`` for any other task, None when the task names neither group nor definition."""
-        group, definition = task.get("group"), task.get("taskDefinitionArn")
-        grouped = group.removeprefix(GROUP_PREFIX) if isinstance(group, str) and group.startswith(GROUP_PREFIX) else ""
-        defined = definition.rsplit("/", 1)[-1].rsplit(":", 1)[0] if isinstance(definition, str) and "/" in definition else ""
+        """``job`` for a task of a project job family, ``other`` for any other task, None when the task names neither group nor definition (ECS leaves out a
+        member of a task that has no value for it)."""
+        group, definition = optional_member(task, "group", str) or "", optional_member(task, "taskDefinitionArn", str) or ""
+        grouped = group.removeprefix(GROUP_PREFIX) if group.startswith(GROUP_PREFIX) else ""
+        defined = definition.rsplit("/", 1)[-1].rsplit(":", 1)[0] if "/" in definition else ""
         if self.spec.names.job_of(grouped) is not None or self.spec.names.job_of(defined) is not None:
             return "job"
         return "other" if grouped or defined else None

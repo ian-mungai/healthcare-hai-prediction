@@ -32,6 +32,7 @@ from typing import Any
 from orchestration.training_contract import RUN_ID as RUN_ID_PATTERN
 from orchestration.training_contract import STORED_RUN as STORED_RUN_PATTERN
 from scripts.infrastructure import openmetadata_metrics
+from scripts.infrastructure.aws_answers import error_code, refusal_code
 
 SOURCES = ("glue", "dbt", "mlflow")
 ALLOWED_SOURCE_TYPES = frozenset({"glue", "dbt", "mlflow"})
@@ -140,22 +141,16 @@ def fetch_dbt(s3: Any, bucket: str, folder: Path, prefix: str = DBT_PREFIX) -> l
 
     Only a genuine not-found is absent. A refused read, a timeout or any other failure raises ``FetchFailed``, so the ingestion never runs on a partial set
     of files that it took for complete."""
-    from botocore.exceptions import BotoCoreError, ClientError
-
     folder.mkdir(parents=True, exist_ok=True)
     absent = []
     for name in DBT_FILES:
         try:
             s3.download_file(bucket, prefix + name, str(folder / name))
-        except ClientError as error:
+        except Exception as error:
             (folder / name).unlink(missing_ok=True)
-            code = str(error.response.get("Error", {}).get("Code", ""))
-            if code not in NOT_FOUND:
-                raise FetchFailed(f"{prefix}{name} cannot be read: {code or 'ClientError'}") from None
+            if refusal_code(error) not in NOT_FOUND:
+                raise FetchFailed(f"{prefix}{name} cannot be read: {error_code(error)}") from None
             absent.append(name)
-        except (BotoCoreError, OSError) as error:
-            (folder / name).unlink(missing_ok=True)
-            raise FetchFailed(f"{prefix}{name} cannot be read: {type(error).__name__}") from None
     return absent
 
 

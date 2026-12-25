@@ -103,9 +103,8 @@ from functools import cache, partial
 from pathlib import Path
 from typing import Any
 
-from botocore.exceptions import BotoCoreError, ClientError
-
 from orchestration import archive_reader, run_manifest
+from orchestration.ecs_adapter import body_bytes, error_code, mapping, refusal_code
 from orchestration.ecs_launch import LaunchError, LaunchStore, S3LaunchStore, launch_record_prefix
 from orchestration.snapshots import SnapshotError, validate_input_record, validate_snapshot_record
 from orchestration.training_contract import RUN_ID as RUN_ID_PATTERN
@@ -308,14 +307,17 @@ def declared_from_manifest(job: str, manifest: run_manifest.RunManifest) -> dict
 EMPTY: dict[str, list[dict[str, str]]] = {"inputs": [], "outputs": []}
 
 
-def stage_error(key: str, error: ClientError | BotoCoreError) -> Exception:
+def unread(key: str, error: Exception) -> EvidenceUnavailable:
+    """The lineage error of a failed read of an object that is not missing: a denial, or any other failure by its code or its type."""
+    code = error_code(error)
+    return (EvidenceDenied if code == "AccessDenied" else EvidenceUnavailable)(f"{key}: {code}")
+
+
+def stage_error(key: str, error: Exception) -> Exception:
     """The lineage error of a failed read of a staged object: a missing key is a refusal, a denial or any other failure an unavailable object."""
-    if isinstance(error, ClientError):
-        code = str(error.response.get("Error", {}).get("Code", ""))
-        if code == "NoSuchKey":
-            return LineageRefused(f"{key}: missing, so the staged code of the run is not known")
-        return (EvidenceDenied if code == "AccessDenied" else EvidenceUnavailable)(f"{key}: {code or 'ClientError'}")
-    return EvidenceUnavailable(f"{key}: {type(error).__name__}")
+    if refusal_code(error) == "NoSuchKey":
+        return LineageRefused(f"{key}: missing, so the staged code of the run is not known")
+    return unread(key, error)
 
 
 def staged_manifest(evidence: S3Evidence, code_run: str, digest: str) -> run_manifest.RunManifest:
@@ -323,14 +325,11 @@ def staged_manifest(evidence: S3Evidence, code_run: str, digest: str) -> run_man
     reader (``archive_reader``) reads it and closes the response on every exit; an archive without a manifest is refused with the drain instruction."""
     key = STAGE_KEY.format(run=code_run)
     try:
-        body = evidence.client.get_object(Bucket=evidence.bucket, Key=key)["Body"]
-    except (ClientError, BotoCoreError) as error:
-        raise stage_error(key, error) from None
-    try:
+        body = mapping(evidence.client.get_object(Bucket=evidence.bucket, Key=key)).get("Body")
         found = archive_reader.read_archive(body, {run_manifest.MANIFEST_NAME}, digest=digest)
     except archive_reader.ArchiveRefused as error:
         raise LineageRefused(f"{key}: {error}") from None
-    except (ClientError, BotoCoreError) as error:
+    except Exception as error:  # the archive is read from the open response, so a read of it fails with whatever the client raises
         raise stage_error(key, error) from None
     try:
         return run_manifest.of_archive(found.commit, found.files.get(run_manifest.MANIFEST_NAME), key)
@@ -469,11 +468,14 @@ def parse_record(key: str, body: bytes) -> Any:
     if len(body) > EVIDENCE_BYTES:
         raise LineageRefused(f"{key}: larger than {EVIDENCE_BYTES} bytes")
     try:
-        return json.loads(body, object_pairs_hook=unique_object)
+        record = json.loads(body, object_pairs_hook=unique_object)
     except LineageRefused as error:
         raise LineageRefused(f"{key}: {error}") from None
-    except ValueError:
+    except (ValueError, RecursionError):
         raise LineageRefused(f"{key}: is not JSON") from None
+    if record is None:  # None stands for a missing object
+        raise LineageRefused(f"{key}: holds no record")
+    return record
 
 
 class S3Evidence:
@@ -485,19 +487,16 @@ class S3Evidence:
 
     def read(self, key: str) -> Any:
         try:
-            reply = self.client.get_object(Bucket=self.bucket, Key=key)["Body"]
+            reply = self.client.get_object(Bucket=self.bucket, Key=key)
             try:
-                body = reply.read(EVIDENCE_BYTES + 1)
+                body = body_bytes(reply, EVIDENCE_BYTES + 1)
             finally:
                 with contextlib.suppress(Exception):
-                    reply.close()
-        except ClientError as error:
-            code = str(error.response.get("Error", {}).get("Code", ""))
-            if code == "NoSuchKey":
+                    reply["Body"].close()
+        except Exception as error:
+            if refusal_code(error) == "NoSuchKey":
                 return None
-            raise (EvidenceDenied if code == "AccessDenied" else EvidenceUnavailable)(f"{key}: {code or 'ClientError'}") from None
-        except BotoCoreError as error:
-            raise EvidenceUnavailable(f"{key}: {type(error).__name__}") from None
+            raise unread(key, error) from None
         return parse_record(key, body)
 
 

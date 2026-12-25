@@ -52,6 +52,7 @@ COPIED = (
     "infra/iam/scripts/manage_policies.py",
     "scripts/process.py",
     "scripts/infrastructure/render_project_config.py",
+    "scripts/infrastructure/aws_answers.py",
     "scripts/infrastructure/secret_store.py",
     "infra/iam/variables.tf",
     "scripts/sdk_logs.py",

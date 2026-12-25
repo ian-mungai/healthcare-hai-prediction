@@ -14,10 +14,9 @@ import re
 from pathlib import Path
 from typing import Any
 
-from botocore.exceptions import BotoCoreError, ClientError
-
 from orchestration.training_contract import RUN_ID as RUN_ID_PATTERN
 from orchestration.training_contract import STORED_RUN as STORED_RUN_PATTERN
+from scripts.infrastructure.aws_answers import body_bytes, error_code, refusal_code
 
 RUN_ID = re.compile(RUN_ID_PATTERN)
 STORED_RUN = re.compile(STORED_RUN_PATTERN)  # the runs that stored pins and launch claims name, the stamp form of before the run ID redesign too
@@ -46,29 +45,26 @@ def source_run(s3: Any, bucket: str, layer: str, run: str, name: str, namespace:
     """The run that the pin file ``name`` of ``layer`` run ``run`` names, after every check of the file."""
     key = PIN_KEY.format(layer=layer, run=run, name=name)
     try:
-        body = s3.get_object(Bucket=bucket, Key=key)["Body"].read(PIN_BYTES + 1)
-    except ClientError as error:
-        code = str(error.response.get("Error", {}).get("Code", "")) or "ClientError"
-        raise ChainError(f"{key}: {'missing' if code == 'NoSuchKey' else code}") from None
-    except BotoCoreError as error:
-        raise ChainError(f"{key}: {type(error).__name__}") from None
+        body = body_bytes(s3.get_object(Bucket=bucket, Key=key), PIN_BYTES + 1)
+    except Exception as error:
+        raise ChainError(f"{key}: {'missing' if refusal_code(error) == 'NoSuchKey' else error_code(error)}") from None
     if len(body) > PIN_BYTES:
         raise ChainError(f"{key}: larger than {PIN_BYTES} bytes")
     try:
         record = json.loads(body, object_pairs_hook=duplicate_free)
-    except ValueError as error:
+    except (ValueError, RecursionError) as error:
         raise ChainError(f"{key}: {'has a duplicate key' if 'duplicate' in str(error) else 'is not JSON'}") from None
     if not isinstance(record, dict) or set(record) != PIN_KEYS or record["schema"] != 1:
         raise ChainError(f"{key}: does not have exactly the keys {sorted(PIN_KEYS)} of schema version 1")
     if record["mode"] != "real":
-        raise ChainError(f"{key}: is not a real mode record ({record['mode']!r})")
+        raise ChainError(f"{key}: is not a real mode record")
     if record["run_id"] != run:
-        raise ChainError(f"{key}: belongs to another run ({record['run_id']!r})")
+        raise ChainError(f"{key}: belongs to another run")
     if record["namespace"] != namespace:
-        raise ChainError(f"{key}: names namespace {record['namespace']!r}, not {namespace}")
+        raise ChainError(f"{key}: names another namespace than {namespace}")
     source = record["source_run_id"]
     if not isinstance(source, str) or not STORED_RUN.fullmatch(source):
-        raise ChainError(f"{key}: names {source!r}, which is not a run ID")
+        raise ChainError(f"{key}: names a source that is not a run ID")
     return source
 
 
@@ -83,30 +79,27 @@ def silver_claim(s3: Any, bucket: str, silver_run: str) -> tuple[str | None, str
     characters). A claim that is missing, of another run or job, bound to an input that is not a run ID or to no code digest stops the chain with its key."""
     key = f"{json.loads(LAUNCH_FILE.read_text())['record_prefix']}{silver_run}/silver/claim.json"
     try:
-        body = s3.get_object(Bucket=bucket, Key=key)["Body"].read(PIN_BYTES + 1)
-    except ClientError as error:
-        code = str(error.response.get("Error", {}).get("Code", "")) or "ClientError"
-        raise ChainError(f"{key}: {'missing' if code == 'NoSuchKey' else code}") from None
-    except BotoCoreError as error:
-        raise ChainError(f"{key}: {type(error).__name__}") from None
+        body = body_bytes(s3.get_object(Bucket=bucket, Key=key), PIN_BYTES + 1)
+    except Exception as error:
+        raise ChainError(f"{key}: {'missing' if refusal_code(error) == 'NoSuchKey' else error_code(error)}") from None
     try:
         claim = json.loads(body, object_pairs_hook=duplicate_free) if len(body) <= PIN_BYTES else None
-    except ValueError:
+    except (ValueError, RecursionError):
         raise ChainError(f"{key}: is not JSON") from None
     if not isinstance(claim, dict) or claim.get("event") != "claim" or not isinstance(claim.get("bound"), dict):
         raise ChainError(f"{key}: is not a launch claim")
     if claim.get("run_id") != silver_run:
-        raise ChainError(f"{key}: belongs to another run ({claim.get('run_id')!r})")
+        raise ChainError(f"{key}: belongs to another run")
     if claim.get("job") != "silver":
-        raise ChainError(f"{key}: belongs to another job ({claim.get('job')!r})")
+        raise ChainError(f"{key}: belongs to another job")
     digest = claim["bound"].get("code_digest")
     if not isinstance(digest, str) or not CODE_DIGEST.fullmatch(digest):
-        raise ChainError(f"{key}: binds no code digest of 64 hex characters ({digest!r})")
+        raise ChainError(f"{key}: binds no code digest of 64 hex characters")
     bound = claim["bound"].get("input_run")
     if bound == "latest":
         return None, digest
     if not isinstance(bound, str) or not STORED_RUN.fullmatch(bound):
-        raise ChainError(f"{key}: binds {bound!r}, which is not a run ID")
+        raise ChainError(f"{key}: binds an input that is not a run ID")
     return bound, digest
 
 

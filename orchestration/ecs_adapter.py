@@ -13,18 +13,19 @@ to callers carry no ARN and no account number.
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import hashlib
 import json
 import re
 from collections import defaultdict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Protocol, runtime_checkable
 
 from botocore.config import Config
-from botocore.exceptions import BotoCoreError, ClientError
+from botocore.exceptions import ClientError
 
 TRANSIENT_CODES = frozenset({"ThrottlingException", "ServerException", "ServiceUnavailableException", "RequestLimitExceeded", "InternalFailure"})
 GIB = 1024**3
@@ -40,6 +41,7 @@ JOB_NAME = re.compile(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*")
 RESERVED_JOB_WORDS = frozenset({"job", "host"})
 GUARD = "guard"  # the container of a layer task that ends the task when a phase fails (services/hai/task_guard.py)
 REASON_LIMIT = 200
+ERROR_CODE = re.compile(r"[A-Za-z0-9]+")  # the form of an AWS error code: a name such as NoSuchKey or an HTTP status such as 404
 ARN = re.compile(r"arn:[^\s,;]+")
 ACCOUNT = re.compile(r"\b[0-9]{12}\b")
 # The closed failure record that a job phase writes as one log line (the writer is scripts/phase_failure.py, which the job images hold and this module cannot
@@ -368,6 +370,77 @@ class CapacityUnavailable(TaskUnavailable):
     """RunTask answered that the host has no room. The answer is definite: no task was created."""
 
 
+class MalformedAnswer(ValueError):
+    """An AWS answer is not a mapping, lacks a member that the code reads or holds one of another type. The text names the member, never a value."""
+
+
+def error_code(error: Exception) -> str:
+    """The error code that AWS gave when it is text of letters and digits, or the type of any other exception; never a text that can hold a part of an
+    answer."""
+    response = getattr(error, "response", None)
+    details = response.get("Error") if isinstance(response, dict) else None
+    code = details.get("Code") if isinstance(details, dict) else None
+    return code if isinstance(code, str) and ERROR_CODE.fullmatch(code) else type(error).__name__
+
+
+def mapping(answer: Any) -> dict[str, Any]:
+    """The answer, which must be a mapping."""
+    if not isinstance(answer, dict):
+        raise MalformedAnswer("the answer is not a mapping")
+    return answer
+
+
+def member[Kind](answer: Any, key: str, kind: type[Kind]) -> Kind:
+    """One member that AWS always sends, which must have the type ``kind``. A missing one and ``null`` are never read as an empty one."""
+    found = mapping(answer).get(key)
+    if not isinstance(found, kind) or (kind is int and isinstance(found, bool)):
+        raise MalformedAnswer(f"the answer holds no valid {key}")
+    return found
+
+
+def optional_member[Kind](answer: Any, key: str, kind: type[Kind]) -> Kind | None:
+    """One member that AWS leaves out by contract, or None when it is left out. ``null`` is not left out."""
+    return member(answer, key, kind) if key in mapping(answer) else None
+
+
+def members[Kind](answer: Any, key: str, kind: type[Kind]) -> list[Kind]:
+    """A list that AWS always sends. One entry of another type refuses the whole list."""
+    found = member(answer, key, list)
+    if not all(isinstance(item, kind) for item in found):
+        raise MalformedAnswer(f"the answer holds no valid {key}")
+    return found
+
+
+def next_token(answer: Any) -> str | None:
+    """The token of the next page, or None after the last one: ECS leaves ``nextToken`` out of its last page."""
+    token = optional_member(answer, "nextToken", str)
+    if token == "":
+        raise MalformedAnswer("the answer holds no valid nextToken")
+    return token
+
+
+def body_bytes(answer: Any, limit: int | None = None) -> bytes:
+    """The body of a ``GetObject`` answer, at most ``limit`` bytes of it. The read is a part of the call: it raises what the client raises."""
+    body = mapping(answer).get("Body")
+    if body is None or not hasattr(body, "read"):
+        raise MalformedAnswer("the answer holds no valid Body")
+    data = body.read() if limit is None else body.read(limit)
+    if not isinstance(data, bytes):
+        raise MalformedAnswer("the answer holds no valid Body")
+    return data
+
+
+def refused(error: Exception) -> bool:
+    """Whether the service refused the request, so that it changed nothing: an error answer that is no server error."""
+    status = error.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 400) if isinstance(error, ClientError) else None
+    return type(status) is int and 300 <= status < 500
+
+
+def refusal_code(error: Exception) -> str:
+    """The code of a confirmed refusal, or an empty text. The same code in a server error proves nothing: the request may have been carried out."""
+    return error_code(error) if refused(error) else ""
+
+
 class EcsClient(Protocol):
     """The boto3 ECS client calls the adapter makes."""
 
@@ -598,13 +671,28 @@ def end_reason(end: Mapping[str, Any] | None) -> str:
 
 
 def classify(error: Exception) -> Exception:
-    """A cloud error as the adapter's transient or permanent refusal."""
+    """A failed call or a malformed answer as the adapter's transient or permanent refusal."""
     if isinstance(error, ClientError):
-        code = str(error.response.get("Error", {}).get("Code", ""))
-        if code in TRANSIENT_CODES:
-            return TaskUnavailable(code)
-        return TaskRefused(code or "ClientError")
-    return TaskUnavailable(type(error).__name__)
+        code = error_code(error)
+        return TaskRefused(code) if refused(error) and code not in TRANSIENT_CODES else TaskUnavailable(code)
+    return TaskUnavailable(str(error) if isinstance(error, MalformedAnswer) else type(error).__name__)
+
+
+def asked(call: Callable[..., Any], **arguments: Any) -> Any:
+    """The answer of one client call. Whatever the client raises is the adapter's own refusal."""
+    try:
+        return call(**arguments)
+    except Exception as error:
+        raise classify(error) from None
+
+
+@contextlib.contextmanager
+def answered() -> Iterator[None]:
+    """The checks of one answer. An answer that is not in the form that the caller reads is the adapter's own refusal: it proves nothing about a task."""
+    try:
+        yield
+    except MalformedAnswer as error:
+        raise classify(error) from None
 
 
 class EcsAdapter:
@@ -673,37 +761,57 @@ class EcsAdapter:
 
     def find(self, key: str) -> str | None:
         """The ARN of the running task started for ``key``, or None when ECS lists none. A failed listing raises, so the caller keeps the question open."""
-        try:
-            running = self.ecs.list_tasks(cluster=self.settings.cluster, startedBy=self.identity(key))["taskArns"]
-        except (ClientError, BotoCoreError) as error:
-            raise classify(error) from None
-        return str(running[0]) if running else None
+        running = self.running(startedBy=self.identity(key))
+        return running[0] if running else None
+
+    def page(self, token: str | None, **wanted: str) -> tuple[list[str], str | None]:
+        """One page of the task listing: its ARNs and the token of the next page."""
+        found = asked(self.ecs.list_tasks, cluster=self.settings.cluster, **wanted, **({"nextToken": token} if token else {}))
+        with answered():
+            return members(found, "taskArns", str), next_token(found)
+
+    def running(self, **wanted: str) -> list[str]:
+        """The first page of the listing of running tasks that names a task, or an empty list after the last page. An empty page that names a next one does
+        not show that no task runs."""
+        token: str | None = None
+        for _ in range(STOPPED_PAGES):
+            arns, token = self.page(token, **wanted)
+            if arns or token is None:
+                return arns
+        raise TaskUnavailable("running_task_listing_too_long")
+
+    def described(self, arns: list[str]) -> list[dict[str, Any]]:
+        """The tasks that ECS describes for the ARNs."""
+        found = asked(self.ecs.describe_tasks, cluster=self.settings.cluster, tasks=arns)
+        with answered():
+            return members(found, "tasks", dict)
+
+    def all_described(self, arns: list[str]) -> dict[str, dict[str, Any]]:
+        """The description of each listed task by its ARN. A task that ECS does not describe (it can forget one between the two calls) could be any task, so a
+        reply without it proves nothing and raises."""
+        found = self.described(arns)
+        with answered():
+            tasks = {member(task, "taskArn", str): task for task in found}
+        if set(arns) - set(tasks):
+            raise TaskUnavailable("listed_task_not_described")
+        return {arn: tasks[arn] for arn in arns}
 
     def unstopped(self, definition: str) -> list[str]:
         """The ARNs of the tasks of a task definition family that ECS does not show STOPPED: every task it lists with desired status RUNNING (pending or
         running), and every task with desired status STOPPED whose last status is not STOPPED yet (a stopping task still runs its containers). A failed or
         unfinished listing, or a describe reply that leaves a listed task out, raises: neither is evidence that the family is idle."""
-        try:
-            busy = [str(arn) for arn in self.ecs.list_tasks(cluster=self.settings.cluster, family=definition)["taskArns"]]
-            if busy:
+        busy = self.running(family=definition)
+        if busy:
+            return busy
+        token: str | None = None
+        for _ in range(STOPPED_PAGES):
+            arns, token = self.page(token, family=definition, desiredStatus=STOPPED)
+            for start in range(0, len(arns), DESCRIBE_BATCH):
+                tasks = self.all_described(arns[start : start + DESCRIBE_BATCH])
+                with answered():
+                    busy += [arn for arn, task in tasks.items() if member(task, "lastStatus", str) != STOPPED]
+            if token is None:
                 return busy
-            token: str | None = None
-            for _ in range(STOPPED_PAGES):
-                page = self.ecs.list_tasks(cluster=self.settings.cluster, family=definition, desiredStatus=STOPPED, **({"nextToken": token} if token else {}))
-                arns = [str(arn) for arn in page["taskArns"]]
-                for start in range(0, len(arns), DESCRIBE_BATCH):
-                    batch = arns[start : start + DESCRIBE_BATCH]
-                    described = {
-                        str(task.get("taskArn")): task for task in self.ecs.describe_tasks(cluster=self.settings.cluster, tasks=batch).get("tasks") or []
-                    }
-                    if set(batch) - set(described):
-                        raise TaskUnavailable("stopping_task_not_described")
-                    busy += [arn for arn in batch if described[arn].get("lastStatus") != STOPPED]
-                token = page.get("nextToken")
-                if not token:
-                    return busy
-        except (ClientError, BotoCoreError) as error:
-            raise classify(error) from None
         raise TaskUnavailable("stopped_task_listing_too_long")
 
     def lookup(self, key: str, definition: str) -> TaskFound | None:
@@ -712,30 +820,29 @@ class EcsAdapter:
         ``definition`` is the task definition family of the key's task: the stopped listing names it, so only that family's tasks are described (a role may
         describe only the tasks of the families it starts)."""
         started_by = self.identity(key)
-        try:
-            running = self.ecs.list_tasks(cluster=self.settings.cluster, startedBy=started_by)["taskArns"]
-            if running:
-                found = self.ecs.describe_tasks(cluster=self.settings.cluster, tasks=[str(running[0])]).get("tasks") or []
-                return TaskFound(str(running[0]), self.created_at(found[0]) if found else None)
-            token: str | None = None
-            for _ in range(STOPPED_PAGES):
-                page = self.ecs.list_tasks(cluster=self.settings.cluster, desiredStatus=STOPPED, family=definition, **({"nextToken": token} if token else {}))
-                arns = [str(arn) for arn in page["taskArns"]]
-                for start in range(0, len(arns), DESCRIBE_BATCH):
-                    for task in self.ecs.describe_tasks(cluster=self.settings.cluster, tasks=arns[start : start + DESCRIBE_BATCH]).get("tasks") or []:
-                        if task.get("startedBy") == started_by:
-                            return TaskFound(str(task["taskArn"]), self.created_at(task))
-                token = page.get("nextToken")
-                if not token:
-                    return None
-        except (ClientError, BotoCoreError) as error:
-            raise classify(error) from None
+        running = self.running(startedBy=started_by)
+        if running:
+            found = self.described([running[0]])
+            return TaskFound(running[0], self.created_at(found[0]) if found else None)
+        token: str | None = None
+        for _ in range(STOPPED_PAGES):
+            arns, token = self.page(token, desiredStatus=STOPPED, family=definition)
+            for start in range(0, len(arns), DESCRIBE_BATCH):
+                tasks = self.all_described(arns[start : start + DESCRIBE_BATCH])
+                with answered():  # ECS leaves startedBy out of a task that was started without one
+                    mine = [arn for arn, task in tasks.items() if optional_member(task, "startedBy", str) == started_by]
+                if mine:
+                    return TaskFound(mine[0], self.created_at(tasks[mine[0]]))
+            if token is None:
+                return None
         raise TaskUnavailable("stopped_task_listing_too_long")
 
     @staticmethod
     def created_at(task: Mapping[str, Any]) -> float | None:
-        created = task.get("createdAt")
-        return created.timestamp() if isinstance(created, datetime) else None
+        """The time ECS created the task, or None: ECS leaves ``createdAt`` out while it has none."""
+        with answered():
+            created = optional_member(task, "createdAt", datetime)
+        return None if created is None else created.timestamp()
 
     def definition(self, family: str) -> str:
         """The task definition that runs the family."""
@@ -752,14 +859,9 @@ class EcsAdapter:
             raise TaskRefused("family_not_named")
         if not isinstance(self.ecs, DefinitionClient):
             raise TaskRefused("task_definition_reader_missing")
-        try:
-            reply = self.ecs.describe_task_definition(taskDefinition=self.definition(family))
-        except (ClientError, BotoCoreError) as error:
-            raise classify(error) from None
-        found = reply.get("taskDefinition")
-        if not isinstance(found, dict):
-            raise TaskUnavailable("task_definition_not_described")
-        return dict(found)
+        found = asked(self.ecs.describe_task_definition, taskDefinition=self.definition(family))
+        with answered():
+            return dict(member(found, "taskDefinition", dict))
 
     def placement(self) -> dict[str, Any]:
         """The ``RunTask`` arguments that place the task on the host capacity provider. A refusal comes before any cloud call."""
@@ -786,45 +888,44 @@ class EcsAdapter:
         where = self.placement()
         digest = hashlib.sha256(key.encode()).hexdigest()
         started_by = self.identity(key)
-        try:
-            running = self.ecs.list_tasks(cluster=self.settings.cluster, startedBy=started_by)["taskArns"]
-        except (ClientError, BotoCoreError) as error:
-            raise classify(error) from None
+        running = self.running(startedBy=started_by)
         if running:
-            return str(running[0])
+            return running[0]
         if guard is not None:
             guard()
+        request = dict(
+            cluster=self.settings.cluster,
+            taskDefinition=revision if revision is not None else self.definition(family),
+            count=1,
+            **where,
+            overrides={
+                "containerOverrides": [
+                    {"name": name, "environment": [{"name": variable, "value": value} for variable, value in values.items()]}
+                    for name, values in environment.items()
+                ]
+            },
+            propagateTags="TASK_DEFINITION",
+            enableECSManagedTags=True,
+            tags=[{"key": "Project", "value": self.settings.project_tag}, {"key": "HaiJob", "value": family}],
+            startedBy=started_by,
+            clientToken=digest,
+        )
         try:
-            reply = self.send(
-                guard,
-                dict(
-                    cluster=self.settings.cluster,
-                    taskDefinition=revision if revision is not None else self.definition(family),
-                    count=1,
-                    **where,
-                    overrides={
-                        "containerOverrides": [
-                            {"name": name, "environment": [{"name": variable, "value": value} for variable, value in values.items()]}
-                            for name, values in environment.items()
-                        ]
-                    },
-                    propagateTags="TASK_DEFINITION",
-                    enableECSManagedTags=True,
-                    tags=[{"key": "Project", "value": self.settings.project_tag}, {"key": "HaiJob", "value": family}],
-                    startedBy=started_by,
-                    clientToken=digest,
-                ),
-            )
+            reply = self.send(guard, request)
         except GuardFailed as failed:
             raise failed.error from None
-        except (ClientError, BotoCoreError) as error:
+        except Exception as error:
             failure = classify(error)
             if isinstance(failure, TaskUnavailable):
                 raise SendUnknown(str(failure)) from None
             raise failure from None
-        if reply["tasks"]:
-            return str(reply["tasks"][0]["taskArn"])
-        reasons = " ".join(str(item.get("reason", "")) for item in reply["failures"])
+        try:
+            tasks = members(reply, "tasks", dict)
+            if tasks:
+                return member(tasks[0], "taskArn", str)
+            reasons = " ".join(optional_member(item, "reason", str) or "" for item in members(reply, "failures", dict))
+        except MalformedAnswer as error:
+            raise SendUnknown(str(error)) from None
         if re.search(r"capacity|RESOURCE:|AGENT", reasons, re.IGNORECASE):
             raise CapacityUnavailable(scrub(reasons))
         raise TaskRefused(scrub(reasons) or "no_task_started")
@@ -834,21 +935,21 @@ class EcsAdapter:
         when the last phase ends, so its exit code says nothing about the job, and a failed phase fails the job with the phase's own code. A reply that
         describes no task, or has no task list, raises ``TaskUnavailable``: ECS documents no guarantee that it describes a task it created, so such a reply
         says nothing about how the task is doing, and every caller keeps the task unresolved."""
-        try:
-            reply = self.ecs.describe_tasks(cluster=self.settings.cluster, tasks=[task_arn])
-        except (ClientError, BotoCoreError) as error:
-            raise classify(error) from None
-        tasks = reply.get("tasks") or []
+        tasks = self.described([task_arn])
         if not tasks:
             raise TaskUnavailable("task_not_described")
         task = tasks[0]
-        status = task.get("lastStatus", "")
-        if status != STOPPED:
-            return TaskReport("pending" if status in PENDING_STATUSES else "stopping" if status in STOPPING_STATUSES else "running", None, "")
-        containers = tuple((str(item["name"]), item.get("exitCode")) for item in task.get("containers", []))
-        reasons = tuple((str(item["name"]), code) for item in task.get("containers", []) if (code := container_reason_code(item.get("reason"))))
-        reason = scrub(str(task.get("stoppedReason", "")))
-        stop_code = str(task.get("stopCode", ""))
+        with answered():
+            status = member(task, "lastStatus", str)
+            if status != STOPPED:
+                return TaskReport("pending" if status in PENDING_STATUSES else "stopping" if status in STOPPING_STATUSES else "running", None, "")
+            # ECS leaves out the containers of a task that had none, the exit code of a container that never ran, a reason it does not have and the stop code.
+            listed = members(task, "containers", dict) if "containers" in task else []
+            containers = tuple((member(item, "name", str), optional_member(item, "exitCode", int)) for item in listed)
+            why = [(member(item, "name", str), optional_member(item, "reason", str)) for item in listed]
+            reason = scrub(optional_member(task, "stoppedReason", str) or "")
+            stop_code = optional_member(task, "stopCode", str) or ""
+        reasons = tuple((name, code) for name, text in why if (code := container_reason_code(text)))
         codes = [code for name, code in containers if name != GUARD]
         if codes and all(code == 0 for code in codes):
             return TaskReport("succeeded", 0, reason, containers, reasons, stop_code)
@@ -857,11 +958,11 @@ class EcsAdapter:
         return TaskReport("failed", failing if failing is not None else fallback, reason, containers, reasons, stop_code)
 
     def stop(self, task_arn: str, reason: str) -> None:
-        """Ask ECS to stop the task. A task that already ended is not an error."""
+        """Ask ECS to stop the task. A task that already ended is not an error. The answer is not read: the caller polls the task until it has ended."""
         try:
             self.ecs.stop_task(cluster=self.settings.cluster, task=task_arn, reason=reason[:100])
-        except (ClientError, BotoCoreError) as error:
-            if isinstance(error, ClientError) and "not found" in str(error.response.get("Error", {}).get("Message", "")).lower():
+        except Exception as error:
+            if isinstance(error, ClientError) and refused(error) and "not found" in str(error.response.get("Error", {}).get("Message", "")).lower():
                 return
             raise classify(error) from None
 
@@ -869,11 +970,10 @@ class EcsAdapter:
         """The last ``lines`` log lines of one container, or nothing while its stream does not exist."""
         stream = f"{stream_prefix}/{container}/{task_arn.rsplit('/', 1)[-1]}"
         try:
-            events = self.logs.get_log_events(logGroupName=self.settings.log_group, logStreamName=stream, limit=lines, startFromHead=False)["events"]
-        except ClientError as error:
-            if error.response.get("Error", {}).get("Code") == "ResourceNotFoundException":
+            found = self.logs.get_log_events(logGroupName=self.settings.log_group, logStreamName=stream, limit=lines, startFromHead=False)
+        except Exception as error:
+            if refusal_code(error) == "ResourceNotFoundException":
                 return ""
             raise classify(error) from None
-        except BotoCoreError as error:
-            raise classify(error) from None
-        return "\n".join(str(event["message"]) for event in events)
+        with answered():
+            return "\n".join(member(event, "message", str) for event in members(found, "events", dict))

@@ -4,7 +4,9 @@ Only test files import this. Every value is synthetic. The responder replaces th
 has, so every production hook of the client (the request-deadline gate on ``before-send``, the retry handler, the log guard) runs before a request reaches it.
 A request that reaches the responder counts in ``actions``. ``hold`` makes the nth request of an action stop there: its ``arrived`` event says the request is
 in flight, the caller of the test sets ``release`` to let it answer, and a watchdog ends a hold that a test forgot and marks it ``watchdog_fired``, so a test
-needs no clock to know that a caller gave up while a request was still in flight. ``throttle_puts`` is the number of first PutParameter calls that answer
+needs no clock to know that a caller gave up while a request was still in flight. The services apply lock is kept in ``apply_lock`` and its requests in
+``lock_actions``, apart from ``values`` and ``actions``, so a test about a secret counts the calls on that secret only.
+``throttle_puts`` is the number of first PutParameter calls that answer
 ThrottlingException (botocore retries those), ``no_value`` the names whose record has no Value, and ``tags`` the tags that each create sent.
 """
 
@@ -20,6 +22,8 @@ import boto3
 from botocore.awsrequest import AWSResponse
 from botocore.compat import HTTPHeaders
 from botocore.config import Config
+
+from scripts.infrastructure.secret_store import APPLY_LOCK
 
 STAND_IN = "stand-in"
 WATCHDOG_SECONDS = 8.0
@@ -70,6 +74,8 @@ class InProcessSsm:
         self.throttle_puts = throttle_puts
         self.no_value = set(no_value or ())
         self.actions: list[str] = []
+        self.apply_lock: str | None = None
+        self.lock_actions: list[str] = []
         self.lock = threading.Lock()
 
     def hold(self, action: str, nth: int = 1) -> Hold:
@@ -87,6 +93,8 @@ class InProcessSsm:
         target = request.headers["X-Amz-Target"]
         action = (target.decode() if isinstance(target, bytes) else str(target)).rpartition(".")[2]
         body = json.loads(request.body)
+        if body.get("Name") == APPLY_LOCK:
+            return self.answer(request, *self.lock_call(action, body))
         with self.lock:
             self.actions.append(action)
             nth = self.actions.count(action)
@@ -115,6 +123,25 @@ class InProcessSsm:
             else:
                 names = body["Names"]
                 answer = {"Parameters": [self.record(n) for n in names if n in self.values], "InvalidParameters": [n for n in names if n not in self.values]}
+        return self.answer(request, status, answer)
+
+    def lock_call(self, action: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        """The services apply lock: created only while it is absent, read, or deleted."""
+        with self.lock:
+            self.lock_actions.append(action)
+            if action == "PutParameter":
+                if self.apply_lock is not None:
+                    return 400, {"__type": "ParameterAlreadyExists", "message": "synthetic"}
+                self.apply_lock = body["Value"]
+                return 200, {"Version": 1, "Tier": "Standard"}
+            if self.apply_lock is None:
+                return 400, {"__type": "ParameterNotFound", "message": "synthetic"}
+            if action == "GetParameter":
+                return 200, {"Parameter": {"Name": APPLY_LOCK, "Type": "String", "Value": self.apply_lock}}
+            self.apply_lock = None
+            return 200, {}
+
+    def answer(self, request: Any, status: int, answer: dict[str, Any]) -> AWSResponse:
         payload = json.dumps(answer).encode()
         headers = HTTPHeaders()
         headers["Content-Type"] = "application/x-amz-json-1.1"

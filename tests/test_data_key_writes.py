@@ -244,7 +244,7 @@ def test_the_postgres_uploader_names_the_key(monkeypatch: pytest.MonkeyPatch, tm
     client = Recorder()
     dump = tmp_path / "dump"
     dump.write_bytes(b"PGDMP")
-    uploader.put_once(client, "bucket", "k", dump, "0" * 64, tmp_path / "uploaded.tsv")
+    uploader.put_once(client, "bucket", "k", dump, "0" * 64)
     check(names_the_key(only_call(client, "put_object")), "the PostgreSQL uploader names the key")
 
 

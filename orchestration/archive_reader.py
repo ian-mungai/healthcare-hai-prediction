@@ -164,7 +164,9 @@ def bounded_read(source: Any, size: int, seconds: float) -> bytes:
     done, value = outcome[0]
     if not done:
         raise value
-    return bytes(value)
+    if not isinstance(value, bytes):
+        raise TypeError("a read of the staged code archive did not return bytes")
+    return value
 
 
 def spool(source: Any, staged: Any, limits: ArchiveLimits, deadline: float, clock: Callable[[], float], digest: str | None) -> str:

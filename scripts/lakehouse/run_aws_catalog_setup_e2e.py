@@ -36,7 +36,7 @@ from scripts.infrastructure.secret_store_stand_in import CIPHERTEXT_MARKER, Stan
 from scripts.lakehouse import aws_catalog_setup as setup
 from scripts.lakehouse import catalog_setup_state as state_module
 from scripts.lakehouse import polaris_writer, principal_credentials
-from scripts.lakehouse.catalog_setup_stand_in import ACCOUNT, STAND_IN_DATA_KEY, FakeClock, FakeEcs, FakeHold, FakeS3, TimedClients
+from scripts.lakehouse.catalog_setup_stand_in import ACCOUNT, STAND_IN_DATA_KEY, FakeClock, FakeEcs, FakeHold, FakeS3, TimedClients, refusal
 from scripts.lakehouse.catalog_setup_state import CatalogState, Deadline, LaunchGuard, LaunchSpec, StateError, client_options
 from scripts.loopback_trickle import trickling_server
 
@@ -310,7 +310,8 @@ class Services:
         return self.polaris.root_secret
 
     def vault(self) -> setup.PairVault:
-        parameters = secret_store.open_store(REPO_ROOT, self.ssm.endpoint).parameters
+        store = secret_store.open_store(REPO_ROOT, self.ssm.endpoint)
+        parameters = store.parameters
         real = parameters.get_parameter
         seen = self.decryption
 
@@ -324,7 +325,7 @@ class Services:
             return real(**kwargs)
 
         parameters.get_parameter = spy
-        return setup.PairVault(parameters)
+        return setup.PairVault(parameters, writer=store.writer)
 
 
 @contextlib.contextmanager
@@ -1122,6 +1123,7 @@ def case_live_writer_try(_: Path) -> dict[str, bool]:
             "a task told to stop that still runs stops the rerun": draining[0] == 1 and "(writer_try)" in draining[2],
             "tasks that cannot be listed stop the rerun": unreadable[0] == 1 and "(writer_try)" in unreadable[2],
             "a services apply holding the hold stops the rerun": applying[0] == 1 and "(writer_try)" in applying[2] and foreign_kept,
+            "a hold value without the token form is not shown": "unknown form" in applying[2] and "apply-token" not in applying[2],
             "the live pair was never reset": kept,
             "the hold is released after a stopped run": released,
             "with every task ended the pair is reset": ended[0] == 0 and (outcome(ended[1]) or {}).get("credentials") == "credentials reset",
@@ -1330,8 +1332,9 @@ def case_stored_pair_mismatch(_: Path) -> dict[str, bool]:
 
 
 def case_late_server_write(_: Path) -> dict[str, bool]:
-    """P4 and P5, the review's reproduction with the real SDK timeouts: both attempts of a secret write are held on the server past their client
-    read timeout, a rerun stores a working pair, and the held writes then commit. Inspection detects the replaced pair and a rerun repairs it."""
+    """P4 and P5 with the real SDK timeouts: the one request of a secret write is held on the server past its client read timeout. The launch hold stays and a
+    rerun is refused. When the hold is cleared too early, a rerun stores a working pair and the held write then commits. Inspection detects the replaced
+    pair and a rerun repairs it."""
     secret_name = setup.configured_pairs()["reader"][1]
     args = ["principal", "--identity", "reader"]
     release, condition = threading.Event(), threading.Condition()
@@ -1368,6 +1371,8 @@ def case_late_server_write(_: Path) -> dict[str, bool]:
         try:
             first = run_main(["--seconds", "30", *args], services)
             armed[0] = False
+            refused = principal(services, root, "reader")
+            resolve_hold(services)
             second = principal(services, root, "reader")
             release.set()
             end = time.monotonic() + STALL_SECONDS
@@ -1381,9 +1386,10 @@ def case_late_server_write(_: Path) -> dict[str, bool]:
         inspected = outcome(call(["inspect"], services, root)[1]) or {}
         repaired = principal(services, root, "reader")
         return {
-            "the first run fails after its client timeouts": first[0] == 1 and len(held) == 2,
-            "the rerun succeeds before the held writes commit": second[0] == 0,
-            "the held writes commit late and replace the pair": len(finished) == len(held) and replaced,
+            "the first run fails after its client timeout and sends the write once": first[0] == 1 and len(held) == 1,
+            "a rerun is refused while the hold of the unanswered write stays": refused[0] == 1 and "(writer_try)" in refused[2],
+            "after the hold is cleared too early a rerun succeeds before the held write commits": second[0] == 0,
+            "the held write commits late and replaces the pair": len(finished) == len(held) and replaced,
             "inspection reports the late write as a stored pair mismatch": (inspected.get("principals") or {}).get("reader") == "differs"
             and (inspected.get("causes") or {}).get("reader") == "stored_pair_mismatch",
             "a rerun repairs the pair": repaired[0] == 0 and stored_pair(ssm, "reader") == live_pair(polaris, "reader"),
@@ -1542,6 +1548,13 @@ def case_launch_hold(_: Path) -> dict[str, bool]:
     except StateError as error:
         checks["a hold created without an answer is released by its token"] = error.unconfirmed and LOCK_PARAMETER not in hold.values
     hold.drop_reply = False
+    failed = refusal("InternalServerError", "PutParameter")
+    try:
+        with mock.patch.object(hold, "put_parameter", side_effect=failed), guard.no_live_writer_try(deadline) as held:
+            pass
+        checks["a hold create that ended in a server error is reported with its clearing command"] = False
+    except StateError as error:
+        checks["a hold create that ended in a server error is reported with its clearing command"] = "services_apply resolve" in str(error)
     hold.fail_delete = True
     try:
         with guard.no_live_writer_try(deadline):
@@ -1551,6 +1564,35 @@ def case_launch_hold(_: Path) -> dict[str, bool]:
         checks["a hold that cannot be released is reported with its clearing command"] = (
             error.code == "writer_try" and "services_apply resolve" in str(error) and hold.values.get(LOCK_PARAMETER, "?") in str(error)
         )
+    return checks
+
+
+def case_pair_write_under_hold(_: Path) -> dict[str, bool]:
+    """A pair is written only while the launch hold still has this run's token, which is read just before each write. A write without an answer can still land,
+    so the hold stays and the failure names the command that clears it."""
+    checks: dict[str, bool] = {}
+    real_ensure = principal_credentials.ensure_credentials
+    with catalog_world() as (ssm, polaris, root):
+        services = Services(ssm, polaris)
+
+        def lose_hold(**arguments: Any) -> str:
+            services.hold.values[LOCK_PARAMETER] = "apply-token"
+            return real_ensure(**arguments)
+
+        with mock.patch.object(principal_credentials, "ensure_credentials", lose_hold):
+            code, _out, err = principal(services, root, "reader")
+        checks["a pair write after another holder took the hold is refused"] = (
+            code == 1 and "(writer_try)" in err and stored_pair(ssm, "reader") == (None, None)
+        )
+        checks["the hold of the other holder is left alone"] = services.hold.values.get(LOCK_PARAMETER) == "apply-token"
+    for fault in ("server_errors", "lose_replies"):
+        with catalog_world() as (ssm, polaris, root):
+            services = Services(ssm, polaris)
+            setattr(ssm, fault, {"PutParameter"})
+            code, _out, err = principal(services, root, "reader")
+            token = services.hold.values.get(LOCK_PARAMETER)
+            checks[f"a pair write without an answer ({fault}) is sent once and keeps the hold"] = code == 1 and token is not None and ssm.writes() == 1
+            checks[f"its failure ({fault}) names the command that clears the hold"] = "services_apply resolve" in err and (token or "?") in err
     return checks
 
 
@@ -1961,6 +2003,7 @@ def case_import_closure(_: Path) -> dict[str, bool]:
         "scripts.lakehouse.principal_credentials",
         "scripts.lakehouse.bronze_writer",
         "scripts.infrastructure.secret_store",
+        "scripts.infrastructure.aws_answers",  # the readers of an AWS answer; stdlib and botocore only
         "scripts.acquisition.raw_root",
         "scripts.sdk_logs",
         "scripts.resource_peaks",
@@ -2068,6 +2111,7 @@ CASES: dict[str, Case] = {
     "check_never_decrypts": case_check_never_decrypts,
     "lease_takeover": case_lease_takeover,
     "launch_hold": case_launch_hold,
+    "pair_write_under_hold": case_pair_write_under_hold,
     "launch_race": case_launch_race,
     "unconfirmed_describe": case_unconfirmed_describe,
     "hold_recovery": case_hold_recovery,
@@ -2246,7 +2290,9 @@ MUTATIONS: dict[str, tuple[str, str, Plant]] = {
     "live writer tries are not checked": (
         "live_writer_try",
         "a live job task stops the rerun",
-        lambda: mock.patch.object(LaunchGuard, "no_live_writer_try", lambda self, deadline: contextlib.nullcontext(state_module.Hold("x"))),
+        lambda: mock.patch.multiple(
+            LaunchGuard, no_live_writer_try=lambda self, deadline: contextlib.nullcontext(state_module.Hold("x")), confirm=lambda self, token, deadline: None
+        ),
     ),
     "a live lease is taken over": ("lease_takeover", "a live lease refuses a second holder", lambda: mock.patch.object(CatalogState, "read", expired_read)),
     "a lease is replaced without its version": (

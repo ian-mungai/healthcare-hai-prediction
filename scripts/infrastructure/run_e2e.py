@@ -76,7 +76,9 @@ DISCLOSURE_SENTINEL = "example_e2e_value_do_not_print"
 SOURCE_PATHS = (
     "scripts/process.py",
     "scripts/data_key.py",
+    "scripts/sdk_logs.py",
     "scripts/infrastructure/render_project_config.py",
+    "scripts/infrastructure/aws_answers.py",
     "scripts/infrastructure/state_protection.py",
     "scripts/infrastructure/access_logging.py",
     "scripts/infrastructure/data_key_cutover.py",

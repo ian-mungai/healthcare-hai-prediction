@@ -195,7 +195,8 @@ class Bucket:
         return {"Body": io.BytesIO(self.objects[key])}
 
     def put_object(self, **request: Any) -> dict[str, Any]:
-        require(check_cases.base().KEY_ARGUMENTS.items() <= request.items(), f"the put of {request['Key']} does not name the data key")
+        if not check_cases.base().KEY_ARGUMENTS.items() <= request.items():  # the bucket policy denies a put that does not name the data key
+            raise ClientError({"Error": {"Code": "AccessDenied", "Message": "refused"}}, "PutObject")
         self.objects[str(request["Key"])] = bytes(request["Body"])
         return {}
 
@@ -213,8 +214,9 @@ def accept(catalog: Catalog, bucket: Bucket, bronze: str | None = RUNS["bronze"]
     layers = {"silver": RUNS["silver"], "gold": RUNS["gold"]}
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         code = module().run(API, BEARER, environment, catalog.http, bucket, layers, bronze, digest, post=catalog.post)
-    report = json.loads(bucket.objects[REPORT_KEY])
     said = out.getvalue() + err.getvalue()
+    require(REPORT_KEY in bucket.objects, f"no report was written: exit {code}: {said}")
+    report = json.loads(bucket.objects[REPORT_KEY])
     require(BEARER not in said and BEARER not in json.dumps(report), "the token is shown")
     return int(code), {item["rule"]: item for item in report["rules"]}, said
 
@@ -250,7 +252,7 @@ def a_report_that_names_another_key_is_refused_by_the_store() -> None:
         try:
             accept(Catalog(), bucket)
         except AssertionError as refusal:
-            require("does not name the data key" in str(refusal), refusal)
+            require("exit 1" in str(refusal) and "AccessDenied" in str(refusal), refusal)
         else:
             raise AssertionError("a report under another key was kept")
     require(REPORT_KEY not in bucket.objects, "the refused report is in the store")

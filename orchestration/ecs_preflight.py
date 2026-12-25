@@ -23,11 +23,11 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Protocol
 
-from botocore.exceptions import BotoCoreError, ClientError
+from botocore.exceptions import ClientError
 from jsonschema import Draft202012Validator
 
 from orchestration import archive_reader, run_manifest
-from orchestration.ecs_adapter import SendWithheld, TaskRefused, TaskUnavailable, end_reason
+from orchestration.ecs_adapter import SendWithheld, TaskRefused, TaskUnavailable, body_bytes, end_reason, error_code, mapping, member, refusal_code, refused
 from orchestration.ecs_launch import RETRYABLE_CODES, JobSpec, LaunchRefused, LaunchStore, LaunchUnavailable, Resources, data_key_arguments
 from orchestration.ecs_lineage import invocation_text
 from orchestration.ingestion_schedule import RETRY_FIRST_DAY, RETRY_KIND, RETRY_LAST_DAY, retry_run_id
@@ -236,6 +236,16 @@ def live_parameters(request: SubmissionRequest) -> tuple[str, str]:
     return str(model), str(hai_type)
 
 
+def parameter_value(ssm: Any, name: str) -> str:
+    """The value of a parameter. An answer without a text value is a ``MalformedAnswer``, so a reader reports it like a read that failed."""
+    return member(member(ssm.get_parameter(Name=name), "Parameter", dict), "Value", str)
+
+
+def missing(error: Exception, code: str) -> bool:
+    """Whether a read failed with the AWS error ``code`` that says there is nothing under the name. Any other exception, of whatever type, is a failed read."""
+    return refusal_code(error) == code
+
+
 class S3Reader(Protocol):
     def get_object(self, **arguments: Any) -> dict[str, Any]: ...
 
@@ -245,13 +255,9 @@ def s3_digest_reader(s3: S3Reader, bucket: str) -> Callable[[str], str]:
 
     def read(run_id: str) -> str:
         try:
-            body = s3.get_object(Bucket=bucket, Key=f"lakehouse/run_stage/{run_id}/inputs/code.sha256")["Body"].read(256)
-        except ClientError as error:
-            if error.response.get("Error", {}).get("Code") == "NoSuchKey":
-                raise TaskUnavailable("code_digest_not_staged") from None
-            raise TaskUnavailable("code_digest_unreadable") from None
-        except BotoCoreError:
-            raise TaskUnavailable("code_digest_unreadable") from None
+            body = body_bytes(s3.get_object(Bucket=bucket, Key=f"lakehouse/run_stage/{run_id}/inputs/code.sha256"), 256)
+        except Exception as error:
+            raise TaskUnavailable("code_digest_not_staged" if missing(error, "NoSuchKey") else "code_digest_unreadable") from None
         text = body.decode(errors="replace").strip()
         if not DIGEST.fullmatch(text):
             raise TaskRefused("code_digest_malformed")
@@ -268,16 +274,12 @@ def s3_manifest_reader(s3: S3Reader, bucket: str) -> Callable[[str, str], str]:
     def read(code_run: str, digest: str) -> str:
         key = f"lakehouse/run_stage/{code_run}/inputs/code.tar.gz"
         try:
-            body = s3.get_object(Bucket=bucket, Key=key)["Body"]
+            body = mapping(s3.get_object(Bucket=bucket, Key=key)).get("Body")
             found = archive_reader.read_archive(body, {run_manifest.MANIFEST_NAME}, digest=digest)
-        except ClientError as error:
-            if error.response.get("Error", {}).get("Code") == "NoSuchKey":
-                raise TaskUnavailable("code_archive_not_staged") from None
-            raise TaskUnavailable("code_archive_unreadable") from None
-        except BotoCoreError:
-            raise TaskUnavailable("code_archive_unreadable") from None
         except archive_reader.ArchiveRefused as error:
             raise TaskRefused(f"code_archive_refused: {key}: {error}") from None
+        except Exception as error:
+            raise TaskUnavailable("code_archive_not_staged" if missing(error, "NoSuchKey") else "code_archive_unreadable") from None
         held = found.files.get(run_manifest.MANIFEST_NAME)
         try:
             run_manifest.of_archive(found.commit, held, f"the staged code archive of {code_run}")
@@ -320,18 +322,14 @@ def bronze_request_reader(s3: S3Reader, bucket: str, collections: Mapping[str, s
         from scripts.lakehouse.bronze_dispatch import DispatchError, check_dispatch, check_skipped
 
         try:
-            body = s3.get_object(Bucket=bucket, Key=f"lakehouse/run_stage/{run_id}/inputs/bronze_request.json")["Body"].read(BRONZE_REQUEST_BYTES + 1)
-        except ClientError as error:
-            if error.response.get("Error", {}).get("Code") == "NoSuchKey":
-                raise TaskUnavailable("bronze_request_not_staged") from None
-            raise TaskUnavailable("bronze_request_unreadable") from None
-        except BotoCoreError:
-            raise TaskUnavailable("bronze_request_unreadable") from None
+            body = body_bytes(s3.get_object(Bucket=bucket, Key=f"lakehouse/run_stage/{run_id}/inputs/bronze_request.json"), BRONZE_REQUEST_BYTES + 1)
+        except Exception as error:
+            raise TaskUnavailable("bronze_request_not_staged" if missing(error, "NoSuchKey") else "bronze_request_unreadable") from None
         if len(body) > BRONZE_REQUEST_BYTES:
             raise TaskRefused("bronze_request_too_large")
         try:
             document = json.loads(body)
-        except ValueError:
+        except (ValueError, RecursionError):
             raise TaskRefused("bronze_request_malformed") from None
         if not isinstance(document, dict) or set(document) != BRONZE_REQUEST_KEYS:
             raise TaskRefused("bronze_request_needs_exactly_tables_target_dry_run_inventory_and_skipped_tables")
@@ -363,15 +361,13 @@ def ssm_current_code_run_reader(ssm: Any, name: str, required: bool = False) -> 
 
     def read() -> str | None:
         try:
-            return str(ssm.get_parameter(Name=name)["Parameter"]["Value"])
-        except ClientError as error:
-            if error.response.get("Error", {}).get("Code") == "ParameterNotFound":
-                if required:
-                    raise TaskRefused(f"current_code_run_parameter_{name}_is_not_set") from None
-                return None
-            raise TaskUnavailable("current_code_run_unreadable") from None
-        except BotoCoreError:
-            raise TaskUnavailable("current_code_run_unreadable") from None
+            return parameter_value(ssm, name)
+        except Exception as error:
+            if not missing(error, "ParameterNotFound"):
+                raise TaskUnavailable("current_code_run_unreadable") from None
+            if required:
+                raise TaskRefused(f"current_code_run_parameter_{name}_is_not_set") from None
+            return None
 
     return read
 
@@ -490,18 +486,16 @@ def ssm_launch_hold_reader(ssm: Any, name: str, lock_name: str | None = None) ->
         try:
             if lock_name is not None:
                 try:
-                    token = str(ssm.get_parameter(Name=lock_name)["Parameter"]["Value"])
+                    parameter_value(ssm, lock_name)
                 except ClientError as error:
-                    if error.response.get("Error", {}).get("Code") != "ParameterNotFound":
+                    if not missing(error, "ParameterNotFound"):
                         raise
                 else:
-                    return f"the services apply lock is held by {token[:120]}"
-            return str(ssm.get_parameter(Name=name)["Parameter"]["Value"])
-        except ClientError as error:
-            if error.response.get("Error", {}).get("Code") == "ParameterNotFound":
+                    return "the services apply lock is set (services_apply status shows its holder)"
+            return parameter_value(ssm, name)
+        except Exception as error:
+            if missing(error, "ParameterNotFound"):
                 return None
-            raise TaskUnavailable("launch_hold_unreadable") from None
-        except BotoCoreError:
             raise TaskUnavailable("launch_hold_unreadable") from None
 
     return read
@@ -604,17 +598,15 @@ class S3CodeRuns:
 
     def stored(self, run_id: str) -> str | None:
         try:
-            body = self.client.get_object(Bucket=self.bucket, Key=self.key(run_id))["Body"].read(257)
-        except ClientError as error:
-            if error.response.get("Error", {}).get("Code") == "NoSuchKey":
+            body = body_bytes(self.client.get_object(Bucket=self.bucket, Key=self.key(run_id)), 257)
+        except Exception as error:
+            if missing(error, "NoSuchKey"):
                 return None
-            raise InputNotReady(f"the code run binding of {run_id} is unreadable") from None
-        except BotoCoreError:
             raise InputNotReady(f"the code run binding of {run_id} is unreadable") from None
         try:
             document = json.loads(body) if len(body) <= 256 else None
             code_run = document["code_run"] if isinstance(document, dict) and set(document) == {"code_run"} else None
-        except ValueError:
+        except (ValueError, RecursionError):
             code_run = None
         if not isinstance(code_run, str) or not CODE_RUN.fullmatch(code_run):
             raise LaunchRefused(f"the code run binding of {run_id} is malformed")
@@ -626,16 +618,18 @@ class S3CodeRuns:
     def bind(self, run_id: str, code_run: str) -> None:
         body = json.dumps({"code_run": code_run}, sort_keys=True).encode()
         try:
-            self.client.put_object(Bucket=self.bucket, Key=self.key(run_id), Body=body, IfNoneMatch="*", **data_key_arguments())
+            mapping(self.client.put_object(Bucket=self.bucket, Key=self.key(run_id), Body=body, IfNoneMatch="*", **data_key_arguments()))
             return
-        except ClientError as error:
-            code = str(error.response.get("Error", {}).get("Code", ""))
+        except LaunchRefused:
+            raise
+        except Exception as error:
+            if not refused(error):  # the binding may be written: a timeout, a server error or an answer that nobody can read
+                raise InputNotReady(f"the code run binding of {run_id} is not confirmed ({error_code(error)})") from None
+            code = error_code(error)
+            if code in RETRYABLE_CODES:
+                raise InputNotReady(f"the code run binding of {run_id} is not written: {code}") from None
             if code != "PreconditionFailed":
-                if code in RETRYABLE_CODES:
-                    raise InputNotReady(f"the code run binding of {run_id} is not written: {code}") from None
-                raise LaunchRefused(f"the code run binding of {run_id} was refused: {code or 'ClientError'}") from None
-        except BotoCoreError:
-            raise InputNotReady(f"the code run binding of {run_id} is not confirmed") from None
+                raise LaunchRefused(f"the code run binding of {run_id} was refused: {code}") from None
         if self.stored(run_id) != code_run:
             raise LaunchRefused(f"run {run_id} is already bound to the code of another run")
 

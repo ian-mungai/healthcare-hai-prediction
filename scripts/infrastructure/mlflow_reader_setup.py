@@ -23,15 +23,14 @@ import base64
 import json
 import os
 import re
-import secrets
 import sys
 import time
 import urllib.parse
 from collections.abc import Mapping
 from typing import Any
 
-from botocore.exceptions import BotoCoreError, ClientError
-
+from scripts.infrastructure import secret_store
+from scripts.infrastructure.aws_answers import error_code, refusal_code
 from scripts.infrastructure.openmetadata_mlmodel_edges import (
     DEADLINE_SECONDS,
     ELEVATED_LEVELS,
@@ -60,39 +59,23 @@ def read_parameter(ssm: Any, name: str) -> str | None:
     """The decrypted value, or None when the parameter does not exist. Any other failure is raised by its code only."""
     try:
         with quiet_sdk_logs():
-            value = ssm.get_parameter(Name=name, WithDecryption=True)["Parameter"].get("Value")
-        if not isinstance(value, str):
-            raise StepFailed(f"the parameter {name} is present but its record holds no text value")
-        return value
-    except ClientError as error:
-        code = str(error.response.get("Error", {}).get("Code", ""))
-        if code == "ParameterNotFound":
+            answer = ssm.get_parameter(Name=name, WithDecryption=True)
+    except Exception as error:
+        if refusal_code(error) == "ParameterNotFound":
             return None
-        raise StepFailed(f"the parameter {name} cannot be read: {code or 'ClientError'}") from None
-    except BotoCoreError as error:
-        raise StepFailed(f"the parameter {name} cannot be read: {type(error).__name__}") from None
+        raise StepFailed(f"the parameter {name} cannot be read: {error_code(error)}") from None
+    value = secret_store.answer_text(answer)
+    if value is None:
+        raise StepFailed(f"the parameter {name} is present but its record holds no text value")
+    return value
 
 
-def stored_reader_login(ssm: Any, name: str) -> tuple[str, bool]:
-    """The reader's stored password and whether this call created it. A concurrent create is read back, never overwritten."""
-    found = read_parameter(ssm, name)
-    if found is not None:
-        if not found:
-            raise StepFailed(f"the parameter {name} is present but empty")
-        return found, False
-    value = secrets.token_urlsafe(32)
+def stored_reader_login(ssm: Any, name: str, writer: Any = None) -> tuple[str, bool]:
+    """The reader's stored password and whether this call created it, under the services apply lock. A concurrent create is read back, never overwritten."""
     try:
-        with quiet_sdk_logs():
-            ssm.put_parameter(Name=name, Value=value, Type="SecureString", Overwrite=False)
-    except ClientError as error:
-        code = str(error.response.get("Error", {}).get("Code", ""))
-        again = read_parameter(ssm, name) if code == "ParameterAlreadyExists" else None
-        if not again:  # a winner whose value cannot be read, or any other refusal, stops the step
-            raise StepFailed(f"the parameter {name} cannot be created: {code or 'ClientError'}") from None
-        return again, False
-    except BotoCoreError as error:
-        raise StepFailed(f"the parameter {name} cannot be created: {type(error).__name__}") from None
-    return value, True
+        return secret_store.SecretStore(ssm, writable=(name,), writer=writer).ensure(name, secret_store.new_password)
+    except secret_store.SecretStoreError as error:
+        raise StepFailed(str(error)) from None
 
 
 def permission_row(row: Any) -> bool:
@@ -306,7 +289,7 @@ def ensure_reader(client: Client, registry: str, admin: Mapping[str, str], store
         raise StepFailed(f"the login of {READER} is not read-only after the setup: {problem}")
 
 
-def main(argv: list[str], env: Mapping[str, str] | None = None, http: Http = http_request, ssm: Any = None) -> int:
+def main(argv: list[str], env: Mapping[str, str] | None = None, http: Http = http_request, ssm: Any = None, writer: Any = None) -> int:
     environment = dict(os.environ if env is None else env)
     registry = environment.get("MLFLOW_TRACKING_URI", "")
     if argv or not LOOPBACK_REGISTRY.fullmatch(registry) or not 1 <= int(registry.rsplit(":", 1)[1]) <= 65535:
@@ -317,7 +300,8 @@ def main(argv: list[str], env: Mapping[str, str] | None = None, http: Http = htt
     if ssm is None:
         import boto3
 
-        ssm = boto3.client("ssm", region_name=environment.get("AWS_REGION"))
+        ssm = boto3.client("ssm", region_name=environment.get("AWS_REGION"), config=secret_store.client_config())
+        writer = boto3.client("ssm", region_name=environment.get("AWS_REGION"), config=secret_store.write_config())
     client = Client(http, time.monotonic() + DEADLINE_SECONDS)
     changed: list[str] = []
     try:
@@ -326,7 +310,7 @@ def main(argv: list[str], env: Mapping[str, str] | None = None, http: Http = htt
             raise StepFailed("the administrator password of the registry cannot be read from its parameter")
         admin = basic(ADMIN_USER, administrator)
         refuse_an_existing_reader_with_other_roles(client, registry, admin)
-        stored, created = stored_reader_login(ssm, environment.get("READER_PARAMETER", READER_PARAMETER))
+        stored, created = stored_reader_login(ssm, environment.get("READER_PARAMETER", READER_PARAMETER), writer)
         if created:
             changed.append(f"parameter {environment.get('READER_PARAMETER', READER_PARAMETER)} created")
         ensure_reader(client, registry, admin, stored, changed)

@@ -45,11 +45,10 @@ from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
-from botocore.exceptions import BotoCoreError, ClientError, ConnectionClosedError, ReadTimeoutError, ResponseStreamingError
-
 from orchestration import ecs_lineage
 from scripts import data_key
 from scripts.infrastructure import openmetadata_mlmodel_edges as mlmodel_edges
+from scripts.infrastructure.aws_answers import MalformedAnswer, error_code, mapping, refused
 from scripts.infrastructure.openmetadata_raw_files import TIMEOUT_SECONDS, WriteFailed, http_request
 
 LAYERS = ("bronze", "silver", "gold", "features")
@@ -173,6 +172,8 @@ def read_bounded(client: Client, body: Any) -> bytes:
     while size <= RECORD_BYTES:
         client.remaining()
         chunk = body.read(CHUNK_BYTES)
+        if not isinstance(chunk, bytes):
+            raise MalformedAnswer("the answer holds no valid Body")
         if not chunk:
             break
         chunks.append(chunk)
@@ -195,14 +196,21 @@ def published_inputs(client: Client, s3: Any, bucket: str, layers: Mapping[str, 
         try:
 
             def read_record(key: str = key) -> bytes:
-                return read_bounded(client, s3.get_object(Bucket=bucket, Key=key)["Body"])
+                return read_bounded(client, mapping(s3.get_object(Bucket=bucket, Key=key)).get("Body"))
 
-            record = json.loads(client.run(read_record))
+            body = client.run(read_record)
+        except CheckFailed:
+            raise
+        except Exception:  # the object cannot be read
+            client.remaining()
+            continue
+        try:
+            record = json.loads(body)
             tables = record["tables"]
             if record["layer"] != layer or record["run_id"] != run or not isinstance(tables, dict):
                 continue
             found[layer] = {str(name): [(str(item["layer"]), str(item["table"])) for item in reads] for name, reads in tables.items()}
-        except (ClientError, BotoCoreError, ValueError, KeyError, TypeError, RecursionError):
+        except (ValueError, KeyError, TypeError, RecursionError):
             continue
         finally:
             client.remaining()
@@ -369,10 +377,9 @@ def summary(result: Mapping[str, Any], key: str | None) -> dict[str, Any]:
     }
 
 
-# Once the PUT is sent, a write that gets no answer in time has an unknown outcome: the store may hold the report.
+# Once the PUT is sent, a write that gets no readable answer in time has an unknown outcome: the store may hold the report. A refusal and a request that was
+# never sent have a known one.
 UNCONFIRMED = "unconfirmed"
-# Transport failures after the request may have reached the store: the outcome is unknown, not a refusal. A failure to connect stays a refusal.
-AFTER_SEND = (ConnectionClosedError, ReadTimeoutError, ResponseStreamingError)
 
 
 def write_report(s3: Any, bucket: str, key: str, result: Mapping[str, Any]) -> str | None:
@@ -381,17 +388,18 @@ def write_report(s3: Any, bucket: str, key: str, result: Mapping[str, Any]) -> s
         return "no S3 client or no DATA_BUCKET_NAME"
     body = json.dumps(result, indent=2, sort_keys=True).encode()
     try:
-        bounded(
+        answer = bounded(
             lambda: s3.put_object(Bucket=bucket, Key=key, Body=body, ContentType="application/json", **data_key.put_arguments()), REPORT_SECONDS, "report_write"
         )
+        mapping(answer)
+    except data_key.DataKeyError as error:
+        return type(error).__name__
     except CheckFailed:
         return f"{UNCONFIRMED}: the write got no answer within {REPORT_SECONDS:g} seconds, so a report may or may not exist"
-    except ClientError as error:
-        return str(error.response.get("Error", {}).get("Code", "")) or "ClientError"
-    except AFTER_SEND as error:
-        return f"{UNCONFIRMED}: the write ended with {type(error).__name__} after it was sent, so a report may or may not exist"
-    except (BotoCoreError, data_key.DataKeyError) as error:
-        return type(error).__name__
+    except Exception as error:
+        if refused(error):
+            return error_code(error)
+        return f"{UNCONFIRMED}: the write ended with {error_code(error)}, so a report may or may not exist"
     return None
 
 

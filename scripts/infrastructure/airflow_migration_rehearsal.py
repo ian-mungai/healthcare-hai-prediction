@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from botocore.exceptions import BotoCoreError, ClientError
+from scripts.infrastructure.aws_answers import error_code, refusal_code
 
 FETCHER = Path(__file__).resolve().parents[2] / "infra" / "services" / "scripts" / "pg_restore_fetch.py"
 
@@ -52,11 +52,9 @@ def run(run_id: str, bucket: str, output: Path, client: Any) -> int:
         fetcher.read_set(client, bucket, key, ["airflow"], output, time.monotonic, time.monotonic() + fetcher.FETCH_SECONDS)
     except fetcher.Refused as refusal:
         return refuse(str(refusal))
-    except ClientError as error:
-        code = error.response.get("Error", {}).get("Code", "error")
-        return refuse(f"no completed backup set {run_id}" if code == "NoSuchKey" else f"the backup set {run_id} cannot be read ({code})")
-    except BotoCoreError as error:
-        return refuse(f"the backup set {run_id} cannot be read ({type(error).__name__})")
+    except Exception as error:
+        missing = refusal_code(error) == "NoSuchKey"
+        return refuse(f"no completed backup set {run_id}" if missing else f"the backup set {run_id} cannot be read ({error_code(error)})")
     staging = output / f"{run_id}.partial"
     target = (staging / "airflow.dump").rename(output / "airflow.dump")
     staging.rmdir()

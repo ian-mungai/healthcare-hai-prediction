@@ -47,6 +47,7 @@ SOURCE_FILES = (
     "scripts/training/run_lane_b_checks.py",
     "scripts/orchestration/trigger_dag.py",
     "scripts/orchestration/offline_checks.py",
+    "scripts/infrastructure/aws_answers.py",
     "scripts/infrastructure/secret_store.py",
     "dags/training_dag.py",
     "dags/model_promotion_dag.py",

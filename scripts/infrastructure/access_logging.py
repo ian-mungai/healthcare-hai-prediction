@@ -42,9 +42,8 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, NamedTuple
 
-from botocore.exceptions import BotoCoreError, ClientError
-
 from scripts.infrastructure import data_key_cutover
+from scripts.infrastructure.aws_answers import MalformedAnswer, member, optional_member, refusal_code
 from scripts.infrastructure.data_key_cutover import LOGS_PREFIX, has_unknown, normal, stated
 from scripts.infrastructure.render_project_config import OWNER_PRINCIPAL_RULE, owner_principal
 from scripts.infrastructure.state_migration import keyless, unreviewed_changes
@@ -201,15 +200,15 @@ def remember(root: Path, plan_path: Path, given: str) -> None:
 def live_policy(target: Deployment) -> str:
     """The live policy of the project bucket, as S3 answers it. A missing policy or an unreadable one is a refusal."""
     try:
-        return str(s3_client(target).get_bucket_policy(Bucket=target.bucket)["Policy"])
-    except ClientError as error:
+        return member(s3_client(target).get_bucket_policy(Bucket=target.bucket), "Policy", str)
+    except MalformedAnswer:
+        raise Refused("the live bucket policy was answered without its text, so the access logging cannot be confirmed") from None
+    except Exception as error:
         raise Refused(
             "the live project bucket has no policy after the apply"
-            if error.response.get("Error", {}).get("Code") in NO_POLICY
+            if refusal_code(error) in NO_POLICY
             else "the live bucket policy could not be read, so the access logging cannot be confirmed"
         ) from None
-    except (BotoCoreError, KeyError):
-        raise Refused("the live bucket policy could not be read, so the access logging cannot be confirmed") from None
 
 
 def expected_statements(target: Deployment, reader: str) -> list[dict[str, Any]]:
@@ -249,10 +248,11 @@ def read_back(target: Deployment, reader: str) -> None:
     whole in canonical form (``normal_policy``), as ``infra/logging.tf`` writes it for the reader: only the log delivery may write there, and reading the logs
     is denied to everyone else. The other statements of the policy (transport, state, data key) belong to their own checks."""
     try:
-        enabled = s3_client(target).get_bucket_logging(Bucket=target.bucket).get("LoggingEnabled")
-    except (BotoCoreError, ClientError):
+        enabled = optional_member(s3_client(target).get_bucket_logging(Bucket=target.bucket), "LoggingEnabled", dict)  # S3 leaves it out while logging is off
+        delivery = None if enabled is None else tuple(member(enabled, name, str) for name in ("TargetBucket", "TargetPrefix"))
+    except Exception:
         raise Refused("the live logging setting of the project bucket could not be read, so the access logging cannot be confirmed") from None
-    if not isinstance(enabled, dict) or enabled.get("TargetBucket") != target.bucket or enabled.get("TargetPrefix") != LOGS_PREFIX:
+    if delivery != (target.bucket, LOGS_PREFIX):
         raise Refused(f"the live project bucket does not deliver its access logs to itself under {LOGS_PREFIX}")
     try:
         live = normal_policy(live_policy(target)).statements

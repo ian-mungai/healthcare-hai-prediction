@@ -466,7 +466,7 @@ def interrupted_and_mismatch(template: Path, work: Path, problems: list[str]) ->
         before = scene.state_file(stack).read_bytes()
         bucket.faults.drop_put = {scene.key(stack)}
         code, output = scene.run("migrate", stack)
-        expect(problems, code == 1 and "copy: failed" in output, f"interrupted copy: exit {code}: {output}")
+        expect(problems, code == 1 and "copy: unconfirmed" in output, f"interrupted copy: exit {code}: {output}")
         expect(problems, scene.key(stack) not in bucket.objects, "an interrupted copy left an object")
         expect(
             problems,

@@ -46,6 +46,7 @@ REAL_CODE = (
     "scripts/infrastructure/push_images.py",
     "scripts/infrastructure/image_digest_check.py",
     "scripts/infrastructure/render_project_config.py",
+    "scripts/infrastructure/aws_answers.py",
     "scripts/infrastructure/secret_store.py",
     "scripts/quality/dockerfile_reader.py",
 )

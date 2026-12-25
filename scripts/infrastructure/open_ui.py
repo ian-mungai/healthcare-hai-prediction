@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NoReturn
 
 from scripts.acquisition.s3_store import AwsCli, StorageError, aws_environment
+from scripts.infrastructure.aws_answers import MalformedAnswer, member, members
 from scripts.infrastructure.render_project_config import REPO_ROOT, ConfigurationError, load_configuration
 from scripts.infrastructure.web_ui_terraform import (
     SERVICES,
@@ -89,7 +90,10 @@ def host_instance(client: AwsCli, project: str, environment: str) -> str:
         answer = client.call("ec2", "describe-instances", ["--filters", f"Name=tag:Name,Values={tag}", "Name=instance-state-name,Values=running"])
     except StorageError as error:
         raise OpenUiError(f"the host lookup failed ({error}). Check the profile and the Region in .env.") from None
-    found = [item["InstanceId"] for group in answer.get("Reservations", []) for item in group.get("Instances", []) if isinstance(item.get("InstanceId"), str)]
+    try:
+        found = [member(item, "InstanceId", str) for group in members(answer, "Reservations", dict) for item in members(group, "Instances", dict)]
+    except MalformedAnswer:
+        raise OpenUiError("the host lookup was answered with a malformed instance list. Run it again") from None
     if not found:
         raise OpenUiError(f"no running instance is tagged Name {tag}. Start the host with: bash scripts/host.sh start")
     if len(found) > 1:

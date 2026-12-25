@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, ReadTimeoutError
 
 BUCKET = "example-project-data-dev"
 # The task definition names the data key beside the bucket. This one is synthetic: no account and no key has these numbers.
@@ -238,6 +238,8 @@ class StandInS3:
         self.heads = 0
         self.fail_put_after: int | None = None
         self.put_error: Exception | None = None
+        self.lost_replies: set[str] = set()  # keys whose next create is stored while its answer is lost
+        self.crash_after = ""  # the key whose create is stored and followed by the end of the process
         self.fail_get = False
         self.fail_list = False
 
@@ -257,6 +259,11 @@ class StandInS3:
             raise self.error("PreconditionFailed", "PutObject")
         self.objects[key] = data
         self.metadata[key] = dict(arguments.get("Metadata", {}))
+        if key in self.lost_replies:
+            self.lost_replies.remove(key)
+            raise ReadTimeoutError(endpoint_url="stand-in")
+        if key == self.crash_after:
+            raise SystemExit("stand-in end of the process")
         return {}
 
     def head_object(self, **arguments: Any) -> dict[str, Any]:

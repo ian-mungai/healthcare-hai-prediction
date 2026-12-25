@@ -39,7 +39,7 @@ SHOWN = 12
 # The files that a collector closure holds (scripts/acquisition, the process, log and data key helpers, the project config renderer and the infrastructure
 # modules that the renderer imports) and the version lists.
 COLLECTOR_FILES = re.compile(
-    r"^(scripts/acquisition/|scripts/infrastructure/(access_logging|capture_reader|data_key_cutover|data_key_policy|policy_form|render_jobs_config"
+    r"^(scripts/acquisition/|scripts/infrastructure/(access_logging|aws_answers|capture_reader|data_key_cutover|data_key_policy|policy_form|render_jobs_config"
     r"|render_project_config|stack_settings|state_migration|state_protection)\.py$|scripts/(data_key|process|sdk_logs)\.py$"
     r"|config/acquisition/[^/]+_code_versions\.json$)"
 )

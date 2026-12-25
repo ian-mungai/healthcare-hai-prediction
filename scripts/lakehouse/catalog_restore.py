@@ -32,12 +32,14 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Protocol
 
-from botocore.exceptions import BotoCoreError, ClientError
+from botocore.exceptions import ClientError
 
 from orchestration.training_contract import RUN_ID
 from scripts import s3_listing
+from scripts.infrastructure.aws_answers import MalformedAnswer, error_code, mapping, member, members
 from scripts.lakehouse.catalog_setup_state import hang_up
 
 CATALOG = "hai_lakehouse"
@@ -113,8 +115,10 @@ def read_items(store: Store, bucket: str, *, deadline: float | None = None, cloc
         run, key = runs[-1]
         try:
             document = json.loads(store.read(key))
-        except ValueError:
+        except (ValueError, RecursionError):
             raise RestoreError("backup", f"the committed snapshot {run} of {prefix} is not JSON") from None
+        if not isinstance(document, dict):
+            raise RestoreError("backup", f"the committed snapshot {run} of {prefix} has an unexpected form")
         namespace, tables, wanted = document.get("namespace"), document.get("tables"), document.get("snapshot_set")
         if (
             document.get("schema") != SCHEMA
@@ -250,8 +254,8 @@ def refusal_reason(error: Exception) -> str:
     """What a failed S3 call says: the error code and the HTTP status, never the response text."""
     if isinstance(error, ClientError):
         status = error.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
-        return f"{error.response.get('Error', {}).get('Code', 'error')}, HTTP {status}"
-    return type(error).__name__
+        return f"{error_code(error)}, HTTP {status if isinstance(status, int) else 'unknown'}"
+    return str(error) if isinstance(error, MalformedAnswer) else type(error).__name__
 
 
 class LiveStore:
@@ -281,17 +285,18 @@ class LiveStore:
 
     def names(self, prefix: str) -> list[str]:
         """The keys under the prefix ordered by the time S3 stored them, the newest last. A snapshot is created once and holds no time itself."""
-        found: list[tuple[Any, str]] = []
+        found: list[tuple[datetime, str]] = []
         options: dict[str, str] | None = {}
         seen: list[dict[str, str]] = []
         while options is not None:
             self.alive()
             try:
-                page = self.client.list_objects_v2(Bucket=self.bucket, Prefix=prefix, **options)
-            except (ClientError, BotoCoreError) as error:
+                page = mapping(self.client.list_objects_v2(Bucket=self.bucket, Prefix=prefix, **options))
+                listed = members(page, "Contents", dict) if "Contents" in page else []  # S3 leaves out a list that would be empty
+                found += [(member(item, "LastModified", datetime), member(item, "Key", str)) for item in listed]
+            except Exception as error:
                 raise RestoreError("backup", f"listing {prefix} failed ({refusal_reason(error)})") from None
             options = s3_listing.following(page, s3_listing.OBJECTS, lambda reason: RestoreError("backup", f"listing {prefix} is refused: {reason}"), seen)
-            found += [(item["LastModified"], item["Key"]) for item in page.get("Contents", [])]
         return [key for _, key in sorted(found)]
 
     def read(self, key: str) -> bytes:
@@ -299,17 +304,21 @@ class LiveStore:
         chunks: list[bytes] = []
         size = 0
         try:
-            self.body = self.client.get_object(Bucket=self.bucket, Key=key)["Body"]
+            self.body = mapping(self.client.get_object(Bucket=self.bucket, Key=key)).get("Body")
             while True:
                 self.alive()
-                chunk = self.body.read(CHUNK_BYTES)
+                chunk = self.body.read(CHUNK_BYTES) if hasattr(self.body, "read") else None
+                if not isinstance(chunk, bytes):
+                    raise MalformedAnswer("the answer holds no valid Body")
                 if not chunk:
                     return b"".join(chunks)
                 size += len(chunk)
                 if size > MAX_BACKUP_BYTES:
                     raise RestoreError("backup", "a catalog backup is larger than the limit")
                 chunks.append(chunk)
-        except (ClientError, BotoCoreError) as error:
+        except RestoreError:
+            raise
+        except Exception as error:
             raise RestoreError("backup", f"reading {key.rsplit('/', 1)[-1]} failed ({refusal_reason(error)})") from None
         finally:
             body, self.body = self.body, None

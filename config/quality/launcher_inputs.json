@@ -90,7 +90,7 @@
     {
       "module": "infra/services/scripts/pg_backup_upload.py",
       "pattern": null,
-      "why": "reviewed: the glob at infra/services/scripts/pg_backup_upload.py:186 lists only the finished set folders (*.ready) under BACKUP_DIR, the backup folder of the host that the Postgres backup service mounts, to find the sets to upload; it lists no repository folder and reads no file of the repository checkout that the launcher suite runs from"
+      "why": "reviewed: the globs at infra/services/scripts/pg_backup_upload.py:213 and :215 list only set folders under BACKUP_DIR, the backup folder of the host that the Postgres backup service mounts: uploaded ones (*.uploaded) whose removal stopped half way, to remove them, and finished ones (*.ready), to upload them; they list no repository folder and the script reads no file of the repository checkout that the launcher suite runs from"
     },
     {
       "module": "orchestration/airflow_steps.py",
@@ -450,7 +450,7 @@
   },
   "inventory_sites": {
     "infra/services/scripts/code_fetch.py": 2,
-    "infra/services/scripts/pg_backup_upload.py": 1,
+    "infra/services/scripts/pg_backup_upload.py": 2,
     "orchestration/airflow_steps.py": 1,
     "orchestration/code_digest.py": 3,
     "orchestration/launcher.py": 9,
@@ -1919,6 +1919,7 @@
     "scripts/features/retired_publications.py",
     "scripts/features/training_extract.py",
     "scripts/infrastructure/access_logging.py",
+    "scripts/infrastructure/aws_answers.py",
     "scripts/infrastructure/aws_tasks.py",
     "scripts/infrastructure/capture_reader.py",
     "scripts/infrastructure/data_key_cutover.py",

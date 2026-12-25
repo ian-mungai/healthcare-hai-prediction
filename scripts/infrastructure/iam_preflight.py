@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from scripts.acquisition.s3_store import AwsCli, StorageError
+from scripts.infrastructure.aws_answers import MalformedAnswer, member, members
 from scripts.infrastructure.iam_preflight_policies import (
     SAMPLE_USER_ID,
     SCOPES,
@@ -41,6 +42,7 @@ TOTAL_SECONDS = 600
 DENIED = (
     "the simulation call was denied: the project profile lacks iam:SimulatePrincipalPolicy on this principal. The owner applies the IAM policy update first"
 )
+DECISIONS = ("allowed", "explicitDeny", "implicitDeny")
 CODE_MESSAGES = {
     "AccessDenied": DENIED,
     "AccessDeniedException": DENIED,
@@ -67,15 +69,19 @@ def context_entries(row: dict[str, Any], values: dict[str, str]) -> list[dict[st
 
 def decide(answer: dict[str, Any], action: str) -> str | None:
     """None when the one result is ``allowed`` with nothing missing, else the reason it fails."""
-    results = answer.get("EvaluationResults")
-    if not isinstance(results, list) or len(results) != 1 or not isinstance(results[0], dict) or results[0].get("EvalActionName") != action:
-        return "the answer was not understood"
-    result = results[0]
-    if result.get("EvalDecision") != "allowed":
-        return f"{result.get('EvalDecision')}: no policy of the role allows it"
-    missing = result.get("MissingContextValues")
+    try:
+        results = members(answer, "EvaluationResults", dict)
+        actions, decisions = ([member(result, name, str) for result in results] for name in ("EvalActionName", "EvalDecision"))
+        # IAM leaves the list out of a result that misses no value.
+        missing = [key for result in results if "MissingContextValues" in result for key in members(result, "MissingContextValues", str)]
+    except MalformedAnswer:
+        return CODE_MESSAGES["invalid_response"]
+    if actions != [action] or decisions[0] not in DECISIONS:
+        return CODE_MESSAGES["invalid_response"]
+    if decisions[0] != "allowed":
+        return f"{decisions[0]}: no policy of the role allows it"
     if missing:
-        return f"the decision needs condition keys the row does not give: {', '.join(str(key) for key in missing)}"
+        return f"the decision needs condition keys the row does not give: {', '.join(missing)}"
     return None
 
 

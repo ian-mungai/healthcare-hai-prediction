@@ -34,6 +34,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = REPO_ROOT / "infra" / "services" / "scripts"
 OUTPUT = REPO_ROOT / "data" / "e2e" / "postgres_backup"
 RUN_A = "20261117T120000Z"
+RUN_A_NEXT = f"{RUN_A}-2"  # the run ID of the second try of the set RUN_A
 RUN_B = "20261117T180000Z"
 RUN_C = "20261118T000000Z"
 TASK = "0123456789abcdef0123456789abcdef"
@@ -137,7 +138,7 @@ def case_upload_without_the_data_key_is_refused() -> dict[str, bool]:
     }
 
 
-def case_upload_a_rerun_after_an_interruption_adds_nothing_twice() -> dict[str, bool]:
+def case_upload_a_rerun_after_an_interruption_writes_a_whole_new_set() -> dict[str, bool]:
     client = StandInS3()
     client.fail_put_after = 2
     backups = Path(tempfile.mkdtemp(prefix="pg_backups_"))
@@ -149,9 +150,10 @@ def case_upload_a_rerun_after_an_interruption_adds_nothing_twice() -> dict[str, 
     second = upload(script, backups, client, DATABASES)
     third = upload(script, backups, client, DATABASES)
     return {
-        "the interrupted run fails and writes no marker": first == 1 and f"pg_backups/complete/{RUN_A}.json" not in after_first,
+        "the interrupted run fails and writes no marker": first == 1 and not any("/complete/" in key for key in after_first),
         "the first two dumps stayed": len(after_first) == 2,
-        "the rerun finishes the set and the marker is written once": second == 0 and marker_of(client, RUN_A) is not None,
+        "the rerun writes the whole set under the next run ID": second == 0 and all(uploaded(client, RUN_A_NEXT, name) for name in DATABASES),
+        "only that set has a marker": marker_of(client, RUN_A_NEXT) is not None and marker_of(client, RUN_A) is None,
         "nothing was replaced": all(client.objects[key] == data for key, data in after_first.items()),
         "a third run has nothing to do": third == 0 and sum(put["key"].endswith(".json") for put in client.puts) == 1,
     }
@@ -272,18 +274,187 @@ def refused(script: Any, backups: Path, task: str) -> bool:
     return not named(script, backups, task)
 
 
-def case_upload_never_replaces_an_existing_key() -> dict[str, bool]:
+def case_upload_never_replaces_or_trusts_an_existing_key() -> dict[str, bool]:
+    """The role cannot read, so an object that is already there proves nothing: the set goes on under another run ID."""
     client = StandInS3()
     other = fake_dump(9)
     client.objects[f"pg_backups/mlflow/{RUN_A}.dump"] = other
     code, client, backups = upload_case(lambda b: ready_folder(b, RUN_A, {"airflow": 3, "mlflow": 2, "polaris": 5}), client=client)
+    reason = status_of(backups).get("reason", "")
+    unmarked = not any("/complete/" in key for key in client.objects)
+    second = upload(load("pg_backup_upload"), backups, client, DATABASES)
     return {
         "the exit code is 1": code == 1,
         "the existing object is unchanged": client.objects[f"pg_backups/mlflow/{RUN_A}.dump"] == other,
-        "no marker is written": marker_of(client, RUN_A) is None,
-        "the reason says the set did not write the key": "did not write it" in status_of(backups).get("reason", ""),
-        "the set is set aside": (backups / f"{RUN_A}.refused").is_dir(),
+        "no marker is written": unmarked,
+        "the reason says the key exists": "already exists" in reason,
+        "the next try writes the set under the next run ID": second == 0 and restored_run(client, {"airflow": 3, "mlflow": 2, "polaris": 5})[0] == RUN_A_NEXT,
+        "the taken run ID never gets a marker": marker_of(client, RUN_A) is None,
     }
+
+
+def case_upload_after_a_lost_reply_writes_a_whole_new_set() -> dict[str, bool]:
+    """S3 stored the dump or the marker and its answer was lost. The next try does not ask whose object that is: every key of it is new."""
+    results: dict[str, bool] = {}
+    for what, lost in (("a dump", f"pg_backups/airflow/{RUN_A}.dump"), ("the marker", f"pg_backups/complete/{RUN_A}.json")):
+        client = StandInS3()
+        client.lost_replies.add(lost)
+        first, client, backups = upload_case(lambda b: ready_folder(b, RUN_A, {"airflow": 3}), client=client, expected=("airflow",))
+        reason = status_of(backups).get("reason", "")
+        second = upload(load("pg_backup_upload"), backups, client, ("airflow",))
+        chosen, dumps = restored_run(client, {"airflow": 3})
+        results[f"{what}: the first try is unconfirmed"] = first == 1 and "is unconfirmed (ReadTimeoutError)" in reason
+        results[f"{what}: the next try completes the set"] = second == 0 and status_of(backups).get("run") == RUN_A_NEXT
+        whole = RUN_A if what == "the marker" else RUN_A_NEXT  # a stored marker made the first set whole, and the second set holds the same dump
+        results[f"{what}: a restore reads the dump of this set"] = chosen == whole and dumps.get("airflow") == fake_dump(3)
+    return results
+
+
+def case_upload_after_an_unsent_request_ignores_the_object_of_another_set() -> dict[str, bool]:
+    """The first request never reached S3, and another set's object holds the key. The set is not published over that object and not lost."""
+    client = StandInS3()
+    client.fail_put_after = 0
+    client.objects[f"pg_backups/airflow/{RUN_A}.dump"] = fake_dump(9)
+    first, client, backups = upload_case(lambda b: ready_folder(b, RUN_A, {"airflow": 3}), client=client, expected=("airflow",))
+    client.fail_put_after = None
+    second = upload(load("pg_backup_upload"), backups, client, ("airflow",))
+    chosen, dumps = restored_run(client, {"airflow": 3})
+    return {
+        "the first try fails and the next one completes the set": (first, second) == (1, 0),
+        "a restore reads this set and not the other object": chosen == RUN_A_NEXT and dumps.get("airflow") == fake_dump(3),
+    }
+
+
+def case_upload_after_a_crash_starts_a_new_set() -> dict[str, bool]:
+    """The process ended in the middle of a try: at a dump, at the marker or while it wrote a file of the folder. Nothing of that try is read again."""
+    results: dict[str, bool] = {}
+    for what, stopped in (("a dump", f"pg_backups/airflow/{RUN_A}.dump"), ("the marker", f"pg_backups/complete/{RUN_A}.json")):
+        client, backups, script = StandInS3(), Path(tempfile.mkdtemp(prefix="pg_backups_")), load("pg_backup_upload")
+        folder = ready_folder(backups, RUN_A, {"airflow": 3})
+        client.crash_after = stopped
+        try:
+            upload(script, backups, client, ("airflow",))
+            crashed = False
+        except SystemExit:
+            crashed = True
+        (folder / "marker.json").write_text("{", encoding="utf-8")
+        code = upload(script, backups, client, ("airflow",))
+        chosen, dumps = restored_run(client, {"airflow": 3})
+        results[f"{what}: the next start completes the set"] = crashed and code == 0
+        whole = RUN_A if what == "the marker" else RUN_A_NEXT  # a stored marker made the first set whole, and the second set holds the same dump
+        results[f"{what}: a restore reads the dump of this set"] = chosen == whole and dumps.get("airflow") == fake_dump(3)
+    return results
+
+
+def case_upload_that_crashes_each_time_is_set_aside() -> dict[str, bool]:
+    client, backups, script = StandInS3(), Path(tempfile.mkdtemp(prefix="pg_backups_")), load("pg_backup_upload")
+    ready_folder(backups, RUN_A, {"airflow": 3})
+    crashes = 0
+    for run in (RUN_A, RUN_A_NEXT, f"{RUN_A}-3"):
+        client.crash_after = f"pg_backups/airflow/{run}.dump"
+        try:
+            upload(script, backups, client, ("airflow",))
+        except SystemExit:
+            crashes += 1
+    puts, code = len(client.puts), upload(script, backups, client, ("airflow",))
+    return {
+        "three tries crash": crashes == 3,
+        "the fourth start sends nothing and sets the set aside": code == 1 and len(client.puts) == puts and (backups / f"{RUN_A}.failed").is_dir(),
+        "the reason names the tries": "3 tries" in status_of(backups).get("reason", ""),
+    }
+
+
+def case_upload_of_a_retried_older_set_stays_older_than_a_newer_set() -> dict[str, bool]:
+    """A restore takes the newest run ID, so a later try of an older set must not overtake a dump that is only one second younger, sent before or after it."""
+    results: dict[str, bool] = {}
+    for newer in (RUN_B, "20261117T120001Z"):
+        for when in ("before", "after"):
+            client = StandInS3()
+            client.fail_put_after = 0
+            first, client, backups = upload_case(lambda b: ready_folder(b, RUN_A, {"airflow": 3}), client=client, expected=("airflow",))
+            client.fail_put_after = None
+            older = backups / f"{RUN_A}.ready"
+            if when == "before":
+                older = older.rename(backups / "held")
+                ready_folder(backups, newer, {"airflow": 4})
+                between = upload(load("pg_backup_upload"), backups, client, ("airflow",))
+                older.rename(backups / f"{RUN_A}.ready")
+            else:
+                between = 0
+                ready_folder(backups, newer, {"airflow": 4})
+            last = upload(load("pg_backup_upload"), backups, client, ("airflow",))
+            chosen, dumps = restored_run(client, {"airflow": 4})
+            label = f"{newer} sent {when} the older set's second try"
+            both = marker_of(client, RUN_A_NEXT) is not None and marker_of(client, newer) is not None
+            results[f"{label}: both sets are complete"] = (first, between, last) == (1, 0, 0) and both
+            results[f"{label}: a restore takes the later dump"] = chosen == newer and dumps.get("airflow") == fake_dump(4)
+    return results
+
+
+def case_upload_counts_its_tries_through_a_crash_of_the_counter() -> dict[str, bool]:
+    """The process ends while it writes the counter of the third try. The count so far stays, so the set gets three tries and not more."""
+    client, backups, script = StandInS3(), Path(tempfile.mkdtemp(prefix="pg_backups_")), load("pg_backup_upload")
+    ready_folder(backups, RUN_A, {"airflow": 3})
+    client.fail_put_after = 0
+    codes = [upload(script, backups, client, ("airflow",)) for _ in range(2)]
+    whole = Path.write_text
+
+    def stopped(path: Path, text: str, **options: Any) -> int:
+        if "tries" in path.name:
+            whole(path, "", **options)
+            raise SystemExit("stand-in end of the process")
+        return whole(path, text, **options)
+
+    try:
+        with mock.patch.object(Path, "write_text", stopped):
+            upload(script, backups, client, ("airflow",))
+        crashed = False
+    except SystemExit:
+        crashed = True
+    codes.append(upload(script, backups, client, ("airflow",)))
+    return {"the third try after the crash is the last": crashed and codes == [1, 1, 1] and (backups / f"{RUN_A}.failed").is_dir()}
+
+
+def case_upload_sets_a_set_aside_that_an_earlier_version_had_started() -> dict[str, bool]:
+    """That version counted a try only after it had failed and noted a stored dump only after the answer, so its folder cannot show how far it came."""
+    results: dict[str, bool] = {}
+    for name, text in (("attempts", "2\n"), ("uploaded.tsv", f"pg_backups/airflow/{RUN_A}.dump\t{'0' * 64}\n")):
+
+        def prepare(backups: Path, name: str = name, text: str = text) -> None:
+            (ready_folder(backups, RUN_A, {"airflow": 3}) / name).write_text(text, encoding="utf-8")
+            ready_folder(backups, RUN_B, {"airflow": 4})
+
+        code, client, backups = upload_case(prepare, expected=("airflow",))
+        aside = (backups / f"{RUN_A}.failed" / "airflow.dump").is_file()
+        results[f"{name}: the set is set aside and nothing of it is sent"] = code == 1 and aside and not any(RUN_A in put["key"] for put in client.puts)
+        results[f"{name}: the next set is uploaded"] = marker_of(client, RUN_B) is not None
+    return results
+
+
+def case_upload_that_ends_while_it_removes_an_uploaded_set_sends_nothing_again() -> dict[str, bool]:
+    """The folder of an uploaded set is removed file by file. A stop in the middle, in this version or in the one before, leaves no set that looks new."""
+    results: dict[str, bool] = {}
+    for name in ("tries", "manifest.tsv", "marker.json", "airflow.dump"):
+        client, backups, script = StandInS3(), Path(tempfile.mkdtemp(prefix="pg_backups_")), load("pg_backup_upload")
+        ready_folder(backups, RUN_A, {"airflow": 3})
+
+        def stopped(folder: Path, name: str = name) -> None:
+            (folder / name).unlink()
+            raise SystemExit("stand-in end of the process")
+
+        try:
+            with mock.patch.object(script.shutil, "rmtree", stopped):
+                upload(script, backups, client, ("airflow",))
+        except SystemExit:
+            pass
+        puts, code = len(client.puts), upload(script, backups, client, ("airflow",))
+        results[f"{name} removed first: nothing is sent again and the folder is gone"] = code == 0 and len(client.puts) == puts and not list(backups.glob("2*"))
+    backups = Path(tempfile.mkdtemp(prefix="pg_backups_"))
+    (ready_folder(backups, RUN_A, {"airflow": 3}) / "marker.json").write_text("{}", encoding="utf-8")
+    client = StandInS3()
+    code = upload(load("pg_backup_upload"), backups, client, ("airflow",))
+    results["a set with only the marker of the version before: it is set aside"] = code == 1 and not client.puts and (backups / f"{RUN_A}.failed").is_dir()
+    return results
 
 
 def case_upload_needs_no_read_permission() -> dict[str, bool]:
@@ -323,7 +494,7 @@ def case_upload_sets_a_set_aside_after_three_failed_tries() -> dict[str, bool]:
     codes = [upload(script, backups, client, ("airflow",)) for _ in range(3)]
     return {
         "each try fails": codes == [1, 1, 1],
-        "the third try sets the set aside as failed": (backups / f"{RUN_A}.failed").is_dir() and not (backups / f"{RUN_A}.ready").exists(),
+        "the third try sets the set aside as failed": (backups / f"{RUN_A}.failed").is_dir() and not list(backups.glob("*.ready")),
     }
 
 
@@ -767,6 +938,18 @@ def restored_run(client: StandInS3, databases: dict[str, int]) -> tuple[str, dic
     return ((target / "RUN").read_text(encoding="utf-8").strip() if code == 0 and (target / "RUN").exists() else ""), dumps
 
 
+def case_fetch_takes_only_the_marker_names_that_the_upload_writes() -> dict[str, bool]:
+    """A marker in a deeper folder sorts after every real one, and names with a number that no try has would use up the sets that the fetch tries."""
+    client = StandInS3()
+    put_set(client, RUN_A_NEXT, {"airflow": 3})
+    client.objects[f"pg_backups/complete/z/{RUN_A_NEXT}.json"] = client.objects[f"pg_backups/complete/{RUN_A_NEXT}.json"]
+    put_set(client, RUN_B, {"airflow": 4})
+    for number in ("0", "1", *"456789", "10"):
+        client.objects[f"pg_backups/complete/{RUN_C}-{number}.json"] = b"{}"
+    chosen, dumps = restored_run(client, {"airflow": 4})
+    return {"the newest real set is restored": chosen == RUN_B and dumps.get("airflow") == fake_dump(4)}
+
+
 def case_final_pass_after_an_interval_pass_becomes_the_restore_point() -> dict[str, bool]:
     folder, client = Path(tempfile.mkdtemp(prefix="pg_final_")), StandInS3()
     interval = {"airflow": 3, "polaris": 5}
@@ -794,13 +977,16 @@ def case_final_set_that_stopped_before_its_marker_is_never_restored() -> dict[st
     unmarked = marker_of(client, second[2]) is None
     chosen, dumps = restored_run(client, final)
     retry = upload(load("pg_backup_upload"), folder / "backup", client, tuple(final), only=second[2])
+    completed = status_of(folder / "backup").get("run", "")
     retried, retried_dumps = restored_run(client, final)
     return {
         "the interval set is complete": first[:2] == (0, 0),
         "the final upload failed after one dump key and wrote no marker": second[1] == 1 and len(partial_keys) == 1 and unmarked,
         "the restore ignores the incomplete final set and takes the interval set": chosen == first[2] and dumps.get("airflow") == fake_dump(3),
-        "a rerun of the upload completes the final set without replacing a key": retry == 0 and marker_of(client, second[2]) is not None,
-        "the restore then takes the completed final set": retried == second[2] and retried_dumps.get("airflow") == fake_dump(4),
+        "a rerun of the upload completes the final set under the next run ID": retry == 0
+        and completed == f"{second[2]}-2"
+        and marker_of(client, second[2]) is None,
+        "the restore then takes the completed final set": retried == completed and retried_dumps.get("airflow") == fake_dump(4),
     }
 
 
@@ -1504,9 +1690,18 @@ CASES: dict[str, Callable[[], dict[str, bool]]] = {
     "restore_recovers_after_a_leftover_temporary_database": case_restore_recovers_after_a_leftover_temporary_database,
     "restore_refuses_a_restore_that_lost_a_table": case_restore_refuses_a_restore_that_lost_a_table,
     "restore_without_a_dump_creates_empty_databases": case_restore_without_a_dump_creates_empty_databases,
-    "upload_a_rerun_after_an_interruption_adds_nothing_twice": case_upload_a_rerun_after_an_interruption_adds_nothing_twice,
+    "upload_a_rerun_after_an_interruption_writes_a_whole_new_set": case_upload_a_rerun_after_an_interruption_writes_a_whole_new_set,
+    "upload_after_a_lost_reply_writes_a_whole_new_set": case_upload_after_a_lost_reply_writes_a_whole_new_set,
+    "upload_after_an_unsent_request_ignores_the_object_of_another_set": case_upload_after_an_unsent_request_ignores_the_object_of_another_set,
+    "upload_after_a_crash_starts_a_new_set": case_upload_after_a_crash_starts_a_new_set,
+    "upload_that_crashes_each_time_is_set_aside": case_upload_that_crashes_each_time_is_set_aside,
+    "upload_of_a_retried_older_set_stays_older_than_a_newer_set": case_upload_of_a_retried_older_set_stays_older_than_a_newer_set,
+    "fetch_takes_only_the_marker_names_that_the_upload_writes": case_fetch_takes_only_the_marker_names_that_the_upload_writes,
+    "upload_sets_a_set_aside_that_an_earlier_version_had_started": case_upload_sets_a_set_aside_that_an_earlier_version_had_started,
+    "upload_that_ends_while_it_removes_an_uploaded_set_sends_nothing_again": case_upload_that_ends_while_it_removes_an_uploaded_set_sends_nothing_again,
+    "upload_counts_its_tries_through_a_crash_of_the_counter": case_upload_counts_its_tries_through_a_crash_of_the_counter,
     "upload_needs_no_read_permission": case_upload_needs_no_read_permission,
-    "upload_never_replaces_an_existing_key": case_upload_never_replaces_an_existing_key,
+    "upload_never_replaces_or_trusts_an_existing_key": case_upload_never_replaces_or_trusts_an_existing_key,
     "upload_refuses_a_file_that_is_not_a_dump": case_upload_refuses_a_file_that_is_not_a_dump,
     "upload_refuses_a_truncated_dump": case_upload_refuses_a_truncated_dump,
     "upload_refuses_an_empty_dump": case_upload_refuses_an_empty_dump,

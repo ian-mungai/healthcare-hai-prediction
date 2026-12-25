@@ -59,16 +59,21 @@ class ParameterMissing(Exception):
 
 
 def read_parameter(ssm: Any, name: str) -> str | None:
-    """The decrypted value of a parameter, or None when it does not exist."""
+    """The decrypted value of a parameter, or None when it does not exist. Raises RuntimeError with a fixed reason when the answer holds no value."""
     try:
         with sdk_logs.quiet_sdk_logs():
-            return str(ssm.get_parameter(Name=name, WithDecryption=True)["Parameter"]["Value"])
+            answer = ssm.get_parameter(Name=name, WithDecryption=True)
     except ParameterMissing:
         return None
     except Exception as error:
         if type(error).__name__ == "ParameterNotFound":
             return None
         raise
+    parameter = answer.get("Parameter") if isinstance(answer, dict) else None
+    value = parameter.get("Value") if isinstance(parameter, dict) else None
+    if not isinstance(value, str):
+        raise RuntimeError("the stored token was answered without a text value")
+    return value
 
 
 def write_parameter(ssm: Any, name: str, value: str) -> None:

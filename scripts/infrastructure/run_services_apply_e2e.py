@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import functools
 import hashlib
 import importlib
 import io
@@ -28,7 +29,7 @@ from typing import Any
 from unittest import mock
 
 from orchestration.ecs_adapter import FamilyNames
-from scripts.process import CompletedProcess
+from scripts.process import CompletedProcess, TimeoutExpired
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_HOLD = "/healthcare_hai_prediction/host_launch_hold"
@@ -344,6 +345,281 @@ def a_second_apply_is_refused_while_the_lock_exists() -> None:
     require(aws.lock == holder and aws.value is None, "the refused lock changed the lock or the hold")
 
 
+class LateAws(AwsStandIn):
+    """An AWS command line whose lock ``operation`` gets no answer: the process ends at its time limit or with no error code, and the call lands afterwards."""
+
+    def __init__(self, operation: str, answer: str, value: str | None = None, lock: str | None = None) -> None:
+        super().__init__(value, lock)
+        self.operation, self.answer = operation, answer
+        self.attempts: dict[str, str] = {}
+        self.late: list[list[str]] = []
+
+    def __call__(self, command: list[str], **options: Any) -> CompletedProcess[str]:
+        if LOCK in command:
+            self.attempts[command[2]] = options["env"]["AWS_MAX_ATTEMPTS"]
+            if command[2] == self.operation:
+                self.commands.append(list(command))
+                self.late.append(list(command))
+                if self.answer == "timeout":
+                    raise TimeoutExpired(command, 60)
+                return CompletedProcess(command, 255, "", "Read timeout on endpoint URL")
+        elif command[2] == "put-parameter":
+            self.attempts["hold"] = options["env"]["AWS_MAX_ATTEMPTS"]
+        return super().__call__(command, **options)
+
+    def land(self) -> None:
+        """The delayed calls reach the service."""
+        for command in self.late:
+            super().__call__(command)
+
+
+def a_lock_create_without_an_answer_keeps_its_token() -> None:
+    """A lock create that gets no answer can land later. ``lock`` and ``resolve`` without a token send it once, report no release and print the token that the
+    late lock then holds, with the command that clears it."""
+    for arguments in (["lock", "--reason", "terraform.sh --services apply reviewed.tfplan"], ["resolve", "--statement", "checked"]):
+        for answer in ("timeout", "no code"):
+            aws = LateAws("put-parameter", answer, value="held by services_apply")
+            code, out, err = run_real_output(arguments, aws)
+            require(code == 1 and "Traceback" not in err, f"{arguments[0]} with a lost lock create ({answer}): exit {code} {err}")
+            require(aws.attempts.get("put-parameter") == "1", f"the lock create may be sent again: {aws.attempts}")
+            aws.land()
+            require(
+                aws.lock is not None and f"--token '{aws.lock}'" in err and "services_apply resolve" in err, f"the late lock is not named: {aws.lock} {err}"
+            )
+            require("released" not in out + err and aws.value == "held by services_apply", f"a release was reported or the hold changed: {out} {err}")
+
+
+def a_lock_delete_without_an_answer_is_reported() -> None:
+    """A lock delete that gets no answer is sent once, because a repeated one could delete the lock of the next apply. The step fails and names the token."""
+    module = importlib.import_module("scripts.infrastructure.services_apply")
+    aws = LateAws("delete-parameter", "timeout", value="held by services_apply", lock=OWN_LOCK)
+    with mock.patch.object(module.Steps, "services_settled", lambda self: True):
+        code, out, err = run_real_output(["resolve", "--statement", "checked", "--token", OWN_LOCK], aws)
+    require(code == 1 and OWN_LOCK in err and "services_apply resolve" in err, f"a lost lock delete: exit {code} {err}")
+    require(aws.attempts.get("delete-parameter") == "1" and "released" not in out, f"the lock delete may be sent again: {aws.attempts} {out}")
+    require(aws.attempts.get("get-parameter") == "3", f"a lock read lost its repeats: {aws.attempts}")
+
+
+def a_malformed_or_refused_read_ends_in_the_command_s_own_error() -> None:
+    """Every read of the hold or the lock that AWS refuses, or answers without a text value, ends the command with exit 1 and a fixed code. The answer's text is
+    never shown, and nothing is written."""
+    marker = "marker-7f3b9c"
+    refused = CompletedProcess([], 254, "", f"An error occurred (AccessDeniedException) when calling the GetParameter operation: {marker}")
+    answers = [CompletedProcess([], 0, text, "") for text in ("{}", f'{{"Parameter": "{marker}"}}', f'{{"Parameter": {{"Value": ["{marker}"]}}}}', marker)]
+    token = ["--token", OWN_LOCK]
+    commands = {
+        HOLD: (["status"], ["hold", "--reason", "checked"], ["resolve", "--statement", "checked", *token]),
+        LOCK: (["status"], ["settle", *token], ["resolve", "--statement", "checked", *token]),
+    }
+    for name, reads in commands.items():
+        for arguments in reads:
+            for answer in (refused, *answers):
+
+                class Malformed(AwsStandIn):
+                    def __call__(self, command: list[str], name: str = name, answer: CompletedProcess[str] = answer, **options: Any) -> CompletedProcess[str]:
+                        if command[2] == "get-parameter" and name in command:
+                            self.commands.append(list(command))
+                            return answer
+                        return super().__call__(command, **options)
+
+                aws = Malformed(value="held by services_apply", lock=OWN_LOCK)
+                code, out, err = run_real_output(arguments, aws)
+                expected = "AccessDeniedException" if answer is refused else "invalid_response"
+                what = f"{arguments[0]} with a bad answer for {name}: exit {code} {out} {err}"
+                require(code == 1 and err.startswith(f"services_apply {arguments[0]}: ") and expected in err, what)
+                require(marker not in out + err and "Traceback" not in err, what)
+                require(aws.value == "held by services_apply" and aws.lock == OWN_LOCK, f"{what}: the hold or the lock changed")
+
+
+def a_hold_write_is_sent_once() -> None:
+    """The hold is written with an overwrite, so a repeat of a write without an answer could land after a later change of the hold. No command repeats it."""
+    module = importlib.import_module("scripts.infrastructure.services_apply")
+    for arguments, lock in ((["hold", "--reason", "checked"], None), (["resolve", "--statement", "checked", "--token", OWN_LOCK], OWN_LOCK)):
+        aws = LateAws("no operation", "", value="held by services_apply", lock=lock)
+        with mock.patch.object(module.Steps, "services_settled", lambda self: True):
+            code, _, err = run_real_output(arguments, aws)
+        require(code == 0 and aws.attempts.get("hold") == "1", f"{arguments[0]}: exit {code}, the hold write may be sent again: {aws.attempts} {err}")
+
+
+def failed(step: Callable[[], None]) -> str:
+    """The message of the step error that ``step`` ends with."""
+    module = importlib.import_module("scripts.infrastructure.services_apply")
+    try:
+        step()
+    except module.ServicesApplyError as error:
+        return str(error)
+    raise AssertionError("the step did not end with a step error")
+
+
+def a_clear_that_fails_names_the_lock_and_the_next_command() -> None:
+    """When the write that clears the hold is refused or gets no answer, the lock stays. The error names its token with the command that ends the step, also for
+    a lock that ``resolve`` took itself, and that command then clears both."""
+    module = importlib.import_module("scripts.infrastructure.services_apply")
+    ready = mock.patch.multiple(module.Steps, services_settled=lambda self: True, wait_stable=lambda self: None)
+    for arguments, lock in (
+        (["resolve", "--statement", "checked"], None),
+        (["resolve", "--statement", "checked", "--token", OWN_LOCK], OWN_LOCK),
+        (["settle", "--token", OWN_LOCK], OWN_LOCK),
+    ):
+
+        class RefusedHold(AwsStandIn):
+            failing = True
+
+            def __call__(self, command: list[str], **options: Any) -> CompletedProcess[str]:
+                if self.failing and command[2] == "put-parameter" and HOLD in command:
+                    return CompletedProcess(command, 254, "", "An error occurred (ThrottlingException) when calling the PutParameter operation: slow down")
+                return super().__call__(command, **options)
+
+        aws = RefusedHold(value="held by services_apply", lock=lock)
+        with ready:
+            code, out, err = run_real_output(arguments, aws)
+            held = aws.lock
+            require(code == 1 and held is not None and aws.value == "held by services_apply" and "released" not in out, f"{arguments}: exit {code} {out} {err}")
+            require(f"resolve --statement '<what you checked>' --token '{held}'" in err, f"{arguments}: the lock {held} is not named with its command: {err}")
+            aws.failing = False
+            code, _, err = run_real_output(["resolve", "--statement", "checked", "--token", str(held)], aws)
+        require(code == 0 and aws.lock is None and aws.value == "clear", f"{arguments}: the named command did not end the step: exit {code} {err}")
+
+
+def every_stop_under_the_lock_names_its_command() -> None:
+    """A stop after a step holds the lock names the token with the command that ends that step: settle --keep-hold and finish name themselves, a refused read
+    before the delete and services that cannot be read name ``resolve``, and an interrupt during the write of the hold names it too."""
+
+    def refused(value: str) -> None:
+        raise RuntimeError("ThrottlingException")
+
+    def interrupted(value: str) -> None:
+        raise KeyboardInterrupt
+
+    settle_again = f"settle --token '{OWN_LOCK}' --keep-hold"
+    resolve_again = f"resolve --statement '<what you checked>' --token '{OWN_LOCK}'"
+    clock = Clock()
+    for label, stable in (("a refused write", lambda: True), ("unstable services", lambda: False)):
+        kept, _ = steps(Store(clock, "held by services_apply"), clock, stable)
+        kept.put = refused
+        require(settle_again in failed(functools.partial(kept.settle, OWN_LOCK, keep_hold=True)), f"settle --keep-hold with {label} does not name itself")
+    _, _, current, answers = pending_migration()
+    answers.append("")
+    current.put = refused
+    require(f"finish --token '{OWN_LOCK}'" in failed(lambda: current.finish(OWN_LOCK, "checked")), "a refused clear in finish does not name finish")
+    store = Store(clock, "held by services_apply")
+    current, _ = steps(store, clock, lambda: True)
+    reads = iter([OWN_LOCK])
+
+    def refused_read() -> str:
+        value = next(reads, None)
+        if value is None:
+            raise RuntimeError("ThrottlingException")
+        return value
+
+    def unreadable() -> bool:
+        raise RuntimeError("ThrottlingException")
+
+    answers_of: tuple[tuple[str, Callable[[], bool]], ...] = (("unstable services", lambda: False), ("services that cannot be read", unreadable))
+    for label, answer in answers_of:
+        resolving, _ = steps(Store(clock, "held by services_apply"), clock, answer)
+        message = failed(functools.partial(resolving.resolve, "checked", OWN_LOCK))
+        require(resolve_again in message, f"resolve with a token and {label} does not name its command: {message}")
+        free = MemoryLock()
+        resolving, _ = steps(Store(clock, "held by services_apply"), clock, answer, lock=free)
+        message = failed(functools.partial(resolving.resolve, "checked"))
+        require(free.value is None and " stays. Check" not in message, f"resolve with {label} says that a lock stays that it gave back: {message}")
+    module = importlib.import_module("scripts.infrastructure.services_apply")
+
+    def store_error() -> str:
+        try:
+            return refused_read()
+        except RuntimeError:
+            raise module.HoldStoreError("ThrottlingException") from None
+
+    current.lock_store = module.LockStore(create=store.lock.create, get=store_error, delete=store.lock.delete)
+    message = failed(lambda: current.settle(OWN_LOCK))
+    require("could not be deleted" in message and resolve_again in message, f"a refused read before the delete: {message}")
+    current, _ = steps(Store(clock, "held by services_apply"), clock, lambda: True)
+    current.put = interrupted
+    shown = stopped(functools.partial(current.settle, OWN_LOCK), KeyboardInterrupt)
+    require(resolve_again in shown, f"an interrupted clear does not name the lock: {shown}")
+
+
+def stopped(step: Callable[[], None], stop: type[BaseException]) -> str:
+    """What ``step`` writes to stderr when it ends with ``stop``."""
+    shown = io.StringIO()
+    with contextlib.redirect_stderr(shown):
+        try:
+            step()
+        except stop:
+            return shown.getvalue()
+    raise AssertionError(f"the step did not end with {stop.__name__}")
+
+
+def a_stop_with_an_unknown_outcome_names_what_to_read() -> None:
+    """A stop cannot know what the store did, so its message depends on what ``status`` shows and names a command that works in each state: an interrupt while
+    ``resolve`` gives its own lock back, a clear of ``finish`` whose answer was lost, and a report that fails after the lock is gone."""
+    clock = Clock()
+
+    def interrupted() -> None:
+        raise KeyboardInterrupt
+
+    module = importlib.import_module("scripts.infrastructure.services_apply")
+    free = MemoryLock()
+    current, _ = steps(Store(clock, "held by services_apply"), clock, lambda: False, lock=free)
+    current.lock_store = module.LockStore(create=free.create, get=free.get, delete=interrupted)
+    shown = stopped(functools.partial(current.resolve, "checked"), KeyboardInterrupt)
+    require(free.value is not None and f"resolve --statement '<what you checked>' --token '{free.value}'" in shown, f"interrupted cleanup: {shown!r}")
+
+    store, _, current, answers = pending_migration()
+    answers.append("")
+    whole_put = current.put
+
+    def answer_lost(value: str) -> None:
+        whole_put(value)
+        raise TimeoutError("no answer")
+
+    current.put = answer_lost
+    message = failed(functools.partial(current.finish, OWN_LOCK, "checked"))
+    current.put = whole_put
+    require(store.value == "clear" and module.resolve_command(OWN_LOCK) in message and module.finish_command(OWN_LOCK) in message, f"finish: {message}")
+    current.resolve("checked", OWN_LOCK)
+    require(store.lock.value is None, "the command that finish names for a clear hold did not release the lock")
+
+    # The read of a pending host job cap change fails: the hold is still pending, so the message names the command of a pending change too.
+    for step in ("settle", "resolve"):
+        store, _, current, _ = pending_migration()
+
+        def no_answer() -> str:
+            raise TimeoutError("no answer")
+
+        current.get = no_answer
+        message = failed(functools.partial(current.settle, OWN_LOCK) if step == "settle" else functools.partial(current.resolve, "checked", OWN_LOCK))
+        require(module.finish_command(OWN_LOCK) in message and is_pending(store.value), f"{step} with an unread pending change: {message}")
+
+    store = Store(clock, "held by services_apply")
+    current, _ = steps(store, clock, lambda: True)
+
+    def broken_report(line: str) -> None:
+        if line == "apply lock: released":
+            raise BrokenPipeError
+
+    current.report = broken_report
+    shown = stopped(functools.partial(current.settle, OWN_LOCK), BrokenPipeError)
+    require(store.lock.value is None and "If status shows the apply lock" in shown and " stays" not in shown, f"a failed report: {shown!r}")
+
+
+def a_lock_value_of_another_form_is_not_shown() -> None:
+    """The value of a lock that is no holder token is never printed, neither by status nor by a refused lock, and no command is built from it."""
+    marker = "marker-7f3b9c"
+    aws = AwsStandIn(value="clear", lock=marker)
+    code, out, err = run_real_output(["status"], aws)
+    require(code == 0 and "apply lock: a holder whose value has an unknown form" in out and marker not in out + err, f"status: exit {code} {out} {err}")
+    pending = MIGRATION + " by services_apply at 2026-11-11T00:00:00Z: jobs apply pending"
+    lock = ["lock", "--reason", "checked"]
+    for value, arguments in (("clear", lock), (pending, lock), (pending, ["resolve", "--statement", "checked", "--token", OWN_LOCK])):
+        aws = AwsStandIn(value=value, lock=marker)
+        code, out, err = run_real_output(arguments, aws)
+        require(code == 1 and marker not in out + err and "unknown form" in err and "--token" not in err, f"{arguments[0]}: exit {code} {out} {err}")
+        require(aws.lock == marker and aws.value == value, f"{arguments[0]} changed the lock or the hold")
+
+
 def settle_never_deletes_another_token() -> None:
     """settle with a token that does not hold the lock changes nothing: the hold stays set and the other lock stays."""
     holder = "other-host:4242:20261110T220000Z:0badc0de"
@@ -359,7 +635,7 @@ def settle_deletes_its_own_lock_after_clearing_the_hold() -> None:
     module = importlib.import_module("scripts.infrastructure.services_apply")
     mine = OWN_LOCK
     aws = AwsStandIn(value="held by services_apply", lock=mine)
-    with mock.patch.object(module.Steps, "wait_stable", lambda self, token: None):
+    with mock.patch.object(module.Steps, "wait_stable", lambda self: None):
         code, _, err = run_real_output(["settle", "--token", mine], aws)
     require(code == 0, f"settle with its own token failed: exit {code} {err}")
     require(aws.value == "clear" and aws.lock is None, f"settle did not clear the hold and delete its lock: {aws.value!r} {aws.lock!r}")
@@ -704,6 +980,29 @@ def jobs_registration_reads_the_project_host_families() -> None:
         problem = module.jobs_registration_problem(Cli(everything), settings, frozen)
         require(problem is not None and "23552" in problem, f"a stale task memory is not named: {problem}")
 
+        class Malformed(Cli):
+            """Answers one operation with ``answer``."""
+
+            def __init__(self, malformed: str, answer: dict[str, Any]) -> None:
+                super().__init__(everything)
+                self.malformed, self.answer = malformed, answer
+
+            def call_bounded(self, service: str, operation: str, arguments: list[str], timeout: float = 0) -> dict[str, Any]:
+                return self.answer if operation == self.malformed else super().call_bounded(service, operation, arguments, timeout)
+
+        bad: tuple[tuple[str, dict[str, Any]], ...] = (
+            ("list-task-definition-families", {}),
+            ("list-task-definition-families", {"families": "example_job_gold_host_dev example_job_silver_host_dev"}),
+            ("describe-task-definition", {}),
+            ("describe-task-definition", {"taskDefinition": ["marker"]}),
+        )
+        for operation, answer in bad:
+            try:
+                ended = f"returned {module.jobs_registration_problem(Malformed(operation, answer), settings, frozen)}"
+            except module.ServicesApplyError as error:
+                ended = str(error)
+            require(ended == "the registered host revisions could not be read (invalid_response)", f"{operation} with {answer}: {ended}")
+
 
 class EcsStandIn(AwsStandIn):
     """``AwsStandIn`` that also answers the two ECS reads of the registration check. ``families`` maps a family name to the revision
@@ -789,7 +1088,7 @@ def run_command_path(arguments: list[str], aws: AwsStandIn, rendered: dict[str, 
         rendered_jobs_inputs(rendered),
         mock.patch("scripts.infrastructure.render_jobs_config.host_job_room", lambda: (22528, binding)),
         mock.patch.object(module.Steps, "services_settled", lambda self: True, create=True),
-        mock.patch.object(module.Steps, "wait_stable", lambda self, token: None),
+        mock.patch.object(module.Steps, "wait_stable", lambda self: None),
     ):
         return run_real_output(arguments, aws)
 
@@ -1313,7 +1612,7 @@ def a_plain_hold_never_downgrades_a_pending_host_job_cap_change() -> None:
         require("retry the services apply" in str(aws.value), f"the rewritten hold lost its reason: {aws.value!r}")
         with (
             mock.patch.object(module.Steps, "services_settled", lambda self: True, create=True),
-            mock.patch.object(module.Steps, "wait_stable", lambda self, token: None),
+            mock.patch.object(module.Steps, "wait_stable", lambda self: None),
         ):
             code, _, err = run_real_output(later, aws)
         require(
@@ -1335,7 +1634,7 @@ def finish_through_the_command() -> None:
     module = importlib.import_module("scripts.infrastructure.services_apply")
     mine = OWN_LOCK
     aws = AwsStandIn(value="held by services_apply", lock=mine)
-    with mock.patch.object(module.Steps, "wait_stable", lambda self, token: None):
+    with mock.patch.object(module.Steps, "wait_stable", lambda self: None):
         code, out, err = run_real_output(["settle", "--token", mine, "--keep-hold"], aws)
     require(code == 0 and is_pending(aws.value) and aws.lock == mine, f"settle --keep-hold: exit {code} {aws.value!r} {aws.lock!r} {err}")
     require(FINISH in out + err and f"--token '{mine}'" in out + err, f"settle --keep-hold does not print the finish command with the token: {out} {err}")
@@ -1343,7 +1642,7 @@ def finish_through_the_command() -> None:
     for arguments in (["settle", "--token", mine], ["resolve", "--statement", "x", "--token", mine], ["resolve", "--statement", "x"]):
         with (
             mock.patch.object(module.Steps, "services_settled", lambda self: True, create=True),
-            mock.patch.object(module.Steps, "wait_stable", lambda self, token: None),
+            mock.patch.object(module.Steps, "wait_stable", lambda self: None),
         ):
             code, _, err = run_real_output(arguments, aws)
         require(
@@ -1499,6 +1798,14 @@ CASES: dict[str, Callable[[], None]] = {
     "resolve_cannot_clear_a_hold_another_machine_just_set": resolve_cannot_clear_a_hold_another_machine_just_set,
     "lock_is_created_once_with_a_unique_token": lock_is_created_once_with_a_unique_token,
     "a_second_apply_is_refused_while_the_lock_exists": a_second_apply_is_refused_while_the_lock_exists,
+    "a_lock_create_without_an_answer_keeps_its_token": a_lock_create_without_an_answer_keeps_its_token,
+    "a_lock_delete_without_an_answer_is_reported": a_lock_delete_without_an_answer_is_reported,
+    "a_malformed_or_refused_read_ends_in_the_command_s_own_error": a_malformed_or_refused_read_ends_in_the_command_s_own_error,
+    "a_clear_that_fails_names_the_lock_and_the_next_command": a_clear_that_fails_names_the_lock_and_the_next_command,
+    "every_stop_under_the_lock_names_its_command": every_stop_under_the_lock_names_its_command,
+    "a_stop_with_an_unknown_outcome_names_what_to_read": a_stop_with_an_unknown_outcome_names_what_to_read,
+    "a_hold_write_is_sent_once": a_hold_write_is_sent_once,
+    "a_lock_value_of_another_form_is_not_shown": a_lock_value_of_another_form_is_not_shown,
     "settle_never_deletes_another_token": settle_never_deletes_another_token,
     "settle_deletes_its_own_lock_after_clearing_the_hold": settle_deletes_its_own_lock_after_clearing_the_hold,
     "resolve_clears_the_hold_and_the_lock_with_its_token": resolve_clears_the_hold_and_the_lock_with_its_token,

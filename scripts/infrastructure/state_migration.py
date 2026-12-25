@@ -94,10 +94,10 @@ from urllib.parse import urlsplit
 
 import boto3
 from botocore.config import Config
-from botocore.exceptions import BotoCoreError, ClientError
 
 from scripts import data_key
 from scripts.infrastructure import data_key_cutover
+from scripts.infrastructure.aws_answers import body_bytes, mapping, member, optional_member, refusal_code, refused
 from scripts.infrastructure.data_key_cutover import has_unknown
 from scripts.infrastructure.render_jobs_config import outputs_read
 from scripts.infrastructure.render_project_config import (
@@ -112,6 +112,7 @@ from scripts.infrastructure.render_project_config import (
 from scripts.infrastructure.stack_settings import DEFAULT_PROJECT, SELECTION_SETTINGS, needed_images, renderer_files, terraform_default
 from scripts.infrastructure.state_protection import (
     LIFECYCLE_RULE,
+    ONE_REQUEST,
     PENDING,
     SAVED_PLANS_RULE,
     STATE_PREFIX,
@@ -513,24 +514,26 @@ class Bucket:
         self.settings = settings
         self.loopback = loopback
         session = boto3.Session(profile_name=settings.profile, region_name=settings.region)
-        self.s3 = session.client("s3", config=LOOPBACK_CONFIG if loopback else CLIENT_CONFIG)
+        config = LOOPBACK_CONFIG if loopback else CLIENT_CONFIG
+        self.s3 = session.client("s3", config=config)
+        self.writer = session.client("s3", config=config.merge(ONE_REQUEST))  # a repeat of a conditional write could meet the object of its own first try
         self.sts = session.client("sts", config=CLIENT_CONFIG)
 
     def identity(self) -> None:
         try:
             answer = self.sts.get_caller_identity()
-        except (BotoCoreError, ClientError):
+            account, arn = member(answer, "Account", str), member(answer, "Arn", str)
+        except Exception:
             raise Stopped("identity: refused (the profile could not sign in)") from None
-        arn = answer.get("Arn", "")
         settings = self.settings
-        if answer.get("Account") != settings.account or arn != settings.project_user:
+        if (account, arn) != (settings.account, settings.project_user):
             raise Stopped("identity: refused (not the expected principal of this stack in the configured account)")
         say("identity", "ok")
 
     def versioning(self) -> None:
         try:
-            status = self.s3.get_bucket_versioning(Bucket=self.settings.bucket).get("Status")
-        except (BotoCoreError, ClientError):
+            status = optional_member(self.s3.get_bucket_versioning(Bucket=self.settings.bucket), "Status", str)  # left out while it was never enabled
+        except Exception:
             raise Stopped("bucket versioning: could not be read") from None
         if status != "Enabled":
             raise Stopped("bucket versioning: not enabled")
@@ -569,26 +572,32 @@ class Bucket:
 
     def exists(self, key: str) -> bool:
         try:
-            self.s3.head_object(Bucket=self.settings.bucket, Key=key)
-        except ClientError as error:
-            if error.response.get("Error", {}).get("Code") in ("404", "NoSuchKey", "NotFound"):
+            mapping(self.s3.head_object(Bucket=self.settings.bucket, Key=key))
+        except Exception as error:
+            if refusal_code(error) in ("404", "NoSuchKey", "NotFound"):
                 return False
-            raise Stopped("remote key: could not be read") from None
-        except BotoCoreError:
             raise Stopped("remote key: could not be read") from None
         return True
 
     def read(self, key: str) -> bytes:
         try:
-            return self.s3.get_object(Bucket=self.settings.bucket, Key=key)["Body"].read()
-        except (BotoCoreError, ClientError, OSError):
+            return body_bytes(self.s3.get_object(Bucket=self.settings.bucket, Key=key))
+        except Exception:
             raise Stopped("remote key: could not be read") from None
 
     def create(self, key: str, data: bytes) -> None:
         """Write the object only when the key does not exist (a conditional write). It names the data key once ``DATA_KEY_ARN`` holds it (the bucket policy
-        denies a write that does not once the cutover requires it); the migration runs before the key exists, so a run without the key writes SSE-S3."""
+        denies a write that does not once the cutover requires it); the migration runs before the key exists, so a run without the key writes SSE-S3. Only a
+        refusal of S3 and a request that was never sent show that nothing was written."""
         naming = data_key.put_arguments({data_key.VARIABLE: self.settings.data_key_arn}) if self.settings.data_key_arn else {}
-        self.s3.put_object(Bucket=self.settings.bucket, Key=key, Body=data, IfNoneMatch="*", **naming)
+        try:
+            mapping(self.writer.put_object(Bucket=self.settings.bucket, Key=key, Body=data, IfNoneMatch="*", **naming))
+        except Exception as error:
+            if refused(error):
+                raise Stopped("copy: failed (nothing was written; the local state is unchanged)") from None
+            raise Stopped(
+                "copy: unconfirmed (it got no answer that shows its outcome, so the object may exist; the local state is unchanged; run the step again)"
+            ) from None
 
 
 def policy_additions(settings: Settings, text: str) -> Additions:
@@ -1579,10 +1588,7 @@ def command_migrate(settings: Settings, loopback: bool) -> None:
         raise Stopped("local state: the backup in the record folder differs")
     key = state_key(settings.stack)
     if remote == "absent":
-        try:
-            bucket.create(key, data)
-        except (BotoCoreError, ClientError, OSError):
-            raise Stopped("copy: failed (nothing was written; the local state is unchanged)") from None
+        bucket.create(key, data)
         copied = bucket.read(key)
         if sha256(copied) != digest or fingerprint(copied) != local:
             raise Stopped(
