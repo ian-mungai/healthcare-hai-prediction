@@ -1295,7 +1295,12 @@ def mediation_cases(cases: Any, folder: Path) -> None:
         code, _, error = run_action(fixture, "mediation")
         require(code == 0, f"mediation failed: {error}")
         result = output_of(fixture, f"mediation_{HAI_TYPE}.json")
-        require(set(result["mediators"]) == {"PSI_90", "PSI_13"} and result["hai_type"] == HAI_TYPE, f"another result shape: {sorted(result)}")
+        require(
+            set(result) == {"hai_type", "mediators", "joint", "joint_exploratory"}
+            and set(result["mediators"]) == {"PSI_90", "PSI_13"}
+            and result["hai_type"] == HAI_TYPE,
+            f"another result shape: {sorted(result)}",
+        )
         require(all(item["status"] == "fitted" for item in result["mediators"].values()), f"a mediator did not fit: {result['mediators']}")
         require(listing(fixture.out) == ["mediation.done.json", f"mediation_{HAI_TYPE}.json"], "mediation wrote other files")
         verify_done(fixture.out, "mediation", DIGEST)
@@ -2556,6 +2561,43 @@ def log_run_cases(cases: Any, folder: Path) -> None:
         require(output_of(fixture, "log_run.json") == {"runs": {HAI_TYPE: run_id}} and json.loads(out)["resumed"] is False, "log_run.json differs")
         verify_done(fixture.out, "log_run", DIGEST)
 
+    def joint_mediation_test_reaches_the_run() -> None:
+        """The child run holds the numbers of the H3 test and of the exploratory one as metrics and their text and named effects as parameters."""
+
+        def sparse(rows: list[dict[str, Any]]) -> None:
+            for index, row in enumerate(rows):
+                row["process"] = row["process"] if index % 5 == 0 else None
+
+        for name, adjust in (("mediation_joint", None), ("mediation_no_joint", sparse)):
+            fixture = staged(folder / name, adjust=adjust)
+            result = json.loads((fixture.folder / f"in/mediation/mediation_{HAI_TYPE}.json").read_text())
+            code, _, error = run_action(fixture, "log_run")
+            require(code == 0, f"log_run failed: {error}")
+            child = next(item for item in fixture.tracking.active().values() if item["tags"].get("step_key") == "rq3_mediation")
+            for test, mediator, deciding in (("joint", "PSI_90", True), ("joint_exploratory", "PSI_13", False)):
+                joint, prefix, where = result[test], f"rq3_mediation.{test}.", f"{name} {test}"
+                params = {key.removeprefix(prefix): value for key, value in child["params"].items() if key.startswith(prefix)}
+                role = ("joint_indirect_effect", "H3", "false") if deciding else (None, None, "true")
+                require((params.get("main_test"), params.get("hypothesis"), params.get("exploratory")) == role, f"{where}: {params}")
+                require(params.get("mediator") == mediator and params.get("family") == joint["family"], f"{where}: {params}")
+                require(params.get("status") == joint["status"] == ("not_estimable" if adjust else "fitted"), f"{where}: another status: {params}")
+                left_out = [f"{effect}: {reason}" for effect, reason in joint["left_out"].items()]
+                require(
+                    params.get("left_out_count") == str(len(left_out)) and (not left_out or json.loads(params["left_out.0"]) == left_out), f"{where}: {params}"
+                )
+                if adjust:
+                    codes = (params.get("reason_code"), child["tags"].get(f"not_estimable_reason.{test}"))
+                    require(len(left_out) == 1 and codes == ("no_indirect_effect",) * 2 and "reason" in params, f"{where}: {child}")
+                    require(f"{prefix}p_value" not in child["metrics"], f"{where}: a test without a value logged a p-value")
+                    continue
+                require(params.get("largest_effect") == joint["largest_effect"], f"{where}: the largest effect is not named: {params}")
+                require(params.get("significant_effects_count") == str(len(joint["significant_effects"])), f"{where}: {params}")
+                logged = child["metrics"]
+                require(
+                    all(np.isclose(logged[f"{prefix}{key}"][0], joint[key]) for key in ("p_value", "statistic", "critical_value")),
+                    f"{where}: other numbers: {logged}",
+                )
+
     def mediation_dropped_exposures_are_parameters() -> None:
         """A process exposure over half missing leaves the mediation not estimable and is named in the parameters of the child run, not in its metrics."""
 
@@ -3012,6 +3054,7 @@ def log_run_cases(cases: Any, folder: Path) -> None:
             require(steps[-1] == ("promotion_check" if model in training_contract.PROMOTION_MODELS else "log_run"), f"{model}: the last action is {steps[-1]}")
 
     cases.check("job_log_run_logs_runs_tags_metrics_artifacts_and_metafile", logged)
+    cases.check("job_log_run_the_joint_h3_test_reaches_the_run", joint_mediation_test_reaches_the_run)
     cases.check("job_log_run_names_dropped_mediation_exposures_as_parameters", mediation_dropped_exposures_are_parameters)
     cases.check("job_log_run_bounds_many_dropped_mediation_exposures", mediation_many_dropped_exposures_are_bounded_parameters)
     cases.check("job_log_run_uploads_the_saved_model_without_code", uploads_only_the_saved_model)

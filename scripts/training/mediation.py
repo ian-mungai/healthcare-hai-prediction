@@ -15,6 +15,7 @@ from scripts.training.models.preprocessing import FeatureBatch, FoldPreprocessor
 from scripts.training.research_tests import hospital_resamples
 
 MEDIATORS = ("PSI_90", "PSI_13")
+H3_MEDIATOR = "PSI_90"
 
 
 def _period_end(value: Any) -> date:
@@ -91,6 +92,82 @@ def _products(
     return effects
 
 
+def _left_out(result: Mapping[str, Any], feature: Feature) -> str:
+    """Return why a process exposure has no indirect effect on this mediator, or nothing when it has one."""
+    if feature.reference in result.get("dropped_exposures", ()):
+        return "missing in more than half of the mediation sample"
+    if result["status"] != "fitted":
+        return str(result["reason"])
+    if not any(name == feature.name or name.startswith(feature.name + "__category_") for name in result["effects"]):
+        return "does not vary in the mediation sample"
+    return ""
+
+
+def joint_test(
+    name: str, result: dict[str, Any], drawn: Sequence[Sequence[float]], exposures: Sequence[Feature], draws: int, confidence: float
+) -> dict[str, Any]:
+    """Test every indirect effect through one mediator at once. The test through ``H3_MEDIATOR`` decides H3 and the one through another mediator is exploratory.
+
+    The family is every process exposure (every contrast of a categorical one) with the mediator ``name``. The joint null hypothesis is that all of these
+    indirect effects are zero. ``drawn`` holds the effects of each valid bootstrap draw, which are the draws of the separate intervals.
+
+    - The standard error of an effect is the standard deviation of its bootstrap draws. The statistic is the largest absolute effect over its standard error.
+    - A draw gives one value of the null distribution: the largest absolute difference between the drawn and the estimated effect over the standard error.
+    - ``p_value`` = (1 + draws with a value at or above the statistic) / (1 + valid draws).
+    - ``joint_interval`` of an effect is the estimate plus and minus ``critical_value`` standard errors. The critical value is the order statistic of the null
+      distribution at the confidence level, counted on 1 + valid draws. An interval therefore excludes zero for some effect exactly when the p-value is at
+      most 1 minus the confidence level. The end of an interval next to zero is computed from the same difference, the standardized effect minus the critical
+      value, that names the significant effects, so rounding cannot separate the two.
+
+    An effect that cannot be estimated or has no spread over the draws is named in ``left_out`` with the reason. It never counts as a zero effect.
+    """
+    left_out = {feature.name: reason for feature in exposures if (reason := _left_out(result, feature))}
+    decides = name == H3_MEDIATOR
+    record: dict[str, Any] = {
+        "mediator": name,
+        "family": f"every process exposure through {name}",
+        "exploratory": not decides,
+        **({"main_test": "joint_indirect_effect", "hypothesis": "H3"} if decides else {}),
+        "draws": draws,
+        "valid_draws": len(drawn),
+        "confidence_level": confidence,
+        "left_out": left_out,
+    }
+    if result["status"] != "fitted":
+        reason = f"no indirect effect through {name} can be estimated: {result['reason']}"
+        return record | {"status": "not_estimable", "reason": reason, "reason_code": "no_indirect_effect"}
+    rank = math.ceil(round(confidence * (len(drawn) + 1), 9))
+    if rank > len(drawn):
+        reason = f"{len(drawn)} valid bootstrap draws are too few for a joint band at the {confidence} confidence level"
+        return record | {"status": "not_estimable", "reason": reason, "reason_code": "too_few_valid_draws"}
+    values = np.asarray(drawn, dtype=np.float64)
+    errors = np.std(values, axis=0, ddof=1)
+    spread = errors > 1e-12 * np.max(np.abs(values), axis=0)
+    left_out |= {key: "no spread over the bootstrap draws" for key, varies in zip(result["effects"], spread, strict=True) if not varies}
+    family = [key for key, varies in zip(result["effects"], spread, strict=True) if varies]
+    if not family:
+        reason = f"no indirect effect through {name} has a spread over the bootstrap draws"
+        return record | {"status": "not_estimable", "reason": reason, "reason_code": "no_indirect_effect"}
+    values, errors = values[:, spread], errors[spread]
+    estimates = np.asarray([result["effects"][key]["indirect_effect"] for key in family])
+    standardized = np.abs(estimates) / errors
+    largest = np.sort(np.max(np.abs(values - estimates) / errors, axis=1))
+    statistic, critical = float(np.max(standardized)), float(largest[rank - 1])
+    beyond = standardized - critical
+    for key, estimate, error, size, margin in zip(family, estimates, errors, standardized, beyond, strict=True):
+        near, far = float(margin * error), float((size + critical) * error)
+        result["effects"][key]["joint_interval"] = [near, far] if estimate >= 0 else [-far, -near]
+    return record | {
+        "status": "fitted",
+        "family_size": len(family),
+        "statistic": statistic,
+        "critical_value": critical,
+        "p_value": (1 + int(np.count_nonzero(largest >= statistic))) / (1 + len(drawn)),
+        "largest_effect": family[int(np.argmax(standardized))],
+        "significant_effects": sorted(key for key, margin in zip(family, beyond, strict=True) if margin > 0),
+    }
+
+
 def analyze_mediation(
     data: Dataset,
     mediator_rows: Sequence[Mapping[str, Any]],
@@ -102,6 +179,8 @@ def analyze_mediation(
     """Estimate separate product-of-coefficients associations using only aligned prior-period mediators.
 
     Each bootstrap draw resamples whole hospitals and refits numeric preprocessing with the full-sample categorical encoding.
+    ``interval`` of an effect is its separate percentile interval. ``joint`` holds the test of all indirect effects through PSI-90 at once (``joint_test``),
+    which decides H3. ``joint_exploratory`` holds the same test through PSI-13 on its own draws. It names no hypothesis and never decides H3.
     This function neither imports the model selector nor returns predictors.
     """
     deadline.check()
@@ -133,6 +212,8 @@ def analyze_mediation(
             raise ModelError("mediator period must end before the outcome window")
         aligned[name][key] = float(value)
     results: dict[str, Any] = {}
+    drawn: dict[str, list[list[float]]] = {name: [] for name in MEDIATORS}
+    exposures = tuple(catalog[reference] for reference in process_references)
     settings = config["bootstrap"]["mediation"]
     for name in MEDIATORS:
         deadline.check()
@@ -146,7 +227,6 @@ def analyze_mediation(
         outcome = np.asarray([row[data.label] for row in selected], dtype=np.float64)
         # The analysis plan's half-missing rule drops a process exposure on the aligned sample, as in the main models; nothing is imputed for it.
         # It is recorded before any fit so that a control that cannot be estimated still reports which exposures were over half missing.
-        exposures = tuple(catalog[reference] for reference in process_references)
         survivors, _ = select_by_missing(missing_masks(batch, exposures), exposures)
         kept = tuple(reference for reference in process_references if reference in survivors)
         dropped = [reference for reference in process_references if reference not in survivors]
@@ -168,7 +248,7 @@ def analyze_mediation(
             }
             continue
         seed = seed_for(config["master_seed"], data.hai_type, "mediation_" + name)
-        bootstraps: dict[str, list[float]] = {key: [] for key in effects}
+        valid = drawn[name]
         invalid = 0
         draws_with_dropped_covariate_columns = 0
         budget = deadline.within(config["budgets"]["bootstrap_seconds"])
@@ -185,13 +265,13 @@ def analyze_mediation(
                 continue
             finally:
                 draws_with_dropped_covariate_columns += bool(dropped_columns)
-            for key in effects:
-                bootstraps[key].append(replicate[key]["indirect_effect"])
+            valid.append([replicate[key]["indirect_effect"] for key in effects])
         budget.check()
         confidence = float(settings["confidence_level"])
         tail = (1 - confidence) / 2
-        for key in effects:
-            effects[key]["interval"] = np.quantile(bootstraps[key], [tail, 1 - tail], method="linear").tolist() if len(bootstraps[key]) >= 2 else None
+        for place, key in enumerate(effects):
+            separate = [values[place] for values in valid]
+            effects[key]["interval"] = np.quantile(separate, [tail, 1 - tail], method="linear").tolist() if len(separate) >= 2 else None
         results[name] = {
             "status": "fitted" if settings["draws"] - invalid >= 2 else "not_estimable",
             "reason": "" if settings["draws"] - invalid >= 2 else "fewer than two estimable bootstrap resamples",
@@ -216,4 +296,5 @@ def analyze_mediation(
             },
         }
     deadline.check()
-    return {"hai_type": data.hai_type, "mediators": results}
+    joint = {name: joint_test(name, results[name], drawn[name], exposures, settings["draws"], float(settings["confidence_level"])) for name in MEDIATORS}
+    return {"hai_type": data.hai_type, "mediators": results, "joint": joint[H3_MEDIATOR], "joint_exploratory": joint["PSI_13"]}

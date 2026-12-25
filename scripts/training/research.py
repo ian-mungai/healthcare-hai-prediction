@@ -8,6 +8,8 @@ it is. The action refuses by name when a run is missing (``research_models_missi
 - assembles RQ1 from the joint test that the m1 run logged and the Elastic Net comparison that the m2 run logged,
 - names the hospital-clustered test as the main in-sample test of RQ1 and RQ4 (``main_test``), beside the classic one. A model run that finished before the
   clustered test existed holds none, and its ``clustered_status`` is ``not_run`` with the reason,
+- assembles RQ3 from the joint mediation tests that the m2 run logged: ``joint`` is the test through PSI-90, which decides H3, and ``joint_exploratory`` is the
+  one through PSI-13, which decides nothing. A run without a mediation run, or with one from before the joint tests, is named with the reason,
 - runs RQ4 on the reduced fit of the m1 run and the full fit of the m2 run (``research_tests.rq4_compare``), and, labeled ``rq4_regularized`` beside it,
   the regularized RQ4 on the two Elastic Net sides that the m2 run holds (``research_tests.rq4_regularized_compare``),
   A run of m2 that finished before the regularized sides existed holds none of them: its ``rq4_regularized`` is recorded as ``not_run`` with the reason, and a
@@ -145,6 +147,22 @@ def child_result(store: Any, experiment_id: str, parent: Any, step: str, prefix:
     }
 
 
+def joint_mediation(store: Any, experiment_id: str, parent: Any, test: str) -> dict[str, Any]:
+    """Return one joint mediation test (``job_actions.JOINT_TESTS``) of a run from its mediation child, or why the record holds none."""
+    prefix = f"rq3_mediation.{test}."
+    found = child_result(store, experiment_id, parent, "rq3_mediation", prefix)
+    if found["status"] == "missing":
+        return {**found, "reason_code": "mediation_run_missing"}
+    if "exploratory" not in found:
+        reason = f"the run {parent.data.tags['run_id']} holds no {test} mediation test, so it finished before the test was added"
+        return {"status": "not_run", "reason": reason, "reason_code": "joint_test_missing"}
+    for name in ("left_out", "significant_effects"):
+        chunks = {key: found.pop(key) for key in list(found) if key.startswith(f"{name}.")}
+        if found.pop(f"{name}_count", None) is not None:
+            found[name] = [item for key in sorted(chunks, key=lambda key: int(key.rpartition(".")[2])) for item in chunks[key]]
+    return found
+
+
 def record_of(text: str) -> Any:
     """Read a record that a child run logged as a JSON parameter; text that is not JSON stays as it is."""
     try:
@@ -278,6 +296,7 @@ def research_type(store: Any, parameters: Mapping[str, Any], hai_type: str, run:
     }
     if rq1["joint_process"]["status"] == "fitted":
         rq1["joint_process"] |= research_tests.clustered_fields(rq1["joint_process"])
+    rq3 = {test: joint_mediation(store, experiment_id, parents["m2"], test) for test in job_actions.JOINT_TESTS}
     allowance = float(config["budgets"]["bootstrap_seconds"])
     seed = seed_for(config["master_seed"], hai_type, "nested_bootstrap")
     settings = config["bootstrap"]["nested_comparison"]
@@ -310,6 +329,7 @@ def research_type(store: Any, parameters: Mapping[str, Any], hai_type: str, run:
         "runs": {model: parents[model].data.tags["run_id"] for model in NEEDED},
         "features_runs": {model: parents[model].data.tags["features_run_id"] for model in NEEDED},
         "rq1": rq1,
+        "rq3": rq3,
         "rq4": rq4,
         "rq4_regularized": rq4_regularized,
         "seen_only_comparison": seen_only,
@@ -328,6 +348,7 @@ def research_type(store: Any, parameters: Mapping[str, Any], hai_type: str, run:
     digest = hashlib.sha256(body).hexdigest()
     numbers = (
         run_tracking.numbers("rq1", rq1)
+        | run_tracking.numbers("rq3", rq3)
         | run_tracking.numbers("rq4", rq4)
         | run_tracking.numbers("rq4_regularized", rq4_regularized)
         | run_tracking.numbers("promotion", {item["model"]: item["rmse"] for item in candidates})

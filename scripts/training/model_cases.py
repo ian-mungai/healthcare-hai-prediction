@@ -161,6 +161,39 @@ def no_ownership_effect(rows: list[dict[str, Any]], label: str = "hai_1__sir__nu
             row[label] = float(2 + 0.4 * first["process"] + 0.25 * first["cmi"] + 0.6 * first["extra"] + sign * noise)
 
 
+def mediation_panel(seed: int, path: float = 0.0, exposures: int = 40, hospitals: int = 300) -> tuple[Any, tuple[dict[str, Any], ...], tuple[str, ...]]:
+    """One window of synthetic hospitals with correlated exposures: the data, the mediator rows and the exposure references.
+
+    The mediator moves the outcome in every panel. Only ``exposure_07`` moves the mediator, by ``path``, so a path of zero makes every indirect effect zero.
+    """
+    from scripts.training.models.common import Dataset, Feature
+
+    rng = np.random.default_rng(seed)
+    values = np.sqrt(0.5) * (rng.normal(size=(hospitals, 1)) + rng.normal(size=(hospitals, exposures)))
+    cmi = rng.normal(size=hospitals)
+    mediator = path * values[:, 7] + 0.3 * cmi + rng.normal(size=hospitals)
+    outcome = mediator + 0.2 * values[:, 0] + rng.normal(size=hospitals)
+    names = [f"exposure_{index:02d}" for index in range(exposures)]
+    references = tuple(f"feature_matrix_care_compare:{name}" for name in names)
+    rows = tuple(
+        {
+            "spine_key": f"{990000 + index}:2020",
+            "ccn": str(990000 + index),
+            "window_year": 2020,
+            "cmi": float(cmi[index]),
+            "hai_1__sir__number": float(outcome[index]),
+            **dict(zip(names, map(float, values[index]), strict=True)),
+        }
+        for index in range(hospitals)
+    )
+    features = (*(Feature(reference, "number") for reference in references), Feature("feature_matrix_hospital_window:cmi", "number"))
+    aligned = {"alignment_status": "aligned", "period_end": date(2019, 12, 31)}
+    mediators = tuple(
+        {"spine_key": row["spine_key"], "measure": "PSI_90", "value_number": float(value), **aligned} for row, value in zip(rows, mediator, strict=True)
+    )
+    return Dataset(rows, features, "HAI_1"), mediators, references
+
+
 def ownership_class_request(class_effect: float, hospitals: int = 90) -> Any:
     """``request`` with the ten ownership codes, the class computed from each code, the cost report's own control code and a predictor that shares the
     class's missing rows, in every full list.
@@ -4192,6 +4225,163 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
             require("effects" not in result and result["included_rows"] > 0, f"{name}: a not estimable result kept effects or lost its rows: {result}")
         require(json.dumps(run((sparse.reference, other.reference)), sort_keys=True) == json.dumps(every, sort_keys=True), "a rerun changed the refusal")
 
+    def mediate(data: Any, mediator_rows: Any, processes: tuple[str, ...]) -> Any:
+        return mediation.analyze_mediation(data, mediator_rows, processes, (req.cmi_reference,), req.config, Deadline.after(60))
+
+    def mediation_joint_test_keeps_its_size() -> None:
+        """Without any indirect effect a separate interval excludes zero in most panels of 40 exposures, and the joint test rejects near 5 percent of them."""
+        seeds, separate, joint = 40, 0, 0
+        for seed in range(seeds):
+            output = mediate(*mediation_panel(seed))
+            effects = output["mediators"]["PSI_90"]["effects"].values()
+            separate += any(effect["interval"][0] > 0 or effect["interval"][1] < 0 for effect in effects)
+            joint += output["joint"]["p_value"] <= 0.05
+        require(separate >= 30, f"the panels do not show the fault: a separate interval excludes zero in {separate} of {seeds}")
+        require(joint <= 5, f"the joint test rejects {joint} of {seeds} panels without an indirect effect")
+
+    def mediation_joint_test_names_the_planted_path() -> None:
+        """One true path is found and named, whatever the order of the exposures."""
+        data, mediators, references = mediation_panel(5, path=0.6, exposures=12)
+        first, reverse = mediate(data, mediators, references), mediate(replace(data, features=data.features[::-1]), mediators, references[::-1])
+        joint = first["joint"]
+        require(joint["status"] == "fitted" and joint["hypothesis"] == "H3" and joint["main_test"] == "joint_indirect_effect", f"joint record: {joint}")
+        require(joint["p_value"] == 0.01 and joint["largest_effect"] == "exposure_07", f"the planted path was not found: {joint}")
+        require(joint["significant_effects"] == ["exposure_07"], f"effects outside the band: {joint['significant_effects']}")
+        for key in ("statistic", "critical_value"):
+            require(math.isclose(joint[key], reverse["joint"][key], rel_tol=1e-9), f"the order of the exposures changed the {key}")
+        for key in ("p_value", "largest_effect", "significant_effects", "family_size", "valid_draws"):
+            require(joint[key] == reverse["joint"][key], f"the order of the exposures changed the {key}")
+
+    def mediation_joint_test_follows_its_definition() -> None:
+        """The statistic, the p-value and the band of each mediator are the hand-computed ones over its own valid draws."""
+        exposure = Feature("synthetic:exposure", "category")
+        rows = tuple(dict(row, exposure="Z" if index < 4 else "A" if index % 2 else "B") for index, row in enumerate(req.data.rows))
+        data = replace(req.data, rows=rows, features=(*req.data.features, exposure))
+        aligned = {"alignment_status": "aligned"}
+        noise = np.random.default_rng(91).normal(size=(len(rows), 2))
+        mediator_rows = tuple(
+            {"spine_key": row["spine_key"], "measure": name, "value_number": 0.1 * row["process"] + float(noise[index, place]), **aligned}
+            | {"period_end": date(row["window_year"] - 1, 12, 31)}
+            for index, row in enumerate(rows)
+            for place, name in enumerate(mediation.MEDIATORS)
+        )
+        found: list[Any] = []
+        original = mediation._products
+
+        def recorded(*args: Any) -> Any:
+            found.append(None)
+            found[-1] = original(*args)
+            return found[-1]
+
+        with patch.object(mediation, "_products", recorded):
+            output = mediate(data, mediator_rows, (*req.process_references, exposure.reference))
+        draws = req.config["bootstrap"]["mediation"]["draws"]
+        halves = [found[: draws + 1], found[draws + 1 :]]
+        require(all(sum(item is None for item in half) > 0 for half in halves), "the fixture loses no draw of a mediator")
+        for name, test, half in zip(mediation.MEDIATORS, ("joint", "joint_exploratory"), halves, strict=True):
+            valid = [effects for effects in half[1:] if effects is not None]
+            estimates = np.asarray([effect["indirect_effect"] for effect in half[0].values()])
+            drawn = np.asarray([[effects[key]["indirect_effect"] for key in half[0]] for effects in valid])
+            errors = drawn.std(axis=0, ddof=1)
+            largest = np.sort(np.max(np.abs(drawn - estimates) / errors, axis=1))
+            statistic = float(np.max(np.abs(estimates) / errors))
+            joint, fitted = output[test], output["mediators"][name]
+            counted = (joint["mediator"], joint["draws"], joint["valid_draws"], joint["family_size"])
+            require(counted == (name, draws, fitted["bootstrap"]["valid_draws"], len(half[0])), f"{name}: the family or the draws differ: {joint}")
+            require(math.isclose(joint["statistic"], statistic, rel_tol=1e-9), f"{name}: the statistic is not the largest standardized indirect effect")
+            require(math.isclose(joint["p_value"], (1 + int(np.sum(largest >= statistic))) / (1 + len(valid)), rel_tol=1e-12), f"{name}: another p-value")
+            require(0.05 < joint["p_value"] < 1, f"{name}: the fixture has no p-value inside its range: {joint['p_value']}")
+            critical = float(largest[math.ceil(0.95 * (len(valid) + 1)) - 1])
+            require(math.isclose(joint["critical_value"], critical, rel_tol=1e-9), f"{name}: the band does not use the 95 percent quantile")
+            bands = [effect["joint_interval"] for effect in fitted["effects"].values()]
+            expected = np.column_stack((estimates - critical * errors, estimates + critical * errors))
+            require(np.allclose(bands, expected, rtol=1e-9), f"{name}: the band is not the estimate plus and minus the critical value times the standard error")
+
+    def mediation_joint_band_agrees_with_the_p_value() -> None:
+        """The band leaves out zero for some effect exactly when the p-value is at most 0.05, also when the statistic ties with the critical value."""
+        data, mediators, references = mediation_panel(5, exposures=8, hospitals=60)
+        config = {**req.config, "bootstrap": {"mediation": {"draws": 19, "confidence_level": 0.95}}}
+        decisions = set()
+        for effect in (0.237, -0.237, *(sign * 0.013 * step for step in range(1, 31) for sign in (1, -1))):
+            for first in (0.0, 0.5):
+                drawn = [[(index + first) * effect / 18, 0.001 * (index % 3)] for index in range(19)]
+                calls = iter([[effect, 0.001], *drawn])
+
+                def planned(*_: Any, calls: Any = calls) -> Any:
+                    return {f"exposure_0{place}": {"indirect_effect": value} for place, value in enumerate(next(calls))}
+
+                with patch.object(mediation, "_products", planned):
+                    output = mediation.analyze_mediation(data, mediators, references, (req.cmi_reference,), config, Deadline.after(20))
+                joint, effects = output["joint"], output["mediators"]["PSI_90"]["effects"]
+                outside = sorted(name for name, item in effects.items() if item["joint_interval"][0] > 0 or item["joint_interval"][1] < 0)
+                where = f"effect {effect} with draws from step {first}: p {joint['p_value']}, band {effects['exposure_00']['joint_interval']}"
+                require(outside == joint["significant_effects"], f"the band and the named effects differ for {where}")
+                require(bool(outside) == (joint["p_value"] <= 0.05), f"the band and the p-value differ for {where}")
+                decisions.add((first, joint["p_value"]))
+        require(decisions == {(0.0, 0.1), (0.5, 0.05)}, f"the fixture does not hold the tie and the smallest p-value: {sorted(decisions)}")
+
+    def mediation_h3_reads_psi_90_only() -> None:
+        """An effect through PSI-13 alone shows in the exploratory test and leaves H3 not rejected, and PSI-13 cannot change or replace the PSI-90 result."""
+        data, through, references = mediation_panel(5, path=0.6, exposures=12)
+        noise = np.random.default_rng(77).normal(size=(2, len(through)))
+        silent, other = (tuple(dict(row, value_number=float(value)) for row, value in zip(through, values, strict=True)) for values in noise)
+        psi_13, other_13 = (tuple(dict(row, measure="PSI_13") for row in rows) for rows in (through, other))
+        output = mediate(data, (*silent, *psi_13), references)
+        joint = output["joint"]
+        require(joint["status"] == "fitted" and joint["p_value"] > 0.05 and not joint["significant_effects"], f"an effect through PSI-13 rejected H3: {joint}")
+        exploratory = output["joint_exploratory"]
+        named = {key: joint.get(key) for key in ("mediator", "hypothesis", "main_test", "exploratory", "family_size")}
+        expected = {"mediator": "PSI_90", "hypothesis": "H3", "main_test": "joint_indirect_effect", "exploratory": False, "family_size": 12}
+        require(named == expected, f"the H3 record: {named}")
+        require(
+            exploratory["p_value"] == 0.01 and exploratory["significant_effects"] == ["exposure_07"], f"the exploratory test missed the path: {exploratory}"
+        )
+        require(exploratory["mediator"] == "PSI_13" and exploratory["exploratory"] is True, f"the test through PSI-13 is not marked exploratory: {exploratory}")
+        require("hypothesis" not in exploratory and "main_test" not in exploratory, f"the exploratory test names a hypothesis: {exploratory}")
+        for name, rows in (("other PSI-13 values", (*silent, *other_13)), ("no PSI-13 value", silent)):
+            changed = mediate(data, rows, references)
+            require(changed["joint"] == joint and changed["mediators"]["PSI_90"] == output["mediators"]["PSI_90"], f"{name} changed the PSI-90 result")
+            require(changed["joint_exploratory"] != exploratory, f"{name} left the exploratory test as it was")
+        alone = mediate(data, psi_13, references)
+        require(alone["joint_exploratory"]["significant_effects"] == ["exposure_07"], f"PSI-13 alone: {alone['joint_exploratory']}")
+        refused = alone["joint"]
+        require(refused["status"] == "not_estimable" and refused["reason_code"] == "no_indirect_effect" and "p_value" not in refused, f"no PSI-90: {refused}")
+        require("PSI_90" in refused["reason"] and "no aligned finite mediator values" in refused["reason"], f"the reason of PSI-90 is lost: {refused}")
+        require(refused["hypothesis"] == "H3" and len(refused["left_out"]) == 12, f"no PSI-90: {refused}")
+
+    def mediation_joint_test_names_what_it_leaves_out() -> None:
+        """An exposure over half missing and one that does not vary are named with their reason, and none counts as a zero effect."""
+        extra = tuple(Feature(f"synthetic:{name}", "number") for name in ("sparse", "constant"))
+        data, mediators, references = mediation_panel(5, path=0.6, exposures=12)
+        rows = tuple(dict(row, sparse=row["cmi"] if index % 5 == 0 else None, constant=1.0) for index, row in enumerate(data.rows))
+        wide = replace(data, rows=rows, features=(*data.features, *extra))
+        output, plain = mediate(wide, mediators, (*references, *(feature.reference for feature in extra))), mediate(data, mediators, references)
+        joint = output["joint"]
+        left = joint["left_out"]
+        require("half" in left.get("sparse", "") and "vary" in left.get("constant", ""), f"left out: {left}")
+        require(output["joint_exploratory"]["left_out"].get("exposure_00") == "no aligned finite mediator values", f"PSI-13: {output['joint_exploratory']}")
+        require(len(left) == 2 and joint["family_size"] == 12, f"the family counts an effect that was left out: {joint}")
+        same = {key: value for key, value in joint.items() if key != "left_out"}
+        require(same == {key: value for key, value in plain["joint"].items() if key != "left_out"}, "an exposure that was left out changed the joint test")
+        original = mediation._products
+
+        def fixed(*args: Any) -> Any:
+            effects = original(*args)
+            effects["exposure_03"]["indirect_effect"] = 0.25
+            return effects
+
+        with patch.object(mediation, "_products", fixed):
+            still = mediate(data, mediators, references)
+        require("spread" in still["joint"]["left_out"].get("exposure_03", ""), f"an effect without a spread is not named: {still['joint']}")
+        require(
+            still["joint"]["family_size"] == 11 and "joint_interval" not in still["mediators"]["PSI_90"]["effects"]["exposure_03"], "it stayed in the family"
+        )
+        nothing = mediate(data, (), references)["joint"]
+        require(nothing["status"] == "not_estimable" and "p_value" not in nothing and len(nothing["left_out"]) == 12, f"no mediator: {nothing}")
+        few = {**req.config, "bootstrap": {"mediation": {"draws": 18, "confidence_level": 0.95}}}
+        short = mediation.analyze_mediation(data, mediators, references, (req.cmi_reference,), few, Deadline.after(60))["joint"]
+        require(short["status"] == "not_estimable" and short["reason_code"] == "too_few_valid_draws" and "p_value" not in short, f"18 draws: {short}")
+
     def mediation_records_dropped_exposures_when_the_covariate_fails() -> None:
         sparse = Feature("synthetic:sparse_exposure", "number")
         rows = tuple(dict(row, cmi=None, sparse_exposure=row["extra"] if index % 5 == 0 else None) for index, row in enumerate(req.data.rows))
@@ -4795,6 +4985,12 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
         ("mixed_optimizer_sequence", mixed_optimizer_sequence),
         ("mixed_optimizer_deadline", mixed_optimizer_deadline),
         ("mediation_known_values", mediation_known_values),
+        ("mediation_joint_test_keeps_its_size", mediation_joint_test_keeps_its_size),
+        ("mediation_joint_test_names_the_planted_path", mediation_joint_test_names_the_planted_path),
+        ("mediation_joint_test_follows_its_definition", mediation_joint_test_follows_its_definition),
+        ("mediation_joint_test_names_what_it_leaves_out", mediation_joint_test_names_what_it_leaves_out),
+        ("mediation_joint_band_agrees_with_the_p_value", mediation_joint_band_agrees_with_the_p_value),
+        ("mediation_h3_reads_psi_90_only", mediation_h3_reads_psi_90_only),
         ("moran_island_values_and_work", moran_island_values_and_work),
         ("optional_analysis_failures", optional_analysis_failures),
         ("configured_shap_sample", configured_shap_sample),

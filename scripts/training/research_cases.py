@@ -367,6 +367,48 @@ def research_cases(cases: Any, folder: Path) -> None:
             require(record["main_test"] == "hospital_clustered_f" and record["clustered_status"] == "not_run", f"older {question}: {record}")
             require(bool(record["clustered_reason"]), f"older {question} gives no reason")
 
+    def records_the_joint_h3_test() -> None:
+        """RQ3 holds the joint test through PSI-90 as its answer and the one through PSI-13 as exploratory, or the reason that the model run holds none."""
+        tracking, fixtures = finished_models(folder / "joint_h3")
+        code, _, error, output = research(folder / "joint_h3_research", fixtures["m2"])
+        require(code == 0, f"research failed: {error}")
+        document = json.loads((output / f"research_{HAI_TYPE}.json").read_text())
+        require("rq3" in document, f"the research record leaves out RQ3: {sorted(document)}")
+        source = json.loads((fixtures["m2"].folder / f"in/mediation/mediation_{HAI_TYPE}.json").read_text())
+        logged = next(run for run in tracking.active().values() if run["tags"].get("step_key") == "research")["metrics"]
+        for test in ("joint", "joint_exploratory"):
+            record, expected = document["rq3"][test], source[test]
+            require(set(record) == set(expected), f"{test}: other fields: {sorted(set(record) ^ set(expected))}")
+            require(record["status"] == "fitted" and record["left_out"] == list(expected["left_out"]), f"{test}: {record}")
+            for key in set(expected) - {"left_out"}:
+                require(record[key] == expected[key], f"{test}: another {key}: {record[key]}, expected {expected[key]}")
+            require(logged[f"rq3.{test}.p_value"][-1] == expected["p_value"], f"{test}: the research run lacks the p-value: {sorted(logged)}")
+        answer, exploratory = document["rq3"]["joint"], document["rq3"]["joint_exploratory"]
+        require((answer["hypothesis"], answer["mediator"], answer["exploratory"]) == ("H3", "PSI_90", False), f"the answer of RQ3: {answer}")
+        require("hypothesis" not in exploratory and exploratory["exploratory"] is True, f"the exploratory test of RQ3: {exploratory}")
+        run_id, child = next((run_id, run) for run_id, run in tracking.active().items() if run["tags"].get("step_key") == "rq3_mediation")
+        names = [f"exposure_{index:02d}: does not vary in the mediation sample" for index in range(12)]
+        child["params"] |= {"rq3_mediation.joint.left_out_count": "12"} | {
+            f"rq3_mediation.joint.left_out.{index}": json.dumps([name]) for index, name in enumerate(names)
+        }
+        code, _, error, output = research(folder / "joint_h3_long", fixtures["m2"], run="research_1234abf1")
+        long = json.loads((output / f"research_{HAI_TYPE}.json").read_text())["rq3"]["joint"]
+        require(code == 0 and long["left_out"] == names, f"a list in many parameters changed: {error} {long}")
+        for held in (child["params"], child["metrics"]):
+            for key in [key for key in held if key.startswith("rq3_mediation.joint")]:
+                del held[key]
+        code, _, error, output = research(folder / "joint_h3_legacy", fixtures["m2"], run="research_1234abf2")
+        require(code == 0, f"a mediation run from before the joint tests stopped the research: {error}")
+        older = json.loads((output / f"research_{HAI_TYPE}.json").read_text())["rq3"]
+        for test, record in older.items():
+            require(record["status"] == "not_run" and record["reason_code"] == "joint_test_missing" and record["reason"], f"older {test}: {record}")
+        child["tags"]["step_key"] = "another_step"
+        code, _, error, output = research(folder / "joint_h3_absent", fixtures["m2"], run="research_1234abf3")
+        require(code == 0, f"a model run without a mediation run stopped the research: {error}")
+        absent = json.loads((output / f"research_{HAI_TYPE}.json").read_text())["rq3"]
+        for test, record in absent.items():
+            require(record["status"] == "missing" and record["reason_code"] == "mediation_run_missing" and record["reason"], f"absent {test}: {record}")
+
     def refuses_a_partial_regularized_pair() -> None:
         for kept, lost in (("rq4_regularized_reduced", "rq4_regularized_full"), ("rq4_regularized_full", "rq4_regularized_reduced")):
             tracking, fixtures = finished_models(folder / f"partial_{lost}")
@@ -659,6 +701,7 @@ def research_cases(cases: Any, folder: Path) -> None:
     cases.check("research_refuses_a_regularized_side_with_another_grid", refuses_a_regularized_side_with_another_grid)
     cases.check("research_records_a_legacy_run_without_regularized_sides_as_not_run", records_a_legacy_run_without_regularized_sides_as_not_run)
     cases.check("research_records_the_clustered_tests_as_the_main_ones", records_the_clustered_tests_as_the_main_ones)
+    cases.check("research_records_the_joint_h3_test", records_the_joint_h3_test)
     cases.check("research_refuses_a_partial_regularized_pair", refuses_a_partial_regularized_pair)
     cases.check("research_refuses_other_hospital_ids_on_the_same_keys", refuses_other_hospital_ids_on_the_same_keys)
     cases.check(
