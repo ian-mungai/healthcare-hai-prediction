@@ -58,6 +58,7 @@ def outputs(stand_in: Any) -> dict[str, dict[str, Any]]:
 
 def install() -> None:
     """Set the stand-in up for this process; called from ``sitecustomize``."""
+    from scripts import data_key
     from scripts.acquisition import cli_tools
     from scripts.infrastructure import host_session_stand_in as stand_in
     from scripts.infrastructure import render_platform_config, render_project_config
@@ -72,6 +73,8 @@ def install() -> None:
             host.tasks[arn]["stops_at"] = float(task["ends_at"])
     stacks = outputs(stand_in)
     settings = {"aws_profile": stand_in.PROFILE, "aws_region": stand_in.REGION, "project_name": "stand_in", "environment": scenario.get("environment", "dev")}
+    settings["expected_account_id"] = "1" * 12
+    os.environ[data_key.VARIABLE] = stand_in.STAND_IN_DATA_KEY.replace("us-west-2", stand_in.REGION)  # the stand-in key in the stand-in's region
 
     def terraform_outputs(directory: Path, *_arguments: object, **_keywords: object) -> dict[str, Any]:
         return stacks[Path(directory).name]
