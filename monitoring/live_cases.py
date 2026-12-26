@@ -1150,13 +1150,8 @@ def publish_cli_refuses_a_bad_bucket_name(folder: Path) -> Problems:
 @contextmanager
 def loaded_live_dag() -> Any:
     """The real live DAG file against the stand-ins of the drift DAG cases."""
-    previous = dag_cases.DAG_FILE
-    dag_cases.DAG_FILE = LIVE_DAG_FILE
-    try:
-        with dag_cases.loaded_dag() as module:
-            yield module
-    finally:
-        dag_cases.DAG_FILE = previous
+    with dag_cases.loaded_dag(LIVE_DAG_FILE) as module:
+        yield module
 
 
 IAM_FOLDER = ROOT / "infra/iam"

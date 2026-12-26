@@ -24,6 +24,7 @@ yaml = importlib.import_module("yaml")
 ALERTING = "monitoring/grafana/provisioning/alerting"
 TEMPLATES = f"{ALERTING}/templates.yml"
 RENDERER = "monitoring/grafana/render_notice.go"
+TASK_INVENTORY = "config/quality/airflow_task_ids.json"
 STARTS = "2026-11-19T18:13:00Z"
 ENDS = "2026-11-19T21:08:00Z"
 NEVER = "0001-01-01T00:00:00Z"
@@ -457,15 +458,12 @@ JOB_RULES = ("job_failed", "job_vanished", "job_peak_memory_near_cap", "dbt_test
 
 def real_label_sets(root: Path) -> dict[str, list[dict[str, str]]]:
     """The label sets that the real DAG ids, the tasks of the shipped DAGs, job names, phases, models and infection types give each rule."""
-    from orchestration import graph, training_contract
+    from orchestration import training_contract
     from scripts import metrics_push
 
     sets: dict[str, list[dict[str, str]]] = {
         "airflow_dag_run_failed": [{"dag_id": name} for name in sorted(dag_ids(root))],
-        "airflow_task_failed": [
-            *({"dag_id": name, "task_id": task} for name in graph.GRAPH_DAGS for task in sorted(graph.reference_graph(name))),
-            *({"dag_id": name, "task_id": task} for name in chain_dag_ids(root) for task in sorted(graph.COLLAPSED_UPSTREAM)),
-        ],
+        "airflow_task_failed": [{"dag_id": name, "task_id": task} for name in sorted(dag_ids(root)) for task in declared_task_ids(root, name)],
         "promotion_rolled_back": [{"hai_type": key} for key in training_contract.HAI_TYPES],
         "api_version_not_production": [{"hai_type": key} for key in training_contract.HAI_TYPES],
         "online_reload_failed": [{"feature_set": key} for key in training_contract.MODELS],
@@ -501,6 +499,18 @@ def subjects_stay_distinct_for_real_names(root: Path) -> dict[str, bool]:
             f"{uid}: {len(found)} real label sets give {len(set(found))} different subjects" + (f", for example {twins[0]!r}" if twins else ""),
             not twins,
         )
+    return checks
+
+
+def task_failed_labels_are_the_tasks_of_every_dag(root: Path) -> dict[str, bool]:
+    """The label pairs of the task-failed rule against the task IDs that Airflow loads from the DAG files (the inventory that the image checks compare)."""
+    pairs = [(labels["dag_id"], labels["task_id"]) for labels in real_label_sets(root)["airflow_task_failed"]]
+    inventory = json.loads((root / TASK_INVENTORY).read_text(encoding="utf-8"))["dags"]
+    grouped = label_names(rules_of(root)["airflow_task_failed"])
+    checks = {f"the rule groups its alerts by a DAG and a task ({grouped})": sorted(grouped) == ["dag_id", "task_id"]}
+    for name in sorted({*inventory, *dag_ids(root)}):
+        found, wanted = sorted(task for dag, task in pairs if dag == name), sorted(inventory.get(name, []))
+        named(checks, f"{name}: the label pairs name the tasks {found}, Airflow loads {wanted}", bool(wanted) and found == wanted)
     return checks
 
 
@@ -698,12 +708,12 @@ def labels_name_the_failed_source_and_task(root: Path) -> dict[str, bool]:
     return checks
 
 
-def chain_dag_ids(root: Path) -> list[str]:
-    """The DAGs outside the graph inventory whose own file builds the one-job chain (``build_job_chain``): preflight, job, evidence and gate."""
-    from orchestration import graph
+def declared_task_ids(root: Path, name: str) -> list[str]:
+    """The task IDs that the file of a DAG declares, read by running the file against the Airflow stand-ins of the drift DAG cases."""
+    from monitoring import dag_cases
 
-    files = {name: root / "dags" / f"{name}.py" for name in sorted(dag_ids(root)) if name not in graph.GRAPH_DAGS}
-    return [name for name, path in files.items() if path.is_file() and "build_job_chain(" in path.read_text(encoding="utf-8")]
+    with dag_cases.loaded_dag(root / "dags" / f"{name}.py") as module:
+        return sorted(module.dag.task_dict)
 
 
 def dag_ids(root: Path) -> set[str]:
@@ -761,6 +771,7 @@ CASES: dict[str, Callable[[Path], dict[str, bool]]] = {
     "alert_email_body_is_clean_for_every_rule_and_text": body_is_clean_for_every_rule_and_text,
     "alert_email_many_alerts_show_a_bounded_number_of_blocks": many_alerts_show_a_bounded_number_of_blocks,
     "alert_email_subjects_stay_distinct_for_real_names": subjects_stay_distinct_for_real_names,
+    "alert_email_task_failed_labels_are_the_tasks_of_every_dag": task_failed_labels_are_the_tasks_of_every_dag,
     "alert_email_resolved_alerts_say_only_what_is_true": resolved_alerts_say_only_what_is_true,
     "alert_email_texts_match_the_rules_they_describe": texts_match_the_rules_they_describe,
     "alert_email_cleared_text_is_true_for_every_way_to_clear": cleared_text_is_true_for_every_way_to_clear,

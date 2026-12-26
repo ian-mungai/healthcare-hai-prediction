@@ -65,6 +65,7 @@ CONTEXT: dict[str, Any] = {}
 class Rule(StrEnum):
     ALL_SUCCESS = "all_success"
     ALL_DONE = "all_done"
+    NONE_FAILED_MIN_ONE_SUCCESS = "none_failed_min_one_success"
 
 
 class SkipSignal(Exception):
@@ -118,17 +119,24 @@ def task(**settings: Any) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     return decorate
 
 
-class TriggerDagRunOperator:
-    """Record ``partial(...).expand_kwargs(source)`` as one mapped task fed by the source task."""
+class Operator(Node):
+    """The stand-in for ``BranchPythonOperator`` and ``PythonSensor``: a task of the DAG that is built with its settings. Its callable is not run."""
+
+    def __init__(self, **settings: Any) -> None:
+        if Dag.current is None:
+            raise ValueError("an operator was created outside its DAG")
+        super().__init__(settings["task_id"], settings)
+        Dag.current.task_dict[self.task_id] = self
+
+
+class TriggerDagRunOperator(Operator):
+    """Record a trigger that is built with its settings, or ``partial(...).expand_kwargs(source)`` as one mapped task fed by the source task."""
 
     @staticmethod
     def partial(**settings: Any) -> SimpleNamespace:
         def expand_kwargs(source: Any) -> Node:
-            if Dag.current is None:
-                raise ValueError("an operator was created outside its DAG")
-            node = Node(settings["task_id"], settings)
+            node = TriggerDagRunOperator(**settings)
             node.upstream_task_ids.add(source.operator.task_id)
-            Dag.current.task_dict[node.task_id] = node
             return node
 
         return SimpleNamespace(expand_kwargs=expand_kwargs)
@@ -146,24 +154,31 @@ def modules() -> dict[str, ModuleType]:
     ):
         setattr(sdk, name, value)
     exceptions, trigger = ModuleType("airflow.sdk.exceptions"), ModuleType("airflow.providers.standard.operators.trigger_dagrun")
-    for module, name, value in ((exceptions, "AirflowSkipException", SkipSignal), (trigger, "TriggerDagRunOperator", TriggerDagRunOperator)):
+    branch, sensor = ModuleType("airflow.providers.standard.operators.python"), ModuleType("airflow.providers.standard.sensors.python")
+    for module, name, value in (
+        (exceptions, "AirflowSkipException", SkipSignal),
+        (trigger, "TriggerDagRunOperator", TriggerDagRunOperator),
+        (branch, "BranchPythonOperator", Operator),
+        (sensor, "PythonSensor", Operator),
+    ):
         setattr(module, name, value)
-    names = ("airflow", "airflow.providers", "airflow.providers.standard", "airflow.providers.standard.operators")
+    names = ("airflow", "airflow.providers", "airflow.providers.standard", "airflow.providers.standard.operators", "airflow.providers.standard.sensors")
     return {
         **{name: ModuleType(name) for name in names},
         "airflow.sdk": sdk,
         "airflow.sdk.exceptions": exceptions,
-        "airflow.providers.standard.operators.trigger_dagrun": trigger,
+        **{module.__name__: module for module in (trigger, branch, sensor)},
     }
 
 
 @contextmanager
-def loaded_dag() -> Any:
-    """Load the real DAG file against the stand-ins and give back its module, restoring the real ``orchestration.dag_runtime`` afterwards."""
+def loaded_dag(file: Path = DAG_FILE) -> Any:
+    """Load a real DAG file (the drift DAG by default) against the stand-ins and give back its module. The real ``orchestration.dag_runtime`` is restored
+    afterwards."""
     previous = sys.modules.pop("orchestration.dag_runtime", None)
     try:
         with mock.patch.dict(sys.modules, modules()):
-            specification = importlib.util.spec_from_file_location("drift_dag_under_test", DAG_FILE)
+            specification = importlib.util.spec_from_file_location("dag_under_test", file)
             if specification is None or specification.loader is None:
                 raise ValueError("the DAG file has no import specification")
             module = importlib.util.module_from_spec(specification)

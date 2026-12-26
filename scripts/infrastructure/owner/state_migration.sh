@@ -19,11 +19,8 @@
 # Last, commit infra/<stack>/backend.tf: it holds no bucket, region or account value. Rollback: docs/terraform_state_migration.md.
 set -euo pipefail
 stopped() {
-  if [ "$1" -eq 3 ]; then
-    echo "Stopped at line $2: the stack is NOT back on its local state. Follow the rollback in docs/terraform_state_migration.md before any other step." >&2
-  else
-    echo "Stopped at line $2. Read the status line above, fix the cause and run the script again: a step that finished is not repeated, and a stack that finished is refused." >&2
-  fi
+  [ "$1" -ne 3 ] || echo "Stopped at line $2: the stack is NOT back on its local state. Follow the rollback in docs/terraform_state_migration.md before any other step." >&2
+  [ "$1" -eq 3 ] || echo "Stopped at line $2. Read the status line above, fix the cause and run the script again: a step that finished is not repeated, and a stack that finished is refused." >&2
 }
 trap 'stopped "$?" "$LINENO"' ERR
 cd "$(dirname "$0")/../../.."

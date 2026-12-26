@@ -59,7 +59,8 @@ terraform -chdir=infra/platform output -json ecr_repository_urls > "$RECORD_DIR/
 
 # Step 3: stage the code (project profile). The first command makes a new run ID. The archive comes from scripts.lakehouse.code_archive, which adds the verified dbt packages.
 # The code digest is the content of code.sha256.
-RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)-$(openssl rand -hex 4)"
+RUN_STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+RUN_ID="$RUN_STAMP-$(openssl rand -hex 4)"
 CODE_DIR="/tmp/code_$RUN_ID"
 .venv/bin/python -m scripts.lakehouse.code_archive build --output "$CODE_DIR"
 aws s3 cp "$CODE_DIR/code.tar.gz" "s3://$DATA_BUCKET/lakehouse/run_stage/$RUN_ID/inputs/code.tar.gz" --profile "$PROJECT_PROFILE" --region "$REGION" --sse aws:kms --sse-kms-key-id "$DATA_KEY_ARN"

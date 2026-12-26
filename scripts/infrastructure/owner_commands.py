@@ -1,15 +1,15 @@
-"""Run every command of an owner script through its real parser, with synthetic values, so that a typo fails before the owner runs it.
+"""Give the exact words of a command to the real parser of its program, so that a typo fails before the owner runs an owner script.
 
-The commands come from the script text (``commands`` skips its comments, its frame and the functions it defines). Each line has its shell variables replaced
-by synthetic values and goes to the parser of its program:
+The words come from the written list of a script's calls or from a stand-in that recorded them when bash ran the script, so nothing here reads shell text
+(``check_words``):
 
 - ``aws`` runs the real command line without a profile or credentials, so it parses every option and fails only at the missing credentials;
 - ``terraform`` runs the real command in an empty folder, so it parses the options and fails only at the missing state;
 - ``python -m`` runs the module until its argument parser returns, and stops there;
 - ``bash scripts/infrastructure/terraform.sh`` runs through the caller's stand-in stack;
-- ``docker`` is never run, and the shell tools get a quoting check, because the line has to split into words.
+- a shell tool has to be used in one of the forms that the owner scripts use (``SHELL_TOOLS``).
 
-Nothing here calls AWS or Docker. The rule that every ``aws`` line names a profile and a region is checked on the script text."""
+Any other program is refused. Nothing here calls AWS or Docker. An ``aws`` command has to name its profile and its region."""
 
 from __future__ import annotations
 
@@ -19,17 +19,40 @@ import io
 import os
 import re
 import runpy
-import shlex
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from scripts.process import run_command
 
 ROOT = Path(__file__).resolve().parents[2]
 ACCOUNT = "111111111111"
-SHELL_TOOLS = ("printf", "date", "openssl", "cat", "basename", "shasum", "mkdir", "cmp", "cp", "grep", "git", "sed", "cut", "tee", "read", "echo", "confirm")
+
+
+class ToolForm(NamedTuple):
+    """How the owner scripts use a shell tool: the words that may follow its name and the fewest and the most operands after them (``None``: any number).
+    An operand never starts with a dash."""
+
+    starts: tuple[tuple[str, ...], ...]
+    fewest: int
+    most: int | None
+
+
+NO_OPTION: tuple[tuple[str, ...], ...] = ((),)
+SHELL_TOOLS = {
+    "cat": ToolForm(NO_OPTION, 1, 2),
+    "cut": ToolForm((("-d ", "-f1"),), 0, 0),
+    "date": ToolForm((("-u", "+%Y%m%dT%H%M%SZ"),), 0, 0),
+    "dirname": ToolForm(NO_OPTION, 1, 1),
+    "git": ToolForm((("status", "--short", "--"),), 1, None),
+    "grep": ToolForm((("-E",), ("-Eq",)), 1, 2),
+    "mkdir": ToolForm((("-p",),), 1, 1),
+    "openssl": ToolForm((("rand", "-hex", "4"),), 0, 0),
+    "sed": ToolForm((("-n",),), 2, 2),
+    "shasum": ToolForm((("-a", "256"),), 1, 1),
+    "tee": ToolForm(NO_OPTION, 1, 1),
+}
 PARSE_FAILURES = re.compile(
     "|".join(
         (
@@ -56,62 +79,6 @@ PARSE_PASSED = re.compile("NoCredentials|Unable to locate credentials|could not 
 Wrapper = Callable[[list[str]], tuple[int, str]]
 
 
-def values(record_dir: Path, overrides: dict[str, str] | None = None) -> dict[str, str]:
-    """The synthetic value of every shell variable a script may read. A variable without a value fails the check."""
-    return {
-        **(overrides or {}),
-        "RECORD_DIR": str(record_dir),
-        "PROJECT_PROFILE": "example_project_dev",
-        "ADMIN_PROFILE": "example_admin",
-        "REGION": "us-west-2",
-        "DATA_BUCKET": "example-project-data-dev",
-        "RUN_ID": "20261031T120000Z-abcdef12",
-        "CODE_SHA256": "a" * 64,
-        "PLAN_DIGEST": "c" * 64,
-    }
-
-
-def shell_values(record_dir: Path, overrides: dict[str, str] | None = None) -> dict[str, str]:
-    """The synthetic value of every shell variable a script may read: the settings of its first step plus the variables its later steps set."""
-    return {
-        **values(record_dir, overrides),
-        "IAM_PLAN": "/work/iam.tfplan",
-        "SERVICES_PLAN": "/work/services.tfplan",
-        "SERVICES_INPUTS_SHA256": "b" * 64,
-        "CODE_DIR": str(record_dir / "code_20261031T120000Z-abcdef12"),
-        "DATA_KEY_ARN": f"arn:aws:kms:us-west-2:{ACCOUNT}:key/0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
-        "PWD": "/work",
-        "RESOLVE_STATEMENT": "checked the failed apply and the services",
-        "LOCK_TOKEN": "example-host:4242:20261112T000000Z:0123abcd",
-    }
-
-
-FUNCTION_OPEN = re.compile(r"[a-z_][a-z0-9_]*\(\) \{")
-SCRIPT_FRAME = ("set -", "trap ", 'cd "$(')
-
-
-def commands(script: str) -> list[str]:
-    """The logical command lines of a script: a line that ends in a backslash continues on the next one. The comments, the frame (the strict options, the trap
-    and the change into the root folder) and the functions the script defines are not commands to check."""
-    lines: list[str] = []
-    pending = ""
-    inside = False
-    for raw in script.splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        if inside or FUNCTION_OPEN.fullmatch(line):
-            inside = line != "}"
-            continue
-        if not pending and line.startswith(SCRIPT_FRAME):
-            continue
-        pending += line[:-1].rstrip() + " " if line.endswith("\\") else line
-        if not line.endswith("\\"):
-            lines.append(pending)
-            pending = ""
-    return lines
-
-
 def environment(folder: Path) -> dict[str, str]:
     base = {key: value for key, value in os.environ.items() if not key.startswith(("AWS_", "TF_"))}
     return base | {
@@ -124,7 +91,7 @@ def environment(folder: Path) -> dict[str, str]:
     }
 
 
-def parse_only(module: str, arguments: list[str], variables: dict[str, str]) -> tuple[int, str]:
+def parse_only(module: str, arguments: list[str]) -> tuple[int, str]:
     """Run a module's ``__main__`` until its ``argparse`` parser returns, then stop. A parse error ends the run with exit 2 and its message."""
 
     class Parsed(Exception):
@@ -149,7 +116,6 @@ def parse_only(module: str, arguments: list[str], variables: dict[str, str]) -> 
     err = io.StringIO()
     old_argv, old_env = sys.argv, dict(os.environ)
     sys.argv = [module, *arguments]
-    os.environ.update(variables)
     try:
         with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()), _patched(argparse.ArgumentParser, "parse_known_args", stop):
             try:
@@ -177,28 +143,26 @@ def _patched(owner: Any, name: str, replacement: Any) -> Any:
         setattr(owner, name, original)
 
 
-def tokens_of(line: str) -> tuple[list[str], str | None]:
-    """The words of a line and its output redirect, if any."""
-    words = shlex.split(line)
-    if ">" in words:
-        index = words.index(">")
-        return words[:index], words[index + 1] if index + 1 < len(words) else None
-    return words, None
+def tool_problems(words: list[str]) -> list[str]:
+    """What is wrong with the words of a shell tool command."""
+    form = SHELL_TOOLS[words[0]]
+    for start in form.starts:
+        operands = words[1 + len(start) :]
+        known = tuple(words[1 : 1 + len(start)]) == start and not any(word.startswith("-") for word in operands)
+        if known and len(operands) >= form.fewest and (form.most is None or len(operands) <= form.most):
+            return []
+    return [f"{words[0]} is not used in a known form (SHELL_TOOLS lists them)"]
 
 
-def check_line(line: str, folder: Path, wrapper: Wrapper) -> list[str]:
-    """What is wrong with one filled command line. An empty list means its real parser accepted it."""
-    words, redirect = tokens_of(line)
-    leading = []
-    while words and re.fullmatch(r"[A-Z_]+=\S*", words[0]):
-        leading.append(words.pop(0))
+def check_words(words: list[str], folder: Path, wrapper: Wrapper) -> list[str]:
+    """What is wrong with one command, given as its exact words. An empty list means its real parser accepted it."""
     if not words:
-        return ["the line has no program"]
+        return ["the command has no program"]
     program = words[0]
     if program == "aws":
-        if "--profile" not in words or "--region" not in words:
-            return ["an aws command names its profile and region on the line"]
-        at = words.index("--profile")
+        at = words.index("--profile") if "--profile" in words else len(words)
+        if "--region" not in words or not words[at + 1 : at + 2] or words[at + 1].startswith("-"):
+            return ["an aws command names its profile and region"]
         stripped = [*words[:at], *words[at + 2 :]]
         result = run_command("aws", stripped[1:], cwd=folder, env=environment(folder), timeout=60)
         return (
@@ -222,68 +186,10 @@ def check_line(line: str, folder: Path, wrapper: Wrapper) -> list[str]:
         code, message = wrapper(words[2:])
         return [] if code == 0 else [message[-300:]]
     if program in SHELL_TOOLS:
-        return []
-    if program == "docker":
-        return [] if words[1:2] == ["run"] else ["only docker run is listed, and it is never run here"]
+        return tool_problems(words)
     if program.endswith("python") and words[1:2] == ["-m"]:
-        variables = {item.split("=", 1)[0]: item.split("=", 1)[1] for item in leading}
-        code, message = parse_only(words[2], words[3:], variables)
-        if code != 0:
-            return [message.strip()[-300:] or f"exit {code}"]
-        if words[2] == "scripts.orchestration.job_overrides" and redirect:
-            result = run_command(
-                sys.executable,
-                ["-m", "scripts.orchestration.job_overrides", *words[3:]],
-                cwd=ROOT,
-                env=environment(folder) | {"PYTHONPATH": str(ROOT)},
-                timeout=60,
-            )
-            if result.returncode != 0:
-                return [result.stderr.strip()[-300:]]
-            Path(redirect).parent.mkdir(parents=True, exist_ok=True)
-            Path(redirect).write_text(result.stdout)
-        return []
+        if len(words) == 2:
+            return ["python -m names no module"]
+        code, message = parse_only(words[2], words[3:])
+        return [] if code == 0 else [message.strip()[-300:] or f"exit {code}"]
     return [f"no parser is known for {program}"]
-
-
-SUBSTITUTION = re.compile(r"\$\(((?:[^()]|\([^()]*\))*)\)")
-REFERENCE = re.compile(r"\$\{?([A-Z][A-Z0-9_]*)\}?")
-
-
-def expand(line: str, table: dict[str, str]) -> str:
-    """The line with every shell variable reference ($NAME, ${NAME}, quoted or not) replaced by its synthetic value. A name without a value raises."""
-    unknown = sorted(set(REFERENCE.findall(line)) - table.keys())
-    if unknown:
-        raise KeyError(f"no synthetic value for the shell variable {unknown}")
-    return REFERENCE.sub(lambda match: table[match.group(1)], line)
-
-
-def check_shell_line(line: str, folder: Path, wrapper: Wrapper) -> list[str]:
-    """What is wrong with one expanded command line of a section that sets its own variables.
-
-    A command substitution is checked as its own command and stands for a word in the outer line. A pipeline is checked segment by segment. A line that only
-    assigns variables has no program of its own.
-    """
-    problems: list[str] = []
-    for inner in SUBSTITUTION.findall(line):
-        for segment in inner.split(" | "):
-            problems += check_line(segment, folder, wrapper)
-    outer = SUBSTITUTION.sub("x", line)
-    if all(re.fullmatch(r"[A-Z][A-Z0-9_]*=.*", word, re.S) for word in shlex.split(outer)):
-        return problems
-    for segment in outer.split(" | "):
-        problems += check_line(segment, folder, wrapper)
-    return problems
-
-
-def check_shell_section(body: str, folder: Path, wrapper: Wrapper, overrides: dict[str, str] | None = None) -> dict[str, list[str]]:
-    """Every command of a script, whose commands read shell variables that earlier commands set: the line as printed, mapped to its problems."""
-    table = shell_values(folder / "record", overrides)
-    (folder / "record").mkdir(parents=True, exist_ok=True)
-    problems: dict[str, list[str]] = {}
-    for line in commands(body):
-        try:
-            problems[line] = check_shell_line(expand(line, table), folder, wrapper)
-        except (KeyError, ValueError) as error:
-            problems[line] = [str(error)]
-    return problems

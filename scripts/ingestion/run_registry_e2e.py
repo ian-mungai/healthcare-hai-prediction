@@ -255,7 +255,7 @@ def mutations() -> list[Mutation]:
             "I6",
             "a file only the workbook closure runs is edited",
             lambda root: append(root, "scripts/acquisition/store_hud_xlsx.py", "# edited\n"),
-            "hud_api_workbook",
+            "hud_api_workbook: has a closure of",
         ),
         Mutation(
             "I7",

@@ -42,8 +42,7 @@ printf '%s %s\n' "$RECORD_DIR" "$STATE_ADMIN"
 STORAGE_PLAN="$PWD/$RECORD_DIR/storage.tfplan"
 bash scripts/infrastructure/terraform.sh --before-data-key --state-admin "$STATE_ADMIN" plan -no-color -out "$STORAGE_PLAN" > "$RECORD_DIR/storage_plan.txt"
 grep -E '^  # |^Plan:|^No changes' "$RECORD_DIR/storage_plan.txt" || true
-.venv/bin/python -m scripts.infrastructure.state_migration approve-plan --stack storage --plan "$STORAGE_PLAN" --state-admin "$STATE_ADMIN" \
-  --update aws_s3_bucket_lifecycle_configuration.data --update aws_s3_bucket_policy.tls | tee "$RECORD_DIR/approve_plan.txt"
+.venv/bin/python -m scripts.infrastructure.state_migration approve-plan --stack storage --plan "$STORAGE_PLAN" --state-admin "$STATE_ADMIN" --update aws_s3_bucket_lifecycle_configuration.data --update aws_s3_bucket_policy.tls | tee "$RECORD_DIR/approve_plan.txt"
 PLAN_SHA="$(sed -n 's/^plan sha256: //p' "$RECORD_DIR/approve_plan.txt")"
 
 # Step 2: apply exactly that plan file. The typed words name its SHA-256, and the apply runs only if the file still has it (the confirm function checks both). The wrapper refuses a plan that does not match .env and the option.
