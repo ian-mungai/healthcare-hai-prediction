@@ -256,6 +256,54 @@ every_ignored_dockerfile_input_is_generated() {
   [[ $missing -eq 0 ]]
 }
 
+# The analytics image installs the DuckDB extensions and compares each file with its pin (services/analytics/extensions) before it goes on. The layer's own command runs here
+# with a stand-in for the DuckDB program and pins of the stand-in's files, so no extension is downloaded or loaded. The stand-in writes one file for each INSTALL where DuckDB
+# keeps it, the metadata file that DuckDB writes beside it, and the list that the image keeps for COPY. scripts/acquisition/tests/test_publisher_image.py checks the real pin lists.
+extension_dir="$scratch/extensions_case"
+mkdir -p "$extension_dir/bin" "$extension_dir/pins"
+cat > "$extension_dir/bin/duckdb" << 'STUB'
+#!/bin/sh
+folder="$HOME/.duckdb/extensions/$STAND_IN_FOLDER"
+mkdir -p "$folder"
+for name in $(printf '%s' "$2" | tr ';' '\n' | sed -n 's/^ *INSTALL //p'); do
+  [ "$name" = "$STAND_IN_MISSING" ] || printf '%s' "$name$STAND_IN_CHANGE" > "$folder/$name.duckdb_extension"
+  echo metadata > "$folder/$name.duckdb_extension.info"
+done
+if [ -n "$STAND_IN_ADDED" ]; then
+  mkdir -p "$(dirname "$HOME/.duckdb/extensions/$STAND_IN_ADDED")"
+  if [ -n "$STAND_IN_MOVED" ]; then mv "$folder/$STAND_IN_MOVED.duckdb_extension" "$HOME/.duckdb/extensions/$STAND_IN_ADDED"; else echo more > "$HOME/.duckdb/extensions/$STAND_IN_ADDED"; fi
+fi
+case "$2" in COPY*) echo listed > "$HOME/extensions.csv" ;; esac
+STUB
+chmod +x "$extension_dir/bin/duckdb"
+extension_layer() {
+  awk '/^RUN .*duckdb -c "INSTALL / {on = 1; sub(/^RUN /, "")} on {more = sub(/ \\$/, ""); printf "%s", $0; if (!more) exit}' services/analytics/Dockerfile |
+    sed -e "s#/opt/analytics_home#$extension_dir/user#g" -e "s#/opt/analytics/extensions#$extension_dir/pins#g"
+}
+for platform in linux_amd64 linux_arm64; do
+  for name in aws avro httpfs iceberg ui; do
+    printf '%s  %s\n' "$(printf '%s' "$name" | sha256sum | cut -d' ' -f1)" "$extension_dir/user/.duckdb/extensions/v1.0.0/$platform/$name.duckdb_extension"
+  done > "$extension_dir/pins/$platform.sha256"
+done
+# version/platform folder, text added to every file, extension left out, file added below the extension folder, extension that is renamed to that added file; the status of the
+# layer's command. The list is written only after the installed files were the pinned files and every digest matched.
+extension_build() {
+  rm -rf "${extension_dir:?}/user"
+  mkdir "$extension_dir/user"
+  env STAND_IN_FOLDER="$1" STAND_IN_CHANGE="${2:-}" STAND_IN_MISSING="${3:-}" STAND_IN_ADDED="${4:-}" STAND_IN_MOVED="${5:-}" PATH="$extension_dir/bin:$PATH" sh -c "$(extension_layer)" > "$extension_dir/out" 2>&1
+}
+extension_build_passes() { extension_build "$@" && [[ -s "$extension_dir/user/extensions.csv" ]]; }
+# The same stop, before a digest is compared: sha256sum prints a line for each file that it reads.
+extension_list_stops() { extension_build_stops "$@" && grep -qF 'are not exactly the files of' "$extension_dir/out" && ! grep -qE ': (OK|FAILED)' "$extension_dir/out"; }
+# The same stop, with the files of each kind named: the text of a missing file, then the text of an additional one, "" when there is none of that kind.
+extension_list_names() {
+  local folder="$extension_dir/user/.duckdb/extensions" missing="$1" additional="$2"
+  shift 2
+  extension_list_stops "$@" &&
+    [[ "$(grep '^missing: ' "$extension_dir/out")" == "${missing:+missing: $folder/$missing}" && "$(grep '^additional: ' "$extension_dir/out")" == "${additional:+additional: $folder/$additional}" ]]
+}
+extension_build_stops() { ! extension_build "$@" && [[ -d "$extension_dir/user/.duckdb/extensions/$1" && ! -e "$extension_dir/user/extensions.csv" ]]; }
+
 # The installer picks the release of the runner's own platform and fails with a KeyError when the manifest has none, so a job on an arm64 runner broke before its
 # build when uv had no linux_aarch64 release. Each job that runs install_tools.py needs a release of every tool it installs for its own runner platform.
 tools_manifest=config/quality_tools.json
@@ -387,6 +435,20 @@ check "the sign-in comes after the role is assumed and before the image build" d
 check "the push workflow pins every action by SHA" push_pins_every_action_by_sha
 check "the push workflow keeps its minimal permissions and the arm64 runner" push_keeps_minimal_permissions_on_arm
 check "every ignored requirement file of a built image is one lock_env images writes" every_ignored_dockerfile_input_is_generated
+check "the analytics image takes the pinned DuckDB extensions on amd64" extension_build_passes v1.0.0/linux_amd64
+check "the analytics image takes the pinned DuckDB extensions on arm64" extension_build_passes v1.0.0/linux_arm64
+check "the analytics image build stops at a changed extension on amd64" extension_build_stops v1.0.0/linux_amd64 changed
+check "the analytics image build stops at a changed extension on arm64" extension_build_stops v1.0.0/linux_arm64 changed
+for platform in linux_amd64 linux_arm64; do
+  at="v1.0.0/$platform"
+  check "the analytics image build stops before the digests and names a pinned extension that was not installed on ${platform#linux_}" extension_list_names "$at/iceberg.duckdb_extension" "" "$at" "" iceberg
+  check "the analytics image build stops before the digests and names an additional extension on ${platform#linux_}" extension_list_names "" "$at/json.duckdb_extension" "$at" "" "" "$at/json.duckdb_extension"
+  check "the analytics image build stops before the digests and names an additional file of another name on ${platform#linux_}" extension_list_names "" "$at/.hidden" "$at" "" "" "$at/.hidden"
+  check "the analytics image build stops before the digests and names both files of a renamed extension on ${platform#linux_}" extension_list_names "$at/ui.duckdb_extension" "$at/ui2.duckdb_extension" "$at" "" "" "$at/ui2.duckdb_extension" ui
+  check "the analytics image build stops before the digests and names an extension in a second version folder on ${platform#linux_}" extension_list_names "" "v0.9.0/$platform/ui.duckdb_extension" "$at" "" "" "v0.9.0/$platform/ui.duckdb_extension"
+done
+check "the analytics image build stops at extensions of another DuckDB version" extension_build_stops v2.0.0/linux_arm64
+check "the analytics image build stops on a platform without pins" extension_build_stops v1.0.0/linux_other
 check "every tool a workflow installs has a release for the platform of its runner" every_installed_tool_has_a_release_for_its_runner
 check "a missing release is found for --tool value" refused_for separate
 check "a missing release is found for --tool=value" refused_for equals

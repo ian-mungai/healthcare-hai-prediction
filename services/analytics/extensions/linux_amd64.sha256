@@ -1,0 +1,5 @@
+582a2753fe2870199c6dc0325e215c54515a77b15f43b5c96c118e62f8e08708  /opt/analytics_home/.duckdb/extensions/v1.5.6/linux_amd64/aws.duckdb_extension
+b20da226f598bffdca32811b10332b7bf492b20d4ee99096d1bbc02cf72d2f43  /opt/analytics_home/.duckdb/extensions/v1.5.6/linux_amd64/avro.duckdb_extension
+ff36e7d2561e21b958c243c6bd5f6a10cfc055a98ea76c0280b94728b57588e2  /opt/analytics_home/.duckdb/extensions/v1.5.6/linux_amd64/httpfs.duckdb_extension
+2bdd905d59f589443ac6de471be5bd62612622ef57c5efa16ad19686653bf13f  /opt/analytics_home/.duckdb/extensions/v1.5.6/linux_amd64/iceberg.duckdb_extension
+b7f485386913ce33f6f5197c33536115d8c5cf8ab6e6a1aa390d7b87d2234248  /opt/analytics_home/.duckdb/extensions/v1.5.6/linux_amd64/ui.duckdb_extension

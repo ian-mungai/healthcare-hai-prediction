@@ -1,6 +1,6 @@
 # Analytics image: DuckDB 1.5.6 (Python package and CLI) with the Iceberg, S3, AWS and UI extensions installed at build time,
 # and dbt-core 1.11.15 with the dbt-duckdb 1.11.0 adapter for the staging models.
-# The base image is pinned by digest and the wheels by hash; extensions are fetched once here, never at query time.
+# The base image is pinned by digest and the wheels by hash; extensions are fetched once here, checked by SHA-256, never fetched at query time.
 # hai names the services/hai folder, which every build of this image passes as a named build context (infra/services/images.json build_contexts).
 # A named build context replaces the stage of the same name, so this stage only declares the name that COPY --from=hai reads; its base is the pinned
 # base of the next stage.
@@ -30,8 +30,23 @@ ENV DBT_SEND_ANONYMOUS_USAGE_STATS=false \
 
 # Run as an unprivileged user; its home, /opt/analytics_home outside /home, holds the extensions, and the code and AWS profile are mounted at run time.
 RUN install -d -o 10002 -g 10002 /opt/analytics_home
+# DuckDB downloads a gzip file and keeps the decompressed one, so the pins are the SHA-256 of the decompressed files, one list for each platform. The extension repository can
+# replace a file of one DuckDB version. The build then stops until the list has the new digests, taken from
+# https://extensions.duckdb.org/v<DuckDB version>/<platform>/<name>.duckdb_extension.gz after gunzip. The later copy takes the whole folder, so the installed files must first be
+# exactly the pinned files. DuckDB also writes a .duckdb_extension.info file beside each one: metadata with the install time, which is never loaded and has no pin.
+COPY extensions /opt/analytics/extensions
 USER 10002
 RUN HOME=/opt/analytics_home duckdb -c "INSTALL iceberg; INSTALL httpfs; INSTALL avro; INSTALL aws; INSTALL ui;" \
+    && pins="/opt/analytics/extensions/$(basename /opt/analytics_home/.duckdb/extensions/v*/linux_*).sha256" \
+    && lists="$(mktemp -d)" \
+    && find /opt/analytics_home/.duckdb/extensions ! -type d ! -name '*.duckdb_extension.info' > "$lists/installed" \
+    && cut -c67- "$pins" > "$lists/pinned" \
+    && sort -o "$lists/installed" "$lists/installed" \
+    && sort -o "$lists/pinned" "$lists/pinned" \
+    && comm -13 "$lists/installed" "$lists/pinned" > "$lists/missing" \
+    && comm -23 "$lists/installed" "$lists/pinned" > "$lists/additional" \
+    && if [ -s "$lists/missing" ] || [ -s "$lists/additional" ]; then echo "The installed extension files are not exactly the files of $pins:" >&2; sed 's/^/missing: /' "$lists/missing" >&2; sed 's/^/additional: /' "$lists/additional" >&2; exit 1; fi \
+    && sha256sum --check --strict "$pins" \
     && HOME=/opt/analytics_home duckdb -c "COPY (SELECT extension_name, extension_version, install_mode FROM duckdb_extensions() WHERE installed AND extension_name IN ('iceberg', 'httpfs', 'avro', 'aws', 'ui') ORDER BY 1) TO '/opt/analytics_home/extensions.csv'" \
     && cat /opt/analytics_home/extensions.csv
 

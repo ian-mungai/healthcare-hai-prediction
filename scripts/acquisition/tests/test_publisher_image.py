@@ -151,6 +151,33 @@ def test_every_file_the_default_build_copies_exists() -> None:
     check(missing == [], f"the default build copies files that do not exist: {missing}")
 
 
+EXTENSIONS = ("aws", "avro", "httpfs", "iceberg", "ui")
+EXTENSION_PLATFORMS = ("linux_amd64", "linux_arm64")
+
+
+def extension_install() -> str:
+    """The shell command of the one image layer that installs the DuckDB extensions."""
+    installs = [line.removeprefix("RUN ") for line in dockerfile_lines() if line.startswith("RUN ") and "INSTALL " in line]
+    check(len(installs) == 1, f"one layer installs the extensions: {installs}")
+    return installs[0]
+
+
+def test_every_installed_duckdb_extension_has_a_pin_for_each_platform_and_the_locked_engine() -> None:
+    installed = tuple(sorted(re.findall(r"INSTALL (\w+);", extension_install())))
+    check(installed == tuple(sorted(EXTENSIONS)), f"the layer installs the known extensions: {installed}")
+    engine = next(line.split("==")[1].split()[0] for line in analytics_image_requirements().splitlines() if line.startswith("duckdb-cli=="))
+    for platform in EXTENSION_PLATFORMS:
+        lines = (ROOT / f"services/analytics/extensions/{platform}.sha256").read_text(encoding="utf-8").splitlines()
+        rows = [re.fullmatch(r"([0-9a-f]{64})  (\S+)", line) for line in lines]
+        check(all(rows), f"{platform}: each line is a SHA-256, two spaces and a path: {lines}")
+        paths = sorted(row[2] for row in rows if row)
+        check(
+            paths == sorted(f"/opt/analytics_home/.duckdb/extensions/v{engine}/{platform}/{name}.duckdb_extension" for name in installed),
+            f"{platform}: one pin for each installed extension: {paths}",
+        )
+        check(len({row[1] for row in rows if row}) == len(installed), f"{platform}: each extension has a digest of its own")
+
+
 def test_the_publisher_lock_is_read_only_inside_the_conditional_install() -> None:
     lines = dockerfile_lines()
     mentions = [line for line in lines if "requirements.publisher.txt" in line and not line.startswith("#")]
