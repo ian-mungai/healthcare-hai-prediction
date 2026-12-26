@@ -8029,34 +8029,27 @@ def interactive_sessions(env: Env) -> dict[str, bool]:
     }
 
 
-@case("package_folder_guard")
-def package_folder_guard(env: Env) -> dict[str, bool]:
-    """914: dbt_deps and fixture_dbt exclude each other on the package folder, in either order."""
+@case("deps_beside_a_reader")
+def deps_beside_a_reader(env: Env) -> dict[str, bool]:
+    """914: dbt_deps is admitted while a fixture_dbt reads packages, and the other way round: a published package set never changes, so no job waits."""
     hold_forever(env)
     env.start()
     client = env.client()
     alloc = env.allocate(workers=2)
     principal = env.alloc_principal(alloc)
-    case_folder, packages = env.case_folders("a")
-    deps = env.submit(principal, "dbt_deps", "deps", ["deps"], {"packages_host": str(packages)})["attempt_id"]
-    env.wait_phase(deps, ("started",))
-    reader_refused = expect_error(lambda: env.submit(principal, "fixture_dbt", "f", ["build"], env.fixture_params("a")))
-    client.call("cancel", {"attempt_id": deps}, principal)
-    env.wait_ended(deps)
-    reader = env.submit(principal, "fixture_dbt", "f2", ["build"], env.fixture_params("a"))["attempt_id"]
-    env.wait_phase(reader, ("started",))
-    writer_refused = expect_error(lambda: env.submit(principal, "dbt_deps", "deps2", ["deps"], {"packages_host": str(packages)}))
-    client.call("cancel", {"attempt_id": reader}, principal)
-    env.wait_ended(reader)
-    again = env.submit(principal, "dbt_deps", "deps3", ["deps"], {"packages_host": str(packages)})
-    client.call("cancel", {"attempt_id": again["attempt_id"]}, principal)
-    env.wait_ended(again["attempt_id"])
-    return {
-        "fixture_dbt is refused while dbt_deps holds the folder": refused(reader_refused, "refused", "dbt_deps holds"),
-        "dbt_deps is refused while a fixture_dbt reads the folder": refused(writer_refused, "refused", "in use"),
-        "dbt_deps is admitted again when the reader ended": bool(again["attempt_id"]),
-        "the guards are released": all(not g["writer"] and not g["readers"] for g in env.state()["guards"].values()),
-    }
+    _, packages = env.case_folders("a")
+    checks: dict[str, bool] = {}
+    for first, second in (("dbt_deps", "fixture_dbt"), ("fixture_dbt", "dbt_deps")):
+        attempts = []
+        for template in (first, second):
+            arguments, params = (["deps"], {"packages_host": str(packages)}) if template == "dbt_deps" else (["build"], env.fixture_params("a"))
+            attempts.append(env.submit(principal, template, f"{template}-{first}", arguments, params)["attempt_id"])
+            env.wait_phase(attempts[-1], ("started",))
+        checks[f"{second} runs beside {first}"] = env.state()["attempts"][attempts[0]]["phase"] == "started"
+        for attempt in attempts:
+            client.call("cancel", {"attempt_id": attempt}, principal)
+            env.wait_ended(attempt)
+    return checks
 
 
 def pins_script(env: Env, replace_after: float | None = None) -> None:
@@ -8240,7 +8233,6 @@ def snapshot_copy(env: Env) -> dict[str, bool]:
         "the project and the packages are both in the copy": (folder / "project" / "dbt_project.yml").is_file()
         and (folder / "packages" / "dbt_utils").is_dir(),
         "a later write to that package folder does not reach the copy": inside == "select 1" and not (folder / "packages" / "dbt_utils" / "new.sql").exists(),
-        "the reader guard is released": all(not g["readers"] for g in state["guards"].values()),
         "generated folders are not copied": not (folder / "project" / "target").exists(),
     }
 
@@ -8255,10 +8247,8 @@ def snapshot_copy_failures(env: Env) -> dict[str, bool]:
     reply = snapshot_request(env, run)
     env.wait(lambda: env.state()["copies"][reply["copy_id"]]["phase"] == "abandoned", 30, "the failed copy is abandoned")
     state = env.state()
-    checks["error: abandoned, folder removed, nothing published, guard released"] = (
-        not Path(state["copies"][reply["copy_id"]]["folder"]).exists()
-        and state["runs"]["run_a"]["snapshot"] is None
-        and all(not g["readers"] for g in state["guards"].values())
+    checks["error: abandoned, folder removed, nothing published"] = (
+        not Path(state["copies"][reply["copy_id"]]["folder"]).exists() and state["runs"]["run_a"]["snapshot"] is None
     )
     # a cancellation: the run's generation changes while the copy is paused
     instance.mode = "pause"
@@ -8272,10 +8262,8 @@ def snapshot_copy_failures(env: Env) -> dict[str, bool]:
     instance.release.set()
     env.wait(lambda: env.state()["copies"][second["copy_id"]]["phase"] == "abandoned", 30, "the cancelled copy is abandoned")
     state = env.state()
-    checks["cancel: abandoned, folder removed, nothing published, guard released"] = (
-        not Path(state["copies"][second["copy_id"]]["folder"]).exists()
-        and state["runs"]["run_b"]["snapshot"] is None
-        and all(not g["readers"] for g in state["guards"].values())
+    checks["cancel: abandoned, folder removed, nothing published"] = (
+        not Path(state["copies"][second["copy_id"]]["folder"]).exists() and state["runs"]["run_b"]["snapshot"] is None
     )
     stop_hosted(env, instance)
     # the launcher dies during a copy
@@ -8292,14 +8280,6 @@ def snapshot_copy_failures(env: Env) -> dict[str, bool]:
     checks["died during the copy: on restart the folder is removed and the copy abandoned"] = (
         state["copies"][third["copy_id"]]["phase"] == "abandoned" and not folder.exists()
     )
-    checks["the reader guard is released, so dbt_deps is admitted again"] = all(not g["readers"] for g in state["guards"].values())
-    alloc = env.allocate()
-    _, packages = env.case_folders("snap")
-    admitted = env.submit(env.alloc_principal(alloc), "dbt_deps", "deps", ["deps"], {"packages_host": str(packages)})
-    checks["dbt_deps is admitted after the sweep"] = bool(admitted["attempt_id"])
-    env.client().call("cancel", {"attempt_id": admitted["attempt_id"]}, env.alloc_principal(alloc))
-    env.wait_ended(admitted["attempt_id"])
-    env.client().call("release_allocation", {}, env.alloc_principal(alloc))
     stop_hosted(env, plain)
     # the launcher stops between the worker's return and the publication
     instance = host_launcher(env, "stop_before_publish")
@@ -11864,7 +11844,7 @@ ALL_CASES = (
     role_session_history,
     spark_mount_narrowed,
     interactive_sessions,
-    package_folder_guard,
+    deps_beside_a_reader,
     pins_record,
     pins_replaced_before_record,
     snapshot_copy,

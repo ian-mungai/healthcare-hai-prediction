@@ -1259,7 +1259,6 @@ class Template:
     default_seconds: int = 3600
     max_seconds: int = 86400
     reader: bool = False
-    guard: str | None = None
     session: str | None = None
     run_domains: tuple[str, ...] | None = None
     run_modes: tuple[str, ...] | None = None
@@ -1268,7 +1267,7 @@ class Template:
 TEMPLATES: dict[str, Template] = {
     t.name: t
     for t in (
-        Template("dbt_deps", "analytics-dbt", True, ("alloc",), guard="writer", default_seconds=900),
+        Template("dbt_deps", "analytics-dbt", True, ("alloc",), default_seconds=900),
         Template(
             "real_dbt",
             "analytics-dbt",
@@ -1281,7 +1280,7 @@ TEMPLATES: dict[str, Template] = {
             run_modes=("real",),
         ),
         Template("sealed_consumer", "quality", True, ("run",), default_seconds=3600, max_seconds=7200, run_domains=("transform",), run_modes=("real",)),
-        Template("fixture_dbt", "analytics-dbt", True, ("alloc", "run"), guard="reader", default_seconds=3600, run_modes=("fixture", "publish_fixture")),
+        Template("fixture_dbt", "analytics-dbt", True, ("alloc", "run"), default_seconds=3600, run_modes=("fixture", "publish_fixture")),
         Template("fixture_init", "analytics-dbt", True, ("alloc",), default_seconds=900),
         Template("duckdb_helper", "analytics-dbt", True, ("alloc",), default_seconds=900),
         Template("quality_validate", "quality", True, ("alloc", "run"), default_seconds=3600),
@@ -5569,7 +5568,7 @@ class Launcher:
         return not any(str(c["Names"][0]).lstrip("/") == name for c in self.docker.containers(label=f"{LABEL_REGISTRY}={self.registry_id}"))
 
     def finish_attempt(self, state: dict[str, Any], a: dict[str, Any], reason: str, detail: str = "") -> None:
-        """End an attempt: record the reason, release its attempt allocation and guards, update catalog service records."""
+        """End an attempt: record the reason, release its attempt allocation and maintenance fence, update catalog service records."""
         a.update({"phase": "ended", "reason": reason, "ended_at": utc_now(), "detail": detail})
         self.secret_results.pop(a["id"], None)
         if a.get("attempt_alloc"):
@@ -6820,7 +6819,6 @@ class Launcher:
         if problem:
             raise LauncherError(problem, "args")
         handed = self.dry_render(ctx.state, owner, template_name, args, attempt_params, checkout, caller_values(params))
-        self.take_guard(ctx.state, template, attempt_params)
         fenced = (template_name == "gold_publish" and attempt_params.get("job") == "gold_maintenance") or (
             template_name == "pipeline_publish" and attempt_params.get("step") == "maintenance"
         )
@@ -6833,7 +6831,6 @@ class Launcher:
         capture = params.get("capture_dbt_artifacts", False)
         if capture:
             attempt["capture_dbt_artifacts"] = True
-        self.register_guard(ctx.state, template, attempt)
         if fenced:
             self.take_maintenance_fence(ctx.state, ident, attempt, protection)
         return {"attempt_id": attempt["id"], "n": attempt["n"], "deadline_utc": attempt["deadline_utc"]}
@@ -6924,24 +6921,6 @@ class Launcher:
             renderer.interpolated.clear()
         return {name: value for name, value in caller.items() if f"{name}={value}" in environment}
 
-    def guard_folder(self, template: Template, params: Mapping[str, Any]) -> str | None:
-        """The key of the shared package folder a template touches, if any."""
-        if template.guard is None:
-            return None
-        path = params.get("packages_host")
-        return str(Path(str(path)).resolve()) if path else None
-
-    def take_guard(self, state: dict[str, Any], template: Template, params: Mapping[str, Any]) -> None:
-        """Refuse a writer while a reader holds the package folder and a reader while a writer holds it."""
-        folder = self.guard_folder(template, params)
-        if folder is None:
-            return
-        guard = state["guards"].get(folder, {"writer": None, "readers": {}})
-        if template.guard == "writer" and (guard["writer"] or guard["readers"]):
-            raise LauncherError(f"the package folder is in use ({'a writer' if guard['writer'] else 'readers'}); dbt_deps is refused", "refused")
-        if template.guard == "reader" and guard["writer"]:
-            raise LauncherError("dbt_deps holds the package folder; fixture_dbt is refused", "refused")
-
     @staticmethod
     def maintenance_protection(state: Mapping[str, Any]) -> list[dict[str, str]]:
         """The items the maintenance job must protect, from the readers of the registry; refuses when the fence is held or a reader cannot be named.
@@ -6984,17 +6963,6 @@ class Launcher:
             run_lock.write_atomic(folder / "protected.json", json.dumps(document, indent=2, sort_keys=True) + "\n")
         except OSError as error:
             raise LauncherError(f"the protected file of the maintenance job cannot be written: {error.strerror or type(error).__name__}", "refused") from error
-
-    def register_guard(self, state: dict[str, Any], template: Template, attempt: Mapping[str, Any]) -> None:
-        """Record the guard owner at admission."""
-        folder = self.guard_folder(template, attempt["params"])
-        if folder is None:
-            return
-        guard = state["guards"].setdefault(folder, {"writer": None, "readers": {}})
-        if template.guard == "writer":
-            guard["writer"] = attempt["id"]
-        else:
-            guard["readers"][attempt["id"]] = {"at": utc_now()}
 
     def m_cancel(self, ctx: Ctx) -> dict[str, Any]:
         """Persist a cancel intent; the attempt ends through cleanup."""
@@ -9651,19 +9619,13 @@ class Launcher:
                 return {"state": copy["phase"], "copy_id": copy["copy_id"]}
         checkout = self.check_checkout(str(ctx.params.get("checkout") or self.cfg.root))
         packages = self.renderer_for(checkout).allowed(str(ctx.params["packages_host"]), "packages_host")
-        guard_key = str(packages.resolve())
-        guard = ctx.state["guards"].setdefault(guard_key, {"writer": None, "readers": {}})
-        if guard["writer"]:
-            raise LauncherError("dbt_deps holds the package folder; the snapshot copy is refused", "refused")
         copy_id = new_id("cp")
-        guard["readers"][copy_id] = {"at": utc_now()}
         folder = self.cfg.runs_root / run_id / "snapshots" / copy_id
         ctx.state["copies"][copy_id] = {
             "copy_id": copy_id,
             "run": run_id,
             "generation": int(entry.get("generation", 1)),
             "phase": "copying",
-            "guard": guard_key,
             "folder": str(folder),
             "cancel_requested": False,
             "created_at": utc_now(),
@@ -9742,14 +9704,13 @@ class Launcher:
             if publishable:
                 copy.update({"phase": "complete", "dbt_tree_sha256": value["dbt_tree_sha256"]})
                 run["snapshot"] = key
-                state["guards"][copy["guard"]]["readers"].pop(key, None)
                 return
             copy["phase"] = "abandoning"
             copy["reason"] = "cancelled" if key in self.copy_cancel or copy["cancel_requested"] else f"error: {failure_text(value)}"
         self.copy_cancel.discard(key)
 
     def advance_copies(self, state: dict[str, Any], actions: list[Callable[[], None]]) -> None:
-        """Cancel copies whose run changed; remove the folder of an abandoning copy and release its guard once it is gone."""
+        """Cancel copies whose run changed; remove the folder of an abandoning copy."""
         for copy_id, copy in state["copies"].items():
             run = state["runs"].get(copy["run"])
             if copy["phase"] == "copying" and (run is None or run["state"] != "held" or int(run.get("generation", 1)) != copy["generation"]):
@@ -9770,7 +9731,7 @@ class Launcher:
         return not folder.exists()
 
     def on_rmcopy(self, key: str, outcome: str, value: Any) -> None:
-        """The folder is gone: the copy is ``abandoned`` and its reader guard is released."""
+        """The folder is gone: the copy is ``abandoned``."""
         copy_id = key.split(":", 1)[1]
         if outcome != "ok" or not value:
             return
@@ -9779,19 +9740,17 @@ class Launcher:
             if copy is None or copy["phase"] != "abandoning":
                 return
             copy["phase"] = "abandoned"
-            state["guards"][copy["guard"]]["readers"].pop(copy_id, None)
 
     def sweep_copies(self) -> None:
-        """On start, a ``copying`` or ``abandoning`` record has no live worker: remove its folder, abandon it, release its guard; remove unnamed folders."""
+        """On start, a ``copying`` or ``abandoning`` record has no live worker: remove its folder and abandon it; remove unnamed folders."""
         with self.tx() as state:
             named = set()
-            for copy_id, copy in state["copies"].items():
+            for copy in state["copies"].values():
                 if copy["phase"] in ("copying", "abandoning"):
                     folder = Path(copy["folder"])
                     self.remove_tree(folder)
                     copy["phase"] = "abandoned"
                     copy["reason"] = copy.get("reason") or "launcher restart"
-                    state["guards"].get(copy["guard"], {"readers": {}})["readers"].pop(copy_id, None)
                 named.add(str(copy["folder"]))
             for run_id, run in state["runs"].items():
                 snapshots = self.cfg.runs_root / run_id / "snapshots"
