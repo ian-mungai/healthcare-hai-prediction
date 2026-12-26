@@ -749,6 +749,7 @@
     "dbt/macros/county_health_columns.sql",
     "dbt/macros/features/care_compare_alignment.sql",
     "dbt/macros/features/cmi_years.sql",
+    "dbt/macros/features/exact_units.sql",
     "dbt/macros/features/hai_outcome_columns.sql",
     "dbt/macros/features/hospital_alignment.sql",
     "dbt/macros/features/scd2.sql",

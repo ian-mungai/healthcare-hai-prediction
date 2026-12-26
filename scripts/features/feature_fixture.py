@@ -20,7 +20,7 @@ import hashlib
 import importlib
 import json
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
@@ -29,7 +29,6 @@ FIRST_YEAR = 2022
 GOLD_RUN = "gold_0000ab01"
 SNAPSHOT_BASE = 7_000_000_000_000_000_000
 HAI_PARTS = ("SIR", "CIL", "CIU", "OBSERVED", "PREDICTED")
-LONG_DIGITS = 0.12345678901234567
 # The planted spine keys by scenario (version 1 and 2 share them unless a scenario is removed in version 2).
 PLANTED = {
     "plain": "990001:2023",
@@ -92,15 +91,43 @@ BOUND_CASES = (
     ("BND26", "c036_above_upper", {"total_salaries_adjusted": 10000010.0}),
     ("BND27", "c036_zero_fte", {"fte_employees_on_payroll": 0.0}),
     ("BND28", "c036_negative_fte", {"fte_employees_on_payroll": -10.0}),
+    # The bounds of C036 apply to the salaries of 365 days: 9200 per FTE in 92 days are 36500 a year, and 260000 are more than 1000000.
+    ("BND29", "c036_short_report_inside", {"total_salaries_adjusted": 92000.0, "reporting_days": 92}),
+    ("BND30", "c036_short_report_above_upper", {"total_salaries_adjusted": 2600000.0, "reporting_days": 92}),
+    # Yearly salaries per FTE that are exactly a bound, and one cent outside it, for reports of other lengths and for a staff count with decimals.
+    ("BND31", "c036_366_days_on_lower", {"total_salaries_adjusted": 732000.0, "fte_employees_on_payroll": 73.0, "reporting_days": 366}),
+    ("BND32", "c036_366_days_below_lower", {"total_salaries_adjusted": 731999.99, "fte_employees_on_payroll": 73.0, "reporting_days": 366}),
+    ("BND33", "c036_3_days_on_upper", {"total_salaries_adjusted": 6000000.0, "fte_employees_on_payroll": 730.0, "reporting_days": 3}),
+    ("BND34", "c036_3_days_above_upper", {"total_salaries_adjusted": 6000000.01, "fte_employees_on_payroll": 730.0, "reporting_days": 3}),
+    ("BND35", "c036_decimal_fte_on_lower", {"total_salaries_adjusted": 146300.0, "fte_employees_on_payroll": 73.15, "reporting_days": 73}),
+    ("BND36", "c036_decimal_fte_below_lower", {"total_salaries_adjusted": 146299.99, "fte_employees_on_payroll": 73.15, "reporting_days": 73}),
+    ("BND37", "without_reporting_days", {"reporting_days": 0.0}),
+    ("BND38", "missing_reporting_days", {"reporting_days": None}),
+    ("BND39", "negative_reporting_days", {"reporting_days": -5}),
+    # The largest usable amount is 1 trillion: a yearly amount on it, one cent beyond it either way, a ratio of two larger amounts, a staff count far above it
+    # in a long report, and an amount with more decimals than an amount may have.
+    ("BND40", "c051_on_largest", {"total_bad_debt_expense": 1000000000000.0}),
+    ("BND41", "c051_above_largest", {"total_bad_debt_expense": 1000000000000.01}),
+    ("BND42", "c051_below_negative_largest", {"total_bad_debt_expense": -1000000000000.01}),
+    ("BND43", "c049_both_above_largest", {"cost_of_charity_care": 100000000000000.02, "total_costs": 100000000000000.01}),
+    ("BND44", "c036_staff_above_largest", {"fte_employees_on_payroll": 1e18, "reporting_days": 17015}),
+    ("BND45", "c055_too_many_decimals", {"cost_to_charge_ratio": 0.123456789}),
+    # A blank numerator beside each other cause: a denominator above the largest amount, one of zero, a report without days, and all of them at once.
+    ("BND46", "c049_blank_impossible_denominator", {"cost_of_charity_care": None, "total_costs": 2000000000000.0}),
+    ("BND47", "c049_blank_zero_denominator", {"cost_of_charity_care": None, "total_costs": 0.0}),
+    ("BND48", "c036_blank_without_days", {"total_salaries_adjusted": None, "reporting_days": None}),
+    ("BND49", "c041_blank_every_cause", {"total_discharges_v_xviii_xix_unknown": None, "total_bed_days_available": 2000000000000.0, "reporting_days": 0}),
 )
 # Package 3 cases (design 2.5, 2.6, 2.10 and 2.11). Hospital 990009 has windows 2022 to 2024, hospital 990010 windows 2022 and 2023 and hospital 990011
-# the window 2023, hospital 990012 the window 2023 after two reports of one period that disagree. Every value is synthetic; the expected results are worked
-# out by hand in scripts/features/derived_column_cases.py.
+# the window 2023, hospital 990012 the window 2023 after two reports of one period that disagree and hospital 990017 the window 2023 after two reports of one
+# period whose shares differ and round to one number. Every value is synthetic; the expected results are worked out by hand in
+# scripts/features/derived_column_cases.py.
 DERIVED_CCN = "990009"
 GAP_CCN = "990010"
 NEGATIVE_CCN = "990011"
 CONFLICT_CCN = "990012"
-DERIVED_WINDOWS = {DERIVED_CCN: (2022, 2023, 2024), GAP_CCN: (2022, 2023), NEGATIVE_CCN: (2023,), CONFLICT_CCN: (2023,)}
+NEAR_CCN = "990017"
+DERIVED_WINDOWS = {DERIVED_CCN: (2022, 2023, 2024), GAP_CCN: (2022, 2023), NEGATIVE_CCN: (2023,), CONFLICT_CCN: (2023,), NEAR_CCN: (2023,)}
 # (report, ccn, fiscal year, denominator, numerator). 990009: window 2022 has two reports a year apart, window 2023 a report with a zero denominator.
 # 990010: window 2022 has one report, window 2023 two reports three years apart. 990011: a negative denominator. 990012: two reports of the period 2021 with
 # different shares (a conflict), then one of 2022.
@@ -114,6 +141,9 @@ DERIVED_REPORTS = (
     ("DR7", CONFLICT_CCN, 2021, 10000.0, 1000.0),
     ("DR8", CONFLICT_CCN, 2021, 10000.0, 2000.0),
     ("DR9", CONFLICT_CCN, 2022, 10000.0, 3000.0),
+    ("DR10", NEAR_CCN, 2021, 10000.0, 5000.0),
+    ("DR11", NEAR_CCN, 2022, 100000000.03, 100000000.02),
+    ("DR12", NEAR_CCN, 2022, 100000000.04, 100000000.03),
 )
 # (snapshot period end, beds, operating rooms, control type, registered nurses) of 990009: the own snapshot of window 2022 ends 2021-12-31; the row ending
 # on the start of window 2023 is never read for that window. The nurses are 400 on 200 beds, 50 on 0 beds and 0 on 150 beds (an RN count of 0 is missing).
@@ -235,9 +265,10 @@ CONTEXT_IMPACT = (
     (2022, "average_daily_census", "."),
     (2022, "urgeo", "RURAL"),
 )
-# Cost reports of 990021 (year, beds, type of control) and its occupational-mix surveys (end, RN hours, a second copy's RN hours): the latest report before the
-# window 2022 leaves both blank, and the latest survey before the window 2023 has no hours.
-CONTEXT_REPORTS = ((2020, 100.0, "2"), (2021, None, None), (2022, 110.0, "4"))
+# Cost reports of 990021 (year, stored number of days, beds, type of control, depreciation cost) and its occupational-mix surveys (end, RN hours, a second
+# copy's RN hours): the latest report before the window 2022 leaves the three values and the days blank, the one before the window 2024 has a depreciation cost
+# and no days, and the latest survey before the window 2023 has no hours.
+CONTEXT_REPORTS = ((2020, 365, 100.0, "2", 900.0), (2021, None, None, None, None), (2022, 73, 110.0, "4", 200.0), (2023, None, 120.0, "4", 300.0))
 CONTEXT_SURVEYS = ((date(2021, 6, 30), None, 9.0), (date(2022, 6, 30), None, None))
 # WONDER deaths of the single-race database: (county, year, deaths). None is a suppressed count, whose token columns read Suppressed.
 CONTEXT_WONDER = (("28001", 2020, 15.0), ("28001", 2021, None), ("28003", 2020, None), ("28003", 2021, 17.0))
@@ -264,6 +295,29 @@ HHS_VALUES: dict[str, Sequence[float | str | None]] = {
     "previous_day_admission_influenza_confirmed_7_day_sum": [None] * 52 + [100.0],
     "all_adult_hospital_inpatient_bed_occupied_7_day_avg": [50.0] * 4 + [None] * 49,
     "all_adult_hospital_inpatient_beds_7_day_avg": [100.0] * 4 + [None] * 49,
+}
+# The cost reports of hospital 990005: record number, first day, last day and stored number of days, and the amounts that each of them holds.
+LENGTH_REPORTS = (
+    ("LEN-NONE", date(2018, 1, 1), date(2018, 12, 31), None),
+    ("LEN-ZERO", date(2019, 1, 1), date(2019, 12, 31), 0),
+    ("LEN-365", date(2020, 10, 1), date(2021, 9, 30), 365),
+    ("LEN-92", date(2021, 10, 1), date(2021, 12, 31), 92),
+)
+# Two reports of hospital 990020 that end on one day and give 36.5 discharges per bed and year: record number, first day and number of days.
+SAME_RATE_REPORTS = (("LEN-91", date(2022, 10, 2), 91), ("LEN-92B", date(2022, 10, 1), 92))
+LENGTH_AMOUNTS = {
+    "total_days_v_xviii_xix_unknown": 5000.0,
+    "total_discharges_v_xviii_xix_unknown": 1000.0,
+    "contract_labor_direct_patient_care": 9200.0,
+    "total_bad_debt_expense": 460.0,
+    "depreciation_cost": 920.0,
+    "total_salaries_adjusted": 4600000.0,
+    "total_bed_days_available": 11960.0,
+    "number_of_beds": 130.0,
+    "fte_employees_on_payroll": 300.0,
+    "number_of_interns_and_residents_fte": 12.0,
+    "health_information_technology_designated_assets": 700.0,
+    "cost_to_charge_ratio": 0.25,
 }
 Rows = dict[str, list[dict[str, Any]]]
 INSERT_SQL = 'insert into main."{table}" ({names}) values ({marks})'
@@ -334,7 +388,7 @@ def snapshot(ccn: str, period_end: date, **values: Any) -> dict[str, Any]:
 
 
 def domain_report(
-    number: str, year: int, denominator: float | None, numerator: float, ccn: str = DOMAIN_CCN, overrides: dict[str, float] | None = None
+    number: str, year: int, denominator: float | None, numerator: float, ccn: str = DOMAIN_CCN, overrides: Mapping[str, float | None] | None = None
 ) -> dict[str, Any]:
     """One cost report of the domain cases: every floored denominator and every share numerator at the given values. The liabilities, assets and salaries
     of the ratio controls sit inside their bounds (0.5 and 50000 per FTE); ``overrides`` replaces named amounts, as the bound cases do."""
@@ -467,6 +521,44 @@ def derived_rows(rows: Rows) -> None:
                 "rucc_key": f"rucc-{vintage}-{county}",
                 "rucc_code": code,
                 "is_connecticut": False,
+            }
+        )
+
+
+def report_length_rows(rows: Rows) -> None:
+    """Four cost reports of hospital 990005 with the same amounts and another number of days: a full year, no usable number twice and the last quarter of
+    2021, the latest report before the window 2022. Then the two reports of hospital 990020 with one yearly rate and different lengths."""
+    for number, start, end, days in LENGTH_REPORTS:
+        rows["fct_cost_report"].append(
+            {
+                "rpt_rec_num": number,
+                "ccn": "990005",
+                "provider_ccn_raw": "990005",
+                "period_begin": start,
+                "period_end": end,
+                "file_fiscal_year": end.year,
+                "fiscal_year": end.year,
+                "reporting_days": days,
+                "type_of_control": "2",
+                "provider_type": "1",
+                "member_sha256": f"cost-{number}",
+                **LENGTH_AMOUNTS,
+            }
+        )
+    for number, start, days in SAME_RATE_REPORTS:
+        rows["fct_cost_report"].append(
+            {
+                "rpt_rec_num": number,
+                "ccn": TIE_CCN,
+                "provider_ccn_raw": TIE_CCN,
+                "period_begin": start,
+                "period_end": date(2022, 12, 31),
+                "file_fiscal_year": 2022,
+                "fiscal_year": 2022,
+                "reporting_days": days,
+                "total_discharges_v_xviii_xix_unknown": 100.0,
+                "total_bed_days_available": 1000.0,
+                "member_sha256": f"cost-{number}",
             }
         )
 
@@ -670,7 +762,7 @@ def unpublished_rows(rows: Rows) -> None:
                 "value_key": f"impact-{year}:{field}",
             }
         )
-    for year, beds, control in CONTEXT_REPORTS:
+    for year, days, beds, control, depreciation in CONTEXT_REPORTS:
         rows["fct_cost_report"].append(
             {
                 "rpt_rec_num": f"U{year}",
@@ -680,9 +772,10 @@ def unpublished_rows(rows: Rows) -> None:
                 "period_end": date(year, 12, 30),
                 "file_fiscal_year": year,
                 "fiscal_year": year,
-                "reporting_days": 365,
+                "reporting_days": days,
                 "number_of_beds": beds,
                 "type_of_control": control,
+                "depreciation_cost": depreciation,
                 "member_sha256": f"cost-U{year}",
             }
         )
@@ -852,8 +945,8 @@ def gold_rows(version: int = 1) -> Rows:
                 "is_label_held": False,
             }
         )
-    # Cost report (C001 beds as a 17-digit double, C002 type of control as a code): one report ends the day before 2022, one on the window start of 2022.
-    for number, ending, beds in (("R1", date(2021, 12, 31), LONG_DIGITS + 120), ("R2", date(2022, 1, 1), 999.0)):
+    # Cost report (C001 beds with 8 decimals, C002 type of control as a code): one report ends the day before 2022, one on the window start of 2022.
+    for number, ending, beds in (("R1", date(2021, 12, 31), 120.12345678), ("R2", date(2022, 1, 1), 999.0)):
         rows["fct_cost_report"].append(
             {
                 "rpt_rec_num": number,
@@ -951,6 +1044,7 @@ def gold_rows(version: int = 1) -> Rows:
     tie_rows(rows)
     context_rows(rows)
     unpublished_rows(rows)
+    report_length_rows(rows)
     source_date_rows(rows)
     for measure in ("PSI_90", "PSI_13"):
         for year in range(2020, 2025):

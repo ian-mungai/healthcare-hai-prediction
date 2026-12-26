@@ -143,7 +143,16 @@ RECIPE_EXTRAS = {
     "shortage_measures": (),
 }
 RECIPE_RULES = {
-    "cost_report_measures": {"value", "code", "ratio", "per_day", "ratio_per_day_denominator"},
+    "cost_report_measures": {
+        "value",
+        "code",
+        "ratio",
+        "per_day",
+        "per_year",
+        "ratio_per_year",
+        "ratio_per_day_denominator",
+        "ratio_per_year_per_day_denominator",
+    },
     "impact_measures": {"value", "code", "ratio"},
     "mup_measures": {"value", "ratio", "drg_share", "hold"},
     "occmix_measures": {"value", "ratio", "none"},
@@ -157,7 +166,10 @@ REQUIRED_ROLES = {
     "code": {"value"},
     "ratio": {"numerator", "denominator"},
     "per_day": {"numerator", "divisor"},
+    "per_year": {"value", "divisor"},
+    "ratio_per_year": {"numerator", "denominator", "divisor"},
     "ratio_per_day_denominator": {"numerator", "denominator", "divisor"},
+    "ratio_per_year_per_day_denominator": {"numerator", "denominator", "divisor"},
     "drg_share": {"numerator", "denominator"},
     "ratio_of_sums": {"numerator", "denominator"},
     "sum_of_weekly_sums": {"value"},
@@ -176,6 +188,9 @@ REQUIRED_ROLES = {
 MMD_PARENT_CONTROL = "C258"
 # Metadata a group must carry on at least one of its rows, by rule (the grouping, period and suppression rules of the archived models).
 REQUIRED_GROUP_METADATA = {
+    "per_year": ("period",),
+    "ratio_per_year": ("period",),
+    "ratio_per_year_per_day_denominator": ("period",),
     "ratio_of_sums": ("group_by", "period"),
     "sum_of_weekly_sums": ("group_by", "period"),
     "mean_of_weekly_averages": ("group_by", "period"),

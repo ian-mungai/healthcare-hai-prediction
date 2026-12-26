@@ -2,7 +2,9 @@
 -- worked out here from literal control lists and, for the cost report, from the report periods of int_cost_report_measures and fct_cost_report:
 -- a log is the natural log of the value and null when the value is not above 0; a change is the value of the latest period that ends before the window start
 -- minus that of the period before it, and null when either value is null, when there is no second period or when the two period ends are more than 18
--- months apart. A change row carries the latest period end in period_end and the earlier one in previous_period_end; both end before the start.
+-- months apart. A change row carries the latest period end in period_end and the earlier one in previous_period_end; both end before the start. Reports of
+-- one period disagree when their exact fractions differ, worked out here in whole numbers from the reported amounts and days, because two rates can round to
+-- one quotient. A log or a change repeats the one operation of the model on the same stored numbers, so it is held for equality without a tolerance.
 
 with
 
@@ -51,25 +53,42 @@ wanted as (
         and measure_control in ('C038', 'C057')
 ),
 
-reports as (
-    -- Periods of the cost report as the spine model groups them: one value per control and period end, null when the reports of one period disagree.
+fractions as (
+    -- The dividend and the divisor of every value that is kept: C028 is by day of the denominator, the other three are plain ratios.
     select
         measures.ccn,
         measures.measure_control,
+        measures.value_number,
         reports.period_end,
         case
-            when count(distinct coalesce(measures.value_code, measures.value_number::varchar)) > 1 then null
-            else max(measures.value_number)
-        end as value_number
+            when measures.value_number is not null
+                then {{ exact_units('measures.numerator') }} * (case when measures.measure_control = 'C028' then reports.reporting_days else 1 end)
+        end as dividend,
+        case when measures.value_number is not null then {{ exact_units('measures.denominator') }} end as divisor
     from {{ ref('int_cost_report_measures') }} as measures
     inner join {{ ref('fct_cost_report') }} as reports on measures.rpt_rec_num = reports.rpt_rec_num
     where
         measures.ccn is not null
         and measures.measure_control in ('C028', 'C040', 'C045', 'C054')
+),
+
+reports as (
+    -- Periods of the cost report as the spine model groups them: one value per control and period end, null when the reports of one period disagree.
+    select
+        ccn,
+        measure_control,
+        period_end,
+        case
+            when
+                count(distinct cast(dividend // gcd(dividend, divisor) as varchar) || '/' || cast(divisor // gcd(dividend, divisor) as varchar)) > 1
+                then null
+            else max(value_number)
+        end as value_number
+    from fractions
     group by
-        measures.ccn,
-        measures.measure_control,
-        reports.period_end
+        ccn,
+        measure_control,
+        period_end
 ),
 
 ranked as (
@@ -125,8 +144,7 @@ left join derived
         and expected.derived_field = derived.field
 where
     derived.alignment_key is null
-    or (derived.value_number is null) <> (expected.expected_value is null)
-    or abs(derived.value_number - expected.expected_value) > 0.000000001
+    or derived.value_number is distinct from expected.expected_value
 union all
 -- The as-of rule and the gap rule of every change row, including the occupational-mix survey, which the arithmetic above does not recompute.
 select

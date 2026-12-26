@@ -2,7 +2,7 @@
 
     .venv/bin/python -m scripts.features.derived_column_cases <run folder> [--output <report.json>]
 
-The run folder is one that ``features_build`` filled from the fixture rows of ``feature_fixture`` (hospitals 990009, 990010 and 990011 and the rows
+The run folder is one that ``features_build`` filled from the fixture rows of ``feature_fixture`` (hospitals 990009 to 990012 and 990017 and the rows
 ``derived_rows`` writes, and the hospitals and rows of ``context_rows`` and ``unpublished_rows``). The expected value of every column in every case is worked
 out below from the fixture numbers and the arithmetic of design 2.5, 2.6, 2.10 and 2.11, not from the models: a model that ignores the window start, fills a
 gap year, drops the true zero of C069 or logs a value that is not above 0 fails here. The build itself runs the dbt tests ``assert_spine_pos_derived_fields``,
@@ -28,6 +28,7 @@ CCN = feature_fixture.DERIVED_CCN
 GAP = feature_fixture.GAP_CCN
 NEGATIVE = feature_fixture.NEGATIVE_CCN
 CONFLICT = feature_fixture.CONFLICT_CCN
+NEAR = feature_fixture.NEAR_CCN
 # The wide hospital-window columns by spine key: (ORs per 100 beds, log beds, ownership class, log CMI cases, CMI change, RNs per bed); None is a null.
 # 990009 has 400 nurses on 200 beds (2.0), 50 nurses on 0 beds (null: no beds) and 0 nurses on 150 beds (null: an RN count of 0 is missing, while the
 # 0 operating rooms of the same row stay 0). 990005 has 400 nurses and no bed count (null). 990001 has no nurse count at all (null).
@@ -45,7 +46,7 @@ CHANGE_2022 = {
     "c054": 2000 / 10000 - 500 / 20000,
     "c045": 2000 / 10000 - 500 / 20000,
     "c040": 10000 / 10000 - 10000 / 20000,
-    "c028": 10 / (10000 / 365) - 10 / (20000 / 365),
+    "c028": 10 * 365 / 10000 - 10 * 365 / 20000,
 }
 HOSPITAL: dict[str, dict[str, float | None]] = {
     f"{CCN}:2022": {"c038__value_log": math.log(10000), "c057__value_log": 0.0, **{f"{key}__value_change": value for key, value in CHANGE_2022.items()}},
@@ -63,6 +64,8 @@ HOSPITAL: dict[str, dict[str, float | None]] = {
         "c040__value_change": 0.0,
         "c028__value_change": 0.0,
     },
+    # The two reports of 2022 have different fractions for every one of the four values; the shares (C045, C054) of both round to 0.9999999999.
+    f"{NEAR}:2023": {"c038__value_log": None, "c057__value_log": 0.0, **{f"{key}__value_change": None for key in CHANGE_2022}},
 }
 # The occupational-mix survey change of RN hours: no earlier survey for 2022, then 11.5 minus 10.0 for the next two windows.
 RNHR_CHANGE = {f"{CCN}:2022": None, f"{CCN}:2023": 1.5, f"{CCN}:2024": 1.5}
@@ -183,6 +186,10 @@ UNPUBLISHED: dict[tuple[str, str, str, str], tuple[str | None, float | None, str
     ("990021:2023", "cost_report", "C001", "value"): (None, 110.0, None, date(2022, 12, 30)),
     ("990021:2022", "cost_report", "C002", "value"): (None, None, HIDDEN, date(2021, 12, 30)),
     ("990021:2023", "cost_report", "C002", "value"): ("4", None, None, date(2022, 12, 30)),
+    # A yearly amount: blank in a report without days, 200 in 73 days, and an amount in a report without days.
+    ("990021:2022", "cost_report", "C058", "value"): (None, None, HIDDEN, date(2021, 12, 30)),
+    ("990021:2023", "cost_report", "C058", "value"): (None, 1000.0, None, date(2022, 12, 30)),
+    ("990021:2024", "cost_report", "C058", "value"): (None, None, "no_reporting_days", date(2023, 12, 30)),
     ("990021:2022", "occupational_mix", "C030", "rnhr"): (None, 9.0, None, date(2021, 6, 30)),
     ("990021:2023", "occupational_mix", "C030", "rnhr"): (None, None, HIDDEN, date(2022, 6, 30)),
 }
@@ -231,11 +238,11 @@ WINDOW_SQL = (
 WIDE_SQL = "select spine_key, {columns} from {table}"
 
 
-def same(found: float | None, wanted: float | None) -> bool:
-    """Whether two values agree: both null, or both numbers equal to 12 digits."""
-    if found is None or wanted is None:
-        return found is None and wanted is None
-    return math.isclose(found, wanted, rel_tol=1e-12, abs_tol=1e-12)
+def same(found: float | None, wanted: float | None, name: str = "") -> bool:
+    """Whether two values agree: both null or the same double. A log may differ by one unit in its last place, because two math libraries may round it apart."""
+    if found is None or wanted is None or "log" not in name:
+        return found == wanted
+    return abs(found - wanted) <= math.ulp(wanted)
 
 
 def window_cases(report: Any, connection: Any) -> None:
@@ -250,7 +257,7 @@ def window_cases(report: Any, connection: Any) -> None:
             wanted,
             strict=True,
         )
-        if not (got == want if isinstance(want, str) else same(got, want))
+        if not (got == want if isinstance(want, str) else same(got, want, name))
     )
     report.case(
         "E01",
@@ -319,7 +326,7 @@ def derived_cases(report: Any, connection: Any) -> None:
         names = sorted({f"{name}__number" for entry in wanted.values() for name in entry})
         rows = {row[0]: dict(zip(names, row[1:], strict=True)) for row in connection.execute(WIDE_SQL.format(columns=", ".join(names), table=table)).fetchall()}
         wrong = sorted(
-            f"{key} {name}" for key, entry in wanted.items() for name, want in entry.items() if not same(rows.get(key, {}).get(f"{name}__number"), want)
+            f"{key} {name}" for key, entry in wanted.items() for name, want in entry.items() if not same(rows.get(key, {}).get(f"{name}__number"), want, name)
         )
         report.case("E01", tag, f"{table}: {label}", not wrong and set(wanted) <= set(rows), wrong=wrong[:6])
 
@@ -386,7 +393,7 @@ def unpublished_cases(report: Any, connection: Any) -> None:
     for source, tag, name in (
         ("medicare_inpatient", "HV1", "a hidden Medicare inpatient value and a sepsis share without all its case groups"),
         ("ipps_impact", "HV2", "a dot or a blank in the latest impact file"),
-        ("cost_report", "HV3", "a blank in the latest cost report"),
+        ("cost_report", "HV3", "a blank in the latest cost report, also of a yearly amount, and a yearly amount without days"),
         ("occupational_mix", "HV4", "the latest survey without hours; a copy with hours comes before a copy without"),
     ):
         wrong = {

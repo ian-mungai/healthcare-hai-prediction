@@ -64,6 +64,7 @@ HELD_SOURCES: tuple[str, list[Row]] = (
     "spine_key varchar, measure_source varchar",
     [("T1:2023", source) for source in ("places", "geographic_variation", "wonder", "mmd")],
 )
+WINDOW_STARTS: tuple[str, list[Row]] = ("window_start date", [(date(2023, 1, 1),)])
 
 
 def cte_texts(model: str) -> dict[str, str]:
@@ -305,8 +306,13 @@ def places_text_probe() -> Probe:
     return Probe(
         "places_text",
         "int_spine_county_measures.sql",
-        ("joined", "candidates"),
-        {"spine_geos": (geos, [("T1:2023", date(2023, 1, 1), "13001")]), "held_sources": HELD_SOURCES, "control_periods": (periods, held)},
+        ("field_latest", "joined", "candidates"),
+        {
+            "spine_geos": (geos, [("T1:2023", date(2023, 1, 1), "13001")]),
+            "held_sources": HELD_SOURCES,
+            "window_starts": WINDOW_STARTS,
+            "control_periods": (periods, held),
+        },
         "control_periods",
         "select spine_key, is_conflict, value_number from candidates order by spine_key",
         wanted,
@@ -335,10 +341,11 @@ def places_edition_probe() -> Probe:
     return Probe(
         "places_edition",
         "int_spine_county_measures.sql",
-        ("joined", "candidates"),
+        ("field_latest", "joined", "candidates"),
         {
             "spine_geos": (geos, [("T1:2023", date(2023, 1, 1), "09001"), ("T1:2023", date(2023, 1, 1), "09120")]),
             "held_sources": HELD_SOURCES,
+            "window_starts": WINDOW_STARTS,
             "control_periods": (periods, held),
         },
         "control_periods",
@@ -366,10 +373,11 @@ def places_two_keys_probe() -> Probe:
     return Probe(
         "places_two_keys",
         "int_spine_county_measures.sql",
-        ("joined", "candidates"),
+        ("field_latest", "joined", "candidates"),
         {
             "spine_geos": (geos, [("T1:2023", date(2023, 1, 1), "09001"), ("T1:2023", date(2023, 1, 1), "09120")]),
             "held_sources": HELD_SOURCES,
+            "window_starts": WINDOW_STARTS,
             "control_periods": (periods, held),
         },
         "control_periods",
@@ -397,10 +405,11 @@ def places_equal_keys_probe() -> Probe:
     return Probe(
         "places_equal_keys",
         "int_spine_county_measures.sql",
-        ("joined", "candidates"),
+        ("field_latest", "joined", "candidates"),
         {
             "spine_geos": (geos, [("T1:2023", date(2023, 1, 1), "09001"), ("T1:2023", date(2023, 1, 1), "09120")]),
             "held_sources": HELD_SOURCES,
+            "window_starts": WINDOW_STARTS,
             "control_periods": (periods, held),
         },
         "control_periods",
@@ -428,8 +437,13 @@ def places_suppressed_probe() -> Probe:
     return Probe(
         "places_suppressed",
         "int_spine_county_measures.sql",
-        ("joined", "candidates"),
-        {"spine_geos": (geos, [("T1:2023", date(2023, 1, 1), "09001")]), "held_sources": HELD_SOURCES, "control_periods": (periods, held)},
+        ("field_latest", "joined", "candidates"),
+        {
+            "spine_geos": (geos, [("T1:2023", date(2023, 1, 1), "09001")]),
+            "held_sources": HELD_SOURCES,
+            "window_starts": WINDOW_STARTS,
+            "control_periods": (periods, held),
+        },
         "control_periods",
         "select spine_key, is_conflict, value_text from candidates order by spine_key",
         wanted,
@@ -458,8 +472,13 @@ def source_probe() -> Probe:
     return Probe(
         "county_source",
         "int_spine_county_measures.sql",
-        ("joined", "candidates", "chosen"),
-        {"spine_geos": (geos, [("T1:2023", date(2023, 1, 1), "13001")]), "held_sources": HELD_SOURCES, "control_periods": (periods, held)},
+        ("field_latest", "joined", "candidates", "chosen"),
+        {
+            "spine_geos": (geos, [("T1:2023", date(2023, 1, 1), "13001")]),
+            "held_sources": HELD_SOURCES,
+            "window_starts": WINDOW_STARTS,
+            "control_periods": (periods, held),
+        },
         "control_periods",
         "select spine_key, measure_source, period_end, value_number from chosen order by spine_key",
         wanted,
@@ -592,7 +611,11 @@ def built_ties(report: CaseRecorder, run_folder: Path) -> None:
             "where spine_key = ? and measure_source = 'places' and field = 'DIABETES:AgeAdjPrv'",
             [key],
         ).fetchall()
-        found_reasons = dict(connection.execute("select measure_control, domain_reason from int_cost_report_domain_checks group by all").fetchall())
+        found_reasons = dict(
+            connection.execute(
+                "select measure_control, domain_reason from int_cost_report_domain_checks where domain_reason is not null group by all"
+            ).fetchall()
+        )
     finally:
         connection.close()
     report.case(

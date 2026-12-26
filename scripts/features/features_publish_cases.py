@@ -34,13 +34,13 @@ REPORT_ROOT = Path("data/e2e/feature_store")
 MODE = "publish_fixture"
 WIDE = "feature_matrix_hospital"
 WINDOW = "feature_matrix_hospital_window"
-EXACT = 120.12345678901234567
+EXACT = 60833.333333333336
 Check = dict[str, bool]
 Case = Callable[["Features"], Check]
 STAMP = ""
 COLUMN_TYPES = "DESCRIBE {table}"
 DROP_TABLE = "DROP TABLE IF EXISTS {table} PURGE"
-SELECT_VALUE = "SELECT c001__value__number FROM {table} VERSION AS OF {snapshot} WHERE spine_key = '990001:2022'"
+SELECT_VALUE = "SELECT c036__value__number FROM {table} VERSION AS OF {snapshot} WHERE spine_key = '990005:2022'"
 COUNT_NULLS = "SELECT count(*) FROM {table} VERSION AS OF {snapshot} WHERE {column} IS NULL"
 HAS_KEY = "SELECT count(*) FROM {table} VERSION AS OF {snapshot} WHERE spine_key = '{key}'"
 INPUT_ROWS = "SELECT features_run_id, gold_run_id, feature_schema_sha256, hai_outcome_controls_sha256 FROM {table} VERSION AS OF {snapshot}"

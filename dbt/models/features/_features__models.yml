@@ -826,10 +826,17 @@ models:
   - name: int_cost_report_measures
     description: >
       One row per cost report and registry measure control of the cost-report recipe, computed by the cost-report recipe (failure modes 339 and 340): value, code, ratio, per_day
-      (numerator over reporting days) or ratio_per_day_denominator (numerator over the denominator per reporting day).
+      (numerator over reporting days), per_year (an amount that adds up over time, scaled to 365 days: the amount times 365 over the reporting days),
+      ratio_per_year (the numerator scaled to 365 days over the denominator, a level such as staff), ratio_per_day_denominator (numerator over the
+      denominator per reporting day) or ratio_per_year_per_day_denominator (the numerator scaled to 365 days over the denominator per reporting day).
       A zero or missing denominator gives a null value_number, never infinity. Staging a measure does not make it a
       predictor; review_decision is the registry's. A value outside the domain or below the floor that the recipe states for its control is
-      removed: value_number is null and domain_status names the cause. A report that leaves the value or numerator blank keeps its row without a value.
+      removed: value_number is null and domain_status names the cause. A report that leaves the value or numerator blank keeps its row without a value and
+      without a fraction, so an older report never stands in for it. An amount is usable when its absolute value is at most 1 trillion and it has at most
+      15 significant digits and at most 8 decimals, so every amount up to 1 trillion with cents is exact. Any other amount is impossible: each measure that
+      reads it beside a reported numerator has no value and no fraction, has the status out_of_domain and is counted once in int_cost_report_domain_checks. The
+      bounds are held against the exact fraction of the stored amounts. Silver stores an amount as a double, which keeps 15 significant digits for sure: a
+      published amount with more digits can lose some of them in silver, and this promise starts at the stored value.
     meta:
       classification: Public
     columns:
@@ -848,11 +855,11 @@ models:
         data_tests: [not_null]
       - name: rule
         data_type: varchar
-        description: 'The recipe rule: value, code, ratio, per_day or ratio_per_day_denominator.'
+        description: 'The recipe rule: value, code, ratio, per_day, per_year, ratio_per_year, ratio_per_day_denominator or ratio_per_year_per_day_denominator.'
         data_tests:
           - accepted_values:
               arguments:
-                values: [code, per_day, ratio, ratio_per_day_denominator, value]
+                values: [code, per_day, per_year, ratio, ratio_per_day_denominator, ratio_per_year, ratio_per_year_per_day_denominator, value]
       - name: review_decision
         data_type: varchar
         description: The registry control's review decision, from dim_registry_control; null when the control has none.
@@ -862,26 +869,37 @@ models:
                 values: [hold_definition, retain_conditional]
       - name: numerator
         data_type: double
-        description: The amount of the recipe's value or numerator column; null for a code rule.
+        description: The amount of the recipe's value or numerator column, as reported; null for a code rule.
       - name: denominator
         data_type: double
-        description: The amount of the recipe's denominator column (ratio and ratio_per_day_denominator); null for the other rules.
+        description: The amount of the recipe's denominator column (every ratio rule); null for the other rules.
       - name: value_code
         data_type: varchar
         description: The published code of a code rule (type of control or provider type); null for the other rules.
       - name: value_number
         data_type: double
-        description: The value by the rule; null for a code rule and for a zero or missing denominator or reporting-day count.
+        description: >
+          The value by the rule, worked out from value_fraction alone: its two parts as doubles, divided once. It is the double nearest to the exact value when
+          neither part is above 2^53 (9,007,199,254,740,992), so an amount that the rule leaves as it is keeps its stored double. With a larger part it is
+          less than 3 units in the last place from the exact value and never outside the domain. Null for a code rule, for a zero or missing denominator, for
+          every status except in_domain and, for a rule by day or year, without a number of days above 0.
+      - name: value_fraction
+        data_type: varchar
+        description: >
+          The value before any bound as a fraction of whole numbers in lowest terms, such as 5/2, worked out from the stored amounts without rounding. Two
+          reports have one rate exactly when they have one fraction. Null for a code rule, for a blank numerator, for an impossible amount, for a zero
+          or missing denominator and, for a rule by day or year, without a number of days above 0.
       - name: domain_status
         data_type: varchar
         description: >
-          in_domain (the value is kept, or the control states no domain and no floor), not_published (the report leaves the value or numerator blank), out_of_domain (the value lay outside the recipe's domain and is removed)
-          or denominator_not_positive (the denominator is missing or not above the recipe's floor and the value is removed).
+          The first of these causes that applies: not_published (the report leaves the value or numerator blank), out_of_domain for an impossible amount,
+          denominator_not_positive (the denominator is missing or not above the recipe's floor), no_reporting_days (a rule by day or year and a report without
+          a number of days above 0), out_of_domain for a value outside the recipe's domain. The value is removed for each of them. in_domain when none applies.
         data_tests:
           - not_null
           - accepted_values:
               arguments:
-                values: [in_domain, not_published, out_of_domain, denominator_not_positive]
+                values: [in_domain, not_published, out_of_domain, denominator_not_positive, no_reporting_days]
       - name: measure_key
         data_type: varchar
         description: Report record number and measure control.
@@ -890,8 +908,9 @@ models:
   - name: int_cost_report_domain_checks
     description: >
       One row per cost-report control that states a domain or a denominator floor in the recipe and per fiscal year: how many rows int_cost_report_measures
-      evaluated, how many it removed as out of domain and how many it removed for a missing or non-positive denominator, with the rule and its reason. The
-      features build writes these rows into its receipt, so each run shows how many source rows each rule removed.
+      evaluated, how many it removed as out of domain and how many it removed for a missing or non-positive denominator, with the rule and its reason. A
+      control without a domain and a floor has a row only for a fiscal year with an impossible amount. The features build writes these rows into its receipt,
+      so each run shows how many source rows each rule removed.
     meta:
       classification: Public
     columns:
@@ -907,7 +926,7 @@ models:
         description: The number of measure rows of the control in that fiscal year; a report with a blank numerator is not counted.
       - name: rows_out_of_domain
         data_type: bigint
-        description: The rows whose value lay outside the domain and was removed.
+        description: The rows whose value was removed because it lay outside the domain or an amount was impossible.
       - name: rows_bad_denominator
         data_type: bigint
         description: The rows whose denominator was missing or not above the floor and whose value was removed.
@@ -922,7 +941,7 @@ models:
         description: The floor the denominator must be above; null when the control states none.
       - name: domain_reason
         data_type: varchar
-        description: The reasons of the recipe rows of the control, separated by a semicolon.
+        description: The reasons of the recipe rows of the control, separated by a semicolon; null when the control states no domain and no floor.
       - name: check_key
         data_type: varchar
         description: Measure control and fiscal year.
@@ -1363,8 +1382,9 @@ models:
       reports, IPPS impact files, Medicare inpatient summaries, occupational-mix surveys). Each takes the latest
       period that ends before the HAI window starts: the report period, the rule fiscal year (Oct 1 to Sep 30, most
       final stage), the data year or the survey. Values that disagree for one period are held; occupational-mix copies
-      within 0.0001 count as one value. A latest period without a value gives no value and value_note names the reason;
-      an older period never stands in for it. Age in months, no limit; no eligibility choice.
+      within 0.0001 count as one value, and numbers of cost reports are held against each other as exact fractions. Cost report
+      amounts that add up over time are scaled to 365 days, also before they are divided by staff or beds (the per_year rules). A latest period without a value
+      gives no value and value_note names the reason; an older period never stands in for it. Age in months, no limit; no eligibility choice.
       Rows of the reviewed log and change fields (dbt/seeds/features/derived_fields.csv) sit beside them: a log is the natural log of the value (null when the value
       is not above 0); a change is the value of the chosen period minus that of the period before it (null when either is missing or the two period ends are more
       than 18 months apart).
@@ -1450,13 +1470,14 @@ models:
         data_type: varchar
         description: >
           Why the chosen period has no value: not_published (blank or marked as missing in the source), case_group_not_published (one of the
-          listed DRGs has no published count), denominator_not_positive (the denominator is zero, missing or not above the recipe's floor) or
-          out_of_domain (outside the recipe's domain); null when it has a value, without a period and when its values disagree. A log or change row
+          listed DRGs has no published count), denominator_not_positive (the denominator is zero, missing or not above the recipe's floor),
+          no_reporting_days (a cost report value by day or year without a number of days above 0) or out_of_domain (outside the recipe's domain or worked out
+          from an impossible amount); null when it has a value, without a period and when its values disagree. A log or change row
           carries the note of its parent.
         data_tests:
           - accepted_values:
               arguments:
-                values: [case_group_not_published, denominator_not_positive, not_published, out_of_domain]
+                values: [case_group_not_published, denominator_not_positive, no_reporting_days, not_published, out_of_domain]
       - name: age_months
         data_type: bigint
         description: Calendar months from the period end to the window start, kept without a limit; null without a period.

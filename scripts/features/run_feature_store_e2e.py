@@ -36,6 +36,7 @@ import importlib
 import importlib.util
 import io
 import json
+import math
 import re
 import shutil
 import sys
@@ -69,7 +70,9 @@ SUITE_FOLDER = "data_contracts/great_expectations/features"
 # The launcher jobs the publish_offline mode needs: the mode stays pending until the launcher defines them.
 Step = dict[str, Any]
 ZERO_COUNT = 'select count(*) from feature_matrix_county_measures where "{column}" = 0'
-PARQUET_VALUE = "select c001__value__number from read_parquet('{file}') where c001__value__number is not null order by 1 limit 1"
+# The yearly salaries by staff of a 92-day report, 4600000 * 365 / (92 * 300): a double that needs 17 significant digits.
+EXACT = 60833.333333333336
+PARQUET_VALUE = "select c036__value__number from read_parquet('{file}') where spine_key = '990005:2022'"
 PARQUET_SCHEMA = "select name, logical_type from parquet_schema('{file}')"
 
 
@@ -1193,6 +1196,20 @@ def derived_field_cases(report: Report, base: Path, schema: dict[str, Any]) -> N
         right,
         error=error[:120],
         found=sorted(set(wanted) & (set(hospital) | set(care))),
+    )
+    yearly = {row["measure_control"].lower() for row in schema_module.read_seed(ROOT, "cost_report_measures_recipe") if "per_year" in row["rule"]}
+    unscaled = [
+        name
+        for name, column in columns_of(schema, "feature_matrix_hospital").items()
+        if name.split("__value")[0] in yearly and "scaled to 365 days" not in column["description"]
+    ]
+    report.case(
+        "R7",
+        "G16",
+        "the description of every cost report column of a yearly amount, its log included, names the 365 days",
+        len(yearly) == 7 and not unscaled,
+        controls=sorted(yearly),
+        unscaled=unscaled,
     )
     plain = planted_root(base, "derived_plain", with_rules(log_fields=[], change_fields=[], ordinal_fields=[], computed_fields=[]), narrow_sets)
     plain_schema, _ = attempt(plain)
@@ -2649,6 +2666,96 @@ def source_date_cases(report: Report, connection: Any) -> None:
     report.case("E14", "HW7", "the wide table carries the sums of full years only", matrix == [(52.0, None, 151.0, None)], matrix=matrix)
 
 
+def report_length_cases(report: Report, connection: Any) -> None:
+    """The cost report values of hospital 990005 by report length: an amount that adds up over time is for 365 days, every other value is as reported. The
+    wanted number is one quotient of two whole numbers, which is the double nearest to the exact value."""
+    found: dict[str, dict[str, tuple[float | None, str]]] = {}
+    for number, control, value, status in rows(
+        connection, "select rpt_rec_num, measure_control, value_number, domain_status from int_cost_report_measures where ccn = '990005' and rule <> 'code'"
+    ):
+        found.setdefault(number, {})[control] = (value, status)
+    amounts = {"C035": 9200, "C037": 5000, "C038": 1000, "C051": 460, "C058": 920}
+    others = {"C001": 130.0, "C027": 300.0, "C029": 12.0, "C040": 5000 / 11960, "C042": 5.0, "C055": 0.25, "C056": 700.0}
+    salary, yearly_salary, throughput = 4600000 / 300, 4600000 * 365 / (300 * 92), 1000 * 365 / 11960
+    quarter = {control: value for control, (value, _) in found["LEN-92"].items()}
+    report.case(
+        "E14",
+        "CL1",
+        "the yearly amounts of a 92-day report are scaled to 365 days",
+        all(quarter[control] == amount * 365 / 92 for control, amount in amounts.items()),
+        found={control: quarter[control] for control in amounts},
+    )
+    report.case(
+        "E14",
+        "CL2",
+        "a ratio of two amounts, a count at one time, a reported ratio and a value by day of a 92-day report are not scaled",
+        {control: quarter[control] for control in others} == others and (quarter["C039"], quarter["C028"]) == (5000 / 92, 300 * 92 / 11960),
+        found={control: quarter[control] for control in (*others, "C028", "C039")},
+    )
+    report.case(
+        "E14",
+        "CL3",
+        "a 365-day report keeps every amount as reported",
+        {control: found["LEN-365"][control][0] for control in amounts | others} == amounts | others,
+        found={control: found["LEN-365"][control][0] for control in amounts},
+    )
+    without = {number: {control: found[number][control] for control in amounts} for number in ("LEN-NONE", "LEN-ZERO")}
+    report.case(
+        "E14",
+        "CL4",
+        "a report without a usable number of days gives no yearly amount and the reason, and keeps its other values",
+        all(row == dict.fromkeys(amounts, (None, "no_reporting_days")) for row in without.values())
+        and all(found[number][control] == (value, "in_domain") for number in without for control, value in others.items()),
+        found=without,
+    )
+    matrix = rows(
+        connection,
+        "select c038__value__number, c042__value__number, c036__value__number, c041__value__number, c038__value_log__number "
+        "from feature_matrix_hospital where spine_key = '990005:2022'",
+    )
+    discharges = 1000 * 365 / 92
+    wanted = (discharges, 5.0, yearly_salary, throughput)
+    report.case(
+        "E14",
+        "CL5",
+        "the wide table carries the scaled discharges, their log, the unscaled length of stay and the yearly salaries by staff and discharges by bed",
+        # Two math libraries may round a log apart in its last place.
+        len(matrix) == 1 and matrix[0][:4] == wanted and abs((matrix[0][4] or 0.0) - math.log(discharges)) <= math.ulp(math.log(discharges)),
+        matrix=matrix,
+    )
+    by_days = ("C028", "C036", "C039", "C041")
+    levels = {number: {control: found[number][control] for control in by_days} for number in ("LEN-365", "LEN-92", "LEN-NONE", "LEN-ZERO")}
+    report.case(
+        "E14",
+        "CL6",
+        "the salaries by staff and the discharges by bed of a 92-day report are for 365 days",
+        (levels["LEN-92"]["C036"][0], levels["LEN-92"]["C041"][0]) == (yearly_salary, throughput),
+        found=levels["LEN-92"],
+    )
+    report.case(
+        "E14",
+        "CL7",
+        "a 365-day report keeps its salaries by staff and its discharges by bed",
+        (levels["LEN-365"]["C036"][0], levels["LEN-365"]["C041"][0]) == (salary, throughput),
+        found=levels["LEN-365"],
+    )
+    report.case(
+        "E14",
+        "CL8",
+        "a report without a usable number of days gives no value by day or by year of a ratio and the reason",
+        all(levels[number] == dict.fromkeys(by_days, (None, "no_reporting_days")) for number in ("LEN-NONE", "LEN-ZERO")),
+        found={number: levels[number] for number in ("LEN-NONE", "LEN-ZERO")},
+    )
+    same_rate = rows(connection, "select c041__value__number, c038__value__number from feature_matrix_hospital where spine_key = '990020:2023'")
+    report.case(
+        "E14",
+        "CL9",
+        "two reports of 91 and 92 days with one end and one yearly rate of discharges by bed agree, and their different yearly discharges are held",
+        same_rate == [(36.5, None)],
+        found=same_rate,
+    )
+
+
 def build_cases(report: Report, build: LocalBuild, base: Path) -> None:
     """The cases that need the fixture build."""
     started = time.monotonic()
@@ -2790,10 +2897,16 @@ def build_cases(report: Report, build: LocalBuild, base: Path) -> None:
             "E16",
             "B2",
             "a 17-significant-digit double passes through the wide table exactly",
-            hospital["990001:2022"] == 120.12345678901234567 and hospital["990001:2023"] == 999.0,
+            rows(connection, "select c036__value__number from feature_matrix_hospital where spine_key = '990005:2022'") == [(EXACT,)],
         )
-        report.case("E14", "C1", "a cost report that ends on the window start is not used for that window", hospital["990001:2022"] != 999.0)
+        report.case(
+            "E14",
+            "C1",
+            "a cost report that ends on the window start is not used for that window",
+            (hospital["990001:2022"], hospital["990001:2023"]) == (120.12345678, 999.0),
+        )
         source_date_cases(report, connection)
+        report_length_cases(report, connection)
         zeros = sum(
             rows(connection, ZERO_COUNT.format(column=column))[0][0]
             for column in [
@@ -3022,8 +3135,8 @@ def export_cases(report: Report, staging: Path, folder: Path, base: Path) -> Non
             "E10",
             "B2",
             "the exported Parquet keeps the 17-digit double and the timestamp with time zone",
-            read is not None and read[0] == 120.12345678901234567 and "isAdjustedToUTC=1" in str(read_types.get("event_timestamp")),
-            exact=read is not None and read[0] == 120.12345678901234567,
+            read is not None and read[0] == EXACT and "isAdjustedToUTC=1" in str(read_types.get("event_timestamp")),
+            exact=read is not None and read[0] == EXACT,
         )
     finally:
         connection.close()

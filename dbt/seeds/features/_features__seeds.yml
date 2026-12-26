@@ -555,8 +555,8 @@ seeds:
   - name: frozen_hospital_controls
     description: >
       The 98 source, control and field rows the hospital alignment carried at e918ed7: cost_report_measures (30), impact_measures (12), mup_measures
-      (50) and occmix_measures (6), with each retired rule and column. int_spine_hospital_measures must carry exactly these rows and the formula
-      recipes must give these rules and columns.
+      (50) and occmix_measures (6), with each rule and column. The rules are the retired ones, except that seven yearly cost report amounts are now
+      scaled to 365 days. int_spine_hospital_measures must carry exactly these rows and the formula recipes must give these rules and columns.
     config:
       column_types:
         measure_source: varchar
@@ -576,7 +576,9 @@ seeds:
       - name: field
         description: The field the alignment row reports (value for a cost report, the impact or Medicare inpatient field, the occupational-mix output column; none when the control has none).
       - name: rule
-        description: The retired rule (value, code, ratio, per_day, ratio_per_day_denominator, drg_share or hold); empty for occupational mix.
+        description: >
+          The rule of the control (value, code, ratio, per_day, per_year, ratio_per_year, ratio_per_day_denominator, ratio_per_year_per_day_denominator,
+          drg_share or hold); empty for occupational mix.
       - name: value_column
         description: The retired numerator column or field; empty when there is none.
       - name: denominator_column

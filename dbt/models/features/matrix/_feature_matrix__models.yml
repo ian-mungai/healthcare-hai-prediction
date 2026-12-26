@@ -316,19 +316,19 @@ models:
         description: "Control C029, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
       - name: c035__value__number
         data_type: double
-        description: "Control C035, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
+        description: "Control C035, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none. The value is scaled to 365 days with the number of days of the report; null also when the report has no usable number of days."
       - name: c036__value__number
         data_type: double
-        description: "Control C036, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
+        description: "Control C036, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none. The value is scaled to 365 days with the number of days of the report; null also when the report has no usable number of days."
       - name: c037__value__number
         data_type: double
-        description: "Control C037, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
+        description: "Control C037, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none. The value is scaled to 365 days with the number of days of the report; null also when the report has no usable number of days."
       - name: c038__value__number
         data_type: double
-        description: "Control C038, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
+        description: "Control C038, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none. The value is scaled to 365 days with the number of days of the report; null also when the report has no usable number of days."
       - name: c038__value_log__number
         data_type: double
-        description: "Control C038, source cost_report, field value_log: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none.Natural log of field value; null when value is not positive."
+        description: "Control C038, source cost_report, field value_log: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none.Natural log of field value; null when value is not positive. The value is scaled to 365 days with the number of days of the report; null also when the report has no usable number of days."
       - name: c039__value__number
         data_type: double
         description: "Control C039, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
@@ -340,7 +340,7 @@ models:
         description: "Control C040, source cost_report, field value_change: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none.Field value of the latest period minus that of the period before it, both ending before the window start; null when either is missing, when there is no second period or when the two period ends are more than 18 months apart."
       - name: c041__value__number
         data_type: double
-        description: "Control C041, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
+        description: "Control C041, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none. The value is scaled to 365 days with the number of days of the report; null also when the report has no usable number of days."
       - name: c042__value__number
         data_type: double
         description: "Control C042, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
@@ -367,7 +367,7 @@ models:
         description: "Control C050, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
       - name: c051__value__number
         data_type: double
-        description: "Control C051, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
+        description: "Control C051, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none. The value is scaled to 365 days with the number of days of the report; null also when the report has no usable number of days."
       - name: c052__value__number
         data_type: double
         description: "Control C052, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
@@ -394,7 +394,7 @@ models:
         description: "Control C057, source cost_report, field value_log: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none.Natural log of field value; null when value is not positive."
       - name: c058__value__number
         data_type: double
-        description: "Control C058, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
+        description: "Control C058, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none. The value is scaled to 365 days with the number of days of the report; null also when the report has no usable number of days."
       - name: c001__beds__number
         data_type: double
         description: "Control C001, source ipps_impact, field beds: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
@@ -2946,10 +2946,10 @@ models:
         description: "Control C034, source occupational_mix, field rn_paid_hour_wage: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
       - name: c035__value__number
         data_type: double
-        description: "Control C035, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
+        description: "Control C035, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none. The value is scaled to 365 days with the number of days of the report; null also when the report has no usable number of days."
       - name: c037__value__number
         data_type: double
-        description: "Control C037, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
+        description: "Control C037, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none. The value is scaled to 365 days with the number of days of the report; null also when the report has no usable number of days."
       - name: c038__medicare_bills__number
         data_type: double
         description: "Control C038, source ipps_impact, field medicare_bills: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
@@ -2958,10 +2958,10 @@ models:
         description: "Control C038, source medicare_inpatient, field tot_dschrgs: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
       - name: c038__value__number
         data_type: double
-        description: "Control C038, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
+        description: "Control C038, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none. The value is scaled to 365 days with the number of days of the report; null also when the report has no usable number of days."
       - name: c038__value_log__number
         data_type: double
-        description: "Control C038, source cost_report, field value_log: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none.Natural log of field value; null when value is not positive."
+        description: "Control C038, source cost_report, field value_log: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none.Natural log of field value; null when value is not positive. The value is scaled to 365 days with the number of days of the report; null also when the report has no usable number of days."
       - name: c039__value__number
         data_type: double
         description: "Control C039, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
@@ -2976,7 +2976,7 @@ models:
         description: "Control C040, source cost_report, field value_change: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none.Field value of the latest period minus that of the period before it, both ending before the window start; null when either is missing, when there is no second period or when the two period ends are more than 18 months apart."
       - name: c041__value__number
         data_type: double
-        description: "Control C041, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
+        description: "Control C041, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none. The value is scaled to 365 days with the number of days of the report; null also when the report has no usable number of days."
       - name: c042__tot_days__number
         data_type: double
         description: "Control C042, source medicare_inpatient, field tot_days: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
@@ -4206,10 +4206,10 @@ models:
         description: "Control C034, source occupational_mix, field rn_paid_hour_wage: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
       - name: c035__value__number
         data_type: double
-        description: "Control C035, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
+        description: "Control C035, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none. The value is scaled to 365 days with the number of days of the report; null also when the report has no usable number of days."
       - name: c037__value__number
         data_type: double
-        description: "Control C037, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
+        description: "Control C037, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none. The value is scaled to 365 days with the number of days of the report; null also when the report has no usable number of days."
       - name: c038__medicare_bills__number
         data_type: double
         description: "Control C038, source ipps_impact, field medicare_bills: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
@@ -4218,10 +4218,10 @@ models:
         description: "Control C038, source medicare_inpatient, field tot_dschrgs: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
       - name: c038__value__number
         data_type: double
-        description: "Control C038, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
+        description: "Control C038, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none. The value is scaled to 365 days with the number of days of the report; null also when the report has no usable number of days."
       - name: c038__value_log__number
         data_type: double
-        description: "Control C038, source cost_report, field value_log: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none.Natural log of field value; null when value is not positive."
+        description: "Control C038, source cost_report, field value_log: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none.Natural log of field value; null when value is not positive. The value is scaled to 365 days with the number of days of the report; null also when the report has no usable number of days."
       - name: c039__value__number
         data_type: double
         description: "Control C039, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
@@ -4236,7 +4236,7 @@ models:
         description: "Control C040, source cost_report, field value_change: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none.Field value of the latest period minus that of the period before it, both ending before the window start; null when either is missing, when there is no second period or when the two period ends are more than 18 months apart."
       - name: c041__value__number
         data_type: double
-        description: "Control C041, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
+        description: "Control C041, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none. The value is scaled to 365 days with the number of days of the report; null also when the report has no usable number of days."
       - name: c042__tot_days__number
         data_type: double
         description: "Control C042, source medicare_inpatient, field tot_days: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
@@ -5466,10 +5466,10 @@ models:
         description: "Control C034, source occupational_mix, field rn_paid_hour_wage: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
       - name: c035__value__number
         data_type: double
-        description: "Control C035, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
+        description: "Control C035, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none. The value is scaled to 365 days with the number of days of the report; null also when the report has no usable number of days."
       - name: c037__value__number
         data_type: double
-        description: "Control C037, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
+        description: "Control C037, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none. The value is scaled to 365 days with the number of days of the report; null also when the report has no usable number of days."
       - name: c038__medicare_bills__number
         data_type: double
         description: "Control C038, source ipps_impact, field medicare_bills: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
@@ -5478,10 +5478,10 @@ models:
         description: "Control C038, source medicare_inpatient, field tot_dschrgs: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
       - name: c038__value__number
         data_type: double
-        description: "Control C038, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
+        description: "Control C038, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none. The value is scaled to 365 days with the number of days of the report; null also when the report has no usable number of days."
       - name: c038__value_log__number
         data_type: double
-        description: "Control C038, source cost_report, field value_log: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none.Natural log of field value; null when value is not positive."
+        description: "Control C038, source cost_report, field value_log: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none.Natural log of field value; null when value is not positive. The value is scaled to 365 days with the number of days of the report; null also when the report has no usable number of days."
       - name: c039__value__number
         data_type: double
         description: "Control C039, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
@@ -5496,7 +5496,7 @@ models:
         description: "Control C040, source cost_report, field value_change: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none.Field value of the latest period minus that of the period before it, both ending before the window start; null when either is missing, when there is no second period or when the two period ends are more than 18 months apart."
       - name: c041__value__number
         data_type: double
-        description: "Control C041, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
+        description: "Control C041, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none. The value is scaled to 365 days with the number of days of the report; null also when the report has no usable number of days."
       - name: c042__tot_days__number
         data_type: double
         description: "Control C042, source medicare_inpatient, field tot_days: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
@@ -6726,10 +6726,10 @@ models:
         description: "Control C034, source occupational_mix, field rn_paid_hour_wage: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
       - name: c035__value__number
         data_type: double
-        description: "Control C035, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
+        description: "Control C035, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none. The value is scaled to 365 days with the number of days of the report; null also when the report has no usable number of days."
       - name: c037__value__number
         data_type: double
-        description: "Control C037, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
+        description: "Control C037, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none. The value is scaled to 365 days with the number of days of the report; null also when the report has no usable number of days."
       - name: c038__medicare_bills__number
         data_type: double
         description: "Control C038, source ipps_impact, field medicare_bills: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
@@ -6738,10 +6738,10 @@ models:
         description: "Control C038, source medicare_inpatient, field tot_dschrgs: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
       - name: c038__value__number
         data_type: double
-        description: "Control C038, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
+        description: "Control C038, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none. The value is scaled to 365 days with the number of days of the report; null also when the report has no usable number of days."
       - name: c038__value_log__number
         data_type: double
-        description: "Control C038, source cost_report, field value_log: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none.Natural log of field value; null when value is not positive."
+        description: "Control C038, source cost_report, field value_log: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none.Natural log of field value; null when value is not positive. The value is scaled to 365 days with the number of days of the report; null also when the report has no usable number of days."
       - name: c039__value__number
         data_type: double
         description: "Control C039, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
@@ -6756,7 +6756,7 @@ models:
         description: "Control C040, source cost_report, field value_change: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none.Field value of the latest period minus that of the period before it, both ending before the window start; null when either is missing, when there is no second period or when the two period ends are more than 18 months apart."
       - name: c041__value__number
         data_type: double
-        description: "Control C041, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
+        description: "Control C041, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none. The value is scaled to 365 days with the number of days of the report; null also when the report has no usable number of days."
       - name: c042__tot_days__number
         data_type: double
         description: "Control C042, source medicare_inpatient, field tot_days: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
@@ -7986,10 +7986,10 @@ models:
         description: "Control C034, source occupational_mix, field rn_paid_hour_wage: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
       - name: c035__value__number
         data_type: double
-        description: "Control C035, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
+        description: "Control C035, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none. The value is scaled to 365 days with the number of days of the report; null also when the report has no usable number of days."
       - name: c037__value__number
         data_type: double
-        description: "Control C037, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
+        description: "Control C037, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none. The value is scaled to 365 days with the number of days of the report; null also when the report has no usable number of days."
       - name: c038__medicare_bills__number
         data_type: double
         description: "Control C038, source ipps_impact, field medicare_bills: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
@@ -7998,10 +7998,10 @@ models:
         description: "Control C038, source medicare_inpatient, field tot_dschrgs: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
       - name: c038__value__number
         data_type: double
-        description: "Control C038, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
+        description: "Control C038, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none. The value is scaled to 365 days with the number of days of the report; null also when the report has no usable number of days."
       - name: c038__value_log__number
         data_type: double
-        description: "Control C038, source cost_report, field value_log: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none.Natural log of field value; null when value is not positive."
+        description: "Control C038, source cost_report, field value_log: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none.Natural log of field value; null when value is not positive. The value is scaled to 365 days with the number of days of the report; null also when the report has no usable number of days."
       - name: c039__value__number
         data_type: double
         description: "Control C039, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
@@ -8016,7 +8016,7 @@ models:
         description: "Control C040, source cost_report, field value_change: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none.Field value of the latest period minus that of the period before it, both ending before the window start; null when either is missing, when there is no second period or when the two period ends are more than 18 months apart."
       - name: c041__value__number
         data_type: double
-        description: "Control C041, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
+        description: "Control C041, source cost_report, field value: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none. The value is scaled to 365 days with the number of days of the report; null also when the report has no usable number of days."
       - name: c042__tot_days__number
         data_type: double
         description: "Control C042, source medicare_inpatient, field tot_days: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."

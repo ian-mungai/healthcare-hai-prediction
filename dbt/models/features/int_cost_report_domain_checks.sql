@@ -1,7 +1,8 @@
--- One row per cost-report control that states a domain or a floor in the recipe and per fiscal year: the rows evaluated (a blank numerator is not), the
--- rows whose value was removed because it lay outside the domain and the rows whose value was removed because the denominator was missing or not above
--- the floor. The counts come from the domain_status that int_cost_report_measures writes; assert_cost_report_domain_counts recomputes them from the
--- amounts. The features build copies these rows into its receipt.
+-- One row per cost-report control that states a domain or a floor in the recipe and per fiscal year: the rows evaluated (a blank numerator is not), the rows
+-- whose value was removed because it lay outside the domain or an amount was impossible and the rows whose value was removed because the denominator was
+-- missing or not above the floor. A control without a domain and a floor has a row for each fiscal year with an impossible amount. The counts come from the
+-- domain_status that int_cost_report_measures writes; assert_cost_report_domain_counts recomputes them from the amounts. The features build copies these rows
+-- into its receipt.
 
 with
 
@@ -42,7 +43,10 @@ select
     any_value(checked_controls.domain_reason) as domain_reason,
     measures.measure_control || ':' || coalesce(measures.fiscal_year::varchar, 'none') as check_key
 from measures
-inner join checked_controls on measures.measure_control = checked_controls.measure_control
+left join checked_controls on measures.measure_control = checked_controls.measure_control
 group by
     measures.measure_control,
     measures.fiscal_year
+having
+    count(checked_controls.measure_control) > 0
+    or count(*) filter (where measures.domain_status = 'out_of_domain') > 0

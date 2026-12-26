@@ -67,7 +67,8 @@ controls as (
 ),
 
 cost as (
-    -- The latest report by period end; reports ending the same day with different values are a conflict, a blank is not [578].
+    -- The latest report by period end; reports ending the same day with different values are a conflict, a blank is not [578]. The numbers
+    -- are held against each other as exact fractions, because the quotients are rounded.
     select
         'cost_report' as measure_source,
         measures.ccn,
@@ -82,7 +83,8 @@ cost as (
         -- A ratio without a floor has no status for a zero or missing denominator.
         coalesce(min(nullif(measures.domain_status, 'in_domain')), 'denominator_not_positive') as value_note,
         count(distinct measures.rpt_rec_num) as period_copy_count,
-        count(distinct coalesce(measures.value_code, measures.value_number::varchar)) > 1 as is_conflict
+        count(distinct measures.value_code) > 1
+        or count(distinct case when measures.value_number is not null then measures.value_fraction end) > 1 as is_conflict
     from {{ ref('int_cost_report_measures') }} as measures
     inner join {{ ref('fct_cost_report') }} as reports on measures.rpt_rec_num = reports.rpt_rec_num
     where measures.ccn is not null

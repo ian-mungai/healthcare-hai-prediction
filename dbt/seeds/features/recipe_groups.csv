@@ -7,13 +7,13 @@ cost_report_measures,C024,5,ratio,denominator=1 numerator=1
 cost_report_measures,C027,6,value,value=1
 cost_report_measures,C028,7,ratio_per_day_denominator,denominator=1 divisor=1 numerator=1
 cost_report_measures,C029,8,value,value=1
-cost_report_measures,C035,9,value,value=1
-cost_report_measures,C036,10,ratio,denominator=1 numerator=1
-cost_report_measures,C037,11,value,value=1
-cost_report_measures,C038,12,value,value=1
+cost_report_measures,C035,9,per_year,divisor=1 value=1
+cost_report_measures,C036,10,ratio_per_year,denominator=1 divisor=1 numerator=1
+cost_report_measures,C037,11,per_year,divisor=1 value=1
+cost_report_measures,C038,12,per_year,divisor=1 value=1
 cost_report_measures,C039,13,per_day,divisor=1 numerator=1
 cost_report_measures,C040,14,ratio,denominator=1 numerator=1
-cost_report_measures,C041,15,ratio_per_day_denominator,denominator=1 divisor=1 numerator=1
+cost_report_measures,C041,15,ratio_per_year_per_day_denominator,denominator=1 divisor=1 numerator=1
 cost_report_measures,C042,16,ratio,denominator=1 numerator=1
 cost_report_measures,C045,17,ratio,denominator=1 numerator=1
 cost_report_measures,C046,18,ratio,denominator=1 numerator=1
@@ -21,14 +21,14 @@ cost_report_measures,C047,19,ratio,denominator=1 numerator=1
 cost_report_measures,C048,20,ratio_per_day_denominator,denominator=1 divisor=1 numerator=1
 cost_report_measures,C049,21,ratio,denominator=1 numerator=1
 cost_report_measures,C050,22,ratio,denominator=1 numerator=1
-cost_report_measures,C051,23,value,value=1
+cost_report_measures,C051,23,per_year,divisor=1 value=1
 cost_report_measures,C052,24,ratio,denominator=1 numerator=1
 cost_report_measures,C053,25,ratio,denominator=1 numerator=1
 cost_report_measures,C054,26,ratio,denominator=1 numerator=1
 cost_report_measures,C055,27,value,value=1
 cost_report_measures,C056,28,value,value=1
 cost_report_measures,C057,29,ratio,denominator=1 numerator=1
-cost_report_measures,C058,30,value,value=1
+cost_report_measures,C058,30,per_year,divisor=1 value=1
 impact_measures,C001,1,value,value=1
 impact_measures,C006,2,value,value=1
 impact_measures,C021,3,code,value=1
