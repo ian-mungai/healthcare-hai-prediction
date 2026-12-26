@@ -84,6 +84,13 @@ COPIED = (
     "scripts/infrastructure/role_boundary_checks.py",
     "scripts/infrastructure/role_boundary_matrix.py",
     "scripts/command_flags.py",
+    "scripts/data_key.py",
+    "scripts/infrastructure/data_key_cutover.py",
+    "scripts/infrastructure/data_key_policy.py",
+    "scripts/infrastructure/policy_form.py",
+    "scripts/infrastructure/render_jobs_config.py",
+    "scripts/infrastructure/state_migration.py",
+    "scripts/infrastructure/state_protection.py",
 )
 MANAGE, RENDER = COPIED[1], COPIED[0]
 SECRET_STORE, VARIABLES = COPIED[4], COPIED[5]

@@ -53,8 +53,9 @@ project is touched. The cases are:
   rules as no change) and the pending record stays pending;
 - the read-back compares each of the two live state lifecycle rules whole with the same expected rule: a changed expiration, version window, filter, status
   or transition of either rule, a missing rule and a repeated one are refused and the pending record stays pending;
-- the owner order and the first steps of the data key cutover, as the guide writes them (``owner_order_case``): the committed sheets, wrapper, renderers and
-  IAM preparation in a copy of this checkout, with the real storage, iam and jobs stacks and the pinned AWS provider, up to the review of the key plan;
+- the owner order and the first steps of the data key cutover, as the guide writes them (``owner_order_case``): the committed sheets, wrapper and
+  renderers and the committed IAM preparation without the services on the data key, in a copy of this checkout, with the real storage, iam and jobs stacks and
+  the pinned AWS provider, up to the review of the key plan;
 - the first storage apply of a new account (``new_account_case``), with the commands and answers that the page of the guide shows compared whole with a
   written copy before the first command runs, each wrong guide made from that copy refused, and the commands then run as written and in order: what
   refuses an empty account without ``--new-account``, each refusal of the option, steps 3 to 5 of the first storage (its own plan of the seven creates that
