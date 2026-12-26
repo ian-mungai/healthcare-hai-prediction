@@ -448,7 +448,7 @@
       "^\\.github/scripts/",
       "^scripts/infrastructure/",
       "^scripts/quality/(static_checks|install_tools)\\.py$",
-      "^scripts/data_key\\.py$",
+      "^scripts/(data_key|sdk_logs)\\.py$",
       "^scripts/ci/groups/terraform_state_migration\\.sh$",
       "^tests/(support|test_removed_tag_keys)\\.py$",
       "^tests/fixtures/bronze_writer_policies_applied_state\\.json$",

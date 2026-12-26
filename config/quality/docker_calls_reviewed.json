@@ -1286,7 +1286,7 @@
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
         "scripts/quality/lint_sources.py": "sha256:9d3a6aa0d99f10d3d91ed3f3934a5cd42cf266dcc83d0679eff5e90d4702aeda",
         "scripts/quality/lock_env.py": "sha256:4ccccd3faea289f3d3d06a7dc0124a68eba3c1363c83a878e97a140e7716c85e",
-        "scripts/quality/pre_push.py": "sha256:ab66c3d1d20a6f4dbe2476af46c0fa0aeb6c9eb1110cf68594cc0e60b3ae42d3",
+        "scripts/quality/pre_push.py": "sha256:de07253908f0caa4410b5481adeebc8a7dc4e3972f05daf97a04606950fefd09",
         "scripts/quality/python_version.py": "sha256:e473e4cdf6abd35eeee5de4de9d39e5d8318c57dd93a5da14ff5b83984f1746c"
       },
       "reason": "runs the Python that yamllint_environment selects (the private yamllint environment, else .venv), with -m yamllint --version"
@@ -1567,7 +1567,7 @@
       "code_sha256": "7262a5d12d7ddd7c8b9f95d4ab8d9e815af69e92bbb232841afa48127d0a5f36",
       "problem": "whose program the check cannot prove",
       "occurrences": 1,
-      "file_sha256": "9f8b005963c29a4e72e1067e50515cc991a7bc67c95cdc62d49e29d611c95744",
+      "file_sha256": "d30d5cc7d6055d4e283dab70badd9e46e76fcdc09e41ecd25205ea8f86c8d6a7",
       "dependencies": {
         "scripts/infrastructure/ecr_recreate_cases.py": "sha256:b796273c005c39add52518954f181be4d643dae9602358ac48ba2b14bd6e05de",
         "scripts/lakehouse/feature_shards.py": "sha256:aeb53c8ac6bf451692f07a8365407f282788af52987d64efd38c1563439931ae",
@@ -1577,7 +1577,7 @@
         "scripts/quality/ci_hooks.py": "sha256:6e86893d31fdc42eb17371de48081cf68dad1c6614ce469fd372a7ab22f46e0a",
         "scripts/quality/core_commands.py": "sha256:05ff784b5a466e5aa5fd657b18632664958c1de8bc75b417a005450a36480821",
         "scripts/quality/launcher_inputs.py": "sha256:e84890d992650e14a5a21739cf4b80fcbb0522fc766344e7debe78ef892ca0dc",
-        "scripts/quality/pre_push.py": "sha256:ab66c3d1d20a6f4dbe2476af46c0fa0aeb6c9eb1110cf68594cc0e60b3ae42d3",
+        "scripts/quality/pre_push.py": "sha256:de07253908f0caa4410b5481adeebc8a7dc4e3972f05daf97a04606950fefd09",
         "scripts/quality/repo_checks.py": "sha256:18c08161a13f06b5948d55e0538cf8507973ac6af18f51e551e32c4500b0f46d",
         "scripts/quality/run_checks_e2e.py": "sha256:2f1f04e2fb95478dd6a03596b59b28552027ed600024993f76e937efa083c7d6",
         "scripts/quality/run_lint_tools_e2e.py": "sha256:6caea24d53aacef8b7d982faffb4a8dfc8b465cdc8ac2945ab35c9b25c4a61c8",
@@ -1593,7 +1593,7 @@
       "code_sha256": "ddfb4bd744b919616f97d784e28c5a981ddc3d18ee5b387f2f2b2bce6b160e35",
       "problem": "whose program the check cannot prove",
       "occurrences": 1,
-      "file_sha256": "9f8b005963c29a4e72e1067e50515cc991a7bc67c95cdc62d49e29d611c95744",
+      "file_sha256": "d30d5cc7d6055d4e283dab70badd9e46e76fcdc09e41ecd25205ea8f86c8d6a7",
       "dependencies": {
         "scripts/infrastructure/ecr_recreate_cases.py": "sha256:b796273c005c39add52518954f181be4d643dae9602358ac48ba2b14bd6e05de",
         "scripts/lakehouse/feature_shards.py": "sha256:aeb53c8ac6bf451692f07a8365407f282788af52987d64efd38c1563439931ae",
@@ -1603,7 +1603,7 @@
         "scripts/quality/ci_hooks.py": "sha256:6e86893d31fdc42eb17371de48081cf68dad1c6614ce469fd372a7ab22f46e0a",
         "scripts/quality/core_commands.py": "sha256:05ff784b5a466e5aa5fd657b18632664958c1de8bc75b417a005450a36480821",
         "scripts/quality/launcher_inputs.py": "sha256:e84890d992650e14a5a21739cf4b80fcbb0522fc766344e7debe78ef892ca0dc",
-        "scripts/quality/pre_push.py": "sha256:ab66c3d1d20a6f4dbe2476af46c0fa0aeb6c9eb1110cf68594cc0e60b3ae42d3",
+        "scripts/quality/pre_push.py": "sha256:de07253908f0caa4410b5481adeebc8a7dc4e3972f05daf97a04606950fefd09",
         "scripts/quality/repo_checks.py": "sha256:18c08161a13f06b5948d55e0538cf8507973ac6af18f51e551e32c4500b0f46d",
         "scripts/quality/run_checks_e2e.py": "sha256:2f1f04e2fb95478dd6a03596b59b28552027ed600024993f76e937efa083c7d6",
         "scripts/quality/run_lint_tools_e2e.py": "sha256:6caea24d53aacef8b7d982faffb4a8dfc8b465cdc8ac2945ab35c9b25c4a61c8",
