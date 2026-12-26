@@ -10,14 +10,17 @@ deployed.
 from __future__ import annotations
 
 import importlib
+import re
 from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
+from unittest import mock
 
 from orchestration.ecs_adapter import FamilyNames
 from scripts.infrastructure.host_session import HostSessionError
 from scripts.infrastructure.host_session_refresh_cases import CASE_ERRORS, CODE_FETCH_FAMILY, FAMILIES, OPENMETADATA_FAMILY, failure, families_run
 from scripts.infrastructure.host_session_stand_in import StandInHost
+from scripts.infrastructure.render_project_config import REPO_ROOT
 
 RESTORE_FAMILY = "stand-in-prometheus-restore"
 MONITORING = "stand-in-monitoring"
@@ -236,6 +239,34 @@ def the_restore_is_one_shot_of_the_session_deadline() -> dict[str, bool]:
     }
 
 
+def loaded_one_shots(families: dict[str, str]) -> dict[str, str]:
+    """The one-shot tasks that the real ``load_names`` reads when the services stack plans ``families``."""
+    module: Any = importlib.import_module("scripts.infrastructure.host_session")
+    platform = {name: {"value": "x"} for name in ("cluster_name", "host_autoscaling_group_name", "ec2_capacity_provider_name", "project_tag")}
+    one_shots = {key: {"task_definition": family, "cluster": "x"} for key, family in families.items()}
+    services = {"service_names": {"value": {"postgres": "q"}}, "one_shot_run_task": {"value": one_shots}}
+    with mock.patch.object(module, "terraform_document", lambda directory, *_, **__: platform if directory == module.PLATFORM_DIRECTORY else services):
+        return dict(module.load_names({}).one_shot)
+
+
+def every_one_shot_of_the_stack_reaches_the_session() -> dict[str, bool]:
+    module: Any = importlib.import_module("scripts.infrastructure.host_session")
+    source = (REPO_ROOT / "infra" / "services" / "one_shot.tf").read_text(encoding="utf-8")
+    planned = {*re.findall(r"^ +(\w+) = \{\n +network_mode", source, re.MULTILINE), *re.findall(r"\? \{ (\w+) = local\.\w+ \}", source)}
+    used = {module.HOST_PREPARE, module.POLARIS_BOOTSTRAP, module.OPENMETADATA_BOOTSTRAP, module.CODE_FETCH, module.PROMETHEUS_RESTORE}
+    used |= {module.CATALOG_SETUP, module.MLFLOW_USER, module.POSTGRES_FINAL_BACKUP}
+    families = {key: f"stand-in-{key}" for key in sorted(planned)}
+    host, session, lines = build()
+    session.names = replace(session.names, one_shot=loaded_one_shots(host.families))
+    session.start()
+    return {
+        "the stack plans every one-shot that the session uses": used <= planned,
+        "the loader answers every one-shot of the stack": loaded_one_shots(families) == families,
+        "a start with the loaded names restores the metric history": families_run(host.log).count(RESTORE_FAMILY) == 1
+        and any(line.startswith("prometheus_restored") for line in lines),
+    }
+
+
 CASES: dict[str, Callable[[], dict[str, bool]]] = {
     "prometheus_restore_runs_after_the_code_and_before_every_service": start_runs_the_restore_after_the_code_and_before_every_service,
     "prometheus_restore_failure_stops_the_start_before_any_service": a_failed_restore_stops_the_start_before_any_service,
@@ -251,5 +282,6 @@ CASES: dict[str, Callable[[], dict[str, bool]]] = {
     "prometheus_restore_refresh_releases_the_held_services": refresh_sets_the_held_services_back_to_one,
     "prometheus_restore_omitted_task_descriptions_do_not_prove_a_stop": a_describe_answer_that_omits_the_service_tasks_does_not_prove_they_stopped,
     "prometheus_restore_task_listed_twice_is_described_once": a_task_listed_under_both_desired_statuses_is_described_once,
+    "prometheus_restore_every_one_shot_of_the_stack_reaches_the_session": every_one_shot_of_the_stack_reaches_the_session,
     "prometheus_restore_limits_and_key": the_restore_is_one_shot_of_the_session_deadline,
 }

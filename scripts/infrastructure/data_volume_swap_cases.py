@@ -113,6 +113,7 @@ class Scratch:
             "held": {},
             "unreadable": [],
             "search": RIGHT,
+            "waits": {},
             "renamed": {},
             "break": None,
             "snapshot_decision": world.ALLOWED,
@@ -1050,8 +1051,33 @@ def scenes() -> dict[str, Callable[[Scratch], dict[str, bool]]]:
         scratch.edit(lambda document: document["volumes"][document["state"][world.DATA]].update(source=OTHER_SNAPSHOT, content="other"))
         return hand_over(scratch, "a data volume from another snapshot", f"{scratch.read()['state'][world.DATA]} (on)")
 
+    def long_waits(scratch: Scratch) -> dict[str, bool]:
+        """One AWS CLI wait gives up after 10 minutes. The volumes and the snapshot need longer than that."""
+        given_up = "Max attempts exceeded. Previously accepted state: Matched expected service error code"
+        volume, snapshot = "ec2 wait volume-available", "ec2 wait snapshot-completed"
+        scratch.set(waits={volume: {"times": 2, "reason": given_up}, snapshot: {"times": 3, "reason": given_up}})
+        code, _ = scratch.run(SWAP)
+        ended = code == 0 and swapped(scratch) and scratch.made("create-snapshot") == 1
+        found = {f"a move with long waits finishes in one run ({code}): {scratch.output[-160:]}": ended}
+        found["each wait that goes on prints a line"] = scratch.output.count("Still waiting for ") == 5
+        for label, reason, waits in (("a wait without an end", given_up, 6), ("a wait that fails", "An error occurred (UnauthorizedOperation)", 1)):
+            scratch.reach(ROLLBACK)
+            scratch.set(waits={snapshot: {"times": 99, "reason": reason}})
+            code, changed = scratch.run(SWAP)
+            asked = sum(snapshot in call for call in scratch.last)
+            stopped = code != 0 and asked == waits and reason in scratch.output and not any(" apply " in f"{call} " for call in changed)
+            found[f"{label} stops the move after {waits} waits and shows the reason ({code}, {asked})"] = stopped
+            scratch.set(waits={})
+            before = scratch.made("create-snapshot")
+            code, _ = scratch.run(SWAP)
+            found[f"after {label} the same command finishes with the same snapshot ({code})"] = (
+                code == 0 and swapped(scratch) and scratch.made("create-snapshot") == before
+            )
+        return found
+
     return {
         "full swap": full,
+        "long waits": long_waits,
         "full rollback": back,
         "refusals": refusals,
         "no right to create from a snapshot": no_right,
@@ -1360,7 +1386,16 @@ OLD_IS=""",
     ("a typed ID of any form", ROLLBACK, '[[ "$OLD_VOL" =~ ^vol-[0-9a-f]+$ ]] ||', "true ||", "lost record", "C2: the way back refuses no ID"),
     ("a damaged record that is read", SWAP, 'if [[ ! "$text" =~', 'if false && [[ ! "$text" =~', "bad record", f"a record with a half stops {SWAP}"),
     ("a wait for a snapshot that is gone", SWAP, 'resume && [ "$SNAP_IS" != gone ]; then', "resume; then", SNAPSHOT_GONE.name, "I7 the move finishes"),
-    ("no wait for the snapshot", SWAP, "aws ec2 wait snapshot-completed", "true", "full swap", "a full swap ends"),
+    ("no wait for the snapshot", SWAP, "wait_ec2 snapshot-completed", "true", "full swap", "a full swap ends"),
+    ("one round of a wait", SWAP, "$(seq 1 6)", "$(seq 1 1)", "long waits", "a move with long waits finishes"),
+    (
+        "a wait that goes on after another failure",
+        SWAP,
+        "|| ! grep -Fq 'Max attempts exceeded'",
+        "|| false && ! grep -Fq 'Max attempts exceeded'",
+        "long waits",
+        "a wait that fails stops",
+    ),
     ("an apply without the snapshot", SWAP, '--data-volume-snapshot-id "$SNAP_ID" apply', "apply", "full swap", "a full swap ends"),
     ("no new name for the old volume", SWAP, '"Key=Name,Value=$OLD_NAME"', '"Key=Name,Value=$BOOT_NAME"', "full swap", "a full swap ends"),
     ("a running host during the swap", SWAP, ".venv/bin/python -m scripts.infrastructure.host_session stop", "true", "full swap", "a full swap ends"),

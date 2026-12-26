@@ -165,6 +165,7 @@ COPIED = (
     "scripts/infrastructure/host_session.py",
     "scripts/infrastructure/services_apply.py",
     "scripts/infrastructure/aws_tasks.py",
+    "scripts/infrastructure/ecs_answers.py",
     "scripts/infrastructure/host_launch_settle.py",
     "orchestration/ecs_adapter.py",
     "config/quality/name_order_exceptions.json",

@@ -5,7 +5,7 @@ launch unresolved for good when ECS no longer describes its saved task. ``HostLa
 instance, then no ACTIVE container instance in the cluster, then no task of a job host definition that ECS does not show STOPPED) and gives it to
 ``HostStopSettler``, which also needs the claim to be older than the RunTask send window plus a margin. Each launch is reported as a step line by run, job and
 attempt, with the last 8 characters of a saved task ID, never an ARN. Every reply the proof reads is checked against a strict shape (``SHAPES`` and
-``validated``), and a mismatch builds no proof. The proof is read again immediately before each end write, a task that ECS lists and does not
+``validated`` of ``ecs_answers``), and a mismatch builds no proof. The proof is read again immediately before each end write, a task that ECS lists and does not
 identify holds every family, and the whole settle has one deadline (``SETTLE_SECONDS``). A failure is reported and never raised: the host-off stays
 complete and reported, and the next stop or start repeats the settle.
 
@@ -30,6 +30,7 @@ from botocore.exceptions import ClientError, EndpointConnectionError
 
 from orchestration.ecs_launch import Clock, HostStopProof, HostStopSettler, LaunchError, S3LaunchStore, SettleResult, launch_record_prefix
 from scripts import s3_listing
+from scripts.infrastructure.ecs_answers import is_int, validated
 from scripts.infrastructure.host_session import ARN_TEXT, AwsCallFailed, HostSessionError, Session, TerminationRequested
 from scripts.infrastructure.render_project_config import REPO_ROOT
 
@@ -37,70 +38,7 @@ UNCONFIRMED_CODES = frozenset({"request_unconfirmed", "invalid_response"})
 TASK_ID_LENGTH = 8
 SHOWN_LIMIT = 300
 SETTLE_SECONDS = 900  # one deadline for the whole settle: every proof read, record read and write counts against it
-ECS_ARN = r"arn:aws[a-z-]*:ecs:[a-z0-9-]+:[0-9]{12}:"
-CONTAINER_INSTANCE_ARN = re.compile(ECS_ARN + r"container-instance/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)?")
-TASK_ARN = re.compile(ECS_ARN + r"task/(?:[A-Za-z0-9_-]+/)?[A-Za-z0-9_-]+")  # the long form with the cluster name, and the short form of older accounts
-TASK_DEFINITION_ARN = re.compile(ECS_ARN + r"task-definition/([A-Za-z0-9_-]+):[1-9][0-9]*")
-TASK_STATES = frozenset({"PROVISIONING", "PENDING", "ACTIVATING", "RUNNING", "DEACTIVATING", "STOPPING", "DEPROVISIONING", "STOPPED", "DELETED"})
 ENDED_STATES = frozenset({"STOPPED", "DELETED"})  # a task in either state runs no container
-
-
-def is_int(value: object) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool)
-
-
-def is_text(value: object) -> bool:
-    return isinstance(value, str)
-
-
-def is_token(value: object) -> bool:
-    return isinstance(value, str) and bool(value)
-
-
-def is_list(value: object) -> bool:
-    return isinstance(value, list)
-
-
-def one_group(value: object) -> bool:
-    return isinstance(value, list) and len(value) == 1 and isinstance(value[0], dict)
-
-
-def arns_matching(pattern: re.Pattern[str]) -> Callable[[object], bool]:
-    return lambda value: isinstance(value, list) and all(isinstance(item, str) and pattern.fullmatch(item) is not None for item in value)
-
-
-def matches(pattern: re.Pattern[str]) -> Callable[[object], bool]:
-    return lambda value: isinstance(value, str) and pattern.fullmatch(value) is not None
-
-
-# The shape of every reply the proof reads: field, its check, and whether a reply without it is a mismatch (a field that may be absent is checked when present).
-SHAPES: dict[str, dict[str, tuple[Callable[[object], bool], bool]]] = {
-    "groups": {"AutoScalingGroups": (one_group, True)},
-    "group": {"AutoScalingGroupName": (is_text, True), "DesiredCapacity": (is_int, True), "Instances": (is_list, True)},
-    "container_instances": {"containerInstanceArns": (arns_matching(CONTAINER_INSTANCE_ARN), True), "nextToken": (is_token, False)},
-    "task_page": {"taskArns": (arns_matching(TASK_ARN), True), "nextToken": (is_token, False)},
-    "task_description": {"tasks": (is_list, True), "failures": (is_list, True)},
-    "task": {
-        "taskArn": (matches(TASK_ARN), True),
-        "lastStatus": (lambda value: isinstance(value, str) and value in TASK_STATES, True),
-        "taskDefinitionArn": (matches(TASK_DEFINITION_ARN), True),
-        "group": (is_text, True),
-    },
-}
-
-
-def validated(reply: object, shape: str) -> dict[str, Any]:
-    """The reply when it has the exact shape ``SHAPES`` names for it, else a ``HostSessionError``: a reply that is not what the proof expects is no evidence,
-    so no proof is built from it and nothing is written. A value is never defaulted: an omitted list is a mismatch, not an empty list."""
-    if not isinstance(reply, dict):
-        raise HostSessionError(f"the {shape} reply is not an object")
-    for name, (valid, required) in SHAPES[shape].items():
-        if name not in reply:
-            if required:
-                raise HostSessionError(f"the {shape} reply lacks {name}")
-        elif not valid(reply[name]):
-            raise HostSessionError(f"the {shape} reply has an invalid {name}")
-    return reply
 
 
 class CliS3Client:
@@ -194,13 +132,15 @@ class HostLaunchSettle:
         mismatch raises ``HostSessionError``: no proof is built from a reply that is not what the proof expects."""
         session = self.session
         reply = session.call("autoscaling", "describe-auto-scaling-groups", ["--auto-scaling-group-names", session.names.group])
-        group = validated(validated(reply, "groups")["AutoScalingGroups"][0], "group")
+        group = validated(validated(reply, "groups", HostSessionError)["AutoScalingGroups"][0], "group", HostSessionError)
         if group["AutoScalingGroupName"] != session.names.group:
             raise HostSessionError("the host group reply names another group")
         group_read_at = session.clock.wall()
         if group["DesiredCapacity"] != 0 or group["Instances"]:
             return None
-        listing = validated(session.call("ecs", "list-container-instances", ["--cluster", session.names.cluster, "--status", "ACTIVE"]), "container_instances")
+        listing = validated(
+            session.call("ecs", "list-container-instances", ["--cluster", session.names.cluster, "--status", "ACTIVE"]), "container_instances", HostSessionError
+        )
         if "nextToken" in listing:
             raise HostSessionError("the container instance listing was not read to its end")
         instances_read_at = session.clock.wall()
@@ -225,8 +165,10 @@ class HostLaunchSettle:
         unknown = False
         for start in range(0, len(arns), DESCRIBE_LIMIT):
             chunk = arns[start : start + DESCRIBE_LIMIT]
-            reply = validated(session.call("ecs", "describe-tasks", ["--cluster", session.names.cluster, "--tasks", *chunk]), "task_description")
-            tasks = [validated(item, "task") for item in reply["tasks"]]
+            reply = validated(
+                session.call("ecs", "describe-tasks", ["--cluster", session.names.cluster, "--tasks", *chunk]), "task_description", HostSessionError
+            )
+            tasks = [validated(item, "task", HostSessionError) for item in reply["tasks"]]
             described = {task["taskArn"] for task in tasks}
             failed = {item.get("arn") for item in reply["failures"] if isinstance(item, dict)}
             if not described <= set(chunk) or not set(chunk) <= described | failed:
@@ -256,7 +198,7 @@ class HostLaunchSettle:
             seen: set[str] = set()
             for _ in range(MAX_PAGES):
                 options = ["--cluster", session.names.cluster, "--desired-status", desired, "--no-paginate"]
-                page = validated(session.call("ecs", "list-tasks", [*options, "--next-token", token] if token else options), "task_page")
+                page = validated(session.call("ecs", "list-tasks", [*options, "--next-token", token] if token else options), "task_page", HostSessionError)
                 arns |= dict.fromkeys(page["taskArns"])
                 token = page.get("nextToken")
                 if token is None:

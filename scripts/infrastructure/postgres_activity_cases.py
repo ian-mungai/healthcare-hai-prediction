@@ -1,29 +1,28 @@
 """Cases for what the Postgres monitoring role can see of the bootstrap session (review of 84b3722..7fc9030, finding 2).
 
 The monitoring role holds ``pg_monitor``, which includes ``pg_read_all_stats``: it shows the text of other sessions' running statements. The bootstrap session
-of ``infra/services/postgres.tf`` sends the role passwords as statements (``ALTER ROLE ... PASSWORD``), so from the second start on, when the monitoring role
-exists, a statement that waits for a lock shows its password text to that role. The fix is ``SET track_activities = off`` as the first statement of the session.
+of ``infra/services/scripts/pg_databases.sh`` sends the role passwords as statements (``ALTER ROLE ... PASSWORD``), so from the second start on, when the
+monitoring role exists, a statement that waits for a lock shows its password text to that role. The fix is ``SET track_activities = off`` as the first
+statement of the session.
 
-The first case reads the session's SQL from the Terraform file and requires that statement before the first password. The second case starts a native
-PostgreSQL cluster on loopback with synthetic text in place of passwords, holds a row lock on one role, runs the session's SQL so that its first ``ALTER ROLE``
-waits, and reads ``pg_stat_activity`` as the monitoring role. A planted copy without the statement must show the text, so the case can fail. The second case
-skips with a named reason when PostgreSQL is not installed.
+The first case runs the script against a stand-in ``psql`` that records the session's SQL and requires that statement before the first password. The second
+case starts a native PostgreSQL cluster on loopback with synthetic text in place of passwords, holds a row lock on one role, runs the session's SQL so that
+its first ``ALTER ROLE`` waits, and reads ``pg_stat_activity`` as the monitoring role. A planted copy without the statement must show the text, so the case can
+fail. The second case skips with a named reason when PostgreSQL is not installed.
 """
 
 from __future__ import annotations
 
-import re
 import shutil
 import socket
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
+from scripts.infrastructure.postgres_backup_fakes import server
+from scripts.infrastructure.run_postgres_backup_e2e import shell_environment
 from scripts.process import run_command
 
-POSTGRES_FILE = "infra/services/postgres.tf"
-MAIN_BLOCK = re.compile(r"postgres_databases_main = <<-EOT\n(.*?)\n  EOT", re.DOTALL)
-HEADER = "exec psql -X <<'SQL'"
 OFF = "SET track_activities = off;"
 AIRFLOW_PROBE = "synthetic-airflow-probe-text"
 LIMIT_SECONDS = 60.0
@@ -68,13 +67,17 @@ echo "done=1"
 
 
 def session_sql(root: Path) -> str:
-    """The SQL that the bootstrap session sends, dedented, from the Terraform file."""
-    found = MAIN_BLOCK.search((root / POSTGRES_FILE).read_text(encoding="utf-8"))
-    if found is None:
-        return ""
-    lines = [line[4:] if line.startswith("    ") else line for line in found.group(1).splitlines()]
-    start = lines.index(HEADER) + 1 if HEADER in lines else 0
-    return "\n".join(line for line in lines[start:] if line != "SQL") + "\n"
+    """The SQL that the bootstrap session sends for the role ``airflow``: what the databases script gives to the stand-in ``psql`` that records it."""
+    with tempfile.TemporaryDirectory(prefix="hai_pg_roles_") as scratch:
+        folder = Path(scratch)
+        settings = {
+            "FAKE_SERVER": str(server(folder, {"postgres": 0, "polaris": 0})),
+            "PG_DATABASES": "polaris:polaris",
+            "PG_ROLES": "airflow:AIRFLOW_DB_PASSWORD",
+        }
+        run_command("sh", ["pg_databases.sh"], cwd=root / "infra" / "services" / "scripts", env=shell_environment(settings, folder), timeout=60)
+        recorded = folder / "fake.log.roles"
+        return recorded.read_text(encoding="utf-8") if recorded.is_file() else ""
 
 
 def free_port() -> int:
@@ -103,7 +106,7 @@ def the_session_stops_reporting_its_activity_before_any_password(root: Path) -> 
     sql = session_sql(root)
     first_password = sql.find("PASSWORD")
     return {
-        "the session SQL is in the Terraform file": "ALTER ROLE airflow PASSWORD" in sql,
+        "the session SQL is in the databases script": "ALTER ROLE airflow PASSWORD" in sql,
         "activity tracking is turned off": OFF in sql,
         "it is turned off before the first \\getenv": 0 <= sql.find(OFF) < sql.find("\\getenv"),
         "it is turned off before the first password statement": 0 <= sql.find(OFF) < first_password,

@@ -28,6 +28,7 @@ from scripts.infrastructure.host_session_cases import ARN_OR_ACCOUNT, REPO_ROOT,
 from scripts.infrastructure.host_session_stand_in import (
     ACCOUNT_MARK,
     CLUSTER,
+    CONFIGURATION,
     EPOCH,
     FAMILIES,
     JOBS_LOG_GROUP,
@@ -80,7 +81,7 @@ def runaway_sleep(host: StandInHost) -> Callable[[float], None]:
 def build(faults: set[str] | None = None) -> tuple[StandInHost, Any, list[str]]:
     """A stand-in host and a ``TaskCleanup`` wired to it; the third value collects the report lines."""
     host, lines = StandInHost(faults), list[str]()
-    cli = AwsCli({"aws_profile": PROFILE, "aws_region": REGION}, host.runner)
+    cli = AwsCli(CONFIGURATION, host.runner)
     marker = Path(tempfile.mkdtemp(prefix="aws_tasks_case_")) / "unused.launched"
     session = Session(cli, names(), Clock(lambda: host.now, runaway_sleep(host)), marker, lines.append)
     return host, tasks_module().TaskCleanup(session, NAMES), lines
@@ -359,6 +360,18 @@ def listing_deadline_with_slow_calls() -> dict[str, bool]:
     populate(host)
     message = failure(cleanup.list_tasks)
     return {"the listing fails visibly": message is not None, "it ends within the cleanup bound": host.now <= 120 + 1}
+
+
+def an_earlier_deadline_of_the_session_ends_the_listing() -> dict[str, bool]:
+    host, cleanup, _ = build({"slow_calls:25"})
+    populate(host)
+    cleanup.session.deadline = host.now + 30
+    message = failure(cleanup.list_tasks)
+    return {
+        "the listing fails visibly": message is not None,
+        "it ends at the deadline of the session": host.now == 30,
+        "the session keeps its deadline": cleanup.session.deadline == 30,
+    }
 
 
 def writer_refused_without_confirmation() -> dict[str, bool]:
@@ -766,7 +779,8 @@ class LogHost(StandInHost):
     def ecs_describe_services(self, options: dict[str, list[str]]) -> dict[str, Any]:
         reply = super().ecs_describe_services(options)
         for item in reply["services"]:
-            item["deployments"] = [] if "no_primary" in self.faults else [{"status": "PRIMARY", "taskDefinition": service_definition(item["serviceName"])}]
+            shown = {"id": self.deployment_id(item["serviceName"]), "status": "PRIMARY", "taskDefinition": service_definition(item["serviceName"])}
+            item["deployments"] = [shown] * (0 if "no_primary" in self.faults else 2 if "two_primary" in self.faults else 1)
         return reply
 
     def logs_get_log_events(self, options: dict[str, list[str]]) -> dict[str, Any]:
@@ -1052,8 +1066,9 @@ def log_check_service_needs_one_task() -> dict[str, bool]:
         host, _ = service_log_host()
         host.handlers[("ecs", "list-tasks")] = partial(answer, reply)
         checks[f"{label} fails"] = refused(log_check(host, *target), host, reason)
-    host, _ = service_log_host({"no_primary"})
-    checks["a service with no PRIMARY definition fails"] = refused(log_check(host, *target), host, "names no task definition")
+    for fault, label in (("no_primary", "no PRIMARY definition"), ("two_primary", "two PRIMARY deployments")):
+        host, _ = service_log_host({fault})
+        checks[f"a service with {label} fails"] = refused(log_check(host, *target), host, "names no task definition")
     host, _ = service_log_host()
     pasted = log_check(host, "--service", arns[0])
     checks["an unknown service fails before any call and is not repeated"] = refused(pasted, host, "no such service") and not host.log
@@ -1219,6 +1234,7 @@ CASES: dict[str, Callable[[], dict[str, bool]]] = {
     "stop_not_stopped_fails_in_bound": stop_not_stopped_fails_in_bound,
     "stop_deadline_with_slow_calls": stop_deadline_with_slow_calls,
     "listing_deadline_with_slow_calls": listing_deadline_with_slow_calls,
+    "an_earlier_deadline_of_the_session_ends_the_listing": an_earlier_deadline_of_the_session_ends_the_listing,
     "writer_refused_without_confirmation": writer_refused_without_confirmation,
     "writer_confirmed_stop": writer_confirmed_stop,
     "confirmation_covers_only_named": confirmation_covers_only_named,

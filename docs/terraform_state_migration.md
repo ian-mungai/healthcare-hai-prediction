@@ -1,7 +1,7 @@
 ---
 title: Terraform state migration
 description: How the state of the six stacks moves into the project bucket, what protects it, the owner steps and rollback.
-last_updated: 2026-12-23
+last_updated: 2026-12-24
 ---
 
 # Terraform state migration
@@ -433,7 +433,7 @@ The administrator profile runs only the snapshot commands and the change of a `N
 | 1 | Writes the attempt record with a new 8-character attempt ID and the ID of the old volume, stops the host with `host_session stop` and waits until the volumes are detached | project |
 | 2 | Renames the old volume to `<project>_host_data_pre_kms_<attempt>_<environment>`, so that boot cannot find it and its content stays as it is | administrator |
 | 3 | Takes `aws_ebs_volume.data` out of the Terraform state. The volume stays in AWS | project |
-| 4 | Makes one snapshot of the old volume with the same name, writes its ID into the attempt record and waits until it is completed | administrator |
+| 4 | Makes one snapshot of the old volume with the same name, writes its ID into the attempt record and waits until it is completed, for at most one hour. A line every 10 minutes says that it still waits | administrator |
 | 5 | Plans both volumes on the key and asks for the confirmation. On a first run the plan must create `aws_ebs_volume.data`, replace `aws_ebs_volume.scratch` and destroy nothing else. On a run that resumes after a stopped apply, the plan holds only what is left: a volume that is already on the key is not in it, except a tainted `aws_ebs_volume.scratch`, which the plan replaces. `aws_ebs_volume.scratch` is created when the old one is already deleted | project |
 | 6 | Applies exactly that plan | project |
 | 7 | Starts the host with `host_session start` | project |

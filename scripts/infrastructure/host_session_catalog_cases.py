@@ -12,7 +12,8 @@ import json
 from collections.abc import Callable
 from typing import Any
 
-from scripts.infrastructure.host_session import CATALOG_LINE_LIMIT, CATALOG_STEP_SECONDS, HostSessionError, Names, Session, TaskExitError, catalog_command, main
+from scripts.infrastructure.host_session import CATALOG_LINE_LIMIT, CATALOG_STEP_SECONDS, HostSessionError, Names, Session, catalog_command, main
+from scripts.infrastructure.host_session_restore_cases import command_line
 from scripts.infrastructure.host_session_stand_in import CATALOG_SETUP_FAMILY, LOG_GROUP, StandInHost, answer_later_pages
 
 
@@ -136,17 +137,13 @@ def services_that_are_not_stable_refuse_the_step() -> dict[str, bool]:
 def a_refusing_task_shows_its_own_line_without_an_arn() -> dict[str, bool]:
     host, session, lines = build({"catalog_setup_refuses"})
     session.start()
-    failed = None
-    try:
-        session.catalog_setup("principal", "silver")
-    except TaskExitError as error:
-        failed = str(error)
-    shown = [line for line in lines if line.startswith("catalog_setup_refused:")]
+    ended = command_line(host, session, "catalog-setup", "principal", "--identity", "silver")
+    shown = "".join(ended.reasons)
     return {
-        "the task exit is raised": failed is not None and "catalog_setup exit codes" in failed,
-        "the refusal line is shown": len(shown) == 1 and "(credentials)" in shown[0],
-        "an ARN in the line is replaced": "arn:aws" not in shown[0] and "<arn>" in shown[0],
-        "a line that is no result is not shown": not any("noise" in line for line in lines),
+        "the task exit is the error": ended.code == 1 and "TaskExitError catalog_setup exit codes" in ended.error,
+        "the refusal line is shown": len(ended.reasons) == 1 and "(credentials)" in shown,
+        "an ARN in the line is replaced": "arn:aws" not in shown and "<arn>" in shown,
+        "a line that is no result is not shown": not any("noise" in line for line in [*lines, shown]),
     }
 
 

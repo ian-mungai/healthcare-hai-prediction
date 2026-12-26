@@ -24,7 +24,7 @@ from unittest import mock
 from orchestration.ecs_adapter import FamilyNames
 from scripts.acquisition.s3_store import AwsCli
 from scripts.infrastructure.host_session import Clock, HostSessionError, Names, Session
-from scripts.infrastructure.host_session_stand_in import OVERRIDES_LIMIT, PROFILE, REGION, SERVICES, StandInHost
+from scripts.infrastructure.host_session_stand_in import CONFIGURATION, OVERRIDES_LIMIT, SERVICES, StandInHost
 from scripts.infrastructure.run_code_fetch_e2e import BUCKET, RUN_A, RUN_B, StandInS3, archive, archive_files
 
 JOB_NAMES = FamilyNames.deployment("stand_in", "dev")  # the job families of the session; stop checks them for running job tasks
@@ -130,7 +130,7 @@ def old_image(work: Path) -> Path:
 
 def session_on(host: ScriptedHost) -> tuple[Session, list[str]]:
     lines: list[str] = []
-    cli = AwsCli({"aws_profile": PROFILE, "aws_region": REGION}, host.runner)
+    cli = AwsCli(CONFIGURATION, host.runner)
     return Session(
         cli,
         names(),

@@ -336,19 +336,20 @@
     },
     {
       "path": "scripts/infrastructure/host_session.py",
-      "line": 2025,
+      "line": 2193,
       "code_sha256": "b64948ae8a859f576289293f77651f3c9db7e3807837b638332ba773d64a3116",
       "problem": "is used as a value",
       "occurrences": 1,
-      "file_sha256": "9a6dc556b6fc8f8e2ce6ef46ec90313dead7b01f7382e8556325158cea2042ca",
+      "file_sha256": "77285d9817b05761be47d5a3c3230aebb619e810a6f8d30cf3b79c616b9216dc",
       "dependencies": {
         "orchestration/ecs_adapter.py": "sha256:de5d29f885508371c7fca6391a7b6350eb177c42ee511bbea0d13b9ba5edf2ae",
         "orchestration/training_contract.py": "sha256:c145ea45f90919fd770309b01b508ce3418f282ccf911aaecb7c0358e491990b",
         "scripts/acquisition/cli_tools.py": "sha256:d518f204b446de6cda15d9c19267788c22ddac0c2ce39fd9447ebabcd59e65be",
         "scripts/acquisition/s3_store.py": "sha256:8eda95295586f7467c6d4afd0ba95bdbe5f38c77d8f107b006eacf75b0fb9b7e",
         "scripts/data_key.py": "sha256:c3513071a38a41037e5088a2eab4a8519c6e59d721a15ea3f03e3b7998380c66",
-        "scripts/infrastructure/aws_tasks.py": "sha256:205fab149a67fdc3790455082c45259d72545412241e54f1104cbcaa23c5bd4e",
-        "scripts/infrastructure/host_launch_settle.py": "sha256:f8b94a85965e31a9091c284b53e309343f0524fb303fd800712d3fe2904be39a",
+        "scripts/infrastructure/aws_tasks.py": "sha256:4a89e75eb974741813f27c53f6ab9d78a0a15da4a57066c3454e41d3ffba3c14",
+        "scripts/infrastructure/ecs_answers.py": "sha256:80f782821562998bf2b84b8ef6c6c16fe5afe656d7b5e687bb78c0a447f1e484",
+        "scripts/infrastructure/host_launch_settle.py": "sha256:1119f2452a1fab8da3339470fd11bb6069445cca829a992d4046e253665eec2c",
         "scripts/infrastructure/render_platform_config.py": "sha256:24359f680dbc00d864ba27c631ac8dc921a068ce51d828200063afa72e749df4",
         "scripts/infrastructure/render_project_config.py": "sha256:1c0d66a60c6fd277e28615fe48000f41fd5b014741d0e565d4cc2fa4ef43880d",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
@@ -390,7 +391,7 @@
         "orchestration/ecs_preflight.py": "sha256:efa1ba84740f3cd5fcf592e805e694a30df1d083b0eca5a4dfc0808804ba9672",
         "scripts/acquisition/s3_store.py": "sha256:8eda95295586f7467c6d4afd0ba95bdbe5f38c77d8f107b006eacf75b0fb9b7e",
         "scripts/infrastructure/capture_reader.py": "sha256:9f3f4c8da176a956a319ff5f7b41490f6f6cf0ad5a4f75dc358a16803c34221e",
-        "scripts/infrastructure/host_session.py": "sha256:9a6dc556b6fc8f8e2ce6ef46ec90313dead7b01f7382e8556325158cea2042ca",
+        "scripts/infrastructure/host_session.py": "sha256:77285d9817b05761be47d5a3c3230aebb619e810a6f8d30cf3b79c616b9216dc",
         "scripts/infrastructure/render_jobs_config.py": "sha256:7f2e29c779104277d288289b9b27f5ca17f71089a3af0e22d2f48d0a2d02df60",
         "scripts/infrastructure/render_project_config.py": "sha256:1c0d66a60c6fd277e28615fe48000f41fd5b014741d0e565d4cc2fa4ef43880d",
         "scripts/infrastructure/stack_settings.py": "sha256:c71e9d77d78e0350cf99b69285c9bf57ffa94cfbeefd2d441fd63b0a693a5225"
@@ -1466,11 +1467,11 @@
     },
     {
       "path": "scripts/quality/run_ci_groups_e2e.py",
-      "line": 4445,
+      "line": 4446,
       "code_sha256": "7262a5d12d7ddd7c8b9f95d4ab8d9e815af69e92bbb232841afa48127d0a5f36",
       "problem": "whose program the check cannot prove",
       "occurrences": 1,
-      "file_sha256": "2c799bff30f5fd8c66cd9666d9a4704472b64e571c95db5e7ca0fe5999a0b787",
+      "file_sha256": "c237ebe9cbcefca8ed1b05b462baeb0abea07b847fc032b484a6390843d43b3c",
       "dependencies": {
         "scripts/infrastructure/ecr_recreate_cases.py": "sha256:826add13fae03762b97420e12f7022eabfdd139f8e86346f5f93bc3f52be7f7b",
         "scripts/lakehouse/feature_shards.py": "sha256:5ecb295d6132676d9483e512853dadc440e1f1726328b4f1485de8bed22db918",
@@ -1492,11 +1493,11 @@
     },
     {
       "path": "scripts/quality/run_ci_groups_e2e.py",
-      "line": 4497,
+      "line": 4498,
       "code_sha256": "ddfb4bd744b919616f97d784e28c5a981ddc3d18ee5b387f2f2b2bce6b160e35",
       "problem": "whose program the check cannot prove",
       "occurrences": 1,
-      "file_sha256": "2c799bff30f5fd8c66cd9666d9a4704472b64e571c95db5e7ca0fe5999a0b787",
+      "file_sha256": "c237ebe9cbcefca8ed1b05b462baeb0abea07b847fc032b484a6390843d43b3c",
       "dependencies": {
         "scripts/infrastructure/ecr_recreate_cases.py": "sha256:826add13fae03762b97420e12f7022eabfdd139f8e86346f5f93bc3f52be7f7b",
         "scripts/lakehouse/feature_shards.py": "sha256:5ecb295d6132676d9483e512853dadc440e1f1726328b4f1485de8bed22db918",

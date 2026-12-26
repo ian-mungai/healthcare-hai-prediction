@@ -1024,9 +1024,11 @@ run "postgres_creates_the_exporter_role_again_without_harm" {
 
   assert {
     condition = (
-      strcontains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].command[0], "CREATE ROLE postgres_exporter LOGIN CONNECTION LIMIT 3' WHERE NOT EXISTS")
-      && strcontains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].command[0], "ALTER ROLE postgres_exporter PASSWORD :'exporter_password'")
-      && strcontains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].command[0], "GRANT pg_monitor TO postgres_exporter")
+      contains(split(" ", { for item in jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].environment : item.name => item.value }["PG_ROLES"]), "postgres_exporter:POSTGRES_EXPORTER_PASSWORD")
+      && strcontains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].command[0], "if [ \"$role\" = postgres_exporter ]; then limited=\" CONNECTION LIMIT 3\"; else limited=\"\"; fi")
+      && strcontains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].command[0], "SELECT 'CREATE ROLE $role LOGIN$limited' WHERE NOT EXISTS")
+      && strcontains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].command[0], "ALTER ROLE $role PASSWORD :'pw_$role'")
+      && strcontains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].command[0], "if [ \"$role\" = postgres_exporter ]; then printf '%s\\n' \"GRANT pg_monitor TO $role;\"; fi")
       && contains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].secrets, { name = "POSTGRES_EXPORTER_PASSWORD", valueFrom = "arn:aws:ssm:us-west-2:111111111111:parameter/healthcare_hai_prediction/postgres_exporter_password" })
     )
     error_message = "Postgres creates the role once, sets its password on every start and grants it pg_monitor, so a repeat changes nothing."
@@ -1037,8 +1039,8 @@ run "postgres_creates_the_exporter_role_again_without_harm" {
   assert {
     condition = (
       strcontains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].command[0], "SET track_activities = off;")
-      && length(split("SET track_activities = off;", jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].command[0])[0]) < length(split("\\getenv", jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].command[0])[0])
-      && length(split("SET track_activities = off;", jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].command[0])[0]) < length(split("PASSWORD", jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].command[0])[0])
+      && length(split("SET track_activities = off;", jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].command[0])[0]) < length(split("\\getenv pw_", jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].command[0])[0])
+      && length(split("SET track_activities = off;", jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].command[0])[0]) < length(split("PASSWORD :'", jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].command[0])[0])
     )
     error_message = "The bootstrap session turns activity tracking off before the first \\getenv and the first password statement."
   }
@@ -1054,7 +1056,7 @@ run "without_monitoring_redis_and_postgres_keep_their_definitions" {
   assert {
     condition = (
       !strcontains(jsondecode(aws_ecs_task_definition.service["redis"].container_definitions)[0].command[0], "exporter")
-      && !strcontains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].command[0], "postgres_exporter")
+      && !strcontains(jsonencode(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].environment), "postgres_exporter")
       && !contains([for secret in jsondecode(aws_ecs_task_definition.service["redis"].container_definitions)[0].secrets : secret.name], "EXPORTER_REDIS_PASSWORD")
     )
     error_message = "With monitoring off the Redis and Postgres definitions carry no exporter user, role or secret."

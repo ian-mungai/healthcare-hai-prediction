@@ -22,6 +22,7 @@ from scripts.infrastructure.host_session import Clock, HostSessionError, Names, 
 from scripts.infrastructure.host_session_stand_in import (
     CLUSTER,
     CODE_FETCH_FAMILY,
+    CONFIGURATION,
     FAMILIES,
     GROUP,
     OPENMETADATA_FAMILY,
@@ -30,6 +31,7 @@ from scripts.infrastructure.host_session_stand_in import (
     PROJECT,
     PROVIDER,
     REGION,
+    RELOAD_FAMILY,
     SERVICES,
     StandInHost,
 )
@@ -55,7 +57,7 @@ def build(faults: set[str] | None = None, code_fetch: bool = True, checkout: str
     """A stand-in host with the catalog service and the code one-shot, and a session whose names carry the state serial, the features task of the online
     store reload and the job prefix. A host that shows a checkout has the run ID ``OLD_RUN`` recorded beside it, as an install leaves it."""
     host, lines = StandInHost(faults, openmetadata=True, code_fetch=code_fetch, checkout=checkout, code_run=OLD_RUN if checkout else None), list[str]()
-    cli = AwsCli({"aws_profile": PROFILE, "aws_region": REGION}, host.runner)
+    cli = AwsCli(CONFIGURATION, host.runner)
     names = replace(importlib.import_module("scripts.infrastructure.host_session_cases").names(True, code_fetch, True), state_serial=SERIAL)
     marker = Path(tempfile.mkdtemp(prefix="host_session_refresh_case_")) / "polaris_bootstrap.launched"
     session = Session(cli, names, Clock(lambda: host.now, host.advance), marker, lines.append, job_names=JOB_NAMES)
@@ -105,8 +107,8 @@ def refresh_places_code_and_redeploys_every_named_service() -> dict[str, bool]:
     steps = {line.split(":", 1)[0] for line in lines}
     return {
         "no call changes the desired capacity": "set-desired-capacity" not in writes(calls) and host.desired == 1,
-        "the one-shots run in start's order, the code install and its verification between host_prepare and the catalog bootstrap": families_run(calls)
-        == [FAMILIES["host_prepare"], CODE_FETCH_FAMILY, CODE_FETCH_FAMILY, OPENMETADATA_FAMILY],
+        "the one-shots run in start's order, one reload per online set before the catalog bootstrap": families_run(calls)
+        == [FAMILIES["host_prepare"], CODE_FETCH_FAMILY, CODE_FETCH_FAMILY, *[RELOAD_FAMILY] * len(module().online_sets()), OPENMETADATA_FAMILY],
         "the host shows the requested code": host.checkout == CODE_SHA,
         "every service of the state is redeployed, postgres first": updates[0] == SERVICES["postgres"]
         and sorted(updates) == sorted([*SERVICES.values(), OPENMETADATA_SERVICE]),
@@ -125,6 +127,34 @@ def refresh_places_code_and_redeploys_every_named_service() -> dict[str, bool]:
         <= steps,
         "the state serial is printed": any(line.startswith(f"services_state: serial {SERIAL}") for line in lines),
         "the output names no ARN, account ID or instance ID": not any("arn:aws" in line or "111111111111" in line or "i-stand-in" in line for line in lines),
+    }
+
+
+def refresh_reloads_the_online_store() -> dict[str, bool]:
+    host, session, lines = running()
+    host.online.clear()  # every service is redeployed, the online store included, and the store keeps no snapshot
+    host.reloads.clear()
+    session.refresh((CODE_RUN, CODE_SHA))
+    sets = module().online_sets()
+    broken, failing, failed_lines = running()
+    broken.faults.add(f"reload_fails:{sets[0]}")
+    message = failure(partial(failing.refresh, (CODE_RUN, CODE_SHA)))
+    bare, without, _ = running()
+    without.names = replace(without.names, reload=None)
+    count = len(bare.log)
+    refused = failure(partial(without.refresh, (CODE_RUN, CODE_SHA)))
+    return {
+        "each online set is reloaded once": [item["model"] for item in host.reloads] == sets,
+        "each reload starts after every service is stable": bool(host.reloads) and all(item["services_stable"] for item in host.reloads),
+        "each set is online with the code of the refresh": host.online == dict.fromkeys(sets, (CODE_RUN, CODE_SHA)),
+        "each reload is reported": [line for line in lines if line.startswith("online_store_reloaded")] == [f"online_store_reloaded: {name}" for name in sets],
+        "a failed reload fails the refresh by name and leaves the host on": message is not None
+        and f"online store reload of set {sets[0]} failed" in message
+        and broken.desired == 1
+        and any(line.startswith("refresh_failed") for line in failed_lines),
+        "a stack without the features task is refused before anything changes": refused is not None
+        and "features host task" in refused
+        and not writes(after(bare, count)),
     }
 
 
@@ -244,7 +274,7 @@ def status_reports_an_absent_service_by_name() -> dict[str, bool]:
         "the services ECS has are still counted": sorted(report["services"]) == sorted([*SERVICES.values(), OPENMETADATA_SERVICE]),
         "the state serial is part of the answer": report.get("services_state_serial") == SERIAL,
         "a describe-services failure of another kind still fails": other is not None
-        and "describe-services reported failures" in other
+        and "ecs describe-services: the failures hold an entry other than MISSING" in other
         and erroring.desired == 1,
         "the stability wait still refuses an absent service": stable is not None and NEW_SERVICE in stable,
     }
@@ -382,7 +412,7 @@ def the_services_state_serial_is_opt_in_bounded_and_never_a_synthetic_zero() -> 
         def start(self, *_: object, **__: object) -> None:
             pass
 
-        refresh = dev_session = bootstrap = catalog_setup = stop = start
+        refresh = dev_session = bootstrap = catalog_setup = stop = explain_failures = start
 
         def status(self) -> dict[str, Any]:
             return {}
@@ -392,6 +422,7 @@ def the_services_state_serial_is_opt_in_bounded_and_never_a_synthetic_zero() -> 
         return Recorder()
 
     wanted: dict[str, bool] = {}
+    reloads: dict[str, bool] = {}
     with mock.patch.object(host_session, "open_session", opened), mock.patch.object(host_session, "install_termination_handler", lambda: lambda: None):
         for command in ("start", "stop", "bootstrap", "status", "refresh", "session"):
             try:
@@ -400,6 +431,7 @@ def the_services_state_serial_is_opt_in_bounded_and_never_a_synthetic_zero() -> 
                 continue
             arguments, options = routed["last"]
             wanted[command] = bool(options.get("serial", arguments[1] if len(arguments) > 1 else False))
+            reloads[command] = bool(options.get("reload", arguments[0] if arguments else False))
     return {
         "a lookup without a caller deadline gets the short bound": unbounded == SERIAL and unbounded_timeout == host_session.SERIAL_SECONDS,
         "a lookup under a long deadline gets the short bound, not the whole time left": roomy == SERIAL and roomy_timeout == host_session.SERIAL_SECONDS,
@@ -415,6 +447,8 @@ def the_services_state_serial_is_opt_in_bounded_and_never_a_synthetic_zero() -> 
         "load_names reads no serial unless asked": plain.state_serial is None and plain_pulls == 0 and asked.state_serial == SERIAL and len(pulls) == 1,
         "only status, refresh and session ask for the serial": wanted
         == {"start": False, "stop": False, "bootstrap": False, "status": True, "refresh": True, "session": True},
+        "only the commands that reload the online store read the jobs outputs": reloads
+        == {"start": True, "stop": False, "bootstrap": False, "status": False, "refresh": True, "session": True},
     }
 
 
@@ -431,6 +465,9 @@ def refresh_command_line() -> dict[str, bool]:
             called.append({"code": code})
             if outcome["raise"] is not None:
                 raise outcome["raise"]
+
+        def explain_failures(self, _: str) -> None:
+            pass
 
     def exit_code(argv: list[str]) -> int:
         try:
@@ -471,6 +508,7 @@ def refresh_command_line() -> dict[str, bool]:
 
 CASES: dict[str, Callable[[], dict[str, bool]]] = {
     "refresh_places_code_and_redeploys_every_named_service": refresh_places_code_and_redeploys_every_named_service,
+    "refresh_reloads_the_online_store": refresh_reloads_the_online_store,
     "refresh_without_code_checks_the_existing_checkout": refresh_without_code_checks_the_existing_checkout,
     "refresh_refuses_code_the_stack_cannot_place": refresh_refuses_code_the_stack_cannot_place,
     "refresh_refuses_a_host_that_is_not_one_registered_instance": refresh_refuses_a_host_that_is_not_one_registered_instance,

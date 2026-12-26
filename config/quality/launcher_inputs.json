@@ -1911,6 +1911,7 @@
     "scripts/infrastructure/capture_reader.py",
     "scripts/infrastructure/data_key_cutover.py",
     "scripts/infrastructure/data_key_policy.py",
+    "scripts/infrastructure/ecs_answers.py",
     "scripts/infrastructure/host_launch_settle.py",
     "scripts/infrastructure/host_session.py",
     "scripts/infrastructure/policy_form.py",

@@ -18,6 +18,9 @@ locals {
   tracing_re       = "(^|\\s)(set\\s+(-[a-z]*x|-o\\s+(xtrace|history))|bash\\s+-[a-z]*x)|^-[a-z]*x[a-z]*$"
   env_dump_re      = "(^|[^A-Za-z0-9_.-])(env|printenv|compgen -e)($|[^A-Za-z0-9_=.-])|(^|[;&|(]\\s*)set\\s*($|[;&|)])|(export|declare|typeset)\\s+-[a-z]*p|/proc/[^ ]*environ"
   reflective_re    = "(^|[^A-Za-z0-9_])(eval|source|trap|shopt|enable|builtin)(\\s|$)|(^|[^A-Za-z0-9_])set\\s+[-+][A-Za-z]*[ovx]|BASH_XTRACEFD|BASH_ENV|(^|[^A-Za-z0-9_])PS4=|\\$\\{![A-Za-z_]|(declare|typeset|local)\\s+-[A-Za-z]*n|\\$\\{[A-Za-z_][A-Za-z0-9_]*@[A-Za-z]\\}"
+  # scripts/pg_databases.sh gets its roles as "role:PASSWORD_VARIABLE ..." in PG_ROLES and prints the statements of its one psql session, which reads each password
+  # into the psql variable pw_ROLE. These two lines are the only ones that may name that variable.
+  role_password_re = "^printf '%s\\\\n' \"(\\\\\\\\getenv pw_\\$role \\$variable|ALTER ROLE \\$role PASSWORD :'pw_\\$role';)\"$"
   opener_re        = "<\\(\\s*$"
   closer_re        = "^\\)"
   sql_password_re  = "^(?i:(ALTER|CREATE)\\s+ROLE\\s+\\w+\\s+.*PASSWORD\\s+:'[a-z_]+')\\s*;"
@@ -29,6 +32,9 @@ locals {
       for container in jsondecode(json) : {
         id      = "${key}/${container.name}"
         secrets = [for secret in lookup(container, "secrets", []) : secret.name]
+        role_variables = distinct(flatten([
+          for entry in lookup(container, "environment", []) : concat(["pw_\\$role"], [for pair in split(" ", entry.value) : "pw_${split(":", pair)[0]}"]) if entry.name == "PG_ROLES"
+        ]))
         lines = compact([
           for line in flatten([
             for element in concat(lookup(container, "entryPoint", []), lookup(container, "command", []), lookup(lookup(container, "healthCheck", {}), "command", [])) : split("\n", element)
@@ -40,7 +46,7 @@ locals {
 
   with_secrets = { for container in local.containers : container.id => container if length(container.secrets) > 0 }
 
-  pass0 = { for id, container in local.with_secrets : id => container.secrets }
+  pass0 = { for id, container in local.with_secrets : id => concat(container.secrets, container.role_variables) }
   ref0  = { for id, names in local.pass0 : id => "\\$\\{?[!#]?(?:${join("|", names)})([^A-Za-z0-9_]|$)|:['\"]?(?:${join("|", names)})\\b|(?:environ|getenv)\\W+(?:\\w+\\W+)?(?:${join("|", names)})(?:\\W|$)" }
 
   pass1 = { for id, container in local.with_secrets : id => distinct(concat(local.pass0[id],
@@ -90,6 +96,7 @@ locals {
       getenv             = can(regex(local.getenv_re, line))
       psql_set           = can(regex("^\\\\set\\s", line)) && !can(regex(local.unsafe_syntax_re, line))
       sql_password       = can(regex(local.sql_password_re, line)) && !can(regex(local.sql_unsafe_re, line))
+      role_password      = length(local.with_secrets[id].role_variables) > 0 && can(regex(local.role_password_re, line))
       placeholder        = can(regex("^[A-Za-z_][A-Za-z0-9_]*:\\s*\"?\\$\\{${local.name}\\}\"?$", line))
       printf_text        = can(regex("^(printf|echo)\\s", line))
     }
@@ -100,7 +107,7 @@ locals {
       [
         for entry in local.checked[id] : "${id}: ${entry.line}"
         if entry.holds && !(
-          entry.assignment || entry.printf_to_variable || entry.getenv || entry.psql_set || entry.sql_password || entry.placeholder ||
+          entry.assignment || entry.printf_to_variable || entry.getenv || entry.psql_set || entry.sql_password || entry.role_password || entry.placeholder ||
           (entry.printf_text && entry.safe_syntax && entry.inside)
         )
       ],

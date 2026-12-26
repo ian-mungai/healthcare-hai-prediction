@@ -98,24 +98,30 @@ variables {
 }
 
 # Failure modes pinned before the change:
-# - the default postgres task changes while backup and restore are off, so an apply that adds nothing replaces the database task;
+# - the postgres task gets a fetch container, a restore folder, a restore setting or more memory while restore is off;
+# - the setup without restore runs another script, whose log then has no closing line, so host_session cannot tell whether a catalog recovery is owed;
 # - the restore reads a database of the wrong set, or creates a database where the consumers connect before the restore is whole;
 # - the backup service holds a read of the dumps, or the postgres task holds a write;
+# - the monitoring role is missing after a restore while monitoring is on, or a stack without monitoring names it;
 # - the backup or restore flag is on without its role or bucket and the plan still passes.
 
-run "default_postgres_task_is_unchanged" {
+run "default_postgres_task_runs_the_one_setup_script_without_a_restore" {
   command = plan
 
   assert {
     condition = (
       [for container in jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions) : container.name] == ["postgres", "postgres_databases"]
       && aws_ecs_task_definition.service["postgres"].task_role_arn == "arn:aws:iam::111111111111:role/example-control"
-      && strcontains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].command[0], "exec psql -X")
-      && !strcontains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].command[0], "pg_restore")
+      && jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].command == [file("${path.module}/scripts/pg_databases.sh")]
+      && jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].dependsOn == [{ containerName = "postgres", condition = "HEALTHY" }]
+      && jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].memory == 128
+      && length(setintersection([for item in jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].environment : item.name], ["RESET_SCHEMAS", "RESTORE_DIR", "RESTORE_SECONDS"])) == 0
+      && contains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].environment, { name = "PG_DATABASES", value = "polaris:polaris airflow:airflow mlflow:mlflow mlflow_auth:mlflow openmetadata_db:openmetadata_user" })
+      && contains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].environment, { name = "PG_ROLES", value = "airflow:AIRFLOW_DB_PASSWORD mlflow:MLFLOW_DB_PASSWORD openmetadata_user:OPENMETADATA_DB_PASSWORD postgres_exporter:POSTGRES_EXPORTER_PASSWORD" })
       && !contains(keys(aws_ecs_task_definition.service), "postgres_backup")
       && !contains(keys(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1]), "mountPoints")
     )
-    error_message = "With both flags off the postgres task keeps its two containers, the control plane role and the original setup script, and no backup service exists."
+    error_message = "With both flags off the postgres task keeps its two containers, the control plane role, 128 MiB for the setup and no restore setting or folder. The setup runs the one databases script, and no backup service exists."
   }
 
   assert {
@@ -146,7 +152,8 @@ run "restore_adds_the_fetch_container_and_the_restore_script" {
 
   assert {
     condition = (
-      strcontains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].command[0], "pg_restore")
+      jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].command == [file("${path.module}/scripts/pg_databases.sh")]
+      && contains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].environment, { name = "RESTORE_DIR", value = "/restore" })
       && jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].dependsOn == [{ containerName = "postgres", condition = "HEALTHY" }, { containerName = "postgres_restore_fetch", condition = "SUCCESS" }]
       && jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].mountPoints == [{ sourceVolume = "postgres_restore", containerPath = "/restore", readOnly = false }]
       && jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[2].mountPoints == [{ sourceVolume = "postgres_restore", containerPath = "/restore", readOnly = false }]
@@ -157,7 +164,8 @@ run "restore_adds_the_fetch_container_and_the_restore_script" {
   assert {
     condition = (
       contains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].environment, { name = "PG_DATABASES", value = "polaris:polaris airflow:airflow mlflow:mlflow mlflow_auth:mlflow openmetadata_db:openmetadata_user" })
-      && contains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].environment, { name = "PG_ROLES", value = "airflow:AIRFLOW_DB_PASSWORD mlflow:MLFLOW_DB_PASSWORD openmetadata_user:OPENMETADATA_DB_PASSWORD" })
+      && contains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].environment, { name = "PG_ROLES", value = "airflow:AIRFLOW_DB_PASSWORD mlflow:MLFLOW_DB_PASSWORD openmetadata_user:OPENMETADATA_DB_PASSWORD postgres_exporter:POSTGRES_EXPORTER_PASSWORD" })
+      && contains([for item in jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].secrets : item.name], "POSTGRES_EXPORTER_PASSWORD")
       && contains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[2].environment, { name = "DATA_BUCKET_NAME", value = "example-project-data-dev" })
     )
     error_message = "The restore covers the same databases and roles that the task creates, and the fetch reads the named bucket."
@@ -166,6 +174,22 @@ run "restore_adds_the_fetch_container_and_the_restore_script" {
   assert {
     condition     = strcontains(jsondecode(aws_ecs_task_definition.one_shot["host_prepare"].container_definitions)[0].command[0], "/host/postgres_restore") && !strcontains(jsondecode(aws_ecs_task_definition.one_shot["host_prepare"].container_definitions)[0].command[0], "/host/postgres_backup")
     error_message = "Host preparation makes and owns the restore folder only."
+  }
+}
+
+run "restore_without_monitoring_names_no_monitoring_role" {
+  command = plan
+
+  variables {
+    postgres_restore_enabled       = true
+    postgres_restore_task_role_arn = "arn:aws:iam::111111111111:role/example_project_postgres_restore_task_dev"
+    postgres_backup_bucket_name    = "example-project-data-dev"
+    monitoring_enabled             = false
+  }
+
+  assert {
+    condition     = contains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].environment, { name = "PG_ROLES", value = "airflow:AIRFLOW_DB_PASSWORD mlflow:MLFLOW_DB_PASSWORD openmetadata_user:OPENMETADATA_DB_PASSWORD" })
+    error_message = "Without monitoring the setup creates no monitoring role, whose password the task then does not have."
   }
 }
 

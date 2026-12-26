@@ -2593,7 +2593,12 @@ def promote_cases(cases: Any, folder: Path) -> None:
         fixture.tracking.hold_alias = True
         require(promote_in(fixture, folder / "restart_a", bucket)[0] != 0, "run A did not stop after its alias request")
         resolve = ("resolve", "--model", MODEL, "--run", RUN, "--owner", "owner", "--reason", "the task was lost")
-        for fault, reason in (("update_error", "AccessDenied"), ("never_stop", "not reached within"), ("rollout_failed", "rollout FAILED")):
+        for fault, reason in (
+            ("update_error", "AccessDenied"),
+            ("never_stop", "not reached within"),
+            ("rollout_failed", "rollout FAILED"),
+            ("other_task", "ecs describe-tasks: the tasks are not each asked task once"),
+        ):
             service = MlflowService(fixture.tracking, {fault})
             code, _, error = owner_command(fixture, bucket, service, *resolve)
             require(code == 2 and reason in error and "lease is still held" in error, f"{fault}: the failed restart was not reported: {code} {error}")

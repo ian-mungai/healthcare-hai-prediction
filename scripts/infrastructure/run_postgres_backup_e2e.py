@@ -13,6 +13,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import shutil
 import stat
 import sys
@@ -982,6 +983,11 @@ def restore_environment(folder: Path, databases: dict[str, int], dumps: dict[str
     }
 
 
+def without_restore(environment: dict[str, str]) -> dict[str, str]:
+    """The environment of the databases container while restore is off: it names no dump folder."""
+    return {name: value for name, value in environment.items() if name not in {"RESTORE_DIR", "RESTORE_SECONDS", "RESET_SCHEMAS"}}
+
+
 def restore_run(databases: dict[str, int], dumps: dict[str, int], **extra: str) -> tuple[int, str, Path]:
     folder = Path(tempfile.mkdtemp(prefix="pg_restore_run_"))
     code, output = databases_shell(restore_environment(folder, databases, dumps, **extra), folder)
@@ -990,6 +996,15 @@ def restore_run(databases: dict[str, int], dumps: dict[str, int], **extra: str) 
 
 FRESH = {"postgres": 0, "polaris": 0}
 FRESH_DUMPS = {"polaris": 7, "airflow": 11, "mlflow": 4, "mlflow_auth": 2}
+CLOSING_LINE = "postgres_databases: setup complete, catalog recovery owed"  # host_session needs this line, which ends with the owed ID or none
+OWED_ID = r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+
+
+def owed(output: str) -> str:
+    """The owed recovery ID, or ``none``, that ends the last line of a setup; an empty text when that line is not the closing line."""
+    last = output.strip().splitlines()[-1]
+    found = last.removeprefix(f"{CLOSING_LINE} ")
+    return found if found != last and (found == "none" or re.fullmatch(OWED_ID, found)) else ""
 
 
 def case_restore_fills_a_fresh_server_from_the_dumps() -> dict[str, bool]:
@@ -1002,7 +1017,28 @@ def case_restore_fills_a_fresh_server_from_the_dumps() -> dict[str, bool]:
         "no temporary database stays": not any(name.endswith("__restore") for name in databases),
         "the roles were created before any restore": state["roles"] == ["airflow", "mlflow"] and log_lines(folder / "fake.log")[0] == "psql roles",
         "the output reports each restore": all(f"restored database {name}" in output for name in FRESH_DUMPS),
+        "the last line is the closing line with the owed ID that the postgres database holds": owed(output) == databases["postgres"].get("owed"),
         "no password reaches the output": "secret-value" not in output,
+    }
+
+
+def case_restore_gives_the_monitoring_role_its_grant_and_limit() -> dict[str, bool]:
+    folder = Path(tempfile.mkdtemp(prefix="pg_restore_run_"))
+    exporter = {"PG_ROLES": f"{ROLES} postgres_exporter:POSTGRES_EXPORTER_PASSWORD", "POSTGRES_EXPORTER_PASSWORD": "c-secret-value"}
+    code, _ = databases_shell(restore_environment(folder, FRESH, FRESH_DUMPS, **exporter), folder)
+    lines = (folder / "fake.log.roles").read_text(encoding="utf-8").splitlines()
+    _, _, plain = restore_run(FRESH, FRESH_DUMPS)
+    without = (plain / "fake.log.roles").read_text(encoding="utf-8")
+    created = next((index for index, line in enumerate(lines) if "CREATE ROLE postgres_exporter LOGIN" in line), len(lines))
+    first_secret = next(index for index, line in enumerate(lines) if line.startswith("\\getenv"))
+    wanted = "GRANT pg_monitor TO postgres_exporter;"
+    return {
+        "the exit code is 0 and the role is created": code == 0 and "postgres_exporter" in server_state(folder / "server.json")["roles"],
+        "the role is created with its connection limit": any("CREATE ROLE postgres_exporter LOGIN CONNECTION LIMIT 3'" in line for line in lines),
+        "it gets pg_monitor after it exists": wanted in lines and lines.index(wanted) > created,
+        "no other role gets the grant or the limit": sum("GRANT" in line or "CONNECTION LIMIT" in line for line in lines) == 2,
+        "a stack without monitoring grants nothing": "pg_monitor" not in without and "postgres_exporter" not in without,
+        "the session stops reporting its activity before the first password": "SET track_activities = off;" in lines[:first_secret],
     }
 
 
@@ -1017,6 +1053,7 @@ def case_restore_never_touches_a_database_with_data() -> dict[str, bool]:
             server_state(folder / "server.json")["databases"][name]["tables"] == count for name, count in databases.items() if name != "postgres"
         ),
         "the output says the databases were left as they are": output.count("left as it is") == 4,
+        "a volume without an owed ID owes nothing": owed(output) == "none",
     }
 
 
@@ -1028,6 +1065,7 @@ def case_restore_only_fills_the_empty_ones() -> dict[str, bool]:
         "the exit code is 0": code == 0,
         "the filled databases are unchanged": state["polaris"]["tables"] == 9 and state["airflow"]["tables"] == 5,
         "the missing ones are restored": state["mlflow"]["tables"] == 4 and state["mlflow_auth"]["tables"] == 2,
+        "a restore of missing databases alone owes a recovery": owed(output) == state["postgres"].get("owed") != "",
     }
 
 
@@ -1039,6 +1077,7 @@ def case_restore_without_a_dump_creates_empty_databases() -> dict[str, bool]:
         "the missing databases exist and are empty": all(state.get(name, {}).get("tables") == 0 for name in ("airflow", "mlflow", "mlflow_auth")),
         "no pg_restore ran": not any(line.startswith("pg_restore") for line in log_lines(folder / "fake.log")),
         "the output says no completed dump": "no completed dump" in output,
+        "the last line is the closing line and nothing is owed": owed(output) == "none" and "owed" not in state["postgres"],
     }
 
 
@@ -1048,9 +1087,11 @@ def case_restore_failure_leaves_no_half_restored_database() -> dict[str, bool]:
     return {
         "the exit code is 1": code == 1,
         "the output names the database and the step": "restore refused" in output and "mlflow" in output,
+        "a refused setup prints no closing line": CLOSING_LINE not in output,
         "no missing database was made visible": not any(name in state for name in ("airflow", "mlflow", "mlflow_auth")),
         "no temporary database stays": not any(name.endswith("__restore") for name in state),
         "the empty database that exists was not filled": state["polaris"]["tables"] == 0,
+        "nothing is owed, because no restored data can be seen": "owed" not in state["postgres"],
     }
 
 
@@ -1067,7 +1108,7 @@ def case_restore_refuses_a_restore_that_lost_a_table() -> dict[str, bool]:
 def case_restore_is_idempotent() -> dict[str, bool]:
     folder = Path(tempfile.mkdtemp(prefix="pg_restore_run_"))
     environment = restore_environment(folder, FRESH, FRESH_DUMPS)
-    first, _ = databases_shell(environment, folder)
+    first, restored = databases_shell(environment, folder)
     before = server_state(folder / "server.json")
     restores = sum(line.startswith("pg_restore") for line in log_lines(folder / "fake.log"))
     second, output = databases_shell(environment, folder)
@@ -1076,6 +1117,131 @@ def case_restore_is_idempotent() -> dict[str, bool]:
         "the second run changes nothing": server_state(folder / "server.json")["databases"] == before["databases"],
         "the second run restores nothing": sum(line.startswith("pg_restore") for line in log_lines(folder / "fake.log")) == restores,
         "the second run says the databases have data": output.count("left as it is") == 4,
+        "the second run prints the same owed ID": owed(output) == owed(restored) and owed(output) not in ("", "none"),
+    }
+
+
+def case_restore_records_the_owed_id_before_any_restored_data_can_be_seen() -> dict[str, bool]:
+    _, _, folder = restore_run(FRESH, FRESH_DUMPS)
+    log = log_lines(folder / "fake.log")
+    recorded = next((index for index, line in enumerate(log) if line.startswith("psql postgres: INSERT INTO public.catalog_recovery_owed")), len(log))
+    visible = [index for index, line in enumerate(log) if line == "pg_restore polaris" or "RENAME TO" in line]
+    code, output, refused = restore_run(FRESH, FRESH_DUMPS, FAKE_FAIL_RESTORE="postgres")
+    state = server_state(refused / "server.json")["databases"]
+    return {
+        "the ID is recorded once and before the first of them": recorded < min(visible) and sum("INSERT INTO" in line for line in log) == 1,
+        "a server that cannot record it refuses the restore by name": code == 1 and "restore refused" in output and "owed catalog recovery" in output,
+        "no restored data is visible then": state["polaris"]["tables"] == 0 and set(state) == {"postgres", "polaris"},
+    }
+
+
+def case_restore_that_fails_after_restored_data_is_visible_stays_owed() -> dict[str, bool]:
+    folder = Path(tempfile.mkdtemp(prefix="pg_restore_run_"))
+    environment = restore_environment(folder, FRESH, {"polaris": 7})
+    first, _ = databases_shell({**environment, "FAKE_SHORT_RESTORE": "polaris"}, folder)
+    kept = server_state(folder / "server.json")["databases"]["postgres"].get("owed")
+    second, output = databases_shell(environment, folder)
+    return {
+        "the first setup fails after the restore": first == 1 and server_state(folder / "server.json")["databases"]["polaris"]["tables"] == 6,
+        "the next setup restores nothing and prints the ID of the first one": second == 0 and "left as it is" in output and owed(output) == kept,
+    }
+
+
+def failed_restore(former: str | None, dumps: dict[str, int], faults: dict[str, Any], fail_restore: str = "") -> tuple[int, str, dict[str, Any]]:
+    """A setup that fails on a new disk whose record holds the ID ``former``, under the ``faults`` of the fake server and with a failing ``pg_restore`` of the
+    database ``fail_restore``; returns the exit code, the output and the databases."""
+    folder = Path(tempfile.mkdtemp(prefix="pg_restore_run_"))
+    environment = restore_environment(folder, FRESH, dumps, FAKE_FAIL_RESTORE=fail_restore)
+    state = {**server_state(folder / "server.json"), "faults": faults}
+    if former is not None:
+        state["databases"]["postgres"]["owed"] = former
+    (folder / "server.json").write_text(json.dumps(state), encoding="utf-8")
+    code, output = databases_shell(environment, folder)
+    return code, output, server_state(folder / "server.json")["databases"]
+
+
+def case_restore_that_shows_no_restored_data_leaves_the_record_as_it_was() -> dict[str, bool]:
+    checks: dict[str, bool] = {}
+    former = str(uuid.uuid4())
+    faults: dict[str, Any]
+    for label, dumps, faults, fail_restore in (
+        ("the restore of the empty polaris fails", {"polaris": 7}, {}, "polaris"),
+        ("the first rename fails", {"airflow": 11, "mlflow": 4}, {"fail_rename": "airflow"}, ""),
+    ):
+        for held in (None, former):
+            code, output, state = failed_restore(held, dumps, faults, fail_restore)
+            checks |= {
+                f"{label}, record {'empty' if held is None else 'filled'}: the setup is refused by name": code == 1 and "restore refused" in output,
+                f"{label}, record {'empty' if held is None else 'filled'}: no restored data is visible": state["polaris"]["tables"] == 0
+                and state.get("airflow", {}).get("tables", 0) == 0,
+                f"{label}, record {'empty' if held is None else 'filled'}: the record holds what it held": state["postgres"].get("owed") == held,
+            }
+    return checks
+
+
+def case_restore_keeps_the_new_id_unless_it_is_sure_that_nothing_is_visible() -> dict[str, bool]:
+    former = str(uuid.uuid4())
+    checks: dict[str, bool] = {}
+    faults: dict[str, Any]
+    for label, dumps, faults, fail_restore in (
+        ("the second rename fails", {"airflow": 11, "mlflow": 4}, {"fail_rename": "mlflow"}, ""),
+        ("a rename fails after polaris was restored", {"polaris": 7, "airflow": 11}, {"fail_rename": "airflow"}, ""),
+        ("polaris cannot be read after its failed restore", {"polaris": 7}, {"unreadable_after": "pg_restore polaris\n"}, "polaris"),
+        ("the session of the failed restore still runs", {"polaris": 7}, {"restore_sessions": 1}, "polaris"),
+    ):
+        code, output, state = failed_restore(former, dumps, faults, fail_restore)
+        checks[f"{label}: the setup is refused and the record holds a new ID"] = (
+            code == 1 and "restore refused" in output and state["postgres"].get("owed") not in (None, former)
+        )
+    return checks
+
+
+def case_setup_with_restore_off_creates_every_missing_database_empty() -> dict[str, bool]:
+    folder = Path(tempfile.mkdtemp(prefix="pg_restore_run_"))
+    environment = without_restore(restore_environment(folder, FRESH, FRESH_DUMPS))  # dumps of an earlier restore: this setup has no folder to read them from
+    code, output = databases_shell(environment, folder)
+    state = server_state(folder / "server.json")
+    log = log_lines(folder / "fake.log")
+    held = str(uuid.uuid4())
+    state["databases"]["postgres"]["owed"] = held
+    (folder / "server.json").write_text(json.dumps(state), encoding="utf-8")
+    again, owing = databases_shell(environment, folder)
+    return {
+        "the exit code is 0 and the roles exist": code == 0 and state["roles"] == ["airflow", "mlflow"],
+        "every missing database exists and is empty": all(state["databases"].get(name, {}).get("tables") == 0 for name in ("airflow", "mlflow", "mlflow_auth")),
+        "no pg_restore ran and no dump was removed": not any(line.startswith("pg_restore") for line in log)
+        and len(list((folder / "restore").glob("*.dump"))) == len(FRESH_DUMPS),
+        "the schema of polaris is created": "psql polaris: CREATE SCHEMA IF NOT EXISTS polaris_schema" in log,
+        "no line speaks of a completed dump, which was never looked for": "completed dump" not in output and output.count("restore is off") == 4,
+        "the last line is the closing line and nothing is owed": owed(output) == "none",
+        "an ID that an earlier restore left is still printed": again == 0 and owed(owing) == held,
+    }
+
+
+def case_restore_owed_id_is_new_for_each_restore_and_enters_no_dump() -> dict[str, bool]:
+    folder = Path(tempfile.mkdtemp(prefix="pg_restore_run_"))
+    environment = restore_environment(folder, FRESH, FRESH_DUMPS)
+    _, first = databases_shell(environment, folder)
+    names = [pair.split(":")[0] for pair in LIST.split()]
+    restored = (folder / "server.json").read_bytes()
+    backups = dump_environment(folder, dict.fromkeys(names, 0))  # it writes a new server file, so the restored server is put back
+    (folder / "server.json").write_bytes(restored)
+    dumped, _ = dump_shell(backups, folder)
+    files = [path for path in ready_sets(folder)[0].iterdir() if path.suffix == ".dump"]
+    state = server_state(folder / "server.json")
+    state["databases"] = {"postgres": state["databases"]["postgres"], "polaris": {"tables": 0}}  # every other database is lost; the server stays
+    (folder / "server.json").write_text(json.dumps(state), encoding="utf-8")
+    for path in files:
+        (folder / "restore" / path.name).write_bytes(path.read_bytes())
+    code, again = databases_shell(environment, folder)
+    _, third = databases_shell(environment, folder)
+    return {
+        "the dump set holds the listed databases and not postgres": dumped == 0 and {path.stem for path in files} == set(names),
+        "no dump names the owed recovery": not any(b"owed" in path.read_bytes() for path in files),
+        "the second restore owes a new ID": code == 0 and "none" != owed(again) != owed(first) != "" and owed(again) != "",
+        "the row survives the restore of the other databases": owed(third)
+        == owed(again)
+        == server_state(folder / "server.json")["databases"]["postgres"]["owed"],
     }
 
 
@@ -1088,6 +1254,37 @@ def case_restore_recovers_after_a_leftover_temporary_database() -> dict[str, boo
         "the exit code is 0": code == 0,
         "the leftover is replaced by the restored database": state.get("airflow", {}).get("tables") == 11 and "airflow__restore" not in state,
     }
+
+
+def case_restore_that_was_cut_off_is_done_again_by_the_next_task() -> dict[str, bool]:
+    """A later deployment stops the database task in the middle of its setup. The setup of the next task drops each unfinished ``__restore`` database and
+    restores it from the dump again, and it leaves a database that already has its own name as it is."""
+    checks: dict[str, bool] = {}
+    for moment, statement, visible in (
+        ("before the second database is created", 'CREATE DATABASE "mlflow__restore"', set()),
+        ("before the owed ID is stored", "INSERT INTO public.catalog_recovery_owed", set()),
+        ("before polaris is restored in place", "DROP SCHEMA IF EXISTS polaris_schema", set()),
+        ("after the first database got its name", 'ALTER DATABASE "mlflow__restore"', {"polaris", "airflow"}),
+    ):
+        folder = Path(tempfile.mkdtemp(prefix="pg_restore_run_"))
+        environment = restore_environment(folder, FRESH, FRESH_DUMPS)
+        state = server_state(folder / "server.json")
+        (folder / "server.json").write_text(json.dumps(state | {"faults": {"cut_off_at": statement}}), encoding="utf-8")
+        stopped, first = databases_shell(environment, folder)
+        state = server_state(folder / "server.json")
+        cut = {name for name, database in state["databases"].items() if database["tables"] and not name.endswith("__restore")}
+        (folder / "server.json").write_text(json.dumps(state | {"faults": {}}), encoding="utf-8")
+        for name, tables in FRESH_DUMPS.items():
+            (folder / "restore" / f"{name}.dump").write_bytes(fake_dump(tables))  # the fetch container of the next task writes the dumps again
+        code, second = databases_shell(environment, folder)
+        databases = server_state(folder / "server.json")["databases"]
+        checks[f"{moment}: the first setup ends without its closing line"] = stopped != 0 and owed(first) == "" and cut == visible
+        checks[f"{moment}: the next setup restores every database"] = (
+            code == 0 and {name: databases.get(name, {}).get("tables") for name in FRESH_DUMPS} == FRESH_DUMPS
+        )
+        checks[f"{moment}: no temporary database stays"] = not any(name.endswith("__restore") for name in databases)
+        checks[f"{moment}: a catalog recovery is owed"] = owed(second) == databases["postgres"]["owed"] and owed(second) not in ("", "none")
+    return checks
 
 
 CASES: dict[str, Callable[[], dict[str, bool]]] = {
@@ -1124,8 +1321,16 @@ CASES: dict[str, Callable[[], dict[str, bool]]] = {
     "restore_failure_leaves_no_half_restored_database": case_restore_failure_leaves_no_half_restored_database,
     "restore_fills_a_fresh_server_from_the_dumps": case_restore_fills_a_fresh_server_from_the_dumps,
     "restore_is_idempotent": case_restore_is_idempotent,
+    "restore_records_the_owed_id_before_restored_data_can_be_seen": case_restore_records_the_owed_id_before_any_restored_data_can_be_seen,
+    "restore_that_fails_after_restored_data_is_visible_stays_owed": case_restore_that_fails_after_restored_data_is_visible_stays_owed,
+    "restore_that_shows_no_restored_data_leaves_the_record_as_it_was": case_restore_that_shows_no_restored_data_leaves_the_record_as_it_was,
+    "restore_keeps_the_new_id_unless_nothing_is_visible": case_restore_keeps_the_new_id_unless_it_is_sure_that_nothing_is_visible,
+    "restore_off_creates_every_missing_database_empty": case_setup_with_restore_off_creates_every_missing_database_empty,
+    "restore_owed_id_is_new_for_each_restore_and_enters_no_dump": case_restore_owed_id_is_new_for_each_restore_and_enters_no_dump,
+    "restore_gives_the_monitoring_role_its_grant_and_limit": case_restore_gives_the_monitoring_role_its_grant_and_limit,
     "restore_never_touches_a_database_with_data": case_restore_never_touches_a_database_with_data,
     "restore_only_fills_the_empty_ones": case_restore_only_fills_the_empty_ones,
+    "restore_that_was_cut_off_is_done_again_by_the_next_task": case_restore_that_was_cut_off_is_done_again_by_the_next_task,
     "restore_recovers_after_a_leftover_temporary_database": case_restore_recovers_after_a_leftover_temporary_database,
     "restore_refuses_a_restore_that_lost_a_table": case_restore_refuses_a_restore_that_lost_a_table,
     "restore_without_a_dump_creates_empty_databases": case_restore_without_a_dump_creates_empty_databases,

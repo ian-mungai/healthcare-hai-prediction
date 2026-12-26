@@ -87,9 +87,10 @@ json.dump(state, open(os.environ["FAKE_SERVER"], "w"))
 """
 
 PSQL = """#!/usr/bin/env python3
-import json, os, re, sys
+import json, os, re, signal, sys, uuid
 args = sys.argv[1:]
 state = json.load(open(os.environ["FAKE_SERVER"]))
+faults = state.get("faults", {})
 log = open(os.environ["FAKE_LOG"], "a")
 def save():
     json.dump(state, open(os.environ["FAKE_SERVER"], "w"))
@@ -108,6 +109,7 @@ if statement is None:
     script = sys.stdin.read()
     if "\\\\getenv" in script and "PASSWORD" in script:
         log.write("psql roles\\n")
+        open(os.environ["FAKE_LOG"] + ".roles", "w").write(script)
         for role in re.findall(r"CREATE ROLE (\\w+) LOGIN", script):
             if role not in state["roles"]:
                 state["roles"].append(role)
@@ -117,11 +119,20 @@ if statement is None:
         sys.exit("psql: the fake read an unknown script")
     statement = script.strip()
 log.write(f"psql {database}: {statement}\\n")
+if faults.get("cut_off_at") and faults["cut_off_at"] in statement:
+    os.kill(os.getppid(), signal.SIGKILL)
+    sys.exit("psql: the task was stopped")
 def name_of(text, pattern):
     return re.search(pattern, text).group(1)
 if statement.startswith("SELECT 1 FROM pg_database"):
     print(1 if name_of(statement, r"datname = '([^']+)'") in state["databases"] else "")
+elif statement.startswith("SELECT count(*) FROM pg_database"):
+    print(int(name_of(statement, r"datname = '([^']+)'") in state["databases"]))
+elif statement.startswith("SELECT count(*) FROM pg_stat_activity") and "application_name = 'pg_restore'" in statement:
+    print(faults.get("restore_sessions", 0))
 elif "FROM pg_class" in statement:
+    if "unreadable_after" in faults and faults["unreadable_after"] in open(os.environ["FAKE_LOG"]).read():
+        sys.exit(f'psql: error: connection to database "{database}" failed')
     if database not in state["databases"]:
         sys.exit(f'psql: error: database "{database}" does not exist')
     print(state["databases"][database]["tables"] + state["databases"][database].get("other", 0))
@@ -136,9 +147,32 @@ elif statement.startswith("CREATE DATABASE"):
     save()
 elif statement.startswith("ALTER DATABASE"):
     old, new = re.findall(r'"([^"]+)"', statement)
+    if new == faults.get("fail_rename"):
+        sys.exit(f'psql: error: database "{old}" is being accessed by other users')
     if new in state["databases"] or old not in state["databases"]:
         sys.exit("psql: error: cannot rename")
     state["databases"][new] = state["databases"].pop(old)
+    save()
+elif "catalog_recovery_owed" in statement:
+    if database != "postgres" or ("postgres" in os.environ.get("FAKE_FAIL_RESTORE", "").split() and not statement.startswith("SELECT to_regclass")):
+        sys.exit(f'psql: error: the owed recovery cannot be kept in "{database}"')
+    server = state["databases"]["postgres"]
+    if statement.startswith("SELECT to_regclass("):
+        print("catalog_recovery_owed" if "owed" in server else "")
+    elif "owed" not in server and not statement.startswith("CREATE TABLE IF NOT EXISTS"):
+        sys.exit('psql: error: relation "catalog_recovery_owed" does not exist')
+    elif statement.startswith("CREATE TABLE IF NOT EXISTS"):
+        server.setdefault("owed", None)
+    elif statement.startswith("INSERT INTO") and "gen_random_uuid()" in statement and "ON CONFLICT (only_row) DO UPDATE SET id = excluded.id" in statement:
+        server["owed"] = str(uuid.uuid4())
+    elif re.fullmatch(r"UPDATE public.catalog_recovery_owed SET id = '[0-9a-f-]{36}'", statement):
+        server["owed"] = statement.split("'")[1]
+    elif statement == "DELETE FROM public.catalog_recovery_owed":
+        server["owed"] = None
+    elif statement == "SELECT id FROM public.catalog_recovery_owed":
+        print(server["owed"] or "")
+    else:
+        sys.exit(f"psql: the fake does not know: {statement}")
     save()
 elif statement.startswith("DROP SCHEMA IF EXISTS") or statement.startswith("CREATE SCHEMA IF NOT EXISTS"):
     pass

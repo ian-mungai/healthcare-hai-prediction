@@ -1,12 +1,12 @@
 ---
 title: Restore after a teardown
 description: What the host backs up, how a start restores an empty volume, the owner steps to enable it and the drill.
-last_updated: 2026-12-22
+last_updated: 2026-12-25
 ---
 
 # Restore after a teardown
 
-After a teardown or the loss of the host data volume, `host_session start` restores the state that matters with no hand steps, once the owner steps below are done. Creating the data volume from a snapshot stays a documented manual step. Airflow logs and Grafana edits are not restored.
+After a teardown or the loss of the host data volume, `host_session start` restores the state that matters with no hand steps, once the owner steps below are done. Creating the data volume from a snapshot stays a [manual step](#start-on-a-data-volume-from-a-snapshot). Airflow logs and Grafana edits are not restored.
 
 ## Contents
 
@@ -14,6 +14,9 @@ After a teardown or the loss of the host data volume, `host_session start` resto
 - [How the backup runs](#how-the-backup-runs)
 - [Final dump at stop](#final-dump-at-stop)
 - [How start restores](#how-start-restores)
+- [Start on a data volume from a snapshot](#start-on-a-data-volume-from-a-snapshot)
+- [Update an older services stack](#update-an-older-services-stack)
+- [Start with new databases](#start-with-new-databases)
 - [Enable the backup and restore (owner order)](#enable-the-backup-and-restore-owner-order)
 - [Drill (first live proof)](#drill-first-live-proof)
 - [Proof against a real server](#proof-against-a-real-server)
@@ -53,14 +56,14 @@ A final set that stopped half way has no marker, so the restore never selects it
 - A host-off request that the provider refuses with an error code (for example an Auto Scaling `AccessDeniedException`) leaves the host on. A timeout, a command-line interface (CLI) read error or an unreadable answer is no refusal. The request may have been applied, so nothing is given back and the host is not reported as staying on.
 - After a refusal, `stop` can know that the final task ended or never launched. This also covers a refusal of the final `RunTask` while Amazon Elastic Container Service (ECS) lists no final task. In that case `stop` sets the `postgres_backup` service back to its count from before the scale-down and reports `backup_service_restored`. `stop` saves that count before the write, so a lost reply does not lose it. The refusal is the error that `stop` raises. When the call to set the count fails, `stop` reports `backup_service_restore_failed` and the refusal stays the error. While the final task may still run, the service stays at zero, so two dump containers never share the backup folder.
 - A dump script that cannot be read in the checkout is a failed final dump, reported by name. The cleanup of a failed `start` then still turns the host off. The start error stays the one that `start` raises.
-- `stop` skips the dump and reports `final_backup_skipped` in two cases. The first case is a stack that plans no `postgres_final_backup` task, because the backup is disabled or the services apply that adds the task is not done. The second case is a running task whose postgres setup is not complete, because a dump of databases that did not get their restore would hide the older sets.
+- `stop` skips the dump and reports `final_backup_skipped` in two cases. The first case is a stack that plans no `postgres_final_backup` task, because the backup is disabled or the services apply that adds the task is not done. The second case is a running task whose postgres setup is not complete or that has an older task definition than the service, because a dump of databases that did not get their restore would hide the older sets.
 - The cleanup of a failed `start` takes the same dump, within 900 seconds, only when the services became stable and never with `--keep-on`.
 - The next `start` sets the backup service back to one task.
 - **Checked revision and task binding:** before `stop` touches the backup service, it reads the registered `postgres_final_backup` task definition. It compares the dump and upload scripts in it with the files of the checkout. A definition that was applied before a change of the scripts reports `final_backup_failed` ("apply the services stack") and takes no dump. The host still stops. The launch names that revision, not the family name, so ECS cannot start a newer revision that was not checked. The launch also gives both containers a new task ID (`PG_BACKUP_TASK_ID`). The dump step writes the ID into `last_result.json`, which it publishes whole under a temporary name and renames. The upload step takes only the set that this result file names. It refuses a result file of another task. A task that stops without an exit code for both containers is not reported as taken.
 
 ### Known limits of the final dump
 
-These are recorded limits, not open defects. The operating rule is **one host sheet at a time**: one `host_session` command runs against the host at a time. No job is launched while it stops. The final dump holds no launch lock and takes no lease, so it does not cover these cases. They wait for the end of the project with the other hardening.
+These are recorded limits, not open defects. The operating rule is **one host sheet at a time**: one `host_session` command runs against the host at a time. No release of the model API and no apply runs during a start or refresh. No job is launched while the host stops. The final dump holds no launch lock and takes no lease, so it does not cover these cases. They wait for the end of the project with the other hardening.
 
 - Two host stops can overlap. A forced stop (`--force-stop`) can also run while another holder has the services apply lock.
 - A host job can still run when the host stops and not be visible to ECS. The stop then ends the job with the host. Its launch stays unresolved until the settle records it as cancelled.
@@ -79,8 +82,24 @@ These are recorded limits, not open defects. The operating rule is **one host sh
    - A marker that records no `members` (written before the field existed) is read as before. It must hold at least one requested database. Each database that it holds is restored and the databases step creates the others empty.
    - A marker that lacks a database it lists is skipped.
    - The fetch streams each dump to disk in 1 MiB chunks. It falls back to an older set when the newest is malformed or damaged.
-3. `postgres_databases` creates the roles. A database that has data is never touched. A missing database that has a dump is restored in one transaction into `<DATABASE>__restore`, checked against the table list of the dump and renamed only after every database passed. `polaris` exists empty from the image, so it is restored in place in one transaction. A missing database with no dump is created empty, as before.
-4. `host_session start` does not call the services stable until the fetch container and the databases container of the current deployment both end with exit code 0. A pending or running container is not completion. A task of an older task definition is not completion either. A failed fetch or restore makes `start` stop with the named reason and turn the host off. No database was made visible, so no service starts on half-restored data.
+3. `postgres_databases` creates the roles. While monitoring is on, that includes `postgres_exporter` with its `pg_monitor` grant and its limit of three connections. A database that has data is never touched. A missing database that has a dump is restored in one transaction into `<DATABASE>__restore`, checked against the table list of the dump and renamed only after every database passed. A missing database with no dump is created empty, as before.
+   - `polaris` exists empty from the image, so it is restored in place in one transaction. A swap is not safer: the Polaris service may hold sessions on `polaris`. A swap would have to end them and could replace tables that the service made in the meantime.
+   - The same script runs while restore is off. It then looks for no dump and creates every missing database empty. No fetch container runs. The script ends with the same closing line.
+4. `host_session start` does not call the services stable until the fetch container and the databases container of its own deployment both end with exit code 0. For every service, `start` and `refresh` count only the deployment that their own call started. When ECS shows another one until the limit, the command ends and names that service. Then run the command again. A pending or running container is not completion. A task of an older task definition, a task without the databases container, a task whose server container does not run and an empty list of database tasks are not completion either. After `start` has read the setup log, it reads the service states again and reports the counts of that answer. A service that is not settled in that answer starts the check again. `start` waits until its limit and then names the last state that it saw. A failed fetch or restore ends `start`, which names what failed and turns the host off. With `--keep-on` the host stays on.
+   - A failed setup does not undo what it finished. Each restore is one transaction, so no database is half-restored. After a failed fetch, nothing was restored. After a failed restore, `polaris` can already be restored in place. Databases that were renamed or created empty before the failure are visible too. Correct the cause and run the command again: the setup leaves every database that has data as it is and sets up the others.
+   - The setup counts the tables of `polaris` only after its restore in place is stored. When the reason names a wrong number of tables in `polaris`, look at that database before you run the command again, because the next setup leaves it as it is.
+   - ECS can stop a database task and start another one in the same deployment. Only the one task that ECS wants to run can finish the setup. The failed setup of a stopped task does not end the command: `start` and `refresh` keep its container and its exit code. When the setup of two tasks failed and no other task finished it, the command ends.
+   - The error of a failed command names every failed setup at once: the end of the task ID, the container and the exit code. The command reads the logs for the reasons last, for up to 120 seconds in total. By then a failed `start`, `session` or `stop` has turned the host off and verified that. The exception is `--keep-on`: `start --keep-on` leaves the host on, as `refresh` always does. Both read the logs right after the error. A healthy new task or the end of the host therefore never waits for a log.
+   - Each reason is a line of its own, `<COMMAND> reason: task <ID>, container <NAME>: <TEXT>`. The text is the refusal line when a read of the log showed one. Every other text says only what the command read and when, never what the log holds, because a line can reach the log after the last read. `the read of its log that began at <UTC TIME> showed no refusal line` names the newest read that succeeded. The last error line of that read follows, if there is one. `a later read failed` follows when that happened. `no read of its log succeeded` means that every read failed or found no log. A text without a refusal line is therefore not the whole reason: read the log of the named task and container.
+   - The command reads no log after Ctrl+C or SIGTERM. It also reads none when the host-off is not verified. The error still names the task and the container, so you can find the log. That holds for a signal during the wait for the services too: its error names the signal and every setup that the command had seen fail by then. The error about empty databases also names a setup that failed before the task that finished. The record of a `session` holds the error without the reasons.
+   - `start` and `refresh` check the replies of four ECS operations (`scripts/infrastructure/ecs_answers.py`): `update-service` with a new deployment, `describe-services`, `list-tasks` and `describe-tasks`. A reply that lacks a field or that does not answer exactly what was asked is an error that names the call and the field. In a wait, three failed polls in a row end the command.
+   - `start` and `refresh` go on only when the setup log says that the database `polaris` has data or was restored. They accept only the whole lines of `pg_databases.sh` that say so. With every other log they fail with the reason that the databases are empty, before they launch a reload. That is the case on a new data volume with no completed backup. It is also the case on a new data volume while restore is off, because no backup is looked for then. `start` takes no final dump of the empty databases. When you want empty databases, see [Start with new databases](#start-with-new-databases).
+   - The AWS CLI sends a call again after a broken connection, so one command can start more than one deployment of a service. Only the last one counts. When the last one stops an earlier database task in the middle of its setup, its own database task does the setup again: `pg_databases.sh` drops each unfinished `<DATABASE>__restore` and restores it from the dump. An unfinished restore in place leaves `polaris` empty, because it is one transaction.
+   - `start` requests every service before the database setup has ended. A restore that takes several minutes can therefore fail the deployment of a service that needs the databases. The command then ends and names that service. Run the start again: it finds the restored databases.
+   - Another database that is created empty does not stop `start`. That happens when a service was just switched on.
+   - Every service must want at least one task. `start` and `refresh` name a service with a wanted count of zero as not settled.
+   - The databases container ends its log with the line `postgres_databases: setup complete, catalog recovery owed <ID or none>`. A log that cannot be read to that line does not count. `start` and `refresh` read it again for 180 seconds and then fail with that reason. The owed ID stays on the data volume, so nothing is lost. This holds while restore is off too. Closing lines that name different values are refused. The same line twice is accepted, because the log service can store a line twice.
+   - A services stack that was applied before the script printed this line fails in the same way. See [Update an older services stack](#update-an-older-services-stack).
 5. After the services are stable, the `mlflow_user` task creates or checks the model application programming interface (API) user and its READ grants.
    - It covers each type that the model API serves, also before the type's first training run. It stores READ on the registered model by name, so the first promoted version is readable at once. It creates a missing experiment empty, because a grant needs the experiment's ID.
    - It refuses a stored password that the existing user does not accept.
@@ -89,19 +108,69 @@ These are recorded limits, not open defects. The operating rule is **one host sh
    - When the model API login is not stored, the task checks nothing and exits with code 3. The host session then reports `mlflow_user_skipped` instead of ready. The start goes on.
    - The serving secrets tool runs the same check, from `infra/services/scripts/mlflow_user.py`, after it creates the secrets.
    - The OpenMetadata bootstrap starts one search reindex when the catalog has tables and the index is empty.
-6. `start` launches the catalog restore before the online store reload in three cases: the databases container logged a restore, an earlier start left the pending marker `lakehouse/host_state/catalog_recovery_pending.json` or the log or the marker cannot be read.
+6. `start` launches the catalog restore before the online store reload when a catalog recovery is owed. A restore of a database owes one until its recovery is recorded as done. The option `--catalog-recovery` owes one too.
+   - Before restored data can be seen, the databases container stores a new ID in the table `catalog_recovery_owed` of the database `postgres`. That database is on the data volume and in no dump. Every later setup prints the ID in its last log line.
+   - A refused setup puts the former ID back when the server shows that no restored data is visible. In every other case the new ID stays. A setup that is killed also keeps the new ID. The next `start` then runs one recovery more than needed, which is safe.
+   - After a successful recovery, `start` writes that ID to `lakehouse/host_state/catalog_recovery_done.json` in the data bucket. A recovery is owed while the two IDs differ. A done record that is missing or cannot be read repeats the recovery. Repeating it is safe.
+   - The next `start` therefore finds an owed recovery after a command that was killed, after a rollout that failed and after a restore in a task that ECS started by itself.
+   - A recovery counts as not owed only when two things are true. The closing line says `none` or prints the ID that is recorded as done. No marker of `--catalog-recovery` is in the bucket. When the setup was not read, `start` fails with that reason.
+   - A volume that was restored before this record existed has no ID, so its closing line says `none`. Give `--catalog-recovery` once for such a volume.
    - The restore is the `restore` step of `aws_catalog_setup`, the catalog setup one-shot. It runs on the host under its own role with the root credential.
    - It reads the newest post-commit snapshot `catalog_committed_<RUN>.json` of the gold, silver and features folders from the data bucket, never the pre-commit `catalog_backup_<RUN>.json`.
    - It registers absent tables. It advances tables whose catalog file is older. It checks that every table resolves to the committed snapshot.
-   - `start` writes the pending marker before the run and removes it only after the run succeeds, so the next start retries a failed recovery.
-   - When `start` cannot write the marker, it fails without running the recovery. It keeps the obligation as the file `data/host_session/catalog_recovery.pending` on the Mac, which the next start finds. If even that file cannot be written, the message says to run the restore by hand.
-   - A failure fails `start`. A folder with no snapshot contributes nothing.
+   - `start` and `refresh` report an owed recovery as `catalog_recovery_owed`.
+   - A failure fails `start`. What the command read about its reason follows in the same way, after the host is off or, with `--keep-on`, right after the error. A folder with no snapshot contributes nothing.
 
 You can also run the catalog restore by hand once the host is on and the services are stable. Run it first with `--dry-run`, then again without `--dry-run`:
 
 ```sh
 python -m scripts.infrastructure.host_session catalog-setup restore --dry-run
 ```
+
+`host_session refresh` also redeploys Redis, which keeps no snapshot. It reloads the online store after the services are stable, with the same launch as `start`. It does not run the catalog restore: when it reports `catalog_recovery_owed`, the next `start` runs it.
+
+## Start on a data volume from a snapshot
+
+The databases of such a volume have data, so nothing is restored and no log line shows that the catalog may be older than S3. After you created the data volume from a snapshot, start the host with the option that runs the catalog restore anyway:
+
+```sh
+bash scripts/host.sh start --catalog-recovery
+```
+
+- The restore only advances tables whose catalog file is older, so you can run it again.
+- `start` writes the marker `lakehouse/host_state/catalog_recovery_pending.json` to the data bucket before it turns the host on and removes it after the restore. No owed ID shows this request, so the marker lets the next `start` finish it. When the marker cannot be written, `start` stops there and the host stays off.
+- The move of the data volume to the project key does not need the option: it takes its snapshot while the host is off. Nothing is published before the next start.
+
+## Update an older services stack
+
+The databases script of an older services stack does not print the closing line. `start` then ends after 180 seconds with a message that names this order:
+
+1. Turn the host on and leave it on. This command ends with that message, which is expected here:
+
+   ```sh
+   bash scripts/host.sh start --keep-on
+   ```
+
+2. Apply the services stack. The postgres task then runs the new script.
+3. Run the catalog restore once when the older setup may have restored the databases of this data volume. The older setup recorded no owed ID, so nothing else shows it:
+
+   ```sh
+   bash scripts/host.sh start --catalog-recovery
+   ```
+
+   Run `bash scripts/host.sh start` instead when the older setup restored nothing.
+
+## Start with new databases
+
+`start` refuses empty databases, because they can mean that the data volume was lost. It does so while restore is on and while it is off. The first start of a new account has no backup yet. For that start, give the option that accepts them. Use it too for a new data volume that you want empty:
+
+```sh
+bash scripts/host.sh start --new-databases --keep-on
+```
+
+- The option skips only this refusal. When a completed backup exists, `start` still restores it. A failed setup still fails.
+- The catalog is empty too, so the start can fail later, at the online store reload. `--keep-on` then leaves the host on for the next steps.
+- Next, run `bash scripts/host.sh bootstrap --again` and the `catalog-setup` steps. Then run `bash scripts/host.sh start --catalog-recovery`.
 
 ## Enable the backup and restore (owner order)
 
@@ -116,7 +185,7 @@ python -m scripts.infrastructure.host_session catalog-setup restore --dry-run
    - `postgres_backup_bucket_name`.
    - `catalog_setup_task_role_arn` from the IAM output `host_catalog_setup_role`. Without the catalog setup one-shot, a start that restored a database cannot restore the catalog and says so.
 6. Apply the services stack. The same apply registers the one-shot task definition `postgres_final_backup` for the final dump at stop. It needs no IAM change, because the project user may already run tasks of the project's families and pass the backup role.
-7. Start the host:
+7. Start the host. On the first start of a new account, use the option of [Start with new databases](#start-with-new-databases):
 
    ```sh
    bash scripts/host.sh start

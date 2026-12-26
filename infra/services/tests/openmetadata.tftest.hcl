@@ -109,7 +109,7 @@ run "flag_off_plans_nothing_new_and_keeps_every_limit" {
   }
 
   assert {
-    condition     = !strcontains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].command[0], "openmetadata")
+    condition     = !strcontains(jsonencode(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1]), "openmetadata")
     error_message = "With the flag off the database script creates no OpenMetadata role or database."
   }
 
@@ -330,10 +330,8 @@ run "database_script_creates_the_logical_database_only_with_the_flag" {
 
   assert {
     condition = (
-      strcontains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].command[0], "\\getenv openmetadata_password OPENMETADATA_DB_PASSWORD")
-      && strcontains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].command[0], "CREATE ROLE openmetadata_user LOGIN")
-      && strcontains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].command[0], "ALTER ROLE openmetadata_user PASSWORD :'openmetadata_password'")
-      && strcontains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].command[0], "CREATE DATABASE openmetadata_db OWNER openmetadata_user ENCODING ''UTF8''")
+      contains(split(" ", { for item in jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].environment : item.name => item.value }["PG_ROLES"]), "openmetadata_user:OPENMETADATA_DB_PASSWORD")
+      && contains(split(" ", { for item in jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].environment : item.name => item.value }["PG_DATABASES"]), "openmetadata_db:openmetadata_user")
       && contains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].secrets, { name = "OPENMETADATA_DB_PASSWORD", valueFrom = "arn:aws:ssm:us-west-2:111111111111:parameter/healthcare_hai_prediction/openmetadata_db_password" })
     )
     error_message = "With the flag on, the database container creates the role and the logical database from the Parameter Store password, repeatably."

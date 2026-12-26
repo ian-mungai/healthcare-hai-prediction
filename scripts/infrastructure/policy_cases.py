@@ -524,7 +524,8 @@ def single_copy_cases() -> Iterator[Case]:
         yield s3_case(f"no {action} on a legacy capture key", action, "raw/x", True, False)
         yield s3_case(f"no {action} outside lakehouse", action, "other/x", True, False)
     yield s3_case("lakehouse tables are managed", "DeleteObject", "lakehouse/silver/t/data/x.parquet", False, True)
-    for key in ("lakehouse/host_state/code_run_record.json", "lakehouse/host_state/catalog_recovery_pending.json"):
+    for name in ("code_run_record", "catalog_recovery_pending", "catalog_recovery_done"):
+        key = f"lakehouse/host_state/{name}.json"
         for action in ("GetObject", "PutObject", "DeleteObject"):
             yield s3_case(f"host_session state object {key.rsplit('/', 1)[-1]}: {action}", action, key, False, True)
     yield s3_case("no host_session state object outside lakehouse", "PutObject", "host_state/code_run_record.json", False, False)

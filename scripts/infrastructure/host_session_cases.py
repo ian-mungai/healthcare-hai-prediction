@@ -19,6 +19,7 @@ from typing import Any
 from orchestration.training_contract import MODEL_NAMES
 from scripts.acquisition.s3_store import AwsCli
 from scripts.infrastructure import (
+    ecs_answers_cases,
     host_session_backup_cases,
     host_session_catalog_cases,
     host_session_code_cases,
@@ -37,6 +38,7 @@ from scripts.infrastructure.host_session import REGISTRATION_SECONDS, TERMINATE_
 from scripts.infrastructure.host_session_stand_in import (
     CLUSTER,
     CODE_FETCH_FAMILY,
+    CONFIGURATION,
     FAMILIES,
     GROUP,
     HELD_RUN,
@@ -45,10 +47,10 @@ from scripts.infrastructure.host_session_stand_in import (
     LOG_GROUP,
     OPENMETADATA_FAMILY,
     OPENMETADATA_SERVICE,
-    PROFILE,
+    POSTGRES_LOG_GROUP,
     PROJECT,
     PROVIDER,
-    REGION,
+    RECORD_BUCKET,
     RELOAD_FAMILY,
     SERVICES,
     StandInHost,
@@ -95,6 +97,8 @@ def names(openmetadata: bool = False, code_fetch: bool = True, reload: bool = Tr
         host_address=HOST_ADDRESS if reload else "",
         log_group=LOG_GROUP if reload else "",
         jobs_log_group=JOBS_LOG_GROUP if reload else "",
+        code_record_bucket=RECORD_BUCKET,
+        postgres_log_group=POSTGRES_LOG_GROUP,
     )
 
 
@@ -115,7 +119,7 @@ def build(
     """A stand-in host and a session wired to it; the third value collects the report lines. ``checkout`` is the code digest the host shows and ``code_run``
     the run ID recorded beside it (a host that never ran an install has neither)."""
     host, lines = StandInHost(faults, openmetadata=openmetadata, code_fetch=code_fetch, checkout=checkout, code_run=code_run), list[str]()
-    cli = AwsCli({"aws_profile": PROFILE, "aws_region": REGION}, host.runner)
+    cli = AwsCli(CONFIGURATION, host.runner)
     marker = marker or Path(tempfile.mkdtemp(prefix="host_session_case_")) / "polaris_bootstrap.launched"
     session = Session(cli, names(openmetadata, code_fetch, reload), Clock(lambda: host.now, host.advance), marker, lines.append, job_names=JOB_NAMES)
     return host, session, lines
@@ -395,6 +399,44 @@ def late_success() -> dict[str, bool]:
         "every call gets the remaining budget": bool(waited) and all(limit is not None and limit <= 10 for limit in waited),
         "the wait ends near its deadline": elapsed <= 10,
         "a sleep never runs past the deadline": slept <= 20,
+    }
+
+
+def a_nested_wait_ends_at_the_earlier_deadline() -> dict[str, bool]:
+    host, session, _ = build()
+    seen: list[str | None] = []
+
+    def nested(check: Callable[[], Any], seconds: int) -> Callable[[], Any]:
+        def poll() -> Any:
+            host.advance(9)  # one second is left of the ten
+            seen.append(failure(lambda: session.wait("inner", check, seconds, 6)))
+            return None
+
+        return poll
+
+    def late() -> bool:
+        host.advance(2)
+        return True
+
+    begun = host.now
+    never = failure(lambda: session.wait("outer", nested(lambda: False, 100), 10, 15))
+    never_took = host.now - begun
+    failure(lambda: session.wait("outer", nested(late, 100), 10, 15))
+    failure(lambda: session.wait("outer", nested(lambda: False, 5), 20, 15))
+    host, one_shot, _ = build()
+    one_shot.host_on()
+    host.faults.add("task_seconds:code_fetch=100000")
+    running = launch_code_fetch(host, one_shot, CODE_RUN, CODE_SHA)
+    launched = host.now
+    host.tasks[running]["stops_at"] = launched + CODE_FETCH_LIMIT - 10
+    stopped = failure(lambda: one_shot.place_code((OTHER_RUN, OTHER_SHA)))
+    return {
+        "the inner wait sleeps no longer than the outer one has left": never_took == 10 and never is not None and "outer not reached within 10 s" in never,
+        "its message names the time that it had": seen[0] == "inner not reached within 1 s, the time that the deadline around it left",
+        "a success after the outer deadline is rejected": seen[1] is not None and "inner not reached within 1 s" in seen[1],
+        "an inner deadline that comes first keeps its own limit": seen[2] == "inner not reached within 5 s",
+        "the second wait of a one-shot ends at the limit of the one-shot": host.now - launched == CODE_FETCH_LIMIT,
+        "a one-shot whose wait was cut names the time that was left": stopped is not None and "around it left" in stopped and "code_fetch" in stopped,
     }
 
 
@@ -944,8 +986,11 @@ def code_options_are_checked_before_any_call() -> dict[str, bool]:
         def __init__(self, *_: object) -> None:
             pass
 
-        def start(self, keep_on: bool = False, code: tuple[str, str] | None = None) -> None:
+        def start(self, keep_on: bool = False, code: tuple[str, str] | None = None, **_: bool) -> None:
             started.append({"keep_on": keep_on, "code": code})
+
+        def explain_failures(self, _: str) -> None:
+            pass
 
     def exit_code(argv: list[str]) -> int:
         try:
@@ -1512,6 +1557,7 @@ CASES: dict[str, Callable[[], dict[str, bool]]] = {
     "openmetadata_restart_after_a_stop": openmetadata_restart_after_a_stop,
     "stop_without_the_catalog_only_turns_the_host_off": stop_without_the_catalog_only_turns_the_host_off,
     "interrupted_catalog_stop": interrupted_catalog_stop,
+    "a_nested_wait_ends_at_the_earlier_deadline": a_nested_wait_ends_at_the_earlier_deadline,
     "terminal_interrupt_during_host_off": terminal_interrupt_during_host_off,
     "code_start_passes_the_run_and_digest": code_start_passes_the_run_and_digest,
     "code_start_without_code_keeps_the_checkout": code_start_without_code_keeps_the_checkout,
@@ -1557,6 +1603,7 @@ CASES: dict[str, Callable[[], dict[str, bool]]] = {
 
 CASES.update(host_session_code_cases.CASES)
 CASES.update(host_session_restore_cases.CASES)
+CASES.update(ecs_answers_cases.CASES)
 CASES.update(host_session_refresh_cases.CASES)
 CASES.update(host_session_stop_cases.CASES)
 CASES.update(host_session_backup_cases.CASES)

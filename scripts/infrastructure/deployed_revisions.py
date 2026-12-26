@@ -113,7 +113,7 @@ def deployed_problems(session: Session, rules: Rules | dict[str, Any]) -> list[s
             tasks: list[dict[str, Any]] = []
             if arns:
                 answer = session.call("ecs", "describe-tasks", ["--cluster", names.cluster, "--tasks", *arns])
-                if answer.get("failures") or len(answer.get("tasks", [])) != len(arns):
+                if answer.get("failures") or sorted(str(task.get("taskArn")) for task in answer.get("tasks", [])) != sorted(arns):
                     problems.append(f"{key}: the running tasks could not all be read")
                     continue
                 tasks = answer["tasks"]

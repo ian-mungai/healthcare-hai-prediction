@@ -430,6 +430,12 @@ def a_refused_host_off_gives_the_interval_backup_service_back() -> dict[str, boo
         checks[f"{name}: the interval backup service is back at its count of 1 and runs"] = snapshot["desired"] == 1 and snapshot["running"] == 1
         checks[f"{name}: it was scaled to zero first and given back once"] = interval_writes(host, count) == ["0", "1"]
         checks[f"{name}: the recovery is reported and the host stays on"] = "backup_service_restored" in step_names(lines) and host.desired == 1
+    host, session, lines = build({"deny_host_off"})
+    host.services[BACKUP_SERVICE].update(desired=0, running=0)
+    message = refresh.failure(session.stop) or ""
+    snapshot = host.services[BACKUP_SERVICE]
+    checks["a service that was off: it stays at its count of 0"] = "AccessDenied" in message and (snapshot["desired"], snapshot["running"]) == (0, 0)
+    checks["a service that was off: the report names its count"] = any(line.startswith("backup_service_restored") and "back to 0" in line for line in lines)
     return checks
 
 

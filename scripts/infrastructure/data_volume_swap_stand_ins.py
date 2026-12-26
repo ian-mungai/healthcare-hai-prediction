@@ -142,6 +142,9 @@ def aws(arguments: list[str], world: World) -> str:
     if administrator != (command in ("ec2 create-tags", "ec2 create-snapshot", "ec2 wait snapshot-completed")):
         raise Stop(f"{command} runs with the other profile")
     volumes, snapshots = world["volumes"], world["snapshots"]
+    if command in world["waits"] and world["waits"][command]["times"] > 0:
+        world["waits"][command]["times"] -= 1
+        raise Stop(f"Waiter failed: {world['waits'][command]['reason']}")
     if command == "autoscaling describe-auto-scaling-groups":
         if one(arguments, "--auto-scaling-group-names") != name_of("host"):
             raise Stop("unknown group")

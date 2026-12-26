@@ -308,6 +308,9 @@ def stop_command_line() -> dict[str, bool]:
             if outcome["raise"] is not None:
                 raise outcome["raise"]
 
+        def explain_failures(self, _: str) -> None:
+            pass
+
     def exit_code(argv: list[str]) -> int:
         try:
             return int(host_session.main(argv))

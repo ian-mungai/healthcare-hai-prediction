@@ -551,12 +551,12 @@ run "leak_through_a_psql_echo_is_caught" {
   variables {
     tasks = run.container_definitions_for_review.task_definition_settings
     definitions = {
-      postgres = replace(run.container_definitions_for_review.container_definitions["postgres"], "\\\\getenv airflow_password AIRFLOW_DB_PASSWORD", "\\\\getenv airflow_password AIRFLOW_DB_PASSWORD\\n\\\\echo :'airflow_password'")
+      postgres = replace(run.container_definitions_for_review.container_definitions["postgres"], "\\\"\\\\\\\\getenv pw_$role $variable\\\"", "\\\"\\\\\\\\getenv pw_$role $variable\\\"\\nprintf '%s\\\\n' \\\"\\\\\\\\echo :'pw_$role'\\\"")
     }
   }
 
   assert {
-    condition     = contains(output.violations, "postgres/postgres_databases: \\echo :'airflow_password'")
+    condition     = contains(output.violations, "postgres/postgres_databases: printf '%s\\n' \"\\\\echo :'pw_$role'\"")
     error_message = "A password echoed by psql reaches the container log and must fail."
   }
 }
@@ -571,7 +571,7 @@ run "leak_through_a_psql_copy_to_a_file_is_caught" {
   variables {
     tasks = run.container_definitions_for_review.task_definition_settings
     definitions = {
-      postgres = replace(run.container_definitions_for_review.container_definitions["postgres"], "\\\\getenv airflow_password AIRFLOW_DB_PASSWORD", "\\\\getenv airflow_password AIRFLOW_DB_PASSWORD\\n\\\\set copy :'airflow_password'\\nCOPY (SELECT :'copy') TO '/tmp/leak';")
+      postgres = replace(run.container_definitions_for_review.container_definitions["postgres"], "\\nroles | guarded", "\\n\\\\set copy :'pw_airflow'\\nCOPY (SELECT :'copy') TO '/tmp/leak';\\nroles | guarded")
     }
   }
 
@@ -737,9 +737,8 @@ run "database_passwords_stay_out_of_statement_logs" {
 
   assert {
     condition = (
-      can(regex("(?s)exec psql -X <<'SQL'\\n.*\\\\getenv airflow_password AIRFLOW_DB_PASSWORD\\n", jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].command[0]))
-      && can(regex("(?s)SET log_statement = 'none';\\nSET log_min_error_statement = 'panic';\\nSET log_min_duration_statement = -1;\\n.*ALTER ROLE airflow PASSWORD :'airflow_password';", jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].command[0]))
-      && can(regex("\\\\set VERBOSITY terse\\n", jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].command[0]))
+      can(regex("(?s)\nroles\\(\\) \\{\n  printf '%s\\\\n' '\\\\set ON_ERROR_STOP on' '\\\\set VERBOSITY terse' 'SET track_activities = off;' \"SET log_statement = 'none';\" \"SET log_min_error_statement = 'panic';\" 'SET log_min_duration_statement = -1;'\n.*getenv pw_\\$role \\$variable\"\n.*ALTER ROLE \\$role PASSWORD :'pw_\\$role';\"\n.*\nroles \\| guarded \\| psql -X\n", jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].command[0]))
+      && contains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].environment, { name = "PG_ROLES", value = "airflow:AIRFLOW_DB_PASSWORD" })
     )
     error_message = "The databases script must read each password with \\getenv, switch statement and error-statement logging off before the first ALTER ROLE and keep error reports terse."
   }
@@ -1122,7 +1121,8 @@ run "start_order_inside_a_task" {
     condition = (
       jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].essential == false
       && jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].dependsOn[0].condition == "HEALTHY"
-      && strcontains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].command[0], "CREATE DATABASE airflow")
+      && { for item in jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].environment : item.name => item.value }["PG_DATABASES"] == "polaris:polaris airflow:airflow"
+      && strcontains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].command[0], "CREATE DATABASE \\\"$name\\\" OWNER \\\"$owner\\\" ENCODING 'UTF8'")
       && strcontains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].command[0], "polaris_schema")
     )
     error_message = "The databases container waits for a healthy Postgres, creates the airflow and Polaris schema objects and then exits."
@@ -1264,7 +1264,7 @@ run "container_definitions_match_the_approved_versions" {
       "polaris/polaris"                             = "5ccebba38cbf1cf5c8a873b8a2d3781cd4f37813f11b2f03969910d029c8efc7"
       "polaris_bootstrap/polaris_bootstrap"         = "e0982f642ed4e8d606e64cafb24b612b71e041e5e0d61a2a17cbf66f67783679"
       "postgres/postgres"                           = "700a10c04c3315adf2f5425e7dbc0eba7e707a6bc8db66b8ec0d9e6a839231dd"
-      "postgres/postgres_databases"                 = "f1c06c5c8b0923bbdc2ca5e804636dfd3d734c031201e29d0b4fe59fde0c6f07"
+      "postgres/postgres_databases"                 = "dda9189ca9298dd1dff566ed15be6cc199132e93dd7a3ba816b6e50f456ba864"
       "redis/redis"                                 = "61cef9b8d040ae40bce6a832a7f545d91e8edd2f548d4b207ad2f8666e411dcf"
     }
     error_message = "A container script changed from its reviewed version. Review the change, then record its digest here. Current digests: ${jsonencode(output.execution_digests)}"
@@ -1586,7 +1586,7 @@ run "mlflow_is_off_by_default" {
       && !contains(keys(output.host_ports_reachable_from_jobs), "mlflow")
       && !contains(output.parameter_names_used, var.mlflow_db_password_name)
       && !contains(output.parameter_names_used, var.mlflow_admin_password_name)
-      && !strcontains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].command[0], "mlflow")
+      && !strcontains(jsonencode(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1]), "mlflow")
     )
     error_message = "MLflow adds no service, no open port, no secret and no database until mlflow_enabled is true."
   }
@@ -1696,7 +1696,7 @@ run "mlflow_service_shape" {
 
   assert {
     condition = (
-      strcontains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].command[0], "CREATE DATABASE mlflow_auth OWNER mlflow")
+      contains(split(" ", { for item in jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].environment : item.name => item.value }["PG_DATABASES"]), "mlflow_auth:mlflow")
       && contains(output.parameter_names_used, var.mlflow_admin_password_name)
       && output.parameter_names_used == distinct(output.parameter_names_used)
     )
@@ -1705,7 +1705,8 @@ run "mlflow_service_shape" {
 
   assert {
     condition = (
-      strcontains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].command[0], "CREATE DATABASE mlflow OWNER mlflow")
+      contains(split(" ", { for item in jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].environment : item.name => item.value }["PG_DATABASES"]), "mlflow:mlflow")
+      && contains(split(" ", { for item in jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].environment : item.name => item.value }["PG_ROLES"]), "mlflow:MLFLOW_DB_PASSWORD")
       && contains([for secret in jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].secrets : secret.name], "MLFLOW_DB_PASSWORD")
       && contains(output.parameter_names_used, var.mlflow_db_password_name)
     )

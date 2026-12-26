@@ -14,7 +14,9 @@ import itertools
 import json
 import re
 import signal
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 from scripts.process import CompletedProcess, TimeoutExpired
@@ -42,12 +44,21 @@ BASE_RUN = "features_0000b001"  # the base run that a loaded reload names
 LOAD_ID = "load-stand-in-1"
 LOG_GROUP = "stand-in-airflow-log-group"
 JOBS_LOG_GROUP = "stand-in-jobs-log-group"
+POSTGRES_LOG_GROUP = "stand-in-postgres-log-group"
+RUNNING = {"lastStatus": "RUNNING", "desiredStatus": "RUNNING"}
+POSTGRES_DEFINITION = "arn:aws:ecs:stand-in:111111111111:task-definition/stand-in-postgres:9"
+CLOSING_LINE = "postgres_databases: setup complete, catalog recovery owed"  # the owed ID, or none, ends the line
+DATA_LINE = "postgres_databases: database polaris has data, left as it is"  # what the setup prints for a catalog database that has data
+RECORD_BUCKET = "stand-in-data-bucket"
+# What the AWS adapter reads of the project configuration.
+CONFIGURATION = {"aws_profile": PROFILE, "aws_region": REGION, "data_bucket_name": RECORD_BUCKET, "expected_account_id": "1" * 12}
 PAGE_SECONDS = 5  # the virtual time of one log page request while a log never ends
 PAGE_LIMIT = 500  # log page requests per task before the stand-in gives up on a client that never stops reading (a runaway, not a result)
 PAGE_BREAK = "\f"  # separates the pages of a task's output (a page may be empty)
 RELOAD_STREAM = "features/feast"  # the awslogs stream prefix of the features task (the layer) and its container that runs the reload
 HOST_ADDRESS = "stand-in-host"
 ACCOUNT_MARK = "arn:aws:ecs:stand-in:111111111111:"
+DATABASE_TASK = f"{ACCOUNT_MARK}task/{CLUSTER}/postgrestask"  # the number of the task ends the ARN
 CHECKED_REVISION = 7  # the revision of the final backup task definition that a checked launch describes
 LATEST_REVISION = 8  # the revision that a launch by family name gets
 BOOT_SECONDS = 120
@@ -151,6 +162,18 @@ class StandInHost:
     those services only. ``omit_service_task_descriptions`` makes describe-tasks leave out the records of those services' tasks (an empty ``tasks`` and
     no failure) and ``list_service_tasks_twice`` makes list-tasks answer each of their tasks under both desired statuses.
     Every ``prometheus_restore`` launch records what those services looked like in ``restore_snapshots``.
+
+    Each service has one PRIMARY deployment (``deployment_id``). A forced deployment gets a new ID. The update-service call answers with it and with
+    the earlier one, which is then ACTIVE. ``listings`` replaces what describe-services lists for a service: its function gets the PRIMARY deployment and
+    answers the listed ones, PRIMARY first. While that first one is another deployment, the service runs as many tasks as wanted.
+
+    While the postgres service runs it has one task (``database_task``), which the listed PRIMARY deployment started. Every deployment has a task and a log
+    stream of its own, and a task that is no longer the current one is STOPPED. Its databases container ended with exit code 0, and its log says that the
+    catalog database has data (``DATA_LINE``) and ends with the closing line that names ``owed``, the owed ID that the data volume holds (``none`` until a
+    case sets one). ``setup_logs`` keeps the log of a task whose setup is over.
+
+    ``objects`` holds the host state objects of the data bucket (``s3api get-object``, ``put-object`` and
+    ``delete-object``) and ``puts`` the options of every put.
     """
 
     def __init__(
@@ -194,7 +217,14 @@ class StandInHost:
             name: {"desired": 1, "forced_at": None, "state": "IN_PROGRESS", "running": 0, "stop_at": None}
             for name in [*SERVICES.values(), *([OPENMETADATA_SERVICE] if openmetadata else []), *([BACKUP_SERVICE] if backup else [])]
         }
+        self.forced: dict[str, int] = {}
+        self.listings: dict[str, Callable[[dict[str, Any]], list[dict[str, Any]]]] = {}
+        self.database_tasks: dict[str, str] = {}  # the ARN of every database task and the deployment that started it
+        self.setup_logs: dict[str, list[str]] = {}
         self.log: list[dict[str, Any]] = []
+        self.owed = "none"
+        self.objects: dict[str, str] = {}
+        self.puts: list[dict[str, list[str]]] = []
         self.service_tasks_for: set[str] = set()
         self.restore_snapshots: list[dict[str, dict[str, Any]]] = []
         self.final_backup_runs: list[dict[str, Any]] = []
@@ -212,6 +242,9 @@ class StandInHost:
             ("ecs", "update-service"): self.ecs_update_service,
             ("ecs", "describe-services"): self.ecs_describe_services,
             ("ecs", "describe-task-definition"): self.ecs_describe_task_definition,
+            ("s3api", "get-object"): self.s3_get_object,
+            ("s3api", "put-object"): self.s3_put_object,
+            ("s3api", "delete-object"): self.s3_delete_object,
         }
         self.throttled = next((int(fault.split(":")[1]) for fault in self.faults if fault.startswith("throttle:")), 0)
         self.provider_delay = next((int(fault.split(":")[1]) for fault in self.faults if fault.startswith("late_provider:")), 0)
@@ -220,6 +253,75 @@ class StandInHost:
         self.handlers[("ecs", "stop-task")] = self.ecs_stop_task
         self.handlers[("logs", "get-log-events")] = self.logs_get_log_events
         self.added = 0
+
+    def s3_get_object(self, options: dict[str, list[str]]) -> dict[str, Any]:
+        key, target = options["--key"][0], options["--key"][1]
+        if key not in self.objects:
+            raise StandInError("NoSuchKey")
+        Path(target).write_text(self.objects[key], encoding="utf-8")
+        return {"ContentLength": len(self.objects[key])}
+
+    def s3_put_object(self, options: dict[str, list[str]]) -> dict[str, Any]:
+        self.puts.append(options)
+        self.objects[options["--key"][0]] = Path(options["--body"][0]).read_text(encoding="utf-8").strip()
+        return {"ETag": "stand-in"}
+
+    def s3_delete_object(self, options: dict[str, list[str]]) -> dict[str, Any]:
+        self.objects.pop(options["--key"][0], None)
+        return {}
+
+    def closing_line(self) -> str:
+        """The last line of a setup that ended well: it names the owed ID that the data volume holds."""
+        return f"{CLOSING_LINE} {self.owed}"
+
+    def deployment_id(self, name: str) -> str:
+        """The ID of the PRIMARY deployment of a service: every forced deployment gives it a new one."""
+        return f"ecs-svc/{name}-{self.forced.get(name, 0)}"
+
+    def deployment(self, name: str) -> dict[str, Any]:
+        """The PRIMARY deployment of a service as update-service and describe-services show it."""
+        definition = POSTGRES_DEFINITION if name == SERVICES["postgres"] else f"{ACCOUNT_MARK}task-definition/{name}:3"
+        reason = "ECS deployment circuit breaker: tasks failed to start" + (f" {LEAK}" if "leaky_reasons" in self.faults else "")
+        shown = {"id": self.deployment_id(name), "status": "PRIMARY", "taskDefinition": definition}
+        return {**shown, "rolloutState": self.services[name]["state"], "rolloutStateReason": reason}
+
+    def deployments(self, name: str) -> list[dict[str, Any]]:
+        """The deployments that describe-services lists for a service."""
+        ours = self.deployment(name)
+        return self.listings[name](ours) if name in self.listings else [ours]
+
+    def running_count(self, name: str) -> int:
+        service = self.services[name]
+        return int(service["running"] if self.deployments(name)[0]["id"] == self.deployment_id(name) else service["desired"])
+
+    def database_task(self) -> str:
+        """The ARN of the database task that the listed PRIMARY deployment started last."""
+        deployment = self.deployments(SERVICES["postgres"])[0]["id"]
+        return next((arn for arn, starter in reversed(self.database_tasks.items()) if starter == deployment), None) or self.start_database_task()
+
+    def start_database_task(self) -> str:
+        """The listed PRIMARY deployment starts one more database task, which is then its current one."""
+        arn = f"{DATABASE_TASK}{len(self.database_tasks) + 1:04d}"
+        self.database_tasks[arn] = self.deployments(SERVICES["postgres"])[0]["id"]
+        return arn
+
+    def postgres_task(self, arn: str) -> dict[str, Any]:
+        """A database task as describe-tasks shows it: the current one runs, and every other one is stopped."""
+        status = RUNNING if arn == self.database_task() else {"lastStatus": "STOPPED", "desiredStatus": "STOPPED"}
+        shown = {"taskArn": arn, "taskDefinitionArn": POSTGRES_DEFINITION, "startedBy": self.database_tasks[arn], **status}
+        return {**shown, "containers": self.setup_containers()}
+
+    def setup_containers(self) -> list[dict[str, Any]]:
+        """The containers of a database task whose setup ended well."""
+        return [{"name": "postgres", "lastStatus": "RUNNING"}, {"name": "postgres_databases", "lastStatus": "STOPPED", "exitCode": 0}]
+
+    def setup_lines(self) -> list[str]:
+        """What the databases container of the current database task prints."""
+        return [DATA_LINE, self.closing_line()]
+
+    def keep_setup_log(self) -> None:
+        """The setup of the current database task is over: its log stays as it is, whatever a later task prints."""
+        self.setup_logs.setdefault(self.database_task(), self.setup_lines())
 
     def add_task(self, family: str, group: str | None = None) -> str:
         """Add a running task of ``family`` (group ``family:<family>`` unless given) that runs until it is stopped; the answer is its ARN."""
@@ -360,10 +462,14 @@ class StandInHost:
 
     def ecs_list_tasks(self, options: dict[str, list[str]]) -> dict[str, Any]:
         family = options.get("--family", [None])[0]
-        if "stale_list_tasks" in self.faults:
-            return {"taskArns": []}
         desired = options.get("--desired-status", ["RUNNING"])[0]
         service_name = options.get("--service-name", [None])[0]
+        if service_name == SERVICES["postgres"] and service_name not in self.service_tasks_for:
+            if desired == "STOPPED":
+                return {"taskArns": [arn for arn in list(self.database_tasks) if self.postgres_task(arn)["desiredStatus"] == "STOPPED"]}
+            return {"taskArns": [self.database_task()] if self.running_count(service_name) == 1 and self.instance_active() else []}
+        if "stale_list_tasks" in self.faults:
+            return {"taskArns": []}
         if service_name in self.service_tasks_for and "list_service_tasks_twice" in self.faults:
             return {"taskArns": [arn for arn, task in self.tasks.items() if task.get("group") == f"service:{service_name}"]}
         arns = [
@@ -556,6 +662,10 @@ class StandInHost:
     def logs_get_log_events(self, options: dict[str, list[str]]) -> dict[str, Any]:
         """One page of the log of one task: its output once it stopped. A group other than the stand-in's, or a stream with no such task, is not found."""
         stream = options["--log-stream-name"][0].split("/")
+        task_arn = f"{ACCOUNT_MARK}task/{CLUSTER}/{stream[-1]}"
+        if options["--log-group-name"] == [POSTGRES_LOG_GROUP] and stream[:-1] == ["postgres_databases"] * 2 and task_arn in self.database_tasks:
+            lines = [] if "--next-token" in options else self.setup_logs.get(task_arn) or self.setup_lines()
+            return {"events": [{"message": line} for line in lines], "nextForwardToken": "f/0"}
         found = [task for arn, task in self.tasks.items() if arn.rsplit("/", 1)[-1] == stream[-1] and task["key"] == stream[0] == stream[1]]
         group = LOG_GROUP
         if not found and len(stream) == 3 and f"{stream[0]}/{stream[1]}" == RELOAD_STREAM:
@@ -581,6 +691,8 @@ class StandInHost:
         if self.describe_task_failures > 0:
             self.describe_task_failures -= 1
             return {"tasks": [], "failures": [{"arn": options["--tasks"][0], "reason": "INTERNAL"}]}
+        if set(options["--tasks"]) <= set(self.database_tasks):
+            return {"tasks": [self.postgres_task(arn) for arn in options["--tasks"]], "failures": []}
         found: list[dict[str, Any]] = []
         failures: list[dict[str, str]] = []
         reason = "Essential container in task exited" + (f" {LEAK}" if "leaky_reasons" in self.faults else "")
@@ -591,9 +703,8 @@ class StandInHost:
                 continue
             if "omit_service_task_descriptions" in self.faults and str(task.get("group", "")).startswith("service:"):
                 continue
-            container = {"name": task["key"], "exitCode": task["exit"]} if task["status"] == "STOPPED" else {"name": task["key"]}
-            if task["status"] == "STOPPED" and task.get("unstarted"):
-                container = {"name": task["key"], "reason": "CannotPullContainerError"}
+            ended = {"reason": "CannotPullContainerError"} if task.get("unstarted") else {"exitCode": task["exit"]}
+            container = {"name": task["key"], **({"lastStatus": "STOPPED", **ended} if task["status"] == "STOPPED" else {"lastStatus": "RUNNING"})}
             definition = {} if "no_definition" in self.faults else {"taskDefinitionArn": f"{ACCOUNT_MARK}task-definition/{task['family']}:7"}
             overrides = json.loads(task["options"]["--overrides"][0]) if "--overrides" in task["options"] else {"containerOverrides": [{"name": task["key"]}]}
             found.append(
@@ -668,33 +779,32 @@ class StandInHost:
             for task in self.tasks.values():
                 if task.get("group") == f"service:{name}" and task["status"] == "RUNNING":
                     task.update(status="STOPPING", desired="STOPPED", stops_at=self.now + STOP_TASK_SECONDS + slow)
-            return {}
+            return {"service": self.service_record(name, self.deployments(name))}
         if count is not None:
             service["desired"] = int(count[0])
         for task in self.tasks.values():
             if task.get("group") == f"service:{name}" and task["status"] != "STOPPED":
                 task.update(status="STOPPED", desired="STOPPED")
+        earlier = self.deployment(name) | {"status": "ACTIVE"}
+        if name == SERVICES["postgres"]:
+            self.keep_setup_log()
         service.update(forced_at=self.now, state="IN_PROGRESS", running=0, stop_at=None)
-        return {}
+        self.forced[name] = self.forced.get(name, 0) + 1
+        return {"service": self.service_record(name, [self.deployment(name), earlier])}
+
+    def service_record(self, name: str, deployments: list[dict[str, Any]]) -> dict[str, Any]:
+        """A service as update-service and describe-services show it."""
+        counts = {"desiredCount": self.services[name]["desired"], "runningCount": self.running_count(name)}
+        return {"serviceName": name, **counts, "pendingCount": 1 if "pending_stuck" in self.faults else 0, "deployments": deployments}
 
     def ecs_describe_services(self, options: dict[str, list[str]]) -> dict[str, Any]:
         found = []
-        reason = "ECS deployment circuit breaker: tasks failed to start" + (f" {LEAK}" if "leaky_reasons" in self.faults else "")
         failures: list[dict[str, str]] = []
         for name in options["--services"]:
-            service = self.services.get(name)
-            if service is None:
+            if name not in self.services:
                 failures.append({"arn": f"{ACCOUNT_MARK}service/{CLUSTER}/{name}", "reason": "MISSING"})
                 continue
-            found.append(
-                {
-                    "serviceName": name,
-                    "desiredCount": service["desired"],
-                    "runningCount": service["running"],
-                    "pendingCount": 1 if "pending_stuck" in self.faults else 0,
-                    "deployments": [{"rolloutState": service["state"], "rolloutStateReason": reason}],
-                }
-            )
+            found.append(self.service_record(name, self.deployments(name)))
         if "describe_services_error" in self.faults:
             failures.append({"arn": f"{ACCOUNT_MARK}service/{CLUSTER}/any", "reason": "OTHER"})
         return {"services": found, "failures": failures}

@@ -29,7 +29,8 @@ from typing import Any, NoReturn
 from orchestration.ecs_adapter import FamilyNames
 from orchestration.ecs_launch import JOB, RUN_ID, LaunchError, S3LaunchStore, launch_record_prefix
 from scripts.acquisition.s3_store import AwsCli
-from scripts.infrastructure.host_launch_settle import TASK_ARN, CliS3Client, is_int, is_token, matches, validated
+from scripts.infrastructure.ecs_answers import TASK_ARN, is_int, is_token, matches, validated
+from scripts.infrastructure.host_launch_settle import CliS3Client
 from scripts.infrastructure.host_session import Clock, HostSessionError, Session, TerminationRequested, install_termination_handler, load_names
 from scripts.infrastructure.render_project_config import REPO_ROOT, ConfigurationError, load_configuration
 
@@ -96,21 +97,17 @@ class TaskCleanup:
 
     @contextlib.contextmanager
     def bounded(self) -> Iterator[float]:
-        """Run one command under the cleanup deadline, which counts from the start of the command and includes its setup lookups.
+        """Run one command under the cleanup deadline, which counts from the start of the command and includes its setup lookups, or under the session's
+        deadline when that is earlier.
         Each call gets the time that remains and no call starts after it. The value is the clock time of the deadline."""
         outer = self.session.deadline
         begin = self.session.clock.now() if self.started is None else self.started
-        self.session.deadline = begin + CLEANUP_SECONDS
+        end = begin + CLEANUP_SECONDS if outer is None else min(begin + CLEANUP_SECONDS, outer)
+        self.session.deadline = end
         try:
-            yield begin + CLEANUP_SECONDS
+            yield end
         finally:
             self.session.deadline = outer
-
-    def grace(self) -> int:
-        """The seconds to wait for STOPPED: the stop grace, cut to the time left under the cleanup deadline so that no wait outlives it."""
-        deadline = self.session.deadline
-        left = STOP_GRACE_SECONDS if deadline is None else min(STOP_GRACE_SECONDS, int(deadline - self.session.clock.now()))
-        return max(left, 1)
 
     def page_arns(self) -> list[str]:
         """Every task ARN of the cluster with either desired status, each without duplicates: the pages are followed by their tokens, a repeated token or
@@ -219,7 +216,7 @@ class TaskCleanup:
             ]
             if sent:
                 try:
-                    self.session.wait("the job tasks to stop", lambda: not self.not_stopped(sent), self.grace(), STOP_POLL_SECONDS)
+                    self.session.wait("the job tasks to stop", lambda: not self.not_stopped(sent), STOP_GRACE_SECONDS, STOP_POLL_SECONDS)
                     left: list[JobTask] = []
                 except HostSessionError as error:
                     problems.append(str(error))
@@ -265,7 +262,7 @@ class TaskCleanup:
     def service_task(self, service: str) -> str:
         """The ARN of the one running task of a service."""
         options = ["--cluster", self.session.names.cluster, "--service-name", self.session.names.services[service], "--desired-status", "RUNNING"]
-        page = validated(self.session.call("ecs", "list-tasks", [*options, "--no-paginate"]), "task_page")
+        page = validated(self.session.call("ecs", "list-tasks", [*options, "--no-paginate"]), "task_page", HostSessionError)
         if "nextToken" in page:
             raise HostSessionError(f"the task listing of service {service} was not read to its end")
         if len(page["taskArns"]) != 1:

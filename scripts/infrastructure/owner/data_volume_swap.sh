@@ -36,6 +36,18 @@ without() {
   printf '%s' "$found"
 }
 
+# One AWS CLI wait gives up after 40 reads in 10 minutes, and a snapshot of a full volume can take longer. Only that end repeats the wait, for at most one hour in all.
+wait_ec2() {
+  local round
+  for round in $(seq 1 6); do
+    if aws ec2 wait "$@" --region "$REGION" 2> "$RECORD_DIR/wait_error.txt"; then return 0; fi
+    if [ "$round" -eq 6 ] || ! grep -Fq 'Max attempts exceeded' "$RECORD_DIR/wait_error.txt"; then break; fi
+    echo "Still waiting for $1 of $3 (wait $round of 6 ended after 10 minutes)."
+  done
+  cat "$RECORD_DIR/wait_error.txt" >&2
+  return 1
+}
+
 # Reads one volume by its ID. PLACE is "none" without an ID, "gone" when AWS deletes the volume or does not know it, "on" or "off" for the project key. KEYED is that key also for a volume in deletion. STATE is its state in AWS,
 # SOURCE its snapshot and NAME its Name tag. HELD collects the volumes that AWS holds. Every other failed read is an error.
 volume_facts() {
@@ -239,7 +251,7 @@ fi
 if in_phase start restart resume; then
   HOST="$(aws autoscaling describe-auto-scaling-groups --auto-scaling-group-names "${PROJECT}_host_${ENVIRONMENT}" --query 'AutoScalingGroups[0].[DesiredCapacity, Instances[0].InstanceId]' --output text --profile "$PROJECT_PROFILE" --region "$REGION")"
   if [[ ! "$HOST" =~ ^0[[:space:]]+None$ ]]; then .venv/bin/python -m scripts.infrastructure.host_session stop; fi
-  for volume in $HELD; do aws ec2 wait volume-available --volume-ids "$volume" --profile "$PROJECT_PROFILE" --region "$REGION"; done
+  for volume in $HELD; do wait_ec2 volume-available --volume-ids "$volume" --profile "$PROJECT_PROFILE"; done
 fi
 
 # Step 2: give the old data volume the name of this attempt (administrator profile). From here on boot does not find it, so its content cannot change.
@@ -260,7 +272,7 @@ if in_phase start restart; then
   record_write move
 fi
 if in_phase start restart resume && [ "$SNAP_IS" != gone ]; then
-  aws ec2 wait snapshot-completed --snapshot-ids "$SNAP_ID" --profile "$ADMIN_PROFILE" --region "$REGION"
+  wait_ec2 snapshot-completed --snapshot-ids "$SNAP_ID" --profile "$ADMIN_PROFILE"
 fi
 
 # Step 5: plan both volumes on the key (project profile) and confirm the plan. The long plan stays in the record folder.

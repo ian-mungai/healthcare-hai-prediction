@@ -33,7 +33,7 @@ variable "postgres_backup_task_role_arn" {
 }
 
 variable "postgres_restore_enabled" {
-  description = "Restore each empty database from the newest completed dump in pg_backups/ when the postgres task starts. Needs postgres_restore_task_role_arn and postgres_backup_bucket_name. Off by default, so the default postgres task is unchanged."
+  description = "Restore each empty database from the newest completed dump in pg_backups/ when the postgres task starts. Needs postgres_restore_task_role_arn and postgres_backup_bucket_name. Off by default: the postgres task then creates each empty database without a restore."
   type        = bool
   default     = false
   nullable    = false
@@ -83,6 +83,7 @@ locals {
     ["airflow:AIRFLOW_DB_PASSWORD"],
     var.mlflow_enabled ? ["mlflow:MLFLOW_DB_PASSWORD"] : [],
     local.om_on ? ["openmetadata_user:OPENMETADATA_DB_PASSWORD"] : [],
+    var.monitoring_enabled ? ["postgres_exporter:POSTGRES_EXPORTER_PASSWORD"] : [],
   )
 
   pg_backup_path  = "${var.data_mount_path}/postgres_backup"

@@ -28,8 +28,11 @@ Steps: the reviewed ``pg_databases.sh`` creates the roles and empty databases. T
 (``airflow``, ``mlflow``, ``mlflow`` and the superuser for ``polaris``) and asserts the owners. ``pg_backup_dump.sh`` dumps each database once and
 ``pg_backup_upload.py`` uploads the set to a stand-in S3 bucket. The runner hashes the column definitions and the content of every row, drops the
 databases and the polaris table, and ``pg_restore_fetch.py`` with ``pg_databases.sh`` restore them. The runner compares every hash and the owners. A second
-run of ``pg_databases.sh`` must leave everything as it is. Only S3 is a stand-in (``postgres_backup_fakes.StandInS3``): PostgreSQL and its client
-programs are real. SQL text is fixed; the table name reaches it as a psql variable.
+run of ``pg_databases.sh`` must leave everything as it is. The first setup owes no catalog recovery, the restore owes one under a new ID, the second run
+prints the same ID, a later restore of one lost database owes another one and no dump holds the table of that ID. A setup with restore off leaves the
+databases as they are and creates a missing one empty. A refused restore that shows no restored data puts the former ID back, or none when none was owed.
+Only S3 is a stand-in (``postgres_backup_fakes.StandInS3``): PostgreSQL and its client programs are real. SQL text is fixed; the table name reaches it as a
+psql variable.
 """
 
 from __future__ import annotations
@@ -68,7 +71,13 @@ COLUMNS_SQL = (
     "SELECT md5(string_agg(column_name || ' ' || data_type || ' ' || is_nullable || ' ' || coalesce(numeric_precision::text, '') || ',' || "
     "coalesce(numeric_scale::text, ''), ';' ORDER BY ordinal_position)) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = :'tbl';"
 )
+MONITOR_SQL = (
+    "SELECT pg_has_role('postgres_exporter', 'pg_monitor', 'member')::text::char(1) || ':' || rolconnlimit || ':' || rolcanlogin::text::char(1) "
+    "FROM pg_roles WHERE rolname = 'postgres_exporter';"
+)
 OWNER_SQL = "SELECT tableowner FROM pg_tables WHERE schemaname = 'public' AND tablename = :'tbl';"
+RECORD_SQL = "SELECT id FROM public.catalog_recovery_owed;"
+OWED = re.compile(r"postgres_databases: setup complete, catalog recovery owed (none|[0-9a-f-]{36})")
 # Every libpq setting is PG and then a letter; the settings of the project (PG_BIN, PG_DATABASES and others) have an underscore there.
 LIBPQ_SETTING = re.compile(r"PG[A-Za-z]")
 
@@ -130,6 +139,12 @@ def dump_script(server_of_run: Disposable, environment: dict[str, str]) -> tuple
     return result.returncode, result.stdout + result.stderr
 
 
+def owed(output: str) -> str:
+    """The owed recovery ID, or ``none``, of the closing line of a setup; an empty text when it printed no such line."""
+    found = [match.group(1) for match in map(OWED.fullmatch, output.splitlines()) if match]
+    return found[-1] if found else ""
+
+
 def seed(server_of_run: Disposable, name: str) -> None:
     """Create the proof table in a database under its intended owner and fill it."""
     owner = OWNERS[name]
@@ -176,16 +191,26 @@ def prove(server_of_run: Disposable, work: Path) -> dict[str, bool]:
     backup.mkdir()
     environment = {
         "PG_DATABASES": " ".join(f"{name}:{OWNERS[name] or SUPERUSER}" for name in DATABASES),
-        "PG_ROLES": "airflow:AIRFLOW_DB_PASSWORD mlflow:MLFLOW_DB_PASSWORD",
+        "PG_ROLES": "airflow:AIRFLOW_DB_PASSWORD mlflow:MLFLOW_DB_PASSWORD postgres_exporter:POSTGRES_EXPORTER_PASSWORD",
         "AIRFLOW_DB_PASSWORD": "synthetic-airflow-value",
         "MLFLOW_DB_PASSWORD": "synthetic-mlflow-value",
+        "POSTGRES_EXPORTER_PASSWORD": "synthetic-exporter-value",
         "RESET_SCHEMAS": "polaris_schema",
         "RESTORE_DIR": str(restore),
         "RESTORE_SECONDS": "300",
     }
     results: dict[str, bool] = {}
-    code, output = databases_script(server_of_run, environment)
-    results["the first setup creates the roles and empty databases"] = code == 0 and "created empty" in output
+    off = {**environment, "RESTORE_DIR": ""}  # restore is off
+
+    def names() -> list[str]:
+        """The names of the databases of the server."""
+        return psql(server_of_run, "postgres", "SELECT datname FROM pg_database ORDER BY 1;").splitlines()
+
+    code, output = databases_script(server_of_run, off)
+    results["the first setup, with restore off, creates the roles and empty databases"] = (
+        code == 0 and "restore is off" in output and set(DATABASES) <= set(names())
+    )
+    results["a setup without a restore owes no catalog recovery"] = owed(output) == "none"
     for name in DATABASES:
         seed(server_of_run, name)
     before = snapshot(server_of_run)
@@ -213,8 +238,16 @@ def prove(server_of_run: Disposable, work: Path) -> dict[str, bool]:
         psql(server_of_run, "postgres", 'DROP DATABASE :"db";', db=name)
     psql(server_of_run, "polaris", 'DROP TABLE public.:"tbl";')
     fetched = load("pg_restore_fetch").run(BUCKET, list(DATABASES), restore, client, lambda: 0.0)
+    whole = (restore / "polaris.dump").read_bytes()
+    (restore / "polaris.dump").write_bytes(whole[: len(whole) * 3 // 4])
+    code, output = databases_script(server_of_run, environment)
+    results["a refused restore of polaris shows no restored data"] = code == 1 and "restore refused: database polaris" in output and "airflow" not in names()
+    results["a refused restore that shows nothing leaves the record empty"] = psql(server_of_run, "postgres", RECORD_SQL) == ""
+    (restore / "polaris.dump").write_bytes(whole)
     code, output = databases_script(server_of_run, environment)
     results["the fetch and the restore succeed"] = fetched == 0 and code == 0 and "restored database" in output
+    first = owed(output)
+    results["the restore owes a catalog recovery"] = first not in ("", "none")
     after = snapshot(server_of_run)
     results["every table has its column definitions back"] = {name: row["columns"] for name, row in after.items()} == {
         name: row["columns"] for name, row in before.items()
@@ -223,6 +256,7 @@ def prove(server_of_run: Disposable, work: Path) -> dict[str, bool]:
         name: row["content"] for name, row in before.items()
     }
     results["every table has its owner back"] = {name: row["owner"] for name, row in after.items()} == {name: row["owner"] for name, row in before.items()}
+    results["the monitoring role has pg_monitor, its connection limit and a login"] = psql(server_of_run, "postgres", MONITOR_SQL) == "t:3:t"
     results["no temporary database stays"] = psql(server_of_run, "postgres", "SELECT count(*) FROM pg_database WHERE datname LIKE '%\\_\\_restore'") == "0"
     for name in DATABASES:
         psql(server_of_run, name, "INSERT INTO public.:\"tbl\" (id, label) VALUES (1000, 'kept');")
@@ -232,6 +266,26 @@ def prove(server_of_run: Disposable, work: Path) -> dict[str, bool]:
         and output.count("left as it is") == len(DATABASES)
         and all(psql(server_of_run, name, 'SELECT count(*) FROM public.:"tbl" WHERE id = 1000;') == "1" for name in DATABASES)
     )
+    results["a setup without a restore prints the same owed ID"] = owed(output) == first
+    code, output = dump_script(server_of_run, dump_env)
+    dumps = [path for folder in backup.glob("*.ready") for path in folder.glob("*.dump")]
+    listed = [run_command("pg_restore", ["--list", str(path)], timeout=60) for path in dumps]
+    results["no dump holds the table of the owed ID"] = (
+        code == 0 and bool(dumps) and all(item.returncode == 0 and "catalog_recovery_owed" not in item.stdout for item in listed)
+    )
+    code, output = databases_script(server_of_run, off)
+    results["a setup with restore off prints the same owed ID"] = code == 0 and owed(output) == first
+    psql(server_of_run, "polaris", 'DROP TABLE public.:"tbl";')
+    load("pg_restore_fetch").run(BUCKET, list(DATABASES), restore, client, lambda: 0.0)
+    (restore / "polaris.dump").write_bytes(whole[: len(whole) * 3 // 4])
+    code, output = databases_script(server_of_run, environment)
+    results["a later refused restore that shows nothing puts the former ID back"] = (
+        code == 1 and "restore refused: database polaris" in output and psql(server_of_run, "postgres", RECORD_SQL) == first
+    )
+    psql(server_of_run, "postgres", 'DROP DATABASE :"db";', db="mlflow")
+    fetched = load("pg_restore_fetch").run(BUCKET, list(DATABASES), restore, client, lambda: 0.0)
+    code, output = databases_script(server_of_run, environment)
+    results["a later restore owes another catalog recovery"] = fetched == 0 and code == 0 and owed(output) not in ("", "none", first)
     return results
 
 

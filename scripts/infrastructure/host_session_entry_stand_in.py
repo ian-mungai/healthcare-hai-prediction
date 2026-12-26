@@ -39,19 +39,21 @@ class SourceFinder(importlib.abc.MetaPathFinder):
         return importlib.util.spec_from_file_location(name, self.source) if name == MODULE else None
 
 
-def outputs(stand_in: Any) -> tuple[dict[str, Any], dict[str, Any]]:
-    """The platform and services Terraform outputs that name the stand-in's cluster, group, provider, services and one-shot tasks."""
+def outputs(stand_in: Any) -> dict[str, dict[str, Any]]:
+    """The Terraform outputs by stack that name the stand-in's cluster, group, provider, host address, services, one-shot tasks and features task."""
     platform = {
         "cluster_name": {"value": stand_in.CLUSTER},
         "host_autoscaling_group_name": {"value": stand_in.GROUP},
         "ec2_capacity_provider_name": {"value": stand_in.PROVIDER},
         "project_tag": {"value": stand_in.PROJECT},
+        "host_private_ip": {"value": stand_in.HOST_ADDRESS},
     }
     services = {
         "service_names": {"value": dict(stand_in.SERVICES)},
         "one_shot_run_task": {"value": {key: {"task_definition": family} for key, family in stand_in.FAMILIES.items()}},
     }
-    return platform, services
+    features = {"task_definition": stand_in.RELOAD_FAMILY, "container_environment": {"feast": ["RELEASE_MODEL"]}}
+    return {"platform": platform, "services": services, "jobs": {"host_run_tasks": {"value": {"features": features}}}}
 
 
 def install() -> None:
@@ -68,11 +70,11 @@ def install() -> None:
         arn = host.add_task(task["family"])
         if task.get("ends_at") is not None:
             host.tasks[arn]["stops_at"] = float(task["ends_at"])
-    platform, services = outputs(stand_in)
+    stacks = outputs(stand_in)
     settings = {"aws_profile": stand_in.PROFILE, "aws_region": stand_in.REGION, "project_name": "stand_in", "environment": scenario.get("environment", "dev")}
 
     def terraform_outputs(directory: Path, *_arguments: object, **_keywords: object) -> dict[str, Any]:
-        return services if Path(directory).name == "services" else platform
+        return stacks[Path(directory).name]
 
     # Under the real ``tolerant_runner``: only what the command reads from outside is replaced.
     mock.patch.object(render_project_config, "load_configuration", lambda *_: (settings, None)).start()

@@ -1,55 +1,4 @@
 locals {
-  # The session sends the role passwords as statements, so it stops reporting its activity first: pg_stat_activity then shows no statement text of it to a role with
-  # pg_read_all_stats (pg_monitor includes it), which the monitoring role holds from the second start on. The connection user is the superuser, who may set it.
-  postgres_databases_main = <<-EOT
-    exec psql -X <<'SQL'
-    \set ON_ERROR_STOP on
-    \set VERBOSITY terse
-    SET track_activities = off;
-    SET log_statement = 'none';
-    SET log_min_error_statement = 'panic';
-    SET log_min_duration_statement = -1;
-    \getenv airflow_password AIRFLOW_DB_PASSWORD
-    CREATE SCHEMA IF NOT EXISTS polaris_schema;
-    SELECT 'CREATE ROLE airflow LOGIN' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'airflow') \gexec
-    ALTER ROLE airflow PASSWORD :'airflow_password';
-    SELECT 'CREATE DATABASE airflow OWNER airflow ENCODING ''UTF8''' WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'airflow') \gexec
-  EOT
-
-  # The mlflow role and database exist only while mlflow_enabled is true, so the default definition stays unchanged. The statements repeat safely on every start.
-  postgres_databases_mlflow = <<-EOT
-    \getenv mlflow_password MLFLOW_DB_PASSWORD
-    SELECT 'CREATE ROLE mlflow LOGIN' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'mlflow') \gexec
-    ALTER ROLE mlflow PASSWORD :'mlflow_password';
-    SELECT 'CREATE DATABASE mlflow OWNER mlflow ENCODING ''UTF8''' WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'mlflow') \gexec
-    SELECT 'CREATE DATABASE mlflow_auth OWNER mlflow ENCODING ''UTF8''' WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'mlflow_auth') \gexec
-  EOT
-
-  # The OpenMetadata role and logical database exist only while openmetadata_persistent_enabled is true, so the default definition stays unchanged. Repeats are safe.
-  postgres_databases_openmetadata = <<-EOT
-    \getenv openmetadata_password OPENMETADATA_DB_PASSWORD
-    SELECT 'CREATE ROLE openmetadata_user LOGIN' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'openmetadata_user') \gexec
-    ALTER ROLE openmetadata_user PASSWORD :'openmetadata_password';
-    SELECT 'CREATE DATABASE openmetadata_db OWNER openmetadata_user ENCODING ''UTF8''' WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'openmetadata_db') \gexec
-  EOT
-
-  # The monitoring role exists only while monitoring_enabled is true, so the default definition stays unchanged. It may log in three times at once and holds the
-  # built-in read-only monitoring role pg_monitor and nothing else (verified Nov 17 2026). The statements repeat safely on every start.
-  postgres_databases_monitoring = <<-EOT
-    \getenv exporter_password POSTGRES_EXPORTER_PASSWORD
-    SELECT 'CREATE ROLE postgres_exporter LOGIN CONNECTION LIMIT 3' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'postgres_exporter') \gexec
-    ALTER ROLE postgres_exporter PASSWORD :'exporter_password';
-    GRANT pg_monitor TO postgres_exporter;
-  EOT
-
-  postgres_databases_end = <<-EOT
-    SQL
-  EOT
-
-  # While restore is off this is the script of every earlier revision. While it is on, scripts/pg_databases.sh creates the roles and each database and restores an empty one
-  # from the dump that postgres_restore_fetch wrote.
-  postgres_databases_script = local.pg_restore_on ? file("${path.module}/scripts/pg_databases.sh") : "${local.postgres_databases_main}${var.mlflow_enabled ? local.postgres_databases_mlflow : ""}${local.om_on ? local.postgres_databases_openmetadata : ""}${var.monitoring_enabled ? local.postgres_databases_monitoring : ""}${local.postgres_databases_end}"
-
   postgres_containers = concat([
     merge(local.container_defaults, {
       name              = "postgres"
@@ -86,6 +35,8 @@ locals {
       restartPolicy    = local.restart_policy
       logConfiguration = local.log_configuration["postgres"]
     }),
+    # One script with restore on and off: it creates the roles and every missing database, repeats safely on every start and always ends its log with the line that
+    # host_session waits for. RESTORE_DIR switches the restore on: only then is there a fetch container, a restore folder and a dump to restore.
     merge(local.container_defaults, {
       name              = "postgres_databases"
       image             = local.image["postgres"]
@@ -94,15 +45,11 @@ locals {
       memory            = local.pg_restore_on ? 512 : 128
       memoryReservation = 64
       entryPoint        = ["sh", "-ec"]
-      command           = [local.postgres_databases_script]
-      environment = concat([
-        { name = "PGCONNECT_TIMEOUT", value = "30" },
-        { name = "PGDATABASE", value = "polaris" },
-        { name = "PGHOST", value = "127.0.0.1" },
-        { name = "PGUSER", value = "polaris" },
-        ], local.pg_restore_on ? [
+      command           = [file("${path.module}/scripts/pg_databases.sh")]
+      environment = concat(local.pg_client_environment, [
         { name = "PG_DATABASES", value = join(" ", local.postgres_database_pairs) },
         { name = "PG_ROLES", value = join(" ", local.postgres_role_pairs) },
+        ], local.pg_restore_on ? [
         { name = "RESET_SCHEMAS", value = "polaris_schema" },
         { name = "RESTORE_DIR", value = "/restore" },
         { name = "RESTORE_SECONDS", value = "1200" },

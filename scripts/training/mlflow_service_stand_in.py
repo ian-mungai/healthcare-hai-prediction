@@ -3,7 +3,8 @@
 It is the ``runner`` of ``AwsCli``: it receives the command line and answers with the exit code and JSON the command would. Time is virtual: the session's
 clock reads ``now`` and its sleep calls ``advance``. A forced deployment stops the running task, starts a new one and completes. A task that stops ends the
 server process, so the alias requests the tracking stand-in still holds as pending never commit. ``faults`` names what goes wrong: ``update_error`` (the
-update-service call is refused), ``never_stop`` (the old task never leaves RUNNING) and ``rollout_failed`` (the new deployment ends FAILED).
+update-service call is refused), ``never_stop`` (the old task never leaves RUNNING), ``rollout_failed`` (the new deployment ends FAILED) and
+``other_task`` (the old task never stops, ECS describes another, stopped task in its place and the new deployment completes).
 """
 
 from __future__ import annotations
@@ -16,6 +17,8 @@ from scripts.process import CompletedProcess
 
 CLUSTER = "stand-in-cluster"
 SERVICE = "stand-in-mlflow"
+ACCOUNT_MARK = "arn:aws:ecs:stand-in:111111111111:"
+DEFINITION = f"{ACCOUNT_MARK}task-definition/{SERVICE}:3"
 STOP_SECONDS = 30
 START_SECONDS = 45
 
@@ -34,7 +37,13 @@ class MlflowService:
 
     @staticmethod
     def arn(number: int) -> str:
-        return f"arn:aws:ecs:stand-in:account:task/{CLUSTER}/{number:032x}"
+        return f"{ACCOUNT_MARK}task/{CLUSTER}/{number:032x}"
+
+    @staticmethod
+    def described(arn: str, status: str, desired: str) -> dict[str, Any]:
+        """A task as describe-tasks shows it."""
+        container = {"name": "mlflow", "lastStatus": status}
+        return {"taskArn": arn, "taskDefinitionArn": DEFINITION, "lastStatus": status, "desiredStatus": desired, "containers": [container]}
 
     @property
     def restart_done(self) -> bool:
@@ -49,7 +58,11 @@ class MlflowService:
                 task["status"] = "STOPPED"
                 self.tracking.drop_pending()
         newest = self.deployments[0]
-        if newest["state"] == "IN_PROGRESS" and self.now >= newest["ready_at"] and all(task["status"] == "STOPPED" for task in self.tasks.values()):
+        if (
+            newest["state"] == "IN_PROGRESS"
+            and self.now >= newest["ready_at"]
+            and ("other_task" in self.faults or all(task["status"] == "STOPPED" for task in self.tasks.values()))
+        ):
             self.serial += 1
             self.tasks[self.arn(self.serial)] = {"status": "RUNNING", "desired": "RUNNING", "stops_at": None}
             newest["state"] = "COMPLETED"
@@ -81,28 +94,26 @@ class MlflowService:
         return {"taskArns": [arn for arn, task in self.tasks.items() if task["desired"] == desired and (desired == "STOPPED" or task["status"] != "STOPPED")]}
 
     def describe_tasks(self, options: dict[str, list[str]]) -> dict[str, Any]:
-        found = [
-            {"taskArn": arn, "lastStatus": self.tasks[arn]["status"], "desiredStatus": self.tasks[arn]["desired"]}
-            for arn in options["--tasks"]
-            if arn in self.tasks
-        ]
+        if "other_task" in self.faults:
+            return {"tasks": [self.described(self.arn(99), "STOPPED", "STOPPED") for _ in options["--tasks"]], "failures": []}
+        found = [self.described(arn, self.tasks[arn]["status"], self.tasks[arn]["desired"]) for arn in options["--tasks"] if arn in self.tasks]
         missing = [{"arn": arn, "reason": "MISSING"} for arn in options["--tasks"] if arn not in self.tasks]
         return {"tasks": found, "failures": missing}
 
     def describe_services(self, options: dict[str, list[str]]) -> dict[str, Any]:
         if options.get("--services") != [SERVICE]:
             return {"services": [], "failures": [{"arn": name, "reason": "MISSING"} for name in options.get("--services", [])]}
-        running = sum(task["status"] == "RUNNING" for task in self.tasks.values())
-        return {
-            "services": [{"serviceName": SERVICE, "desiredCount": 1, "runningCount": running, "pendingCount": 0, "deployments": self.deployment_records()}],
-            "failures": [],
-        }
+        return {"services": [self.service_record()], "failures": []}
+
+    def service_record(self) -> dict[str, Any]:
+        """The service as update-service and describe-services show it."""
+        counted = ("RUNNING", "RUNNING") if "other_task" in self.faults else ("RUNNING",)
+        running = sum((task["status"], task["desired"])[: len(counted)] == counted for task in self.tasks.values())
+        return {"serviceName": SERVICE, "desiredCount": 1, "runningCount": running, "pendingCount": 0, "deployments": self.deployment_records()}
 
     def deployment_records(self) -> list[dict[str, Any]]:
-        return [
-            {"id": item["id"], "status": item["status"], "rolloutState": item["state"], "rolloutStateReason": "ECS deployment circuit breaker"}
-            for item in self.deployments
-        ]
+        shown = {"taskDefinition": DEFINITION, "rolloutStateReason": "ECS deployment circuit breaker"}
+        return [{"id": item["id"], "status": item["status"], "rolloutState": item["state"], **shown} for item in self.deployments]
 
     def update_service(self, options: dict[str, list[str]]) -> dict[str, Any]:
         if "update_error" in self.faults:
@@ -113,11 +124,11 @@ class MlflowService:
         for task in self.tasks.values():
             if task["status"] == "RUNNING" and task["desired"] == "RUNNING":
                 task["desired"] = "STOPPED"
-                task["stops_at"] = None if "never_stop" in self.faults else self.now + STOP_SECONDS
+                task["stops_at"] = None if self.faults & {"never_stop", "other_task"} else self.now + STOP_SECONDS
         for item in self.deployments:
             item["status"] = "ACTIVE"
         state = "FAILED" if "rollout_failed" in self.faults else "IN_PROGRESS"
         self.deployments.insert(
             0, {"id": f"deployment-{self.restarts + 1}", "status": "PRIMARY", "state": state, "ready_at": self.now + STOP_SECONDS + START_SECONDS}
         )
-        return {"service": {"serviceName": SERVICE, "deployments": self.deployment_records()}}
+        return {"service": self.service_record()}

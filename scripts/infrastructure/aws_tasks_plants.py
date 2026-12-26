@@ -74,9 +74,12 @@ PLANTS: dict[str, tuple[str, str]] = {
     ),
     "C6 prints the full task ID": ('return self.arn.rsplit("/", 1)[-1][-SUFFIX_LENGTH:]', 'return self.arn.rsplit("/", 1)[-1]'),
     "C6 prints the ARN of a task not stopped": ('+ "not STOPPED" for task in left', '+ f"{task.arn} not STOPPED" for task in left'),
-    "deadline gives the whole command no bound": ("self.session.deadline = begin + CLEANUP_SECONDS", "pass"),
+    "deadline gives the whole command no bound": ("        self.session.deadline = end\n", ""),
+    "deadline outlives the deadline of the session": (
+        "begin + CLEANUP_SECONDS if outer is None else min(begin + CLEANUP_SECONDS, outer)",
+        "begin + CLEANUP_SECONDS",
+    ),
     "deadline lets the stop grace run 15 minutes": ("STOP_GRACE_SECONDS = 90", "STOP_GRACE_SECONDS = 900"),
-    "deadline does not cut the wait to the time left": ("self.grace(), STOP_POLL_SECONDS", "STOP_GRACE_SECONDS, STOP_POLL_SECONDS"),
     "T18 starts the deadline after the setup": (
         "begin = self.session.clock.now() if self.started is None else self.started",
         "begin = self.session.clock.now()",
@@ -136,7 +139,7 @@ PLANTS: dict[str, tuple[str, str]] = {
     ),
     "L6 ignores a page token": ('        if "nextToken" in page:\n            raise', "        if False:\n            raise"),
     "L6 does not check the listing reply": (
-        'validated(self.session.call("ecs", "list-tasks", [*options, "--no-paginate"]), "task_page")',
+        'validated(self.session.call("ecs", "list-tasks", [*options, "--no-paginate"]), "task_page", HostSessionError)',
         '{"taskArns": [], **self.session.call("ecs", "list-tasks", [*options, "--no-paginate"])}',
     ),
     "L6 lets the CLI join the pages of the service listing": ('[*options, "--no-paginate"]', "options"),
@@ -208,8 +211,8 @@ SHARED_PLANTS: dict[str, dict[str, tuple[str, str]]] = {
             'found, following = [event for event in page.get("events", []) if isinstance(event, dict)], page.get("nextForwardToken")',
         ),
         "F6 describes the service of another cluster": (
-            '["--cluster", self.names.cluster, "--services", service]',
-            '["--cluster", "another-cluster", "--services", service]',
+            'self.call("ecs", operation, ["--cluster", self.names.cluster, *arguments])',
+            'self.call("ecs", operation, ["--cluster", "another-cluster", *arguments])',
         ),
     },
     "host_launch_settle": {

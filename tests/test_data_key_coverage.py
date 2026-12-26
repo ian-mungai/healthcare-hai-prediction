@@ -386,8 +386,7 @@ NAMED_ELSEWHERE = {
     ("scripts/acquisition/redownload.py", "create_once"): THROUGH_THE_CLIENT,
     ("scripts/acquisition/s3_store.py", "store_file"): THROUGH_THE_CLIENT,
     ("scripts/infrastructure/host_launch_settle.py", "put_object"): "the owner's CLI adapter: it forwards the caller's key arguments as CLI options",
-    ("scripts/infrastructure/host_session.py", "write_code_record"): THROUGH_AWS_CLI,
-    ("scripts/infrastructure/host_session.py", "write_pending_marker"): THROUGH_AWS_CLI,
+    ("scripts/infrastructure/host_session.py", "write_state"): THROUGH_AWS_CLI,
     ("scripts/orchestration/aws_http_bridge.py", "do_PUT"): "a loopback bridge of the real-image DAG checks: it forwards the request's own arguments",
     ("scripts/acquisition/task_role.py", "_put"): "spreads the key arguments it builds from DATA_KEY_ARN and refuses without them",
     (
