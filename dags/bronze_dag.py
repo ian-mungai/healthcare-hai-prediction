@@ -20,6 +20,9 @@ from airflow.sdk import DAG, Param, task
 from orchestration.dag_runtime import pool_settings, run_step
 from orchestration.training_contract import BRONZE_RUN_LIMIT, run_id_pattern
 
+# Airflow ends a task at its limit. A job that reaches its own deadline (config/orchestration/direct_jobs.json and ecs_broker_jobs.json) is stopped and recorded
+# by its task. A launch may wait ten minutes for room on the host before the job's clock starts, and two more for the stop (orchestration/ecs_launch.py), so
+# each limit is at least 20 minutes beyond that deadline: four hours for the load and one hour for each of the other two jobs.
 BRONZE_LIMIT = timedelta(hours=8)
 # The stage job lists the raw sources once and writes two objects; its own deadline is one hour (config/orchestration/direct_jobs.json). The launcher ends a job
 # at its deadline and records it, so the task's limit leaves it half an hour more: the waits for a staged input and for room, and the stop.

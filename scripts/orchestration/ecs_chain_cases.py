@@ -26,6 +26,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
+from orchestration import ecs_launch
 from orchestration import training_contract as contract
 from orchestration.airflow_steps import UNAVAILABLE_SECONDS
 from orchestration.ecs_launch import FIT_WAIT_SECONDS, STOP_WAIT_SECONDS
@@ -219,6 +220,18 @@ def every_task_of_every_dag_has_a_time_limit() -> None:
             if not isinstance(limit, timedelta) or limit <= timedelta(0):
                 unbounded.append(f"{dag_id}.{node.task_id}")
     require(not unbounded, f"these tasks may run for ever: {unbounded}")
+
+
+def each_bronze_task_outlasts_the_deadline_of_its_job() -> None:
+    """A job that reaches its own deadline is stopped and recorded by the launch library, which needs its task for that. Airflow ends a task at its
+    ``execution_timeout``, so each task outlasts the wait for room on the host, the deadline of its job, which starts after that wait, and the wait for the
+    stop, with five minutes for the reads before and after."""
+    tables = load_tables(ROOT)[0]
+    around = timedelta(seconds=ecs_launch.FIT_WAIT_SECONDS + ecs_launch.STOP_WAIT_SECONDS, minutes=5)
+    for node in load_dag("bronze_dag.py")["operators"]:
+        deadline = timedelta(seconds=tables["jobs"][tables["steps"][node.task_id]]["deadline_seconds"])
+        limit = node.settings["execution_timeout"]
+        require(limit >= deadline + around, f"{node.task_id} ends after {limit}, its job after {deadline} and {around} around it")
 
 
 def the_gate_templates_launch_nothing_and_the_old_names_are_gone() -> None:
@@ -451,6 +464,7 @@ CASES: dict[str, Callable[[], None]] = {
     "bronze_dag_tasks_run_their_own_templates": bronze_dag_tasks_run_their_own_templates,
     "bronze_dag_waits_have_explicit_deadlines": bronze_dag_waits_have_explicit_deadlines,
     "every_task_of_every_dag_has_a_time_limit": every_task_of_every_dag_has_a_time_limit,
+    "each_bronze_task_outlasts_the_deadline_of_its_job": each_bronze_task_outlasts_the_deadline_of_its_job,
     "the_gate_templates_launch_nothing_and_the_old_names_are_gone": the_gate_templates_launch_nothing_and_the_old_names_are_gone,
     "the_automatic_training_route_carries_the_base_run": the_automatic_training_route_carries_the_base_run,
     "training_dag_ends_with_a_catalog_start_behind_its_release_that_never_blocks": training_dag_ends_with_a_catalog_start_behind_its_release_that_never_blocks,
