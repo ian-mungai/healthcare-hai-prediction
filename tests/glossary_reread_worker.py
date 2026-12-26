@@ -17,6 +17,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from scripts.acquisition import transport
 from scripts.lakehouse import glossary_reread
 
 PDF_TEXT = "ZQI_PCT\nPercent of the bene\ufb01ciaries\n"
@@ -53,7 +54,7 @@ class StandInHttps(urllib.request.HTTPSHandler):
             asked.write(f"{req.full_url} {req.timeout}\n")
         stored = json.loads(Path("web.json").read_text(encoding="utf-8"))[req.full_url]
         connection: Any = Connection(Stream(base64.b64decode(stored["reply"]), stored["wait"]))
-        response: Any = glossary_reread.PlainResponse(connection, method="GET")
+        response: Any = transport.PlainResponse(connection, method="GET")
         response.begin()
         response.url, response.msg = req.full_url, response.reason
         return response

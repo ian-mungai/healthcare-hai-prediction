@@ -852,14 +852,44 @@ def test_stale_records_sort_by_run_id_and_the_newest_decides_the_retry_clock(wor
 
 @pytest.mark.parametrize(
     ("value", "too_long"),
-    [(None, False), ("7", False), ("30", False), ("31", True), ("120", True), ("Fri, 13 Nov 2026 03:00:00 GMT", True), ("", False)],
-    ids=["none", "seven", "thirty", "thirty_one", "long", "http_date", "empty"],
+    [
+        ((), False),
+        (("7",), False),
+        (("30",), False),
+        (("31",), True),
+        (("120",), True),
+        (("Fri, 13 Nov 2026 03:00:00 GMT",), True),
+        (("",), False),
+        (("²",), True),
+        (("9" * 5000,), True),
+        (("7", "120"), True),
+        (("7", "7"), False),
+        (("soon", "7"), False),
+        (("7", "Fri, 13 Nov 2099 03:00:00 GMT"), True),
+        (("7", "13 Nov 2099 03:00:00 GMT"), False),
+    ],
+    ids=[
+        "none",
+        "seven",
+        "thirty",
+        "thirty_one",
+        "long",
+        "http_date",
+        "empty",
+        "superscript",
+        "too_many_digits_for_python",
+        "short_then_long",
+        "equal",
+        "word_then_seven",
+        "seven_then_date",
+        "seven_then_odd_date",
+    ],
 )
-def test_the_observer_reads_retry_after_the_way_the_transport_does_and_counts_each_request(world: World, value: str | None, too_long: bool) -> None:
+def test_the_observer_reads_retry_after_the_way_the_transport_does_and_counts_each_request(world: World, value: tuple[str, ...], too_long: bool) -> None:
     observer = manual_units.Observer(world.context())
     headers = Message()
-    if value is not None:
-        headers["Retry-After"] = value
+    for wait in value:
+        headers["Retry-After"] = wait
     request = urllib.request.Request(HUD_URL)
     check(observer.https_request(request) is request and world.counter == [1], "the request is passed on unchanged and counted once")
     answer = Answer(io.BytesIO(b""), headers, HUD_URL, 429)

@@ -17,7 +17,7 @@ from scripts.acquisition.code_closure import closure_hashes
 from scripts.acquisition.code_versions import read_code_versions
 from scripts.acquisition.data_paths import current
 from scripts.acquisition.legacy_versions import with_predecessors
-from scripts.acquisition.source_registry import REPO_ROOT, canonical_hash, load_registry, read_json, require
+from scripts.acquisition.source_registry import REPO_ROOT, RegistryError, canonical_hash, load_registry, read_json, require
 
 ENDPOINT = "https://www.huduser.gov/hudapi/public/usps"
 CREDENTIAL = "hud_api_key"
@@ -123,8 +123,9 @@ def parse(raw: bytes) -> dict:
     """Decode JSON numbers as decimals so ratio text and precision survive unchanged."""
     try:
         payload = json.loads(raw, parse_float=Decimal, parse_int=Decimal)
-    except (json.JSONDecodeError, UnicodeDecodeError):
-        raise ValueError("HUD invalid JSON response") from None
+    except (ValueError, ArithmeticError, RecursionError):
+        # ``Decimal`` refuses an exponent that it cannot hold with ``InvalidOperation``, which is an ``ArithmeticError``.
+        raise RegistryError("HUD invalid JSON response") from None
     require(isinstance(payload, dict) and set(payload) == {"data"} and isinstance(payload["data"], dict), "HUD JSON envelope changed")
     return payload["data"]
 

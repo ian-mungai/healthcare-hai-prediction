@@ -44,7 +44,7 @@ def request_json(endpoint: str, parameters: dict, client: AwsCli) -> bytes:
             if response.status in {500, 502, 503, 504}:
                 raise RetryableRequest("Census transient publisher failure")
             require(response.status == 200 and "json" in response.getheader("Content-Type", ""), "Census HTTP status/type rejected; no redirect followed")
-            raw = controls.read(response, 64 * 1024**2 + 1)
+            raw = controls.read_whole(response, 64 * 1024**2 + 1)
             require(0 < len(raw) <= 64 * 1024**2, "Census response size rejected")
             payload = echo_guard.checked_json(raw, credential, "Census")
             require(isinstance(payload, list), "Census JSON response shape rejected")

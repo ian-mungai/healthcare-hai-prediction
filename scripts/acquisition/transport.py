@@ -322,11 +322,93 @@ class RequestClock:
             raise TimeoutError("The request did not finish before its deadline.") from error
 
 
+# The characters of a header value (RFC 9110, section 5.5) and of a status phrase (RFC 9112, section 4): a tab, a space, a visible character and a byte
+# from 0x80. The header parser breaks a line at a carriage return or a line feed, which are left out with every other control character.
+TEXT = rb"[\t\x20-\x7e\x80-\xff]*"
+WORD = "[!#$%&'*+.^_`|~0-9A-Za-z-]++"
+STATUS_LINE = re.compile(rb"HTTP/1\.[01] [0-9]{3}(?: " + TEXT + rb")?\r\n")
+HEADER_LINE = re.compile(WORD.encode() + b":" + TEXT + rb"\r\n")
+# WORD is the token of RFC 9110, section 5.6.2. A media type has it twice, then parameters with a token or a quoted text each (sections 8.3 and 5.6.6).
+# Each repeat of these patterns keeps what it took (``++`` and ``*+``), so no text is tried twice and the time grows with the length only.
+MEDIA_TYPE = re.compile(rf'({WORD}/{WORD})(?:[ \t]*+;[ \t]*+(?:{WORD}=(?:{WORD}|"(?:[\t !#-\[\]-~\x80-\xff]|\\[\t -~\x80-\xff])*+"))?+)*+')
+MALFORMED = "malformed"
+# The address of a redirect (RFC 3986, section 4.1): one with a host, whose scheme is optional, or a path alone, then a query and a fragment. A first path
+# segment with a colon would be a scheme. A host is a name: a user, which RFC 9110 (section 4.2.4) forbids, and an address in brackets name no reviewed
+# host. A scheme is followed by a host, as in an address of HTTP (RFC 9110, section 4.2.2). A port is at most five digits, which ``redirect_address`` holds to
+# the 65535 of TCP: the standard sets no length, and a longer text with zeros before it names no other port. A query may hold brackets, which the standard
+# does not allow there: the data service of CMS writes them plain.
+NAME = "(?:[A-Za-z0-9._~!$&'()*+,;=-]|%[0-9A-Fa-f]{2})"
+WITH_HOST = rf"(?:[A-Za-z][A-Za-z0-9+.-]*+:)?//{NAME}++(?::(?P<port>[0-9]{{0,5}}))?(?:/(?:{NAME}|[:@/])*+)?"
+PATH_ONLY = rf"(?!//)(?:{NAME}|@)*+(?:/(?:{NAME}|[:@/])*+)?"
+ADDRESS = re.compile(rf"(?:{WITH_HOST}|{PATH_ONLY})(?:\?(?:{NAME}|[:@/?\[\]])*+)?(?:#(?:{NAME}|[:@/?])*+)?")
+# The scheme, host, path, query and fragment of an address, each with the mark that sets it off (RFC 3986, appendix B). A part that is not there is empty.
+PARTS = re.compile(r"([^:/?#]++:)?(//[^/?#]*+)?([^?#]*+)(\?[^#]*+)?(#.*+)?")
+# A web page in the first bytes of a file, by the rows for HTML of the table in the MIME Sniffing standard of WHATWG (section 7.1): after whitespace bytes
+# (section 3: tab, line feed, form feed, carriage return, space) a name of the table in any case, then a space or ``>``, its tag-terminating bytes. Three
+# things differ from the table. The bytes of a byte order mark count as blanks. A comment before the name is skipped and is no page by itself, because a data
+# file may start with one; it ends as the HTML standard reads it (sections 13.2.5.43 to 13.2.5.52): at once in ``<!-->`` and ``<!--->``, else at the next
+# ``-->`` or ``--!>``. Between ``<!doctype`` and ``html`` stand one or more blanks, where the table has one space.
+BLANK = rb"[\t\n\x0c\r ]"
+PAGE_START = re.compile(
+    rb"[\xef\xbb\xbf\t\n\x0c\r ]*+(?:<!--(?:-?>|.*?--!?>)" + BLANK + rb"*+)*+"
+    rb"<(?:!doctype" + BLANK + rb"++html|html|head|script|iframe|h1|div|font|table|a|style|title|b|body|br|p)[ >]",
+    re.DOTALL | re.IGNORECASE,
+)
+
+
+class Recorded:
+    """The stream of a reply, which keeps every line that is read from it as the host sent it."""
+
+    def __init__(self, stream: Any) -> None:
+        self.stream = stream
+        self.lines: list[bytes] = []
+
+    def readline(self, size: int = -1) -> bytes:
+        line: bytes = self.stream.readline(size)
+        self.lines.append(line)
+        return line
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.stream, name)
+
+
+class PlainResponse(http.client.HTTPResponse):
+    """A reply whose status and header lines are all in the plain form: one status line, then ``name: value`` lines, then one empty line, each ended by CR LF.
+
+    The HTTP code hands the lines to a parser of mail headers, which reads more than HTTP allows: a value that goes on in the next line, a line without a
+    colon, a line that ends at a lone carriage return or at another control character. Each of these can hide the line that states the length or the
+    transfer of the body, from the HTTP code and from its caller alike. So the lines are checked as bytes, before anything that the parser made of them is
+    used; in the plain form the parser reads each line as the one header it is. An interim reply (status 100) before the final one is refused too.
+
+    A reply that ends inside its headers is a dropped connection, which a caller may try again. An error status is handed over whatever its headers are: its
+    body is never used as data, and a rate limit or a server failure keeps its own handling.
+    """
+
+    def begin(self) -> None:
+        reply: Any = self  # the HTTP code declares the stream as a buffered reader; the recorder passes everything but ``readline`` on to it
+        stream = reply.fp
+        recorded = reply.fp = Recorded(stream)
+        try:
+            super().begin()
+        finally:
+            if reply.fp is recorded:
+                reply.fp = stream
+        if self.status >= 400:
+            return
+        status, *headers = recorded.lines
+        if not recorded.lines[-1].endswith(b"\n"):
+            raise http.client.RemoteDisconnected("The reply ended inside its headers.")
+        if not STATUS_LINE.fullmatch(status) or not headers or headers.pop() != b"\r\n" or not all(HEADER_LINE.fullmatch(line) for line in headers):
+            raise CaptureError("The reply has a status or header line that is not in the plain form of HTTP.")
+
+
 REAL_HTTPS_CONNECTION = http.client.HTTPSConnection
 
 
 class PublicHTTPSConnection(REAL_HTTPS_CONNECTION):
-    """Connect only to a validated public address and keep the approved name for the TLS check."""
+    """Connect only to a validated public address, keep the approved name for the TLS check and read each reply as a ``PlainResponse``."""
+
+    response_class = PlainResponse
 
     def __init__(self, *args: Any, context: ssl.SSLContext | None = None, source_address: tuple[str, int] | None = None, **kwargs: Any) -> None:
         self.tls_context = context if context is not None else ssl.create_default_context()
@@ -423,6 +505,59 @@ class HeaderSet(urllib.request.BaseHandler):
         return response
 
 
+def redirect_address(response: Any) -> str:
+    """The address that every Location field of RESPONSE names (RFC 9110, section 10.2.2), or an empty text when it has none. The fields are judged as they
+    came, with a blank at their end: different addresses, a text that is not one whole address and a port above 65535 are refused."""
+    addresses = {value for name, value in rate_limit.headers_of(response).items() if name.lower() == "location"} or {""}
+    form = ADDRESS.fullmatch(addresses.pop()) if len(addresses) == 1 else None
+    if form is None or int(form["port"] or 0) > 65535:
+        raise CaptureError("The reply redirects to several different addresses or to a text that is no address.")
+    return form[0]
+
+
+def without_dot_segments(path: str) -> str:
+    """PATH without its ``.`` and ``..`` segments, by the steps of RFC 3986, section 5.2.4. The place in PATH stands for the input buffer of the standard:
+    a segment is taken with the slash before it, and an empty segment is kept."""
+    output: list[str] = []
+    at = 0
+    while at < len(path):
+        end = path.find("/", at + 1)
+        end = len(path) if end < 0 else end
+        segment = path[at:end]
+        if segment in {".", ".."}:
+            # Steps A and D: a dot segment without a slash before it goes, with the slash after it.
+            at = end + 1
+        elif segment in {"/.", "/.."}:
+            # Steps B and C: a dot segment goes, two dots with the last segment of the output. At the end of the path its slash stays.
+            if segment == "/..":
+                del output[-1:]
+            if end == len(path):
+                output.append("/")
+            at = end
+        else:
+            # Step E: any other segment moves to the output.
+            output.append(segment)
+            at = end
+    return "".join(output)
+
+
+def address_from(base: str, address: str) -> str:
+    """The whole address that ADDRESS names in a reply to BASE, by RFC 3986: the transformation of section 5.2.2 with a strict reading of a scheme, the merge
+    of section 5.2.3 and the parts put together as in section 5.3. Every path that ADDRESS gives loses its dot segments; a query and an empty path segment
+    stay as they came. ``urljoin`` drops an empty path segment, parameter or query, so it can name another address than the one that was judged."""
+    scheme, host, path, query, fragment = PARTS.findall(address)[0]
+    site_scheme, site_host, site_path, site_query, _ = PARTS.findall(base)[0]
+    if scheme or host or path:
+        if not (scheme or host or path.startswith("/")):
+            path = ("/" if site_host and not site_path else site_path[: site_path.rfind("/") + 1]) + path
+        path = without_dot_segments(path)
+    else:
+        path, query = site_path, query or site_query
+    if not scheme:
+        scheme, host = site_scheme, host or site_host
+    return scheme + host + path + query + fragment
+
+
 class ReviewedRedirects(HeaderSet, urllib.request.HTTPRedirectHandler):
     """Restrict redirects to reviewed HTTPS destinations and redact signed metadata."""
 
@@ -431,6 +566,21 @@ class ReviewedRedirects(HeaderSet, urllib.request.HTTPRedirectHandler):
         self.source_url = source_url
         self.signed_destination: str | None = None
         self.unsigned_destination: str | None = None
+        self.followed: list[str] = []
+
+    def follow(self, req: Any, fp: Any, code: int, msg: str, headers: Any) -> Any:
+        """Follow the address that the Location field of the reply names, as it was judged; a reply without that field is not followed. The method of
+        ``urllib`` that this one replaces mends an address before anything can judge it, and reads a field URI, which is no field of HTTP (RFC 9110)."""
+        if "location" not in headers:
+            return None
+        newurl = address_from(req.full_url, redirect_address(fp))
+        request = self.redirect_request(req, fp, code, msg, headers, newurl)
+        if self.followed.count(newurl) >= self.max_repeats or len(set(self.followed)) >= self.max_redirections:
+            raise urllib.error.HTTPError(req.full_url, code, self.inf_msg + msg, headers, fp)
+        self.followed.append(newurl)
+        fp.read()
+        fp.close()
+        return self.parent.open(request, timeout=req.timeout)
 
     def resolved_metadata(self, url: str) -> tuple[str, bool]:
         """Return the reviewed resolved URL and whether signed query metadata was removed."""
@@ -539,6 +689,10 @@ class ReviewedRedirects(HeaderSet, urllib.request.HTTPRedirectHandler):
         return HttpsRequest(newurl, headers={"Accept-Encoding": "identity", "User-Agent": "HistoricalSourceCapture/1.0"})
 
 
+# ``urllib`` calls the method that bears the status of the reply.
+for redirect_code in REDIRECT_CODES:
+    setattr(ReviewedRedirects, f"http_error_{redirect_code}", ReviewedRedirects.follow)
+
 # Most specific first. Codes keep the spellings earlier receipts used, but always come from this table, never a run-time name.
 FAILURE_CODES: tuple[tuple[type[BaseException], str], ...] = (
     (CaptureError, "CaptureError"),
@@ -601,11 +755,11 @@ def page_for_data(prefix: bytes, media: str | None) -> bool:
 def inspect_payload(path: Path, expected_format: str, role: str, media: str | None = None) -> str | None:
     """Return a failure code for empty, malformed or unexpected payload bytes."""
     with path.open("rb") as handle:
-        prefix = handle.read(8192).lstrip(b"\xef\xbb\xbf \r\n\t").lower()
+        start = handle.read(65536)
+    prefix = start[:8192].lstrip(b"\xef\xbb\xbf \r\n\t").lower()
     if not prefix:
         return "empty_response"
-    html = prefix.startswith((b"<!doctype html", b"<html", b"<head", b"<body"))
-    if html and (expected_format != "html" or role in {"data", "api_page"}):
+    if PAGE_START.match(start) and (expected_format != "html" or role in {"data", "api_page"}):
         return "html_instead_of_data"
     if expected_format in {"csv", "txt"} and role in {"data", "api_page"} and page_for_data(prefix, media):
         return "html_instead_of_data"
@@ -630,7 +784,7 @@ def inspect_payload(path: Path, expected_format: str, role: str, media: str | No
         try:
             with path.open("rb") as handle:
                 json.load(handle, object_pairs_hook=unique_object, parse_constant=reject_constant)
-        except (ValueError, UnicodeError):
+        except (ValueError, RecursionError):
             return "invalid_json"
     elif expected_format == "xls" and not prefix.startswith(b"\xd0\xcf\x11\xe0"):
         return "invalid_xls_signature"
@@ -639,6 +793,15 @@ def inspect_payload(path: Path, expected_format: str, role: str, media: str | No
     elif expected_format in {"csv", "txt"} and (b"\x00" in prefix or prefix.startswith((b"{", b"[", b"<?xml"))):
         return "unexpected_text_payload"
     return None
+
+
+def media_types(response: Any) -> list[str]:
+    """The different media types that the Content-Type fields of RESPONSE name, in lower case and without parameters. A field whose whole text has not the
+    form of one media type counts as MALFORMED, which is none: an empty field and two types joined by a comma too. No type is read from a part of a field."""
+    from scripts.acquisition import redownload_controls as controls
+
+    forms = [MEDIA_TYPE.fullmatch(field) for field in controls.header_values(response, "content-type")]
+    return list(dict.fromkeys(form[1].lower() if form else MALFORMED for form in forms))
 
 
 def validate_request(url: str, file_name: str, expected_format: str, role: str) -> None:
@@ -699,10 +862,16 @@ def download(url: str, dest: Path, file_name: str, expected_format: str, role: s
             controls.response_status(response)
             resolved, resolved_redacted = resolve_metadata(response.geturl())
             headers = rate_limit.headers_of(response)
-            media = headers.get("Content-Type") if not resolved_redacted else headers.get_content_type()
-            length = headers.get("Content-Length")
-            retry_after = headers.get("Retry-After")
-            if resolved_redacted and length is not None and not length.isdigit():
+            media, types = headers.get("Content-Type"), media_types(response)
+            if resolved_redacted or len(types) > 1 or MALFORMED in types:
+                media = ", ".join(types) or "text/plain"
+            length = ", ".join(controls.header_values(response, "content-length")) or None
+            try:
+                declared, invalid_length = controls.declared_length(response), False
+            except ValueError:
+                declared, invalid_length = None, True
+            retry_after = rate_limit.retry_after(response)
+            if resolved_redacted and invalid_length:
                 length = None
                 failure = "invalid_content_length"
             if resolved_redacted and status != 200:
@@ -747,13 +916,13 @@ def download(url: str, dest: Path, file_name: str, expected_format: str, role: s
                     handle.write(block)
                     digest.update(block)
                     count += len(block)
-            if not failure and (status == 206 or headers.get("Content-Range")):
+            if not failure and controls.is_partial(response):
                 failure, partial = "partial_http_response", True
             if not failure and status != 200:
                 failure = f"http_{status}"
-            if not failure and headers.get("Content-Encoding", "identity").lower() != "identity":
+            if not failure and set(controls.list_members(response, "content-encoding")) - {"", "identity"}:
                 failure = "encoded_response_requires_review"
-            if not failure and length is not None and (not length.isdigit() or int(length) != count):
+            if not failure and (invalid_length or declared not in {None, count}):
                 failure, partial = "content_length_mismatch", True
             if not failure:
                 failure = inspect_payload(path, expected_format, role, media)
@@ -805,9 +974,10 @@ def download(url: str, dest: Path, file_name: str, expected_format: str, role: s
             break
         delay = min(2 ** (attempt - 1), limits.max_retry_delay)
         if retry_after is not None:
-            if not retry_after.isdigit() or int(retry_after) > limits.max_retry_delay:
+            named = rate_limit.whole_seconds(retry_after)
+            if named is None or named > limits.max_retry_delay:
                 break
-            delay = max(delay, int(retry_after))
+            delay = max(delay, named)
         if time.monotonic() - started + delay >= limits.max_seconds:
             break
         time.sleep(delay)

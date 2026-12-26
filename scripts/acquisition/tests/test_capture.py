@@ -8,6 +8,7 @@ import json
 import sys
 import urllib.error
 import zipfile
+from email.message import Message
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -23,10 +24,10 @@ from tests.support import check
 
 
 class Response(io.BytesIO):
-    def __init__(self, body: bytes, status: int = 200, headers: dict | None = None, failure: Exception | None = None) -> None:
+    def __init__(self, body: bytes, status: int = 200, headers: dict | Message | None = None, failure: Exception | None = None) -> None:
         super().__init__(body)
         self.status = status
-        self.headers: Any = {"Content-Length": str(len(body)), **(headers or {})}
+        self.headers: Any = headers if isinstance(headers, Message) else {"Content-Length": str(len(body)), **(headers or {})}
         self.url = "https://example.org/data.csv"
         self.failure = failure
 
@@ -37,6 +38,14 @@ class Response(io.BytesIO):
         if self.failure is not None:
             raise self.failure
         return super().read(size)
+
+
+def length_fields(*values: str) -> Message:
+    """The headers of a reply that repeats its length field, one field for each value."""
+    headers = Message()
+    for value in values:
+        headers["Content-Length"] = value
+    return headers
 
 
 class Opener:
@@ -173,6 +182,12 @@ def test_a_429_without_headers_pauses_a_budgeted_download_with_no_stated_delay(t
         (Response(b""), "rejected", "empty_response"),
         (Response(b'{"error":"denied"}'), "rejected", "unexpected_text_payload"),
         (Response(b"id\n1\n", headers={"Content-Length": "invalid"}), "evidence_only_partial", "content_length_mismatch"),
+        (Response(b"id\n1\n", headers={"Content-Length": "²"}), "evidence_only_partial", "content_length_mismatch"),
+        (Response(b"id\n1\n", headers={"Content-Length": "90, 90"}), "evidence_only_partial", "content_length_mismatch"),
+        (Response(b"id\n1\n", headers={"Content-Length": "5, 90"}), "evidence_only_partial", "content_length_mismatch"),
+        (Response(b"id\n1\n", headers=length_fields("5", "90")), "evidence_only_partial", "content_length_mismatch"),
+        (Response(b"id\n1\n", headers={"Content-Length": "0" * 20 + "90"}), "evidence_only_partial", "content_length_mismatch"),
+        (Response(b"id\n1\n", headers={"Content-Length": "9" * 19}), "evidence_only_partial", "content_length_mismatch"),
     ],
 )
 def test_partial_and_error_responses_are_not_complete(setup_capture: tuple, tmp_path: Path, response: Response, status: str, reason: str) -> None:
@@ -181,6 +196,31 @@ def test_partial_and_error_responses_are_not_complete(setup_capture: tuple, tmp_
     check(reason in receipt["quality_profile"]["checks_failed"], 'reason in receipt["quality_profile"]["checks_failed"]')
     check(receipt["artifacts"][0]["storage_path"].startswith("audit/"), 'receipt["artifacts"][0]["storage_path"].startswith("audit/")')
     check(not (path.parent / "raw").exists(), 'not (path.parent / "raw").exists()')
+
+
+@pytest.mark.parametrize(
+    ("headers", "declared"),
+    [
+        ({"Content-Length": "5, 5"}, "5, 5"),
+        (length_fields("5", "5"), "5, 5"),
+        ({"Content-Length": "0000000000000000005"}, "0000000000000000005"),
+        ({"Content-Length": "0" * 5000 + "5"}, "0" * 5000 + "5"),
+    ],
+    ids=["comma_list", "repeated_fields", "leading_zeros", "thousands_of_zeros"],
+)
+def test_a_whole_body_whose_length_is_declared_twice_or_with_zeros_is_complete(
+    setup_capture: tuple, tmp_path: Path, headers: dict | Message, declared: str
+) -> None:
+    path, receipt, _ = run_capture(setup_capture, tmp_path, Response(b"id\n1\n", headers=headers))
+    check(receipt["snapshot_status"] == "acquired_unvalidated", f"the capture is complete: {receipt['snapshot_status']}")
+    saved = json.loads(next((path.parent / "audit").rglob("transport.json")).read_text())
+    check(saved["content_length"] == declared, f"every declared value is recorded: {saved['content_length']}")
+
+
+def test_a_json_file_nested_too_deeply_for_the_parser_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "data.json"
+    path.write_bytes(b"[" * 200_000 + b"]" * 200_000)
+    check(transport.inspect_payload(path, "json", "data") == "invalid_json", "a failure code, not a RecursionError that ends the lane")
 
 
 def test_bounded_retries_keep_failure_evidence(setup_capture: tuple, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

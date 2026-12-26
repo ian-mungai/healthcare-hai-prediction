@@ -108,6 +108,8 @@ def validate_response(raw: bytes, batch: dict) -> tuple[bytes, dict]:
         for row in data:
             require(isinstance(row, dict) and {"year", "period", "periodName", "value", "footnotes"} <= set(row), "BLS row schema changed")
             require(set(row) <= {"year", "period", "periodName", "value", "footnotes", "latest"}, "BLS extra row field")
+            require(isinstance(row["year"], str) and isinstance(row["period"], str), "BLS year or period type changed")
+            require(isinstance(row.get("latest", ""), str), "BLS latest marker type changed")
             key = (row["year"], row["period"])
             require(key in expected and key not in seen, "BLS duplicate or unrequested period")
             seen.add(key)

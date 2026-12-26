@@ -41,6 +41,8 @@ Failure modes written before the code (fresh ingestion a043fc2a paused MMD after
 29. The interrupted-write case forks the pytest process while its other threads run and waits for the child without a deadline.
 30. A reader that found no record, before a writer published one and a writer of the earlier layout its late pair, reads that pair: it returns the late
     answer, or refuses the key when the pair does not match.
+31. A county answer without a whole state is stored as complete, because its three probes read the same partial table.
+32. A denominator cell that is a list or an object, or a body nested too deeply for the parser, ends the lane instead of the one unit.
 
 The publisher is a stand-in that answers the MMD route and stalls on a script. The collector, capture loop, sub-lane holds and storage checks are real.
 """
@@ -64,6 +66,7 @@ import pytest
 from scripts.acquisition import capture_mode as mode
 from scripts.acquisition import collect_mmd_api as collector
 from scripts.acquisition import collection_layout, lane_shared, publisher_lanes, rate_limit, redownload_controls, s3_store, transport
+from scripts.acquisition import mmd_api_contract as contract
 from scripts.acquisition.source_registry import REPO_ROOT
 from scripts.acquisition.tests import mmd_world
 from scripts.acquisition.tests import test_capture_mode as capture_cases
@@ -291,6 +294,16 @@ def test_a_rejected_body_is_never_retried(tmp_path: Path, monkeypatch: pytest.Mo
     check(flaky.calls == 1 and waits == [], f"one request and no wait: {flaky.calls} {waits}")
 
 
+def test_a_county_answer_without_a_state_of_the_reviewed_year_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    world, flaky, _ = world_with(tmp_path, monkeypatch, [])
+    whole = Cms.rows
+    # The table still has more than two rows and its probes agree with it, so only its states show that it is partial.
+    monkeypatch.setattr(Cms, "rows", lambda self, condition: [row for row in whole(self, condition) if not row["fips"].startswith("72")])
+    with pytest.raises(ValueError, match="MMD county response lacks a state of the reviewed year"):
+        world.capture_api(API_MEASURE, tmp_path / "state")
+    check(flaky.calls == 4 and not list((tmp_path / "state").rglob("receipt.json")), f"the main request and its probes, and no capture: {flaky.calls}")
+
+
 def test_the_socket_timeout_is_sixty_seconds_and_a_case_can_shorten_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     world, flaky, _ = world_with(tmp_path, monkeypatch, [])
     world.capture_api(API_MEASURE, tmp_path / "long")
@@ -411,6 +424,38 @@ def test_two_stalls_then_a_cut_body_fail_the_unit_and_pause_the_source_for_every
     check(len(list(holds.rglob("*.json"))) == 1, "one hold file for the peer lanes")
     second = world.run(adapters=adapters, sources=frozenset({capture_cases.SOURCE}), part=(1, 2), holds=lane_shared.Holds(holds, "mmd_2"))
     check(len(second["units"]["completed"]) == 0 and len(second["units"]["paused_not_attempted"]) == 2, f"the peer lane sent nothing: {second['units']}")
+
+
+MALFORMED = {
+    "a list in a denominator cell": (json.dumps([{"dencat": ["5"]}] * 3).encode(), "Unknown denominator token requires review"),
+    "an object in a denominator cell": (json.dumps([{"dencat": {"5": 1}}] * 3).encode(), "Unknown denominator token requires review"),
+    "a body nested too deeply": (b"[" * 200_000 + b"]" * 200_000, "Invalid or oversized MMD response"),
+}
+
+
+@pytest.mark.usefixtures("stand_in_modes")
+@pytest.mark.parametrize("kind", sorted(MALFORMED))
+def test_a_malformed_answer_ends_as_one_failed_unit_and_the_lane_goes_on(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
+    serve(monkeypatch, Flaky(), lambda seconds: None)
+    malformed, message = MALFORMED[kind]
+    parameters = dict.fromkeys(contract.FIELDS, ".") | {"geography": "c"}
+    row = parameters | {"dencat": "5", "rate": "1"}
+    rows = [row | {"fips": f"{1001 + number:05}"} for number in range(3)]
+    if malformed.startswith(b"[{"):
+        malformed = json.dumps([whole | cells for whole, cells in zip(rows, json.loads(malformed), strict=True)]).encode()
+    monkeypatch.setattr(Cms, "answer", lambda self, method, target: malformed if target.endswith("2013") else json.dumps(rows).encode())
+
+    def adapt(unit: dict, spec: dict, folder: Path, run: mode.CaptureRun, opener: Any) -> Path:
+        year = spec["mmd"]["year"]
+        raw, _ = collector.fetch(tmp_path / "fetches" / str(year), "main", URL.format(year=year), True)
+        contract.validate_rows(raw, parameters)
+        return capture_cases.mmd_adapter(unit, spec, folder, run, opener)
+
+    world = lane_world(tmp_path, 3)
+    units = world.run(adapters={"mmd_api": adapt})["units"]
+    check([item["snapshot_id"] for item in units["failed"]] == [world.units[1]["snapshot_id"]], f"only the malformed unit failed: {units['failed']}")
+    check(units["failed"][0]["detail"] == message, f"with the refusal of the contract: {units['failed']}")
+    check(len(units["completed"]) == 2 and not units["paused_not_attempted"], f"the unit after it ran: {units}")
 
 
 def test_a_cut_chunk_counts_against_the_byte_cap_through_the_reserve_and_is_not_recorded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -862,7 +907,9 @@ def test_the_slot_of_a_connection_close_answer_is_held_until_its_body_is_read(tm
     check(free_during_body and not any(free_during_body), f"the slot stays taken while the body is read: {free_during_body}")
 
 
-def test_a_short_body_with_a_length_header_is_refused_as_cut_and_retried(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("length", [b"10", b"10, 10"])
+def test_a_short_body_with_a_length_header_is_refused_as_cut_and_retried(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, length: bytes) -> None:
+    monkeypatch.setattr(sys.modules[__name__], "SHORT_ANSWER", SHORT_ANSWER.replace(b"Content-Length: 10", b"Content-Length: " + length))
     world, flaky, waits = world_with(tmp_path, monkeypatch, [REAL_SHORT])
     monkeypatch.setattr(collector, "https_connection", flaky.connect)
     monkeypatch.setattr(Cms, "answer", lambda self, method, target: b"[1]")

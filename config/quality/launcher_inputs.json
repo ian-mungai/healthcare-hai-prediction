@@ -125,7 +125,7 @@
     {
       "module": "scripts/acquisition/bls_api_transport.py",
       "pattern": null,
-      "why": "reviewed: reserve globs the requests folder of the state root (scripts/acquisition/bls_api_transport.py:63, reserve(root, ...) :49 with the state root of fetch :108); the state root is a run-time store. The repository-wide quota ledger glob it reaches through quota_lock is listed under scripts/acquisition/redownload_controls.py"
+      "why": "reviewed: reserve globs the requests folder of the state root (scripts/acquisition/bls_api_transport.py:67, reserve(root, ...) :53 with the state root of fetch :118); the state root is a run-time store. The repository-wide quota ledger glob it reaches through quota_lock is listed under scripts/acquisition/redownload_controls.py"
     },
     {
       "module": "scripts/acquisition/code_closure.py",
@@ -140,7 +140,7 @@
     {
       "module": "scripts/acquisition/redownload_controls.py",
       "pattern": null,
-      "why": "reviewed: quota_lock globs **/requests/*.json under REPO_ROOT or the state root (scripts/acquisition/redownload_controls.py:166); the files it can meet are the BLS quota ledgers the collectors write under data/ at run time (no tracked path has that form), and the other sites list .budgets (:47), .attempts (:70) and allocation (:86) folders of the state root"
+      "why": "reviewed: quota_lock globs **/requests/*.json under REPO_ROOT or the state root (scripts/acquisition/redownload_controls.py:212); the files it can meet are the BLS quota ledgers the collectors write under data/ at run time (no tracked path has that form), and the other sites list .budgets (:52), .attempts (:75) and allocation (:91) folders of the state root"
     },
     {
       "module": "scripts/acquisition/reuse_capture.py",

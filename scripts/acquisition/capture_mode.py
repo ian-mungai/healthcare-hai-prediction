@@ -1996,8 +1996,7 @@ def process(run: CaptureRun, units: list[dict], specs: dict[str, dict], queue_sh
     if run.holds is not None:
 
         def saw_429(response: Any) -> RateLimit:
-            header = response.getheader("Retry-After", "") if hasattr(response, "getheader") else response.headers.get("Retry-After", "")
-            return rate_limit_of(run, rate_limit.from_header(header), observer.source or "")
+            return rate_limit_of(run, rate_limit.from_response(response), observer.source or "")
 
         observer.on_429 = saw_429
     opener = CountingTransport(base, observer)

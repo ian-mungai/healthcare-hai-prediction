@@ -404,6 +404,16 @@ def response_scenarios(scenario: Callable[..., None], plan: dict) -> None:
     def duplicate_county(rows: list) -> None:
         rows.append(list(rows[1]))
 
+    def without_state(missing: str) -> Callable[[list], None]:
+        """Give the counties of one state to Texas under unused codes, so the county count stays and only the state is absent."""
+
+        def change(rows: list) -> None:
+            geography, state, county = (rows[0].index(name) for name in ("GEO_ID", "state", "county"))
+            for number, row in enumerate([row for row in rows[1:] if row[state] == missing], 600):
+                row[geography], row[state], row[county] = f"0500000US48{number}", "48", str(number)
+
+        return change
+
     cases: list[tuple[str, bytes, str]] = [
         ("not_json", b"<html>" + planted.encode(), "invalid JSON"),
         ("json_object_not_array", json.dumps({"error": planted}).encode(), "JSON schema changed"),
@@ -421,6 +431,8 @@ def response_scenarios(scenario: Callable[..., None], plan: dict) -> None:
         ("county_is_not_numeric", mutate(nonnumeric_county), "geography invalid"),
         ("duplicate_county", mutate(duplicate_county), "Duplicate county"),
         ("below_the_county_floor", mutate(lambda rows: rows.__delitem__(slice(1, 200))), "below the floor"),
+        ("puerto_rico_is_absent", mutate(without_state("72")), "state coverage incomplete"),
+        ("a_state_is_absent", mutate(without_state("56")), "state coverage incomplete"),
     ]
     for name, raw, error in cases:
 
@@ -795,10 +807,7 @@ def transport_scenarios(scenario: Callable[..., None], root: Path, plan: dict) -
 
         def __init__(self, delay: str) -> None:
             super().__init__(429, b"{}")
-            self.delay = delay
-
-        def getheader(self, name: str, default: str = "") -> str:
-            return self.delay if name == "Retry-After" else super().getheader(name, default)
+            self.headers = {"Retry-After": delay}
 
     def delay_of(header: str) -> str | None:
         sent: list[str] = []

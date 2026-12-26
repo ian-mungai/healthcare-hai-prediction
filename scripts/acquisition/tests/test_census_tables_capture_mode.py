@@ -203,10 +203,7 @@ class Limited(Reply):
 
     def __init__(self, value: int | str | None) -> None:
         super().__init__(429, b"{}")
-        self.value = None if value is None else str(value)
-
-    def getheader(self, name: str, default: str = "") -> str:
-        return self.value if name == "Retry-After" and self.value is not None else super().getheader(name, default)
+        self.headers = {} if value is None else {"Retry-After": str(value)}
 
 
 def served(path: str) -> Reply:

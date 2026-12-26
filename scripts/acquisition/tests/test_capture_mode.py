@@ -11,6 +11,7 @@ import json
 import os
 import threading
 import time
+import urllib.parse
 import urllib.request
 import zipfile
 from collections import Counter
@@ -1677,6 +1678,13 @@ def test_a_real_collector_capture_runs_through_capture_mode_and_a_second_run_sen
     check(again["counters"]["skipped_complete"] == 1 and again["counters"]["http_requests"] == 0, str(again["counters"]))
 
 
+def test_a_release_that_the_csv_parser_refuses_ends_as_one_failed_unit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    world, url = owners_world(tmp_path, monkeypatch)
+    world.bodies[url] += b'"a quote that never ends'
+    failed = world.run()["units"]["failed"]
+    check([item["detail"] for item in failed] == ["CMS owners release is not a readable CSV"], f"the refusal of the contract: {failed}")
+
+
 def test_an_mmd_unit_is_keyed_by_its_measure_and_year_and_needs_no_plan_item() -> None:
     unit = unit_of("m.csv") | {"mode": "mmd_api"}
     first = {"mode": "mmd_api", "mmd": {"measure_id": "C258.07", "year": 2012}}
@@ -2471,8 +2479,8 @@ def test_another_writers_ledger_entry_does_not_fail_a_run_that_attempted_units(t
     check(mode.check_run(storage(world.bucket), result, before) == [], "a run that attempted units tolerates a foreign reservation")
 
 
-def bls_world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[World, bytes, list[dict], dict]:
-    """One BLS unit with the real BLS collector, contract, transport and storage path. Only the connection and the cloud clients are stand-ins."""
+def bls_world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, years: tuple[int, ...] = (2000,)) -> tuple[World, bytes, list[dict], dict]:
+    """One BLS unit per year with the real BLS collector, contract, transport and storage path. Only the connection and the cloud clients are stand-ins."""
     import base64
     from types import SimpleNamespace
 
@@ -2483,8 +2491,9 @@ def bls_world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[World, b
     from scripts.acquisition.source_registry import canonical_hash, load_registry
     from scripts.acquisition.tests.test_task_keys import ENVIRONMENT, Cloud, Reply, connection_class
 
-    batch: dict = {"series_ids": ["LAUCN010010000000003"], "start_year": 2000, "end_year": 2000}
-    batch["id"] = contract.batch_id(batch)
+    batches: list[dict] = [{"series_ids": ["LAUCN010010000000003"], "start_year": year, "end_year": year} for year in years]
+    for item in batches:
+        item["id"] = contract.batch_id(item)
     plan = {
         "source_id": "BLS",
         "vintage": "2000-01-01",
@@ -2494,7 +2503,7 @@ def bls_world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[World, b
         "request_spacing_seconds": 0,
         "registry_sha256": canonical_hash(load_registry()),
         "references": [],
-        "batches": [batch],
+        "batches": batches,
         "model_eligible": False,
     }
     plan_path, versions = tmp_path / "bls_plan.json", tmp_path / "bls_versions.json"
@@ -2505,11 +2514,10 @@ def bls_world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[World, b
     monkeypatch.setattr(contract, "VERSIONS_PATH", versions)
     folder = tmp_path / "world"
     folder.mkdir()
-    world = World(folder, ["a.csv"])
-    unit = world.units[0] | {"mode": "bls_api_v2", "source_id": "BLS", "url": plan["endpoint"], "bytes": 1}
-    world.units = [unit]
-    world.write_inputs({unit["snapshot_id"]: {"mode": "bls_api_v2", "plan_item": batch["id"]}})
-    payload = fixture(batch)
+    world = World(folder, [f"{year}.csv" for year in years])
+    world.units = [unit | {"mode": "bls_api_v2", "source_id": "BLS", "url": plan["endpoint"], "bytes": 1} for unit in world.units]
+    world.write_inputs({unit["snapshot_id"]: {"mode": "bls_api_v2", "plan_item": item["id"]} for unit, item in zip(world.units, batches, strict=True)})
+    payload = fixture(batches[0])
     sent: list[dict] = []
     monkeypatch.setattr(bls, "https_connection", connection_class(Reply(200, payload), sent))
     cloud = Cloud()
@@ -2544,6 +2552,78 @@ def test_a_real_bls_unit_counts_its_direct_https_request_its_response_bytes_and_
     check(counters["bls_ledger_entries_added"] == 1, f"this run's own reservation is counted: {counters}")
     problems = mode.check_run(storage(world.bucket), result, before)
     check(problems == [], f"the evidence step passes: {problems}")
+
+
+@pytest.mark.parametrize(
+    ("cell", "value", "message"),
+    [
+        ("year", ["2001"], "BLS year or period type changed"),
+        ("period", ["2001"], "BLS year or period type changed"),
+        ("latest", ["true"], "BLS latest marker type changed"),
+        ("latest", None, "BLS latest marker type changed"),
+        ("latest", 1, "BLS latest marker type changed"),
+    ],
+)
+def test_a_bls_row_with_a_cell_of_another_type_ends_as_one_failed_unit_and_the_lane_goes_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cell: str, value: Any, message: str
+) -> None:
+    from scripts.acquisition import bls_api_transport as bls
+    from scripts.acquisition.run_bls_api_e2e import fixture
+    from scripts.acquisition.tests.test_task_keys import Reply, connection_class
+
+    world, _payload, sent, fields = bls_world(tmp_path, monkeypatch, (2000, 2001, 2002))
+
+    class ByYear(Reply):
+        def read(self, size: int = -1) -> bytes:
+            asked = json.loads(sent[-1]["body"])
+            year = int(asked["startyear"])
+            document = json.loads(fixture({"series_ids": asked["seriesid"], "start_year": year, "end_year": year}))
+            # The publisher marks the newest row of a series with the text "true".
+            document["Results"]["series"][0]["data"][0] |= {"latest": "true"} | ({cell: value} if year == 2001 else {})
+            return encoded_json(document)
+
+    monkeypatch.setattr(bls, "https_connection", connection_class(ByYear(200, b""), sent))
+    units = world.run(**fields)["units"]
+    check([item["snapshot_id"] for item in units["failed"]] == [world.units[1]["snapshot_id"]], f"only the malformed unit failed: {units['failed']}")
+    check(units["failed"][0]["detail"] == message, f"with the refusal of the contract: {units['failed']}")
+    check(len(units["completed"]) == 2 and not units["paused_not_attempted"], f"the unit after it ran: {units}")
+
+
+def test_a_hud_number_that_the_decimal_parser_refuses_ends_as_one_failed_unit_and_the_lane_goes_on(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scripts.acquisition import hud_api_contract as contract
+    from scripts.acquisition import hud_api_transport as hud
+    from scripts.acquisition import task_role
+    from scripts.acquisition.run_census_acs_tables_e2e import Reply, connection_class
+    from scripts.acquisition.run_hud_api_e2e import encode, fixture
+    from scripts.acquisition.source_registry import canonical_hash, load_registry
+
+    tracked = read_json(contract.RANGE_PLAN_PATH)
+    plan = tracked | {"request_spacing_seconds": 0, "batches": tracked["batches"][:3], "registry_sha256": canonical_hash(load_registry())}
+    versions = tmp_path / "hud_versions.json"
+    versions.write_bytes(encoded_json({"versions": [{"code_sha256": contract.collector_code_hashes()}]}))
+    monkeypatch.setattr(contract, "VERSIONS_PATH", versions)
+    monkeypatch.setattr(contract, "load_plans", lambda: [plan])
+    monkeypatch.setattr(hud.api_keys, "checked_read", lambda _client, _name, _label: "a" * 24)
+
+    def answer(path: str) -> Reply:
+        asked = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(path).query))
+        body = encode(fixture(year=asked["year"], quarter=asked["quarter"]))
+        if asked["quarter"] == str(plan["batches"][1]["quarter"]):
+            # Whole and valid JSON, which the key check before the contract accepts.
+            body = body.replace(b'"bus_ratio": 1', b'"bus_ratio": 1e9999999999999999999999', 1)
+        return Reply(200, body)
+
+    monkeypatch.setattr(hud, "https_connection", connection_class(answer, []))
+    folder = tmp_path / "world"
+    folder.mkdir()
+    world = World(folder, ["a.csv", "b.csv", "c.csv"])
+    world.units = [unit | {"mode": "hud_api", "source_id": "HUD", "url": plan["endpoint"], "bytes": 1} for unit in world.units]
+    batches = zip(world.units, plan["batches"], strict=True)
+    world.write_inputs({unit["snapshot_id"]: {"mode": "hud_api", "plan_item": batch["id"]} for unit, batch in batches})
+    units = world.run(task_keys=lambda name: task_role.TaskKeys(name, {"AWS_REGION": "us-west-2"}), cache={"plans:hud_api": [plan]})["units"]
+    check([item["snapshot_id"] for item in units["failed"]] == [world.units[1]["snapshot_id"]], f"only the malformed unit failed: {units['failed']}")
+    check(units["failed"][0]["detail"] == "HUD invalid JSON response", f"with the refusal of the contract: {units['failed']}")
+    check(len(units["completed"]) == 2 and not units["paused_not_attempted"], f"the unit after it ran: {units}")
 
 
 @pytest.mark.parametrize("module", mode.API_TRANSPORTS, ids=lambda module: module.__name__.rsplit(".", 1)[-1])

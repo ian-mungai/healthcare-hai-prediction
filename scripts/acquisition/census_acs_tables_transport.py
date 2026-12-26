@@ -56,7 +56,7 @@ def bounded_get(url: str, target: str, cap: int, label: str) -> bytes:
                 raise RetryableRequest("Census transient publisher failure")
             require(response.status == 200 and "json" in response.getheader("Content-Type", ""), "Census HTTP status/type rejected; no redirect followed")
             within(connection)
-            raw = controls.read(TimedReply(response, connection), cap + 1)
+            raw = controls.read_whole(TimedReply(response, connection), cap + 1)
             require(0 < len(raw) <= cap, f"Census {label} size rejected")
             within(connection)
             return raw
@@ -71,6 +71,8 @@ class TimedReply:
 
     def __init__(self, response: Any, connection: object) -> None:
         self.response, self.connection = response, connection
+        # What ``controls.read_whole`` needs to know the declared length of the body.
+        self.headers, self.chunked = getattr(response, "headers", {}), getattr(response, "chunked", False)
 
     def read(self, size: int) -> bytes:
         parts: list[bytes] = []

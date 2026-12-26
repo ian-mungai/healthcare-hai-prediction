@@ -177,7 +177,7 @@ def validate_rows(raw: bytes, parameters: dict) -> tuple[list[dict], dict]:
         require(padded not in keys, "Duplicate native FIPS")
         require((int(fips) >= 1000) if width == 5 else (0 < int(fips) < 100), "Unexpected geography ID")
         keys.add(padded)
-        require(row["dencat"] in {"1", "2", "3", "4", "5"}, "Unknown denominator token requires review")
+        require(isinstance(row["dencat"], str) and row["dencat"] in {"1", "2", "3", "4", "5"}, "Unknown denominator token requires review")
         token = row["rate"]
         require(isinstance(token, str), "Rate type changed")
         try:
@@ -220,7 +220,10 @@ def reconstruct(plan: dict, condition: dict, year: int, rows: list[dict]) -> tup
     baseline = next(r for r in read_json(Path(current(plan["comparison_report"])))["years"] if r["year"] == year)
     original = Path(current(baseline["original_path"])).read_bytes()
     require(digest(original) == baseline["original_sha256"], "AMI geography baseline changed")
-    baseline_blanks = {int(r["fips"]) for r in csv.DictReader(io.StringIO(original.decode())) if r["county"] == ""}
+    counties = {int(r["fips"]): r["county"] for r in csv.DictReader(io.StringIO(original.decode()))}
+    baseline_blanks = {fips for fips, name in counties.items() if name == ""}
+    missing_states = {fips // 1000 for fips in counties} - {int(row["fips"]) // 1000 for row in rows}
+    require(condition["geography"] != "c" or not missing_states, "MMD county response lacks a state of the reviewed year")
     lines = [",".join(headers)]
     for row in sorted(rows, key=lambda item: int(item["fips"])):
         fips = int(row["fips"])

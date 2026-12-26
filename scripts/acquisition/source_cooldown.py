@@ -12,9 +12,8 @@ stated DEFAULT_SECONDS. A delay above MAX_SECONDS is stored as MAX_SECONDS, whic
 import re
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
-from email.utils import parsedate_to_datetime
-from math import ceil
 
+from scripts.acquisition import rate_limit
 from scripts.acquisition.completion_record import RUN_ID
 from scripts.acquisition.s3_store import encoded_json
 
@@ -24,7 +23,6 @@ SCHEMA_VERSION = 1
 REASON = "http_429"
 DEFAULT_SECONDS = 3600
 MAX_SECONDS = 31 * 86400
-SECONDS_FORM = re.compile(r"[0-9]{1,10}")
 SOURCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,39}")
 TIME_FORM = "%Y%m%dT%H%M%SZ"
 NAME = re.compile(rf"(?P<when>[0-9]{{8}}T[0-9]{{6}}Z)\.(?P<run>{RUN_ID.pattern})\.json")
@@ -37,18 +35,10 @@ class CooldownError(ValueError):
 def retry_after_seconds(header: str | None, now: datetime) -> tuple[int, str]:
     """The delay in whole seconds a Retry-After header names, with its form: ``seconds``, ``http_date`` or ``default`` (missing or malformed).
 
-    A date in the past means no delay. A date in the future rounds up to a whole second, so the delay is never shortened. NOW must be timezone aware.
+    ``rate_limit.named_wait`` reads the header. NOW must be timezone aware.
     """
-    text = (header or "").strip()
-    if SECONDS_FORM.fullmatch(text) is not None:
-        return min(int(text), MAX_SECONDS), "seconds"
-    try:
-        when = parsedate_to_datetime(text)
-    except (ValueError, TypeError, IndexError, OverflowError):
-        return DEFAULT_SECONDS, "default"
-    if when.tzinfo is None:
-        return DEFAULT_SECONDS, "default"
-    return min(max(0, ceil((when - now).total_seconds())), MAX_SECONDS), "http_date"
+    seconds, form = rate_limit.named_wait((header or "").strip(), now) or (DEFAULT_SECONDS, "default")
+    return min(seconds, MAX_SECONDS), form
 
 
 def prefix(root: str, source: str) -> str:

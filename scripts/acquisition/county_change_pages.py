@@ -43,8 +43,8 @@ DATE_PATTERN = r"\b(?:" + "|".join(MONTHS) + r") [0-9]{1,2}, [12][0-9]{3}\b"
 DATE = re.compile(DATE_PATTERN, re.ASCII)
 CODE_PATTERN = r"\([0-9]{2}-[0-9]{3}\)"
 CODE = re.compile(CODE_PATTERN)
-NARRATIVE_ENTITY_PATTERN = r"[A-Z][A-Za-z\- ]+? \([0-9]{2}-[0-9]{3}\)"
-NARRATIVE_ENTITY = re.compile(NARRATIVE_ENTITY_PATTERN)
+# A name starts at the first capital letter of a run of letters, hyphens and spaces. A run is tried once only, so the time grows with the length only.
+NARRATIVE_ENTITY = re.compile(r"(?<![A-Za-z\- ])[a-z\- ]*+([A-Z][A-Za-z\- ]{2,}+)(?<= )(\([0-9]{2}-[0-9]{3}\))")
 NARRATIVE_SKIPPED = "The county equivalent entities in Alaska changed from Census Divisions in 1970"
 NARRATIVE_CREATED = "New entities created in Alaska are:"
 TO_CREATE = " to create "
@@ -278,7 +278,7 @@ def narrative_events(text: str, page: int) -> list[dict[str, str]]:
         raise ParseError(f"created list with another colon or a digit outside the codes: {text}")
     events = []
     for match in NARRATIVE_ENTITY.finditer(text.split(":", 1)[1]):
-        name, code = match.group(0)[:-9], match.group(0)[-8:]
+        name, code = match[1][:-1], match[2]
         if code[1:3] not in STATES:
             raise ParseError(f"unknown state code {code[1:3]}: {text}")
         events.append(

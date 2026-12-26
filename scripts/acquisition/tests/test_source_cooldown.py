@@ -2,31 +2,40 @@
 
 from __future__ import annotations
 
+import http.client
 import json
+import socket
+from collections.abc import Iterator
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from botocore.exceptions import ClientError, ConnectTimeoutError, EndpointConnectionError, ReadTimeoutError
 
-from scripts.acquisition import capture_mode as mode
 from scripts.acquisition import (
+    bls_api_transport,
     census_acs_api_contract,
     census_acs_api_transport,
+    census_acs_tables_contract,
+    census_acs_tables_transport,
     collect_census_acs_api,
     collect_census_acs_detailed,
     collect_census_acs_tables,
     collect_hud_api,
     collect_mmd_api,
+    compare_mmd_api,
     hud_api_contract,
     hud_api_transport,
     rate_limit,
     source_cooldown,
 )
-from scripts.acquisition.run_census_acs_tables_e2e import Reply, connection_class
+from scripts.acquisition import capture_mode as mode
+from scripts.acquisition.run_census_acs_tables_e2e import Reply, connection_class, dictionary
+from scripts.acquisition.tests.test_mmd_fetch_retry import FakeSocket
 from tests.support import check
 
 NOW = datetime(2026, 11, 19, 4, 0, 0, tzinfo=UTC)
@@ -36,6 +45,22 @@ HUD_PLAN = {"endpoint": hud_api_contract.ENDPOINT, "credential_reference": hud_a
 HUD_BATCH = {"id": "synthetic_hud", "type": next(iter(hud_api_contract.CROSSWALKS)), "query": "All", "year": 2024, "quarter": 1}
 CENSUS_PLAN = {"endpoint": census_acs_api_contract.ENDPOINT, "credential_reference": "census_api_key", "request_spacing_seconds": 1}
 CENSUS_BATCH = {"id": "synthetic_census", "table": census_acs_api_contract.TABLES[0]}
+BLS_PLAN = {
+    "endpoint": "https://api.bls.gov/publicAPI/v2/timeseries/data/",
+    "credential_reference": "bls_api_key",
+    "request_limit_24h": 450,
+    "request_spacing_seconds": 1,
+}
+BLS_BATCH = {"id": "synthetic_bls", "series_ids": ["S1"], "start_year": 2020, "end_year": 2020}
+TABLES_PLAN = {"credential_reference": "census_api_key", "request_spacing_seconds": 1}
+TABLES_BATCH = next(item for item in census_acs_tables_contract.planned_batches() if item["table"] == "DP03")
+# Each transport with its plan, its batch and the whole JSON bodies that it asks for, in order.
+SHORT_CASES: dict[str, tuple[Any, dict, dict, list[bytes]]] = {
+    "bls": (bls_api_transport, BLS_PLAN, BLS_BATCH, [b'{"status": "REQUEST_SUCCEEDED", "Results": {}}']),
+    "hud": (hud_api_transport, HUD_PLAN, HUD_BATCH, [b'{"data": {"results": []}}']),
+    "census": (census_acs_api_transport, CENSUS_PLAN, CENSUS_BATCH, [b'[["GEO_ID"], ["0500000US01001"]]']),
+    "census_tables": (census_acs_tables_transport, TABLES_PLAN, TABLES_BATCH, [b'[["GEO_ID"], ["0500000US01001"]]', dictionary("DP03")]),
+}
 
 
 @pytest.mark.parametrize(
@@ -67,6 +92,21 @@ def test_an_http_date_in_the_past_means_no_delay() -> None:
 def test_a_missing_or_malformed_header_gets_the_stated_default(header: str | None) -> None:
     check(source_cooldown.retry_after_seconds(header, NOW) == (source_cooldown.DEFAULT_SECONDS, "default"), f"{header!r}")
     check(source_cooldown.DEFAULT_SECONDS == 3600, "the stated default is one hour")
+
+
+def test_a_date_names_a_delay_only_in_its_whole_form() -> None:
+    """A date in the one form that a sender writes (RFC 9110, section 5.6.7) is read; each cut of it and each other spelling of the same time gets the
+    default, so no delay is read from a part of a header."""
+    target = NOW + timedelta(seconds=7200)
+    date = format_datetime(target, usegmt=True)
+    check(source_cooldown.retry_after_seconds(date, NOW) == (7200, "http_date"), f"the whole date {date}")
+    cuts = {part for at in range(1, len(date)) for part in (date[:at], date[at:])}
+    changes = [("GMT", "UTC"), ("GMT", "+0000"), ("GMT", "gmt"), (", ", ","), (", ", ",  "), ("GMT", "GMT 60"), (str(target.year), str(target.year)[2:])]
+    spellings = {date.replace(old, new) for old, new in changes}
+    spellings |= {date[5:], date[:3] + date[4:], "x" + date[1:], f"{date} (soon)", f"{date}, 60", f"60, {date}", target.ctime()}
+    read = {text: source_cooldown.retry_after_seconds(text, NOW) for text in cuts | spellings}
+    wrong = {text: delay for text, delay in read.items() if delay != (source_cooldown.DEFAULT_SECONDS, "default")}
+    check(not wrong and len(read) > 60 and date not in read, f"{len(wrong)} of {len(read)} texts name a delay: {sorted(wrong.items())[:5]}")
 
 
 def test_the_key_names_the_resume_time_and_run_and_sorts_in_time_order() -> None:
@@ -207,17 +247,13 @@ def test_a_typed_rate_limit_keeps_only_a_bounded_printable_header() -> None:
     check(rate_limit.RateLimited(None).retry_after is None, "no header")
     check(not issubclass(rate_limit.RateLimited, ValueError), "a batch loop that holds a ValueError and goes on never swallows a rate limit")
 
-    class Headers:
-        def __init__(self, value: str) -> None:
-            self.value = value
+    def kept(value: str) -> str | None:
+        return rate_limit.from_response(SimpleNamespace(headers={"Retry-After": value})).retry_after
 
-        def getheader(self, name: str, default: str = "") -> str:
-            return self.value if name == "Retry-After" else default
-
-    check(rate_limit.from_response(Headers("45")).retry_after == "45", "read from a response")
-    check(rate_limit.from_response(Headers("x" * 500)).retry_after is None, "a header over the bound is dropped")
-    check(rate_limit.from_response(Headers("4\n5")).retry_after is None, "a header with control characters is dropped")
-    check(rate_limit.from_response(Headers("")).retry_after is None, "an empty header is none")
+    check(kept("45") == "45", "read from a response")
+    check(kept("x" * 500) is None, "a header over the bound is dropped")
+    check(kept("4\n5") is None, "a header with control characters is dropped")
+    check(kept("") is None, "an empty header is none")
 
 
 ADAPTERS = [
@@ -257,9 +293,7 @@ def limited_reply(seconds: str | None) -> type:
     class Limited(Reply):
         def __init__(self) -> None:
             super().__init__(429, b"{}")
-
-        def getheader(self, name: str, default: str = "") -> str:
-            return seconds if name == "Retry-After" and seconds is not None else super().getheader(name, default)
+            self.headers = {} if seconds is None else {"Retry-After": seconds}
 
         def close(self) -> None:
             self.closed = True
@@ -311,3 +345,147 @@ def test_a_server_error_of_either_transport_is_still_retried_three_times(monkeyp
         with pytest.raises(module.RetryableRequest):
             module.fetch(plan, batch, tmp_path / label, True, CLIENT, sleep=slept.append)
         check(len(sent) == 3 and slept == [2, 4], f"{label}: three attempts with the two backoffs: {len(sent)} {slept}")
+
+
+def reply_with(body: bytes, *fields: str) -> Any:
+    """A real ``http.client`` reply with the header FIELDS, whose connection ends after BODY."""
+    head = "".join(f"{field}\r\n" for field in ("HTTP/1.1 200 OK", "Content-Type: application/json", *fields, ""))
+    reply = http.client.HTTPResponse(cast(socket.socket, FakeSocket(head.encode() + body)))
+    reply.begin()
+    return reply
+
+
+# The ways a reply can declare one body length. ``http.client`` itself reads only the first of them and drops the length of the last.
+LENGTH_FIELDS = {
+    "one_field": ("Content-Length: {0}",),
+    "repeated_fields": ("Content-Length: {0}", "Content-Length: {0}"),
+    "comma_list": ("Content-Length: {0}, {0}",),
+    "leading_zeros": ("Content-Length: 0000000000000000{0}",),
+    "thousands_of_zeros": ("Content-Length: " + "0" * 5000 + "{0}",),
+    "zeros_in_one_of_two": ("Content-Length: {0}, 0000000000000000{0}",),
+}
+
+
+def declared(body: bytes, length: int, form: str = "one_field") -> Any:
+    """A real ``http.client`` reply that declares LENGTH bytes in FORM and whose connection ends after BODY."""
+    return reply_with(body, *(field.format(length) for field in LENGTH_FIELDS[form]))
+
+
+def short_world(monkeypatch: pytest.MonkeyPatch, module: Any, replies: Iterator[Any]) -> list[str]:
+    sent: list[str] = []
+    monkeypatch.setattr(module, "https_connection", connection_class(lambda _path: next(replies), sent))
+    monkeypatch.setattr(module.api_keys, "checked_read", lambda _client, _name, _label: "a" * 32)
+    return sent
+
+
+@pytest.mark.parametrize("form", sorted(LENGTH_FIELDS))
+@pytest.mark.parametrize("observed", [False, True], ids=["direct", "observed"])
+@pytest.mark.parametrize("name", sorted(SHORT_CASES))
+def test_a_body_shorter_than_its_declared_length_is_tried_again(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str, observed: bool, form: str) -> None:
+    module, plan, batch, bodies = SHORT_CASES[name]
+    # Every body is cut once. The cut body is whole JSON of the right type, so only the missing bytes show the cut.
+    replies = [reply for body in bodies for reply in (declared(body, len(body) + 600, form), declared(body, len(body), form))]
+    sent = short_world(monkeypatch, module, iter(replies))
+    slept: list[float] = []
+    with mode.observing(mode.Observer(10**9)) if observed else nullcontext():
+        module.fetch(plan, batch, tmp_path, True, CLIENT, sleep=slept.append)
+    check(len(sent) == 2 * len(bodies) and slept == [2, 1] * len(bodies), f"one more try for each cut body, then the spacing: {len(sent)} {slept}")
+
+
+@pytest.mark.parametrize("name", sorted(SHORT_CASES))
+def test_a_body_that_is_short_on_every_try_fails_after_three_and_is_never_saved(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str) -> None:
+    module, plan, batch, bodies = SHORT_CASES[name]
+    sent = short_world(monkeypatch, module, (declared(bodies[0], len(bodies[0]) + 600) for _ in range(9)))
+    slept: list[float] = []
+    with pytest.raises(bls_api_transport.RetryableRequest, match="network"):
+        module.fetch(plan, batch, tmp_path, True, CLIENT, sleep=slept.append)
+    check(len(sent) == 3 and slept == [2, 4], f"three tries with the two backoffs: {len(sent)} {slept}")
+    check(not [path for path in (tmp_path / "batches").rglob("*") if path.is_file()], "no part of a short body was saved")
+
+
+def test_a_body_over_the_size_limit_is_refused_and_not_tried_again_as_a_short_one(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    module, plan, batch, bodies = SHORT_CASES["census_tables"]
+    monkeypatch.setattr(module, "DATA_CAP", 10)
+    sent = short_world(monkeypatch, module, (declared(bodies[0], len(bodies[0])) for _ in range(9)))
+    with pytest.raises(ValueError, match="Census response size rejected"):
+        module.fetch(plan, batch, tmp_path, True, CLIENT, sleep=lambda _seconds: None)
+    check(len(sent) == 1, f"one request: {sent}")
+
+
+@pytest.mark.parametrize("name", sorted(SHORT_CASES))
+@pytest.mark.parametrize(
+    "fields",
+    [
+        ("Content-Length: {0}", "Content-Length: {1}"),
+        ("Content-Length: {0}, {1}",),
+        ("Content-Length: {0},",),
+        ("Content-Length: +{0}",),
+        ("Content-Length: {0}.0",),
+        ("Content-Length: -1",),
+        ("Content-Length: ²",),
+        ("Content-Length:",),
+        ("Content-Length: " + "9" * 5000,),
+        ("Content-Length: " + "9" * 19,),
+        ("Content-Length: 0000000000000000{0}, {1}",),
+        ("Content-Length: 00000000 {0}",),
+    ],
+    ids=[
+        "repeated_conflict",
+        "list_conflict",
+        "empty_item",
+        "sign",
+        "fraction",
+        "negative",
+        "superscript",
+        "empty",
+        "too_many_digits",
+        "one_digit_too_many",
+        "conflict_after_zeros",
+        "space_after_zeros",
+    ],
+)
+def test_a_length_that_is_not_one_whole_number_is_refused_and_not_tried_again(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str, fields: tuple[str, ...]
+) -> None:
+    module, plan, batch, bodies = SHORT_CASES[name]
+    # The body is whole and valid, so only its declared length is wrong.
+    body = bodies[0]
+    sent = short_world(monkeypatch, module, (reply_with(body, *(field.format(len(body), len(body) + 600) for field in fields)) for _ in range(9)))
+    with pytest.raises(ValueError, match="^Reply declares no single whole Content-Length$"):
+        module.fetch(plan, batch, tmp_path, True, CLIENT, sleep=lambda _seconds: None)
+    check(len(sent) == 1, f"one request: {sent}")
+    check(not [path for path in (tmp_path / "batches").rglob("*") if path.is_file()], "nothing was saved")
+
+
+def test_a_body_longer_than_its_combined_length_is_refused(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    module, plan, batch, bodies = SHORT_CASES["bls"]
+    sent = short_world(monkeypatch, module, (declared(bodies[0], len(bodies[0]) - 1, "comma_list") for _ in range(9)))
+    with pytest.raises(ValueError, match="^Reply body is longer than its Content-Length$"):
+        module.fetch(plan, batch, tmp_path, True, CLIENT, sleep=lambda _seconds: None)
+    check(len(sent) == 1, f"one request: {sent}")
+
+
+@pytest.mark.parametrize("name", sorted(SHORT_CASES))
+@pytest.mark.parametrize(
+    "fields", [(), ("Transfer-Encoding: chunked",), ("Transfer-Encoding: chunked", "Content-Length: 5, 6")], ids=["none", "chunked", "both"]
+)
+def test_a_reply_without_a_length_or_with_a_chunked_body_is_accepted_as_before(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str, fields: tuple[str, ...]
+) -> None:
+    module, plan, batch, bodies = SHORT_CASES[name]
+    wire = [b"%x\r\n%s\r\n0\r\n\r\n" % (len(body), body) if fields else body for body in bodies]
+    sent = short_world(monkeypatch, module, iter([reply_with(body, *fields) for body in wire]))
+    module.fetch(plan, batch, tmp_path, True, CLIENT, sleep=lambda _seconds: None)
+    check(len(sent) == len(bodies), f"one request for each body: {sent}")
+
+
+@pytest.mark.parametrize("form", sorted(LENGTH_FIELDS))
+def test_the_comparison_collector_refuses_a_short_list_and_saves_nothing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, form: str) -> None:
+    body, sent = b'[{"fips": "1001"}]', list[str]()
+    replies = iter([declared(body, len(body) + 600, form), declared(body, len(body), form)])
+    monkeypatch.setattr(compare_mmd_api, "https_connection", connection_class(lambda _path: next(replies), sent))
+    url = "https://data.cms.gov/data-api/v1/mmd-tool/?measure=x"
+    with pytest.raises(http.client.IncompleteRead):
+        compare_mmd_api.api_bytes(tmp_path, 2020, url, True)
+    check(not list(tmp_path.rglob("*")), "no part of a short list was saved")
+    check(compare_mmd_api.api_bytes(tmp_path, 2020, url, True)[0] == body, "a whole list is saved")

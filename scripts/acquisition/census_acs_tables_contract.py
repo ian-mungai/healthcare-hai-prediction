@@ -15,6 +15,7 @@ from pathlib import Path
 from scripts.acquisition.bls_api_contract import digest
 from scripts.acquisition.code_closure import closure_hashes
 from scripts.acquisition.code_versions import read_code_versions
+from scripts.acquisition.hud_api_contract import STATE_FIPS
 from scripts.acquisition.legacy_versions import plan_matches
 from scripts.acquisition.source_registry import REPO_ROOT, canonical_hash, load_registry, read_json, require
 
@@ -188,7 +189,7 @@ def parse_dictionary(raw: bytes) -> dict[str, str]:
 
 
 def validate_response(raw: bytes, dictionary: bytes, batch: dict) -> tuple[bytes, dict]:
-    """The export-layout CSV of one response and its statistics, refusing header, geography, cell and duplicate defects with fixed text."""
+    """The export-layout CSV of one response and its statistics, refusing header, geography, cell, duplicate and coverage defects with fixed text."""
     labels = parse_dictionary(dictionary)
     try:
         payload = json.loads(raw)
@@ -215,6 +216,7 @@ def validate_response(raw: bytes, dictionary: bytes, batch: dict) -> tuple[bytes
         seen.add(identity)
         records.append((data["GEO_ID"], [NULL_MARKER if row[i] is None else row[i] for i in positions]))
     require(len(seen) >= MIN_COUNTIES, "Census tables county count below the floor")
+    require({*STATE_FIPS, PUERTO_RICO} <= {identity[:2] for identity in seen}, "Census tables state coverage incomplete")
     output = io.StringIO(newline="")
     writer = csv.writer(output, lineterminator="\n")
     writer.writerow(order)

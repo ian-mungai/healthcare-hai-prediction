@@ -35,7 +35,7 @@ from typing import Any, Protocol
 from urllib.robotparser import RobotFileParser
 
 from scripts import s3_listing
-from scripts.acquisition import completion_record, manual_content, raw_root, redownload_controls, stale_record, transport
+from scripts.acquisition import completion_record, manual_content, rate_limit, raw_root, redownload_controls, stale_record, transport
 from scripts.acquisition.manual_content import ContentRefusal, ManualUnitError, Scopes
 from scripts.acquisition.s3_store import StorageError
 
@@ -131,13 +131,14 @@ class Observer(urllib.request.BaseHandler):
         return request
 
     def https_response(self, request: Any, response: Any) -> Any:
-        self.retry_after = response.headers.get("Retry-After")
+        self.retry_after = rate_limit.retry_after(response)
         return response
 
     def retry_after_too_long(self, limit: float) -> bool:
         """The transport ends a unit at once for a Retry-After above its limit or one it cannot read as seconds."""
-        value = (self.retry_after or "").strip()
-        return bool(value) and (not value.isdigit() or int(value) > limit)
+        value = self.retry_after or ""
+        seconds = rate_limit.whole_seconds(value)
+        return bool(value) and (seconds is None or seconds > limit)
 
 
 @dataclass

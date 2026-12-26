@@ -9,7 +9,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from scripts.acquisition import rate_limit, transport
+from scripts.acquisition import transport
 from scripts.acquisition.s3_store import encoded_json, write_once
 from scripts.acquisition.source_registry import read_json
 
@@ -50,13 +50,13 @@ def main() -> None:
         response = None
         try:
             try:
-                response = urllib.request.build_opener(NoRedirect()).open(request, timeout=30)
+                response = urllib.request.build_opener(NoRedirect(), transport.PublicHTTPSHandler()).open(request, timeout=30)
             except urllib.error.HTTPError as error:
                 response = error
             if response.status not in {302, 303, 307, 308}:
                 failed.append({"url": item["url"], "status": response.status})
                 continue
-            target = urllib.parse.urlsplit(rate_limit.headers_of(response).get("Location", ""))
+            target = urllib.parse.urlsplit(transport.redirect_address(response))
             unsigned = urllib.parse.urlunsplit(target._replace(query="", netloc=target.netloc.removesuffix(":443")))
             install_redirect(item["url"], unsigned)
             reviewed.append(

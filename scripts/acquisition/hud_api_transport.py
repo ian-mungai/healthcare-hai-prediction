@@ -40,7 +40,7 @@ def request_live(plan: dict, batch: dict, client: AwsCli) -> bytes:
             response.status == 200 and "json" in response.getheader("Content-Type", ""),
             f"HUD HTTP {response.status} or non-JSON type rejected; no redirect followed",
         )
-        raw = controls.read(response, 256 * 1024**2 + 1)
+        raw = controls.read_whole(response, 256 * 1024**2 + 1)
         require(0 < len(raw) <= 256 * 1024**2, "HUD response size rejected")
         echo_guard.checked_json(raw, credential, "HUD")
         return raw

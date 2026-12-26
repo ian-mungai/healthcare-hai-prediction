@@ -15,8 +15,8 @@ Everything that comes from the network is checked against the limits of this scr
 - each page is read by a worker process of its own (``--page``), which does all the work on it: the transfer, the PDF, archive and markup reading and the
   comparison. The worker and everything it started are stopped at the page's deadline and at the total deadline, so nothing runs on after them;
 - a body, an unpacked archive and the text taken from a page have a size limit, and a body that is encoded or shorter than its stated length is not read;
-- a reply is read only when each line of its status and header block is in the plain form, as the host sent it (``PlainResponse``): the header parser of the
-  HTTP code reads other forms in ways that hide the line that says how the body ends;
+- a reply is read only when each line of its status and header block is in the plain form, as the host sent it (``transport.PlainResponse``): the header
+  parser of the HTTP code reads other forms in ways that hide the line that says how the body ends;
 - the report and the terminal hold one of the fixed ``REASONS`` and an HTTP status from 100 to 599, never words of a page, a host or an error.
 
 The results are ``found``, ``gone`` (with what is gone), ``unread`` (with the reason) and ``no_page_record``: a publisher's entry that rests on a row of the
@@ -118,62 +118,6 @@ class ListedRedirects(urllib.request.HTTPRedirectHandler):
         return transport.HttpsRequest(newurl, headers=HEADERS)
 
 
-# The characters of a header value and of a status phrase. The header parser also breaks a line at the control characters left out here.
-TEXT = rb"[\t\x20-\x7e\xa0-\xff]*"
-STATUS_LINE = re.compile(rb"HTTP/1\.[01] [0-9]{3}(?: " + TEXT + rb")?\r\n")
-HEADER_LINE = re.compile(rb"[!#$%&'*+\-.^_`|~0-9A-Za-z]+:" + TEXT + rb"\r\n")
-
-
-class Recorded:
-    """The stream of a reply, which keeps every line that is read from it as the host sent it."""
-
-    def __init__(self, stream: Any) -> None:
-        self.stream = stream
-        self.lines: list[bytes] = []
-
-    def readline(self, size: int = -1) -> bytes:
-        line: bytes = self.stream.readline(size)
-        self.lines.append(line)
-        return line
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self.stream, name)
-
-
-class PlainResponse(http.client.HTTPResponse):
-    """A reply whose status and header lines are all in the plain form: one status line, then ``name: value`` lines, then one empty line, each ended by CR LF.
-
-    The HTTP code hands the lines to a parser of mail headers, which reads more than HTTP allows: a value that goes on in the next line, a line without a
-    colon, a line that ends at a lone carriage return or at another control character. Each of these can hide the line that states the length or the
-    transfer of the body, from the HTTP code and from this script alike. So the lines are checked as bytes, before anything that the parser made of them is
-    used; in the plain form the parser reads each line as the one header it is. An interim reply (status 100) before the page is refused too.
-    """
-
-    def begin(self) -> None:
-        reply: Any = self  # the HTTP code declares the stream as a buffered reader; the recorder passes everything but ``readline`` on to it
-        stream = reply.fp
-        recorded = reply.fp = Recorded(stream)
-        try:
-            super().begin()
-        finally:
-            if reply.fp is recorded:
-                reply.fp = stream
-        status, *headers = recorded.lines
-        if not STATUS_LINE.fullmatch(status) or not headers or headers.pop() != b"\r\n" or not all(HEADER_LINE.fullmatch(line) for line in headers):
-            raise http.client.HTTPException
-
-
-class PlainConnection(transport.PublicHTTPSConnection):
-    response_class = PlainResponse
-
-
-class PlainHTTPSHandler(transport.PublicHTTPSHandler):
-    """Connect to a public address only and read the reply as a ``PlainResponse``."""
-
-    def https_open(self, req: Any) -> Any:
-        return self.do_open(PlainConnection, req, context=self.tls_context)
-
-
 def stated_length(headers: Any) -> int | None:
     """The one body length that the host states, none for a chunked transfer or when it states no length.
 
@@ -197,13 +141,13 @@ def stated_length(headers: Any) -> int | None:
 
 def fetch_page(url: str, seconds: float, hosts: Collection[str], https: urllib.request.HTTPSHandler | None = None) -> bytes:
     """The body of one public page. ``https`` opens the connections; the default connects to a public address only."""
-    opener = urllib.request.build_opener(ListedRedirects(hosts), https or PlainHTTPSHandler())
+    opener = urllib.request.build_opener(ListedRedirects(hosts), https or transport.PublicHTTPSHandler())
     try:
         request = transport.HttpsRequest(transport.safe_url(url), headers=HEADERS)
         with transport.RequestClock(seconds), opener.open(request, timeout=seconds) as response:
             if response.status != 200:
                 raise PageError("http_status", response.status)
-            if not isinstance(response, PlainResponse):
+            if not isinstance(response, transport.PlainResponse):
                 raise PageError("no_answer")
             length = stated_length(response.headers)
             # The HTTP reader reads the same headers by its own rules (the first line, the value as written). It must have come to the same transfer;

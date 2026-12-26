@@ -2,7 +2,9 @@
 
 import fcntl
 import hashlib
+import http.client
 import json
+import re
 import shutil
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -13,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from scripts.acquisition import rate_limit
+from scripts.acquisition.source_registry import require
 
 
 class Pause(ValueError):
@@ -128,14 +131,66 @@ def begin(key: str) -> None:
 
 def response_status(response: Any) -> None:
     if CURRENT.get() is not None and response.status == 429:
-        header = response.getheader("Retry-After", "") if hasattr(response, "getheader") else rate_limit.headers_of(response).get("Retry-After", "")
-        delay = min(int(header), 86400) if str(header).isdigit() else 0
+        seconds, _form = rate_limit.named_wait(rate_limit.retry_after(response) or "", datetime.now(UTC)) or (0, "")
+        delay = min(seconds, 86400)
         raise Pause(f"publisher_rate_limit; retry_after_seconds={delay}")
 
 
 def read(response: Any, size: int) -> bytes:
     boundary = CURRENT.get()
     return boundary.read(response, size) if boundary is not None else response.read(size)
+
+
+def header_values(response: Any, field: str) -> list[str]:
+    """The value of every header FIELD (in lower case) of RESPONSE, in their order and without the white space around it, which is no part of a value."""
+    return [value.strip(" \t") for name, value in rate_limit.headers_of(response).items() if name.lower() == field]
+
+
+def list_members(response: Any, field: str) -> list[str]:
+    """The members of every header FIELD of RESPONSE, in lower case. Only for a field whose comma separates the members of a list: Content-Encoding and
+    Content-Length (RFC 9110, sections 8.4 and 8.6) and Transfer-Encoding (RFC 9112, section 6.1)."""
+    return [member.strip(" \t").lower() for value in header_values(response, field) for member in value.split(",")]
+
+
+def is_partial(response: Any) -> bool:
+    """Whether RESPONSE holds only a part of the data. No request here has a Range header, so a right reply has neither status 206 (RFC 9110, section 15.3.7)
+    nor a Content-Range field, which has a meaning with status 206 and 416 only (section 14.4). An empty field counts too."""
+    return getattr(response, "status", None) == 206 or bool(header_values(response, "content-range"))
+
+
+def chunks_removed(response: Any) -> bool:
+    """Whether ``http.client`` took the chunks off the body of RESPONSE. It looks at the first Transfer-Encoding field only, so all of them are judged here: a
+    coding that is left on the body is refused, because the body then holds more than the data, whatever its length says."""
+    chunked = bool(getattr(response, "chunked", False))
+    codings = list_members(response, "transfer-encoding")
+    require(codings in ([], ["chunked" if chunked else "identity"]), "Reply names a transfer coding that is not read")
+    return chunked
+
+
+def declared_length(response: Any) -> int | None:
+    """The body length that RESPONSE declares, or None when it declares none. The header fields are read, because ``http.client`` keeps only the first of
+    repeated fields and drops a comma list. All values must be the same whole number, of at most 18 digits after its leading zeros. A reply with a transfer
+    coding that is left on the body is refused."""
+    chunks_removed(response)
+    values = [re.fullmatch("0*([0-9]{1,18})", member) for member in list_members(response, "content-length")]
+    if not values:
+        return None
+    lengths = {int(value[1]) if value else None for value in values}
+    length = lengths.pop()
+    require(length is not None and not lengths, "Reply declares no single whole Content-Length")
+    return length
+
+
+def read_whole(response: Any, size: int) -> bytes:
+    """Read at most SIZE bytes and refuse a part of the data and a body that is not as long as its length header says. ``http.client`` returns a body that
+    ended early without an error. A chunked body has its own end mark, so its length header says nothing."""
+    require(not is_partial(response), "Reply holds only a part of the data")
+    declared = None if chunks_removed(response) else declared_length(response)
+    body = read(response, size)
+    if declared is not None and len(body) < min(declared, size):
+        raise http.client.IncompleteRead(body, declared - len(body))
+    require(declared is None or len(body) <= declared, "Reply body is longer than its Content-Length")
+    return body
 
 
 def returned(action: Any, *arguments: Any) -> bytes:

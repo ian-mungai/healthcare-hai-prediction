@@ -18,6 +18,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 
+from scripts.acquisition import redownload_controls as controls
 from scripts.acquisition.data_paths import current
 from scripts.acquisition.s3_store import encoded_json, fingerprint, write_once
 from scripts.acquisition.source_registry import read_json, require
@@ -101,7 +102,7 @@ def api_bytes(root: Path, year: int, url: str, fetch: bool) -> tuple[bytes, dict
         require(response.status == 200, f"API HTTP status {response.status} for {year}")
         content_type = response.getheader("Content-Type", "")
         require("application/json" in content_type, "API response is not JSON")
-        body = response.read(LIMIT + 1)
+        body = controls.read_whole(response, LIMIT + 1)
         require(0 < len(body) <= LIMIT, "API response exceeds size bound")
         require(isinstance(json.loads(body), list), "API response must be an array")
         metadata = {

@@ -14,7 +14,7 @@ from scripts.acquisition.bls_api_contract import digest
 from scripts.acquisition.code_closure import closure_hashes
 from scripts.acquisition.code_versions import read_code_versions
 from scripts.acquisition.legacy_versions import plan_matches
-from scripts.acquisition.source_registry import REPO_ROOT, canonical_hash, load_registry, read_json, require
+from scripts.acquisition.source_registry import REPO_ROOT, RegistryError, canonical_hash, load_registry, read_json, require
 
 PLAN_PATH = REPO_ROOT / "config/acquisition/cms_owners_plan.json"
 VERSIONS_PATH = REPO_ROOT / "config/acquisition/cms_owners_code_versions.json"
@@ -143,7 +143,10 @@ def decode(raw: bytes) -> tuple[str, str]:
 def check_raw(raw: bytes, release: dict) -> dict:
     """Check that a release is the published shape and count its rows; the bytes are stored unchanged."""
     text, encoding = decode(raw)
-    table = list(csv.reader(io.StringIO(text, newline=""), strict=True))
+    try:
+        table = list(csv.reader(io.StringIO(text, newline=""), strict=True))
+    except csv.Error:
+        raise RegistryError("CMS owners release is not a readable CSV") from None
     header = HEADERS[release["layout"]]
     require(bool(table) and table[0] == header, "CMS owners header differs")
     require(len(table) > 1, "CMS owners release has no rows")

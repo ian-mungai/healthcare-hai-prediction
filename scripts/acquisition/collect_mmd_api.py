@@ -156,6 +156,14 @@ def raise_ended(failure: Exception) -> NoReturn:
     raise error from failure
 
 
+def holds_list(body: bytes) -> bool:
+    """Whether BODY is a JSON list. A body nested too deeply for the parser is none."""
+    try:
+        return isinstance(json.loads(body), list)
+    except RecursionError:
+        return False
+
+
 def request_once(url: str, target: str, last: bool) -> tuple[bytes, dict]:
     """One request. A 5xx answer raises ``RetryableRequest`` unless this is the last try, which ends with the status failure."""
     connection = https_connection("data.cms.gov", timeout=REQUEST_SECONDS)
@@ -170,12 +178,8 @@ def request_once(url: str, target: str, last: bool) -> tuple[bytes, dict]:
             raise RetryableRequest("MMD transient publisher failure")
         content_type = response.getheader("Content-Type", "")
         require(response.status == 200 and "application/json" in content_type, f"MMD response status/type failed: {response.status}")
-        body = controls.read(response, 16 * 1024**2 + 1)
-        # ``http.client`` returns a body that ends before its length header says without an error, and keeps the missing count: that body was cut.
-        missing = getattr(response, "length", None)
-        if isinstance(missing, int) and missing > 0 and len(body) <= 16 * 1024**2:
-            raise http.client.IncompleteRead(body, missing)
-        require(0 < len(body) <= 16 * 1024**2 and isinstance(json.loads(body), list), "Invalid or oversized MMD response")
+        body = controls.read_whole(response, 16 * 1024**2 + 1)
+        require(0 < len(body) <= 16 * 1024**2 and holds_list(body), "Invalid or oversized MMD response")
         meta = {
             "url": url,
             "status": response.status,

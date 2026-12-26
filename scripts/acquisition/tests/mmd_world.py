@@ -32,8 +32,8 @@ CONDITIONS = {
     API_MEASURE: {"condition_code": "3", "condition_label": "Atrial Fibrillation", "domain_label": "Primary chronic conditions"},
     MOVED_MEASURE: {"condition_code": "4", "condition_label": "Asthma", "domain_label": "Primary chronic conditions"},
 }
-COUNTIES = {1001: "Autauga", 1003: "Baldwin", 1005: "Barbour"}
-RATES = ["10.5", "11.5", "12.5"]
+COUNTIES = {1001: "Autauga", 1003: "Baldwin", 1005: "Barbour", 72001: "Adjuntas"}
+RATES = ["10.5", "11.5", "12.5", "13.5"]
 PLAN_FOLDER = Path("data/mmd")
 PLAN_FILE = PLAN_FOLDER / "collection_plan.json"
 TEMPLATE_FILE = PLAN_FOLDER / "template_plan.json"
@@ -110,7 +110,7 @@ class Cms:
 
 def reference_files() -> dict[str, bytes]:
     crosswalk = "population,measure,year,elig,race_code,sex_code,adjust,dual,url\nf,v," + YEAR_CODE + ",.,.,.,1,.,synthetic_source\n"
-    names = "id\tname\n1\tAlabama\n" + "".join(f"{fips}\t{name}\n" for fips, name in COUNTIES.items())
+    names = "id\tname\n1\tAlabama\n72\tPuerto Rico\n" + "".join(f"{fips}\t{name}\n" for fips, name in COUNTIES.items())
     return {
         "menus.js": f"var menu = {{'disp': \"{YEAR}\", 'val': \"{YEAR_CODE}\"}};\n".encode(),
         "codebook_crosswalk.csv": crosswalk.encode(),
@@ -154,7 +154,7 @@ class World:
                 "sha256": digest(body),
                 "url": f"https://data.cms.gov/mmd-population/{name}",
             }
-        baseline = b"fips,county\n1001,Autauga\n"
+        baseline = b"fips,county\n1001,Autauga\n72001,Adjuntas\n"
         (root / BASELINE_FILE).write_bytes(baseline)
         report = encoded_json({"years": [{"year": YEAR, "original_path": BASELINE_FILE.as_posix(), "original_sha256": digest(baseline)}]})
         (root / REPORT_FILE).write_bytes(report)
