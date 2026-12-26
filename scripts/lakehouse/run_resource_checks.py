@@ -169,6 +169,7 @@ def main() -> int:
     results.update(launch_contracts(out))
     results.update(cap_and_deadline_contracts())
     results.update(queued_wait_contracts())
+    results.update(linux_host_contracts(out))
     result = {
         "scope": "Real planner CLI and launcher, synthetic host readings, a fake Docker daemon and source configuration checks; no live container enforcement",
         "command": ".venv/bin/python -m scripts.lakehouse.run_resource_checks",
@@ -219,6 +220,66 @@ def cap_and_deadline_contracts() -> dict[str, bool]:
         and "2.0 GiB free" in failure
         and "6.0 GiB needed" in failure,
         "wait_with_a_clock_set_back_does_not_expire": mb.wait_failure(100.0, 50.0, deadline, 2 * GIB, 6 * GIB) is None,
+    }
+
+
+def linux_host_contracts(folder: Path) -> dict[str, bool]:
+    """The plan on a Linux host such as a hosted runner, which has neither ``vm_stat`` nor ``hw.ncpu``, with stand-in readings.
+
+    Every program but ``ps`` is absent, so a plan proves that no macOS program ran.
+    """
+    import shutil
+    from types import SimpleNamespace
+    from unittest import mock
+
+    from scripts.lakehouse import memory_budget as mb
+
+    def program(name: str, *_: Any, **__: Any) -> Any:
+        if name != "ps":
+            raise FileNotFoundError(name)
+        return SimpleNamespace(returncode=0, stdout="1024 systemd\n", stderr="")
+
+    def plan(meminfo: str | bytes | None, cpus: int | None = 4, vm_stat: str | None = None) -> Any:
+        source = folder / "meminfo"
+        source.unlink(missing_ok=True)
+        if meminfo is not None:
+            source.write_bytes(meminfo if isinstance(meminfo, bytes) else meminfo.encode())
+        reader = mb.DockerReader(total_memory=lambda: 16 * GIB, cpu_count=lambda: 8, usage_by_name=dict)
+        with (
+            mock.patch.object(sys, "platform", "linux"),
+            mock.patch.object(shutil, "which", return_value=vm_stat),
+            mock.patch.object(mb, "MEMINFO", source, create=True),
+            mock.patch.object(mb, "run_command", program),
+            mock.patch.object(os, "cpu_count", return_value=cpus),
+        ):
+            try:
+                return mb.launch_plan(reader)
+            except (mb.BudgetError, OSError) as error:
+                return error
+
+    def refused(outcome: Any, text: str) -> bool:
+        return isinstance(outcome, mb.BudgetError) and text in str(outcome)
+
+    ample = plan(f"MemTotal: {16 * GIB // 1024} kB\nMemFree: 1 kB\nMemAvailable: {14 * GIB // 1024} kB\n")
+    capped = plan(f"MemAvailable:   {8 * GIB // 1024} kB\n")
+    return {
+        "linux_plan_reads_the_available_memory_and_the_cpu_count": isinstance(ample, mb.LaunchPlan)
+        and (ample.budget.mac_available, ample.budget.allocation, ample.threads) == (14 * GIB, 6 * GIB, 4),
+        "linux_available_memory_caps_the_plan": isinstance(capped, mb.LaunchPlan) and capped.budget.allocation == 9 * GIB // 2,
+        "linux_short_memory_is_refused": refused(plan(f"MemAvailable: {5 * GIB // 1024} kB\n"), "free for DuckDB or Spark"),
+        "linux_reading_without_the_figure_is_refused": refused(plan("MemFree: 100 kB\n"), "MemAvailable"),
+        "linux_reading_in_another_unit_is_refused": refused(plan("MemAvailable: 100 MB\n"), "MemAvailable"),
+        "linux_figure_on_the_next_line_is_refused": refused(plan(f"MemAvailable:\n{14 * GIB // 1024} kB\n"), "MemAvailable"),
+        "linux_two_figures_are_refused": refused(plan(f"MemAvailable: {14 * GIB // 1024} kB\nMemAvailable: {10 * GIB // 1024} kB\n"), "MemAvailable"),
+        "linux_figure_beside_a_malformed_one_is_refused": all(
+            refused(plan(f"MemAvailable: {14 * GIB // 1024} kB\n{other}\n"), "MemAvailable")
+            for other in ("MemAvailable:\n5 kB", "MemAvailable: 5 MB", "MemAvailable:")
+        ),
+        "linux_reading_that_is_no_text_is_refused": refused(plan(b"MemAvailable: \xff kB\n"), "meminfo"),
+        "linux_refusal_does_not_name_a_mac": "Mac" not in str(plan(f"MemAvailable: {5 * GIB // 1024} kB\n")),
+        "linux_unreadable_source_is_refused": refused(plan(None), "meminfo"),
+        "linux_unknown_cpu_count_is_refused": refused(plan(f"MemAvailable: {14 * GIB // 1024} kB\n", cpus=None), "CPU count"),
+        "vm_stat_on_the_path_is_used_on_linux_too": isinstance(plan("MemAvailable: 1 kB\n", vm_stat="/test/vm_stat"), FileNotFoundError),
     }
 
 

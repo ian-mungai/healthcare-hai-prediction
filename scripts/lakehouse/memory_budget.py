@@ -7,7 +7,8 @@ for the plan is ``scripts/lakehouse/memory_budget_cli.py``.
 Memory is shared across every project's containers, so no limit is hardcoded. The limit is
 the smaller of Docker's total memory minus what every running container uses at that moment minus a fixed headroom, and
 the memory the Mac can give without swapping (vm_stat free, file-backed and purgeable pages) minus its own headroom; the
-Mac cap is skipped once the Docker VM already holds all of Docker's memory.
+Mac cap is skipped once the Docker VM already holds all of Docker's memory. A Linux host, such as a hosted runner, has no
+vm_stat: its figure is the kernel's MemAvailable, less the same headroom.
 Memory the VM already holds and no running container uses counts toward the Mac figure, less a VM base:
 a build that follows another can reuse it without the Mac swapping.
 The allocation takes ALLOCATION_SHARE_PERCENT of that budget, so a process that grows before the containers start still has room.
@@ -24,9 +25,13 @@ a growth reserve (``launch_plan``). Failure modes 759, 886 and 887 are in plans/
 
 from __future__ import annotations
 
+import os
 import re
+import shutil
+import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any
 
 from scripts.process import run_command
@@ -50,6 +55,8 @@ FLOOR = 4 * GIB
 VM_PROCESS = "com.apple.Virtualization.VirtualMachine"
 VM_STAT_PAGE = re.compile(r"page size of (\d+) bytes")
 VM_STAT_COUNTED = ("Pages free", "File-backed pages", "Pages purgeable")
+MEMINFO = Path("/proc/meminfo")
+MEMINFO_FIGURE = re.compile(r"[ \t]+([0-9]+) kB")
 # Spark's documented driver overhead outside the heap: the larger of 10% of the heap or 384 MiB (fix for LKH-001;
 # the heap is the budget minus the JVM's own overhead) [492].
 SPARK_OVERHEAD_FACTOR = 0.10
@@ -158,13 +165,25 @@ def positive_integer(text: str, source: str) -> int:
     return int(text.strip())
 
 
-def launch_plan(reader: DockerReader, growth: Mapping[str, int] | None = None) -> LaunchPlan:
-    """Read memory once and use the smaller host/Docker CPU capacity for this launch; ``growth`` names registered services' limits [531] [532] [887]."""
-    budget = current(reader)
+def linux_host() -> bool:
+    """True on a Linux host that reads its own figures. The checks put a synthetic vm_stat on PATH, which is read on every system."""
+    return sys.platform == "linux" and shutil.which("vm_stat") is None
+
+
+def host_cpus() -> int:
+    """Return the host's CPU count: sysctl on the Mac, the kernel's count on Linux."""
+    if linux_host():
+        return positive_integer(str(os.cpu_count()), "host CPU count")
     host = run_command("sysctl", ["-n", "hw.ncpu"], timeout=60)
     if host.returncode:
         raise BudgetError("host CPU count could not be read from sysctl -n hw.ncpu")
-    cores = min(positive_integer(host.stdout, "host CPU count"), positive_integer(str(reader.cpu_count()), "Docker CPU count"))
+    return positive_integer(host.stdout, "host CPU count")
+
+
+def launch_plan(reader: DockerReader, growth: Mapping[str, int] | None = None) -> LaunchPlan:
+    """Read memory once and use the smaller host/Docker CPU capacity for this launch; ``growth`` names registered services' limits [531] [532] [887]."""
+    budget = current(reader)
+    cores = min(host_cpus(), positive_integer(str(reader.cpu_count()), "Docker CPU count"))
     if growth:
         use = reader.usage_by_name()
         reserve = sum(max(0, int(limit) - use.get(name, 0)) for name, limit in growth.items())
@@ -223,7 +242,7 @@ def compute(total: int, usages: list[int], mac_available: int | None = None, vm_
         raise BudgetError(
             f"only {budget.free / GIB:.1f} GiB free for DuckDB or Spark, {budget.allocation / GIB:.1f} GiB after the "
             f"{ALLOCATION_SHARE_PERCENT}% allocation cap: "
-            f"Docker {total / GIB:.1f} GiB, containers {budget.used_by_containers / GIB:.1f} GiB, headroom {HEADROOM / GIB:.0f} GiB; Mac {mac}"
+            f"Docker {total / GIB:.1f} GiB, containers {budget.used_by_containers / GIB:.1f} GiB, headroom {HEADROOM / GIB:.0f} GiB; host {mac}"
         )
     return budget
 
@@ -261,8 +280,23 @@ def parse_vm_stat(text: str) -> int:
     return sum(pages.values()) * int(page.group(1))
 
 
+def linux_available() -> int:
+    """Return the memory a Linux host can give without swapping, as its kernel estimates it."""
+    try:
+        text = MEMINFO.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        raise BudgetError(f"{MEMINFO} could not be read: {type(error).__name__}") from error
+    fields = [line.partition(":")[2] for line in text.splitlines() if line.startswith("MemAvailable:")]
+    figure = MEMINFO_FIGURE.fullmatch(fields[0]) if len(fields) == 1 else None
+    if not figure:
+        raise BudgetError(f"{MEMINFO} does not hold exactly one MemAvailable figure in kB")
+    return int(figure.group(1)) * 1024
+
+
 def mac_available() -> int:
-    """Return the memory the Mac can give without swapping, from vm_stat [493] [496]."""
+    """Return the memory the host can give without swapping: vm_stat on the Mac [493] [496], MemAvailable on Linux."""
+    if linux_host():
+        return linux_available()
     result = run_command("vm_stat", [], timeout=60)
     if result.returncode:
         raise BudgetError(f"vm_stat failed: {result.stderr.strip()[-200:]}")
