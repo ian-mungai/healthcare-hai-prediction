@@ -18,8 +18,9 @@ files are written atomically, and a snapshot file that an interrupted write left
 A feature with no value in any reference row is not compared: the record lists it under ``excluded_features`` and the snapshot's metadata names it. A check
 that cannot compare is refused with exit 2 and writes nothing: a baseline with no row of the manifest's newest year, with rows newer than it, with fewer rows
 of it than the drift configuration's minimum, with no row before it or of a population that is not monitored, with a feature that has reference values and
-none in the newest year, or with no feature that has a reference value. Exit 3 means that Evidently is missing. ``record_sinks`` is the one place where
-the drift metrics push is wired: each sink gets the record once, when it is first computed.
+none in the newest year, or with no feature that has a reference value. Exit 3 means that Evidently is missing. Each sink of
+``record_sinks`` gets the record once, when it is first computed. The drift task passes none: its metrics hold the latest scheduled checks, so a live check
+is read in the Evidently UI and in its S3 folder.
 """
 
 from __future__ import annotations
@@ -85,10 +86,8 @@ def maximum_year(rows: Any) -> int | None:
 def split_plan(arguments: Namespace) -> Plan:
     """Read and check the inputs and split the matrix by window year. The newest year comes from the data and must be the manifest's."""
     config, config_sha = drift_config.load(arguments.config)
-    manifest = drift_check.read_manifest(arguments.manifest, "manifest")
-    newest = manifest.get("newest_window_year")
-    if not isinstance(newest, int):
-        raise CheckError("manifest_invalid", f"{arguments.manifest} must hold an integer newest_window_year")
+    manifest = drift_check.read_manifest(arguments.manifest, "manifest", drift_check.REFERENCE_FIELDS)
+    newest = manifest["newest_window_year"]
     if manifest["population"] not in config["trigger_populations"]:
         raise CheckError("population_not_monitored", f"the population {manifest['population']} is not one the drift check monitors")
     drift_check.read_features(arguments.features)

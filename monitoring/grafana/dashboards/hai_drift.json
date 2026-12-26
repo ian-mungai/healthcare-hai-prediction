@@ -38,7 +38,7 @@
       "id": 2,
       "type": "timeseries",
       "title": "Share of drifted features, by model and HAI type",
-      "description": "The share that decides the trigger.",
+      "description": "The share that decides the trigger. A refused type has no line here. That means it was not compared, not that there is no drift.",
       "datasource": {
         "type": "prometheus",
         "uid": "hai_prometheus"
@@ -71,7 +71,7 @@
       "id": 3,
       "type": "timeseries",
       "title": "Features that drifted, by model and HAI type",
-      "description": "Count in the latest check.",
+      "description": "Count in the latest check. A refused type has no line here. That means it was not compared, not that there is no drift.",
       "datasource": {
         "type": "prometheus",
         "uid": "hai_prometheus"
@@ -104,7 +104,7 @@
       "id": 4,
       "type": "timeseries",
       "title": "Trigger flag, by model and HAI type",
-      "description": "1 when the check reached its trigger share.",
+      "description": "1 when the check reached its trigger share. A refused type has no line here. That means it was not compared, not that there is no drift.",
       "datasource": {
         "type": "prometheus",
         "uid": "hai_prometheus"
@@ -137,7 +137,7 @@
       "id": 5,
       "type": "timeseries",
       "title": "Current rows, by model and HAI type",
-      "description": "Rows in the current window.",
+      "description": "Rows in the current window. A refused type has no line here. That means it was not compared, not that there is no drift.",
       "datasource": {
         "type": "prometheus",
         "uid": "hai_prometheus"
@@ -170,7 +170,7 @@
       "id": 6,
       "type": "timeseries",
       "title": "Status of the latest check, by model and HAI type",
-      "description": "Checked or skipped, with the skip reason in the drift record.",
+      "description": "Checked: the features were compared. Skipped: no new window or too few current rows. Refused, shown as error: the baseline is absent or damaged, or the features cannot be compared. The drift record holds the reason. Training can also start without drift: when a type has no Production model of this model, when its feature schema changed, or when another model of the training group (m1 OLS baseline, m2 Elastic Net, m4 Gradient boosting, m6 Fixed effects) has a type to train.",
       "datasource": {
         "type": "prometheus",
         "uid": "hai_prometheus"

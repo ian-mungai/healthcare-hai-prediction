@@ -677,6 +677,11 @@ class FileTracking:
         shutil.copyfile(source, target)
         return str(target)
 
+    def list_artifacts(self, run_id: str, path: str | None = None) -> list[SimpleNamespace]:
+        base = self.root / run_id
+        folder = base / (path or "")
+        return [SimpleNamespace(path=item.relative_to(base).as_posix()) for item in sorted(folder.iterdir())] if folder.is_dir() else []
+
     def artifacts(self, run_id: str) -> list[str]:
         base = self.root / run_id
         return sorted(path.relative_to(base).as_posix() for path in base.rglob("*") if path.is_file()) if base.is_dir() else []
@@ -1746,6 +1751,9 @@ def version_cases(cases: Any, folder: Path) -> None:
                 return SimpleNamespace(data=SimpleNamespace(tags={HASH_TAG: "0" * 64, PATH_TAG: relative}))
 
             def download_artifacts(self, run_id: str, path: str, dst_path: str | None = None) -> str:
+                raise MlflowException(BACKEND_DETAIL)
+
+            def list_artifacts(self, run_id: str, path: str | None = None) -> list[SimpleNamespace]:
                 raise MlflowException(BACKEND_DETAIL)
 
             def log_artifact(self, run_id: str, local_path: str, artifact_path: str | None = None) -> None:

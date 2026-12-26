@@ -38,7 +38,7 @@ Problems = list[str]
 
 
 class LocalRunStore:
-    """A stand-in for the MLflow client on a file store: the same four calls the helper makes, the same folder layout."""
+    """A stand-in for the MLflow client on a file store: the same calls the helper makes, the same folder layout."""
 
     def __init__(self, root: Path) -> None:
         self.root = root
@@ -70,6 +70,11 @@ class LocalRunStore:
         target = Path(dst_path or tempfile.mkdtemp()) / Path(path).name
         shutil.copyfile(source, target)
         return str(target)
+
+    def list_artifacts(self, run_id: str, path: str | None = None) -> list[SimpleNamespace]:
+        artifacts = self.run_folder(run_id) / "artifacts"
+        folder = artifacts / (path or "")
+        return [SimpleNamespace(path=item.relative_to(artifacts).as_posix()) for item in sorted(folder.iterdir())] if folder.is_dir() else []
 
 
 class Workspace:

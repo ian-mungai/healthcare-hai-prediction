@@ -14,6 +14,7 @@ Airflow accepts the graph, maps the trigger over the list, or starts ``training_
 from __future__ import annotations
 
 import hashlib
+import http.client
 import importlib
 import importlib.util
 import json
@@ -28,6 +29,8 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any, ClassVar
 from unittest import mock
+
+from botocore.exceptions import EndpointConnectionError, ReadTimeoutError, ResponseStreamingError
 
 from monitoring import drift_gate
 from monitoring.aws_cases import STAND_IN_DATA_KEY, MemoryS3
@@ -209,7 +212,7 @@ def record(
         "hai_type": hai_type,
         "population": population,
         "status": status,
-        "skip_reason": "no_new_window" if status == "skipped" else None,
+        "skip_reason": {"skipped": "no_new_window", "refused": "feature_all_missing"}.get(status),
         "triggered": triggered,
     }
     return found if legacy else found | {"excluded_features": [{"name": name, "reason": "all_missing_in_reference"} for name in excluded]}
@@ -306,6 +309,9 @@ def graph_is_declared(folder: Path) -> Problems:
         trigger = nodes["trigger_training"].settings
         wanted_trigger = {"trigger_dag_id": "training_dag", "wait_for_completion": False, "reset_dag_run": False, "skip_when_already_exists": True}
         problems += [f"trigger setting {key} is {trigger.get(key)!r}, expected {value!r}" for key, value in wanted_trigger.items() if trigger.get(key) != value]
+        timeout, limit = nodes["decide"].settings.get("execution_timeout"), getattr(module, "READS_LIMIT", None)
+        if timeout is None or limit is None or not limit < timeout:
+            problems.append(f"decide has the execution timeout {timeout} and the read limit {limit}: the reads must end before the task is stopped")
         if trigger.get("fail_when_dag_is_paused") is not True:
             problems.append("a trigger of a paused training_dag would pass silently")
         params = dag.settings["params"]
@@ -314,6 +320,15 @@ def graph_is_declared(folder: Path) -> Problems:
         if params["features_run"].default is not None or params["features_run"].settings.get("pattern") != f"^{SET_RUN}$":
             problems.append("the features_run is not a required run ID: the drift check reads one published set, never the latest")
         return problems
+
+
+def the_docstring_names_the_outcomes(folder: Path) -> Problems:
+    """An operator reads the DAG's text in Airflow. It names the three states of a type, what can train besides drift, and both ways a run ends without a
+    marker: every type was refused, or the job passed its deadline."""
+    with loaded_dag() as module:
+        text = " ".join(str(module.__doc__).split())
+    wanted = ("``checked``", "``skipped``", "``refused``", "``feature_schema_changed``", "group rule", "``every_type_refused``", "``timeout``", "``deadline``")
+    return [f"the DAG's text does not name {word}" for word in wanted if word not in text]
 
 
 def one_drifted_type_starts_one_training_run(folder: Path) -> Problems:
@@ -465,6 +480,245 @@ def a_notice_names_the_excluded_features(folder: Path) -> Problems:
     )
 
 
+def a_refused_type_is_named_and_the_others_train(folder: Path) -> Problems:
+    """A refused record trains nothing for its type and holds no other type back. The task log names the type and the reason as a warning."""
+    lines: list[str] = []
+
+    class Capture(logging.Handler):
+        def emit(self, entry: logging.LogRecord) -> None:
+            lines.append(f"{entry.levelname} {entry.getMessage()}")
+
+    with loaded_dag() as module:
+        logger = logging.getLogger(module.__name__)
+        handler = Capture(level=logging.WARNING)
+        logger.addHandler(handler)
+        try:
+            requests = decide(module, bucket_with([record("HAI_1", status="refused"), record("HAI_2", triggered=True)]))
+        finally:
+            logger.removeHandler(handler)
+    types = [request["conf"]["hai_types"] for request in requests]
+    problems = [] if types == [["HAI_2"]] else [f"the training requests cover {types}, expected HAI_2 only"]
+    named = [line for line in lines if "HAI_1" in line and "feature_all_missing" in line and "HAI_2" not in line]
+    return problems + ([] if named else [f"no warning names the refused type and its reason: {lines}"])
+
+
+class FailedRead(Exception):
+    """What boto3 raises for a read that S3 answers with an error code. The text of such an answer can name an account."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__("synthetic answer with an account detail 7f3a")
+        self.response = {"Error": {"Code": code}, "ResponseMetadata": {"HTTPStatusCode": {"SlowDown": 503, "AccessDenied": 403}[code]}}
+
+
+class FailingReads(MemoryS3):
+    """A bucket whose first ``failures`` reads raise ``error``."""
+
+    def __init__(self, held: MemoryS3, failures: int, error: Exception) -> None:
+        super().__init__()
+        self.objects, self.failures, self.error = held.objects, failures, error
+        self.reads = 0
+
+    def get_object(self, **arguments: Any) -> dict[str, Any]:
+        self.reads += 1
+        if self.reads <= self.failures:
+            raise self.error
+        return super().get_object(**arguments)
+
+
+def a_failed_read_is_tried_again(folder: Path) -> Problems:
+    """The first read of the marker is throttled, or gets no answer or a cut one, and the second succeeds: the decision is the one of a run with no fault."""
+    lost = (EndpointConnectionError(endpoint_url="synthetic"), ReadTimeoutError(endpoint_url="synthetic"), ResponseStreamingError(error="synthetic"))
+    problems = []
+    with loaded_dag() as module, mock.patch.object(module.dag_runtime, "SLEEP", lambda seconds: None):
+        held = bucket_with([record("HAI_1", triggered=True)])
+        for fault in (FailedRead("SlowDown"), ConnectionResetError("synthetic"), *lost):
+            try:
+                requests = decide(module, FailingReads(held, 1, fault))
+            except RuntimeError as error:
+                problems.append(f"one failed read ({type(fault).__name__}) ended the decision: {error}")
+                continue
+            if requests != decide(module, held) or len(requests) != 1:
+                problems.append(f"the decision after a failed read ({type(fault).__name__}) is {requests}")
+    return problems
+
+
+def a_lasting_read_error_names_itself(folder: Path) -> Problems:
+    """A read that keeps failing ends after a bounded number of tries. A refusal of S3, or an error that is not a failed read, ends after the first. The error
+    names the object and S3's code or the type of the error, never its text."""
+    problems = []
+    with loaded_dag() as module, mock.patch.object(module.dag_runtime, "SLEEP", lambda seconds: None):
+        for fault, name, reads in ((FailedRead("SlowDown"), "SlowDown", 3), (FailedRead("AccessDenied"), "AccessDenied", 1), (KeyError("7f3a"), "KeyError", 1)):
+            s3 = FailingReads(bucket_with([record("HAI_1", triggered=True)]), 100, fault)
+            try:
+                requests = decide(module, s3)
+            except RuntimeError as error:
+                text = str(error)
+                problems += [] if name in text and "_complete.json" in text else [f"the error does not name the object and {name}: {text}"]
+                problems += [f"the error repeats the answer's text: {text}"] if "7f3a" in text else []
+            else:
+                problems.append(f"a bucket that cannot be read started {requests}")
+            problems += [] if s3.reads == reads else [f"the marker was read {s3.reads} times after {name}, expected {reads}"]
+    return problems
+
+
+class Answers(Cluster):
+    """The Airflow API of ``held``, whose first calls end with ``first``: each is an error that the call raises or an answer that it gives."""
+
+    def __init__(self, held: Cluster, *first: Exception | tuple[int, Any]) -> None:
+        super().__init__()
+        vars(self).update(vars(held))
+        self.first = list(first)
+        self.asked: list[str] = []
+
+    def __call__(self, method: str, path: str, body: dict[str, Any] | None = None) -> tuple[int, Any]:
+        self.asked.append(path)
+        if self.first:
+            answer = self.first.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        return super().__call__(method, path, body)
+
+
+def last_of_the_group() -> PromotionBase:
+    """A base on which the other three drift runs of the group decided and the last one passed its drift check."""
+    world = PromotionBase()
+    for model in TRAINING_GROUP[:-1]:
+        world.run(model)
+    world.drift_task(TRAINING_GROUP[-1], "success")
+    return world
+
+
+def a_failed_airflow_read_is_tried_again(folder: Path) -> Problems:
+    """One read of the Airflow API gets no answer, a cut one or a server error while the last drift run of the group reads the others: all four trainings still
+    start."""
+    problems = []
+    world = last_of_the_group()
+    held = world.airflow
+    faults: tuple[Exception | tuple[int, Any], ...] = (ConnectionResetError("synthetic lost connection"), http.client.IncompleteRead(b""), (503, {}))
+    for fault in faults:
+        world.airflow = api = Answers(held, fault)
+        try:
+            problems += group_requests_problems(world, world.decide(TRAINING_GROUP[-1]))
+        except RuntimeError as error:
+            problems.append(f"one failed read ({fault}) ended the decision: {error}")
+        problems += ["no read of the Airflow API failed: the case proves nothing"] if api.first else []
+    return problems
+
+
+def a_wrong_airflow_answer_ends_the_decision(folder: Path) -> Problems:
+    """The Airflow API answers the read of a sibling's drift run with another run, with a record that holds no state, or with a refusal. The next answer would
+    be that Airflow holds no such run. The decision ends at the first answer with its reason and does not take the sibling as absent."""
+    problems = []
+    world = last_of_the_group()
+    held = world.airflow
+    for answer, reason in (
+        ((200, {"dag_id": DRIFT_DAG, "dag_run_id": "drift_of_another_base", "state": "success"}), "drift_of_another_base"),
+        ((200, {"detail": "synthetic"}), "answered 200"),
+        ((403, {}), "answered 403"),
+    ):
+        world.airflow = api = Answers(held, answer, (404, {}))
+        try:
+            problems.append(f"the answer {answer} was passed over and the decision asked for {len(world.decide(TRAINING_GROUP[-1]))} runs")
+        except RuntimeError as error:
+            problems += [] if reason in str(error) else [f"the error does not name {reason}: {error}"]
+        problems += [] if len(api.asked) == 1 else [f"after the answer {answer} the API was asked {len(api.asked)} times, expected once"]
+    return problems
+
+
+class Clock:
+    """The clock and the wait of ``dag_runtime``, without waiting."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def read(self) -> float:
+        return self.now
+
+    def pass_time(self, seconds: float) -> None:
+        self.now += seconds
+
+
+class SlowS3(MemoryS3):
+    """The bucket of ``held``. Each read takes ``seconds`` and, with ``fails_first``, the first read of every object gets no answer."""
+
+    def __init__(self, held: MemoryS3, clock: Clock, seconds: float, *, fails_first: bool) -> None:
+        super().__init__()
+        self.objects, self.clock, self.seconds, self.fails_first = held.objects, clock, seconds, fails_first
+        self.started: list[tuple[float, str]] = []
+
+    def get_object(self, **arguments: Any) -> dict[str, Any]:
+        first = arguments["Key"] not in [key for _, key in self.started]
+        self.started.append((self.clock.now, arguments["Key"]))
+        if self.fails_first and not first:
+            return super().get_object(**arguments)
+        self.clock.pass_time(self.seconds)
+        if self.fails_first:
+            raise ConnectionResetError("synthetic")
+        return super().get_object(**arguments)
+
+
+class SlowAirflow(Answers):
+    """The Airflow API of ``held``, whose first call of every path takes ``seconds`` and gets no answer."""
+
+    def __init__(self, held: Cluster, clock: Clock, seconds: float) -> None:
+        super().__init__(held)
+        self.time, self.seconds = clock, seconds
+
+    def __call__(self, method: str, path: str, body: dict[str, Any] | None = None) -> tuple[int, Any]:
+        if path not in self.asked:
+            self.asked.append(path)
+            self.time.pass_time(self.seconds)
+            raise ConnectionResetError("synthetic")
+        return super().__call__(method, path, body)
+
+
+def the_reads_of_a_decision_end_before_its_task(folder: Path) -> Problems:
+    """The last drift run of the group reads four markers, their 24 records and three siblings. When every one of these reads loses its first try, the decision
+    still ends within its read limit. When each read takes a minute, no read starts after the limit and the decision fails by name before the task's timeout."""
+    with loaded_dag() as module:
+        limit, timeout = module.READS_LIMIT.total_seconds(), module.dag.task_dict["decide"].settings["execution_timeout"].total_seconds()
+    problems = []
+    world = last_of_the_group()
+    held = world.s3
+    for fails_first, seconds in ((False, 60.0), (True, 10.0)):
+        world.clock = clock = Clock()
+        world.s3 = s3 = SlowS3(held, clock, seconds, fails_first=fails_first)
+        if fails_first:
+            world.airflow = SlowAirflow(world.airflow, clock, seconds)
+        failure = ""
+        try:
+            requests = world.decide(TRAINING_GROUP[-1])
+        except RuntimeError as error:
+            failure = str(error)
+        objects = {key for _, key in s3.started}
+        if fails_first and (failure or group_requests_problems(world, requests) or len(objects) != 28 or not limit * 0.8 < clock.now < limit):
+            problems.append(f"with one lost try for each read the decision took {clock.now} s for {len(objects)} objects and ended with {failure!r}")
+        if not fails_first and ("limit" not in failure or max(start for start, _ in s3.started) >= limit or clock.now >= timeout):
+            problems.append(f"slow reads ended at {clock.now} s with {failure!r}; the limit is {limit} s and the task's timeout {timeout} s")
+    return problems
+
+
+def the_bucket_client_makes_one_bounded_try(folder: Path) -> Problems:
+    """The S3 client of ``decide`` gives one try at most 15 seconds and never repeats it: ``decide`` counts the tries and holds the deadline."""
+    held: dict[str, Any] = {}
+
+    class S3Hook:
+        def __init__(self, **settings: Any) -> None:
+            held.update(settings)
+
+        def get_conn(self) -> None:
+            return None
+
+    with loaded_dag() as module, mock.patch.dict(sys.modules, {"airflow.providers.amazon.aws.hooks.s3": SimpleNamespace(S3Hook=S3Hook)}):
+        module.s3_client()
+    config = held.get("config")
+    if config is None:
+        return ["the client takes the SDK's own timeouts and repeats"]
+    found = (config.connect_timeout, config.read_timeout, config.retries.get("total_max_attempts"))
+    return [] if found == (5, 10, 1) else [f"the client connects, reads and tries {found}"]
+
+
 def replays_a_legacy_record(folder: Path) -> Problems:
     """A run stored by the drift task before ``excluded_features`` existed (schema version 1) is read again by ``decide`` as it always was: the decision is the
     gate's, and no notice names an exclusion."""
@@ -606,6 +860,7 @@ class PromotionBase:
         self.s3, self.airflow = MemoryS3(), Cluster()
         self.trainings: dict[str, dict[str, Any]] = {}
         self.lines: list[str] = []
+        self.clock = Clock()
         self.held: Any = None
 
     @property
@@ -675,7 +930,7 @@ class PromotionBase:
                 with (
                     mock.patch.dict(os.environ, {"HAI_LAUNCH_BUCKET": BUCKET, data_key.VARIABLE: STAND_IN_DATA_KEY}),
                     mock.patch.object(module, "s3_client", return_value=self.s3),
-                    mock.patch.object(module.dag_runtime, "airflow_call", self.airflow),
+                    mock.patch.multiple(module.dag_runtime, airflow_call=self.airflow, CLOCK=self.clock.read, SLEEP=self.clock.pass_time),
                     mock.patch.object(importlib.import_module("orchestration.airflow_steps"), "services", lambda: self.launches.services),
                 ):
                     requests: list[dict[str, Any]] = module.dag.task_dict["decide"].function()
@@ -1544,6 +1799,15 @@ def cases() -> list[tuple[str, Callable[[Path], Problems]]]:
             "dag_refuses_a_gate_that_trains_a_type_no_record_covers",
             refuses("inconsistent", lambda: with_gate(valid_marker(), train_types=["HAI_1", "HAI_3"])),
         ),
+        ("dag_the_docstring_names_the_outcomes", the_docstring_names_the_outcomes),
+        ("dag_a_refused_type_is_named_and_the_others_train", a_refused_type_is_named_and_the_others_train),
+        ("dag_a_failed_read_is_tried_again", a_failed_read_is_tried_again),
+        ("dag_a_lasting_read_error_names_itself", a_lasting_read_error_names_itself),
+        ("dag_a_failed_airflow_read_is_tried_again", a_failed_airflow_read_is_tried_again),
+        ("dag_a_wrong_airflow_answer_ends_the_decision", a_wrong_airflow_answer_ends_the_decision),
+        ("dag_the_reads_of_a_decision_end_before_its_task", the_reads_of_a_decision_end_before_its_task),
+        ("dag_the_bucket_client_makes_one_bounded_try", the_bucket_client_makes_one_bounded_try),
+        ("dag_refuses_a_refused_record_that_triggers", refuses("inconsistent", lambda: bucket_with([record("HAI_1", status="refused", triggered=True)]))),
         ("dag_refuses_a_record_of_another_run", refuses("another run", lambda: bucket_with(stale))),
         ("dag_refuses_a_run_without_its_marker", refuses("not complete", lambda: bucket_with([record("HAI_1")], marker=False))),
         ("dag_refuses_a_marker_of_another_run", refuses("another run", lambda: bucket_with([record("HAI_1")], marker_run="drift_elastic_net_ffffffff"))),

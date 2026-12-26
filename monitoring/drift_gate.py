@@ -7,8 +7,9 @@ The gate reads what the drift task already produced for the model: which types t
 - the feature schema of the model differs from the one its Production model trained on (``feature_schema_changed``), or
 - its drift record says ``triggered`` (at least half of the model's features drifted, the rule of ``config/monitoring/drift.json``).
 
-Every other type records a skip with the reason. A feature with no current values and a current window under the minimum rows refuse earlier, in
-``drift_check``, and so refuse the whole decision by name. The decision carries the types to train and, when there are none, the reason for each skip.
+Every other type records a skip with the reason: it did not drift, its check was skipped (no new window, or a current window under the minimum rows), or it was
+refused (a feature with no current values, or a baseline that is absent or damaged). A refused type starts no training by itself and holds no other type back.
+The decision carries the types to train and, when there are none, the reason for each skip.
 
 The rule itself is ``orchestration.training_contract.decide_drift_gate``: the Airflow container mounts that module and not this package, and the
 drift DAG recomputes the decision from the marker's records with it before it starts a training run.

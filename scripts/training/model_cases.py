@@ -471,7 +471,13 @@ def monitor_with_the_real_baseline_reader(document: Any, folder: Path) -> tuple[
     dvc_baseline = importlib.import_module("scripts.training.dvc_baseline")
     artifacts = {
         "bundle/feature_list.json": document,
-        "extract/manifest_HAI_1.json": {"hai_type": "HAI_1", "population": "primary", "newest_window_year": 2021},
+        "extract/manifest_HAI_1.json": {
+            "hai_type": "HAI_1",
+            "population": "primary",
+            "model": "m1",
+            "feature_list_sha256": "0" * 64,
+            "newest_window_year": 2021,
+        },
     }
     matrix = folder / "matrix.parquet"
     matrix.write_bytes(b"matrix")

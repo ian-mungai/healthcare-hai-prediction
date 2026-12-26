@@ -6,8 +6,9 @@ JSON list of the model's feature columns. The current rows are those of a window
 HAI types and mixed populations, skips (and never triggers) for a population that is not monitored, with no newer window or with too few current rows, and
 otherwise runs Evidently's dataset drift report on the compared features. A listed feature with no value in any reference row is not compared: the model cannot
 have learned it (training drops a feature that is missing in more than half the rows), so the record names it under ``excluded_features`` with the reason
-``all_missing_in_reference``. A feature that has reference values and none in the current window is refused by name (``feature_all_missing``), and a list with
-nothing left to compare is refused (``no_comparable_feature``). ``feature_count``, ``drifted_count`` and ``drift_share`` count the compared features only.
+``all_missing_in_reference``. A number that is not finite (NaN or infinity) is no value. A feature that has reference values and none in the current window is
+refused by name (``feature_all_missing``), and a list with nothing left to compare is refused (``no_comparable_feature``). ``feature_count``, ``drifted_count``
+and ``drift_share`` count the compared features only.
 Retraining is triggered when the share of drifted features reaches the configured share. The record ``drift_<HAI type>.json`` in ``--out`` is written
 atomically and holds no clock value, so a rerun on the same inputs writes the same bytes. It is schema version 2, which requires ``excluded_features``; a
 record of version 1 (stored before the field existed) lacks it and is only read, never written.
@@ -23,10 +24,12 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import signal
 import sys
 import tempfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +38,7 @@ from duckdb import DuckDBPyRelation
 from jsonschema import Draft202012Validator
 
 from monitoring import drift_config, evidently_report
+from orchestration.training_contract import MODELS
 
 ROOT = Path(__file__).resolve().parents[1]
 RECORD_SCHEMA = ROOT / "data_contracts/monitoring/drift_record.schema.json"
@@ -43,7 +47,45 @@ CATEGORICAL_TYPES = ("VARCHAR", "BOOLEAN")
 ALL_MISSING_IN_REFERENCE = "all_missing_in_reference"
 YEAR = "window_year"
 HAI_TYPES = tuple(f"HAI_{index}" for index in range(1, 7))
+# The refusals that come from the data of one infection type. The drift task (monitoring.aws_run) writes them as that type's record and goes on. Any other
+# refusal is a fault of the task and ends its phase. The first group says that the Production baseline is absent or damaged (one that could not be read is a
+# fault, monitoring.baseline), the second comes from the comparison.
+BASELINE_REFUSALS = ("artifact_invalid", "artifact_missing", "baseline_unloadable", "manifest_invalid")
+CHECK_REFUSALS = (
+    "column_missing",
+    "deadline",
+    "feature_all_missing",
+    "feature_missing",
+    "feature_type_differs",
+    "features_invalid",
+    "matrix_unreadable",
+    "no_comparable_feature",
+    "report_failed",
+)
 POPULATIONS = ("primary", "sensitivity")
+SHA256 = re.compile(r"[a-f0-9]{64}")
+
+
+@dataclass(frozen=True)
+class ManifestRule:
+    """What one field of a stored manifest must be, in words for the refusal and as the test of the whole value."""
+
+    text: str
+    holds: Callable[[Any], bool]
+
+
+# The manifest fields that the drift loop reads, each with the values of the extract contract that name something to compare. Every reader of a stored
+# manifest takes them through ``require_manifest``. The other fields were checked by the training job, and a Production model can be older than a later change
+# of them.
+MANIFEST_RULES = {
+    "feature_list_sha256": ManifestRule("64 lowercase hexadecimal characters", lambda value: isinstance(value, str) and SHA256.fullmatch(value) is not None),
+    "hai_type": ManifestRule(f"one of {', '.join(HAI_TYPES)}", lambda value: value in HAI_TYPES),
+    "model": ManifestRule(f"one of {', '.join(MODELS)}", lambda value: value in tuple(MODELS)),
+    "newest_window_year": ManifestRule("a whole number from 1000 to 2999", lambda value: type(value) is int and 1000 <= value <= 2999),
+    "population": ManifestRule(f"one of {', '.join(POPULATIONS)}", lambda value: value in POPULATIONS),
+}
+CURRENT_FIELDS = ("hai_type", "population")
+REFERENCE_FIELDS = (*CURRENT_FIELDS, "newest_window_year")
 
 
 class CheckError(Exception):
@@ -85,11 +127,18 @@ def read_json(path: Path, what: str) -> Any:
         raise CheckError(f"{what}_unreadable", f"{path}: {error}") from None
 
 
-def read_manifest(path: Path, what: str) -> dict[str, Any]:
-    manifest = read_json(path, what)
-    if not isinstance(manifest, dict) or manifest.get("hai_type") not in HAI_TYPES or manifest.get("population") not in POPULATIONS:
-        raise CheckError("manifest_invalid", f"{path} must name a hai_type HAI_1 to HAI_6 and a population primary or sensitivity")
+def require_manifest(manifest: Any, fields: Iterable[str], where: str) -> dict[str, Any]:
+    """Return the manifest when each of its ``fields`` holds to its rule. The refusal names the field and the rule, never the value."""
+    if not isinstance(manifest, dict):
+        raise CheckError("manifest_invalid", f"{where} must hold a JSON object")
+    problems = [f"{name} must be {MANIFEST_RULES[name].text}" for name in sorted(fields) if not MANIFEST_RULES[name].holds(manifest.get(name))]
+    if problems:
+        raise CheckError("manifest_invalid", f"{where} breaks its contract: {'; '.join(problems)}")
     return manifest
+
+
+def read_manifest(path: Path, what: str, fields: Iterable[str]) -> dict[str, Any]:
+    return require_manifest(read_json(path, what), fields, str(path))
 
 
 def read_features(path: Path) -> list[str]:
@@ -151,8 +200,10 @@ def window_of(matrix: DuckDBPyRelation, newest: int | None) -> tuple[DuckDBPyRel
 
 
 def present_in(rows: DuckDBPyRelation, features: list[str]) -> dict[str, bool]:
-    """Say for each feature whether any of the rows holds a value of it."""
-    counts = rows.aggregate(", ".join(f"count({quote(name)})" for name in features)).fetchone()
+    """Say for each feature whether any of the rows holds a value of it. A NaN or an infinity is no value: the drift tests drop both."""
+    types = dict(zip(rows.columns, rows.types, strict=True))
+    finite = {name: f" FILTER (isfinite({quote(name)}))" if str(types[name]) in ("FLOAT", "DOUBLE") else "" for name in features}
+    counts = rows.aggregate(", ".join(f"count({quote(name)}){finite[name]}" for name in features)).fetchone()
     return {name: bool(present) for name, present in zip(features, counts or (), strict=True)}
 
 
@@ -190,39 +241,51 @@ def write_record(out: Path, record: dict[str, Any]) -> Path:
     return target
 
 
-def build_record(arguments: argparse.Namespace, on_report: Callable[[Any], None] | None = None) -> dict[str, Any]:
-    """Compare the two matrices and return the drift record. ``on_report`` gets Evidently's report when one is computed."""
-    config, config_sha = drift_config.load(arguments.config)
-    reference_manifest = read_manifest(arguments.reference_manifest, "reference_manifest")
-    current_manifest = read_manifest(arguments.current_manifest, "current_manifest")
-    features = read_features(arguments.features)
-    for key in ("hai_type", "population"):
-        if reference_manifest[key] != current_manifest[key]:
-            raise CheckError(f"{key}_mismatch", f"the reference is {reference_manifest[key]} and the current matrix is {current_manifest[key]}")
-    newest = reference_manifest.get("newest_window_year")
-    if not isinstance(newest, int):
-        raise CheckError("manifest_invalid", f"{arguments.reference_manifest} must hold an integer newest_window_year")
-    reference, current = open_matrix(arguments.reference_matrix, "reference"), open_matrix(arguments.current_matrix, "current")
-    _, reference_rows, _ = window_of(reference, None)
-    window, current_rows, years = window_of(current, newest)
-    record: dict[str, Any] = {
+def empty_record(run_id: str, hai_type: str, config_sha: str) -> dict[str, Any]:
+    """The record of a type for which nothing was compared, before its status, its reason and its inputs are filled in."""
+    return {
         "schema_version": 2,
         "kind": "drift_record",
-        "run_id": arguments.run_id,
-        "hai_type": reference_manifest["hai_type"],
-        "population": reference_manifest["population"],
+        "run_id": run_id,
+        "hai_type": hai_type,
+        "population": None,
         "status": "skipped",
         "skip_reason": None,
         "config_sha256": config_sha,
         "evidently_version": None,
-        "reference": {"matrix_sha256": sha256_of(arguments.reference_matrix), "newest_window_year": newest, "rows": reference_rows},
-        "current": {"matrix_sha256": sha256_of(arguments.current_matrix), "rows": current_rows, "window_years": years},
+        "reference": None,
+        "current": None,
         "features": [],
         "excluded_features": [],
         "feature_count": 0,
         "drifted_count": 0,
         "drift_share": None,
         "triggered": False,
+    }
+
+
+def refuse(out: Path, run_id: str, hai_type: str, reason: str, config_sha: str) -> Path:
+    """Write the record of a type that cannot be judged, with the name of its refusal. It triggers nothing."""
+    return write_record(out, empty_record(run_id, hai_type, config_sha) | {"status": "refused", "skip_reason": reason})
+
+
+def build_record(arguments: argparse.Namespace, on_report: Callable[[Any], None] | None = None) -> dict[str, Any]:
+    """Compare the two matrices and return the drift record. ``on_report`` gets Evidently's report when one is computed."""
+    config, config_sha = drift_config.load(arguments.config)
+    reference_manifest = read_manifest(arguments.reference_manifest, "reference_manifest", REFERENCE_FIELDS)
+    current_manifest = read_manifest(arguments.current_manifest, "current_manifest", CURRENT_FIELDS)
+    features = read_features(arguments.features)
+    for key in ("hai_type", "population"):
+        if reference_manifest[key] != current_manifest[key]:
+            raise CheckError(f"{key}_mismatch", f"the reference is {reference_manifest[key]} and the current matrix is {current_manifest[key]}")
+    newest = reference_manifest["newest_window_year"]
+    reference, current = open_matrix(arguments.reference_matrix, "reference"), open_matrix(arguments.current_matrix, "current")
+    _, reference_rows, _ = window_of(reference, None)
+    window, current_rows, years = window_of(current, newest)
+    record = empty_record(arguments.run_id, reference_manifest["hai_type"], config_sha) | {
+        "population": reference_manifest["population"],
+        "reference": {"matrix_sha256": sha256_of(arguments.reference_matrix), "newest_window_year": newest, "rows": reference_rows},
+        "current": {"matrix_sha256": sha256_of(arguments.current_matrix), "rows": current_rows, "window_years": years},
     }
     if record["population"] not in config["trigger_populations"]:
         record["skip_reason"] = "population_not_monitored"
@@ -247,6 +310,8 @@ def build_record(arguments: argparse.Namespace, on_report: Callable[[Any], None]
             )
         except evidently_report.DependencyMissing as error:
             raise CheckError("dependency_missing", f"the report needs Evidently and pandas: {error}", 3) from None
+        except (ArithmeticError, LookupError, TypeError, ValueError) as error:
+            raise CheckError("report_failed", f"Evidently could not compare the features: {type(error).__name__}: {error}") from error
         listed = [{"name": name, **found[name]} for name in compared]
         drifted = sum(item["drifted"] for item in listed)
         share = drifted / len(listed)
@@ -264,7 +329,12 @@ def build_record(arguments: argparse.Namespace, on_report: Callable[[Any], None]
 
 
 def run(arguments: argparse.Namespace) -> Path:
-    return write_record(arguments.out, build_record(arguments))
+    """Write the record of one type and return its path. A matrix that DuckDB cannot read is refused by name."""
+    try:
+        record = build_record(arguments)
+    except duckdb.Error as error:
+        raise CheckError("matrix_unreadable", f"a matrix cannot be read: {error}") from None
+    return write_record(arguments.out, record)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -282,9 +352,6 @@ def main(argv: list[str] | None = None) -> int:
     except (CheckError, drift_config.ConfigError) as error:
         sys.stderr.write(f"drift check failed: {error}\n")
         return error.code if isinstance(error, CheckError) else 2
-    except duckdb.Error as error:
-        sys.stderr.write(f"drift check failed: matrix_unreadable: a matrix cannot be read: {error}\n")
-        return 2
     sys.stdout.write(f"drift record {target}\n")
     return 0
 

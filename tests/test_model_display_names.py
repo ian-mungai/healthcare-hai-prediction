@@ -309,7 +309,7 @@ def test_the_drift_decision_logs_the_name_of_each_model_it_skips(monkeypatch: py
     decide = recorded["decide"]
     monkeypatch.setenv("HAI_LAUNCH_BUCKET", "synthetic-bucket")
     with (
-        mock.patch.dict(decide.__globals__, {"read_marker": lambda s3, bucket, run: (marker, [record]), "s3_client": lambda: None}),
+        mock.patch.dict(decide.__globals__, {"read_marker": lambda s3, bucket, run, deadline: (marker, [record]), "s3_client": lambda: None}),
         caplog.at_level(logging.INFO),
     ):
         requests = decide()

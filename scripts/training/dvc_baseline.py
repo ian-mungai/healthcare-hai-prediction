@@ -9,8 +9,9 @@ baseline this way from the Production run.
 DVC runs in explicit no-SCM mode (``core.no_scm`` in the tracked ``.dvc/config``): the matrix and its metafile live under the git-ignored ``data/`` and the
 metafile is kept in the MLflow run, not in Git, so DVC must not ask Git about either file. The run store is any object with the MLflow client calls used here
 (``MlflowClient`` has them). Every DVC process starts through ``run_command`` with a deadline; a failure, a deadline or a mismatch raises ``BaselineError`` that
-names the step, never a silent partial result. The matrix must lie inside the DVC
-project. Run scripts that import this module from the repository root as modules.
+names the step, never a silent partial result. ``load`` raises its subclass ``BaselineRefused`` only for a recorded baseline that an answered read showed to be
+absent or damaged, so a caller can tell a bad baseline from a store that did not answer. The matrix must lie inside the DVC project. Run scripts that import
+this module from the repository root as modules.
 """
 
 from __future__ import annotations
@@ -20,11 +21,11 @@ import os
 import re
 import shutil
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from importlib import import_module
-from pathlib import Path
-from typing import Protocol
+from pathlib import Path, PurePosixPath
+from typing import Any, Protocol
 
 from scripts import data_key
 from scripts.process import SubprocessError, TimeoutExpired, run_command
@@ -38,11 +39,19 @@ ARTIFACT_FOLDER = "dvc"
 HASH_TAG = "dvc_metafile_sha256"
 PATH_TAG = "dvc_matrix_path"
 SNAPSHOT_TAG = "iceberg_snapshot."
+# What DVC 3.67.1 prints when its remote answered that it does not hold the object. A denied, throttled or failed read prints another cause.
+ABSENT_FROM_REMOTE = "Missing cache files"
+# The error code of the MLflow 3.18.0 client for an artifact that does not exist.
+ABSENT_FROM_RUN = "RESOURCE_DOES_NOT_EXIST"
 MD5_LINE = re.compile(r"^- md5: ([0-9a-f]{32})$", re.MULTILINE)
 
 
 class BaselineError(RuntimeError):
     """A baseline step failed; the message names the step and the cause."""
+
+
+class BaselineRefused(BaselineError):
+    """The recorded baseline is absent or damaged, as a read that was answered showed. A read that failed is a plain BaselineError."""
 
 
 def tracking_client_errors() -> tuple[type[Exception], ...]:
@@ -77,6 +86,8 @@ class RunStore(Protocol):
     def get_run(self, run_id: str) -> RunRecord: ...
 
     def download_artifacts(self, run_id: str, path: str, dst_path: str | None = None) -> str: ...
+
+    def list_artifacts(self, run_id: str, path: str | None = None) -> Iterable[Any]: ...
 
 
 @dataclass(frozen=True)
@@ -123,7 +134,7 @@ def metafile_md5(metafile: Path) -> str:
     """The MD5 of the tracked file, from a DVC metafile that tracks exactly one file."""
     found = MD5_LINE.findall(metafile.read_text())
     if len(found) != 1:
-        raise BaselineError(f"the metafile {metafile.name} must track exactly one file with an MD5; it holds {len(found)}")
+        raise BaselineRefused(f"the metafile {metafile.name} must track exactly one file with an MD5; it holds {len(found)}")
     return str(found[0])
 
 
@@ -200,24 +211,49 @@ def ensure_remote(project: Path) -> None:
         raise BaselineError("no DVC remote is configured for the project; set DVC_REMOTE_URL to the remote's URL") from None
 
 
+def fetch_artifact(store: RunStore, run_id: str, path: str, folder: Path) -> Path:
+    """Download one artifact of the run into ``folder``. It is a BaselineRefused only when both answers say that the run does not hold it: the download ended
+    with the store's not-found answer (``ABSENT_FROM_RUN``, or FileNotFoundError from a store that is a folder), and a listing shows other artifacts of the
+    run and not this one. The MLflow 3.18.0 client gives the not-found answer for every failed download, an outage included, so that answer alone proves
+    nothing, and neither does an empty listing. Every other failure is a BaselineError."""
+    unreadable: tuple[type[Exception], ...] = (OSError, ValueError, KeyError, *tracking_client_errors())
+    try:
+        return Path(store.download_artifacts(run_id, path, str(folder)))
+    except unreadable as error:
+        cause = type(error).__name__
+        if not isinstance(error, FileNotFoundError) and getattr(error, "error_code", "") != ABSENT_FROM_RUN:
+            raise BaselineError(f"{path} of run {run_id} cannot be read ({cause})") from None
+    parent = str(PurePosixPath(path).parent)
+    try:
+        held = {str(item.path) for item in store.list_artifacts(run_id, parent)}
+        top = set() if held else {str(item.path) for item in store.list_artifacts(run_id)}
+    except unreadable as error:
+        raise BaselineError(f"{path} of run {run_id} cannot be read ({cause}) and the run cannot be listed ({type(error).__name__})") from None
+    if path in held:
+        raise BaselineError(f"{path} is in run {run_id} and cannot be read ({cause})")
+    if not held and (not top or PurePosixPath(path).parts[0] in top):
+        raise BaselineError(f"{path} of run {run_id} cannot be read ({cause}) and no listing of the run shows that it is absent")
+    raise BaselineRefused(f"{path} is not in run {run_id} ({cause})")
+
+
 def load(run: Run, *, project: Path = ROOT, deadlines: Deadlines | None = None) -> Path:
-    """Fetch the exact matrix a run recorded and return its path; any mismatch raises and leaves no unverified file at the matrix path."""
+    """Fetch the exact matrix a run recorded and return its path; any mismatch raises and leaves no unverified file at the matrix path. A baseline that
+    is absent or damaged is a BaselineRefused, and any other failure a BaselineError."""
     limits = deadlines or Deadlines()
     tags = run.store.get_run(run.run_id).data.tags
     if HASH_TAG not in tags or PATH_TAG not in tags:
-        raise BaselineError(f"run {run.run_id} has no recorded baseline: the tags {HASH_TAG} and {PATH_TAG} are not both set")
+        raise BaselineRefused(f"run {run.run_id} has no recorded baseline: the tags {HASH_TAG} and {PATH_TAG} are not both set")
     relative = Path(tags[PATH_TAG])
     if relative.is_absolute() or ".." in relative.parts:
-        raise BaselineError(f"the recorded matrix path {relative} is not a path inside the DVC project")
+        raise BaselineRefused(f"the recorded matrix path {relative} is not a path inside the DVC project")
     scratch = Path(tempfile.mkdtemp(prefix="dvc_baseline_"))
-    unreadable: tuple[type[Exception], ...] = (OSError, ValueError, KeyError, *tracking_client_errors())
     try:
         try:
-            downloaded = Path(run.store.download_artifacts(run.run_id, f"{ARTIFACT_FOLDER}/{relative.name}.dvc", str(scratch)))
-        except unreadable as error:
-            raise BaselineError(f"run {run.run_id} has no metafile artifact {ARTIFACT_FOLDER}/{relative.name}.dvc: {type(error).__name__}") from None
+            downloaded = fetch_artifact(run.store, run.run_id, f"{ARTIFACT_FOLDER}/{relative.name}.dvc", scratch)
+        except BaselineError as error:
+            raise type(error)(f"the metafile artifact {error}") from None
         if file_digest(downloaded, "sha256") != tags[HASH_TAG]:
-            raise BaselineError(f"the metafile of run {run.run_id} does not match the recorded hash tag {HASH_TAG}; nothing was fetched")
+            raise BaselineRefused(f"the metafile of run {run.run_id} does not match the recorded hash tag {HASH_TAG}; nothing was fetched")
         expected = metafile_md5(downloaded)
         metafile = project / f"{relative}.dvc"
         metafile.parent.mkdir(parents=True, exist_ok=True)
@@ -229,8 +265,11 @@ def load(run: Run, *, project: Path = ROOT, deadlines: Deadlines | None = None) 
     try:
         run_dvc(["pull", "--force", f"{relative}.dvc"], project, limits.pull)
     except BaselineError as error:
-        raise BaselineError(f"dvc pull could not fetch the matrix of run {run.run_id}: {error}") from error
-    if not matrix.is_file() or file_digest(matrix, "md5") != expected:
-        matrix.unlink(missing_ok=True)
-        raise BaselineError(f"the fetched matrix of run {run.run_id} does not match the MD5 in its metafile; it was removed")
+        failure = BaselineRefused if f"{ABSENT_FROM_REMOTE}:\nmd5: {expected}" in str(error) else BaselineError
+        raise failure(f"dvc pull could not fetch the matrix of run {run.run_id}: {error}") from error
+    if not matrix.is_file():
+        raise BaselineError(f"dvc pull ended without an error and left no matrix of run {run.run_id}")
+    if file_digest(matrix, "md5") != expected:
+        matrix.unlink()
+        raise BaselineRefused(f"the fetched matrix of run {run.run_id} does not match the MD5 in its metafile; it was removed")
     return matrix

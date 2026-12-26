@@ -9,6 +9,7 @@ case that starts the check with it must see the dependency named.
 from __future__ import annotations
 
 import hashlib
+import importlib
 import json
 import os
 from collections.abc import Callable
@@ -27,6 +28,8 @@ PYTHON = str(ROOT / ".venv/bin/python")
 EVIDENTLY_PYTHON = ROOT / ".tools/evidently/bin/python"
 EVIDENTLY_PROGRAM = str(EVIDENTLY_PYTHON)
 RECORD_SCHEMA = ROOT / "data_contracts/monitoring/drift_record.schema.json"
+DASHBOARD = ROOT / "monitoring/grafana/dashboards/hai_drift.json"
+ALERT_RULES = ROOT / "monitoring/grafana/provisioning/alerting/rules_drift.yml"
 TIMEOUT = 600
 RUN_ID = "drift_elastic_net_0a1b2c3d"
 NUMERIC = ("f_num_a", "f_num_b", "f_num_c", "f_num_d")
@@ -54,6 +57,8 @@ class Fixture:
     features: tuple[str, ...] = FEATURES
     null_in_reference: tuple[str, ...] = ()
     null_in_current: tuple[str, ...] = ()
+    nan_in_reference: tuple[str, ...] = ()
+    nan_in_current: tuple[str, ...] = ()
     mostly_null_in_reference: str | None = None
     drop_from_current: str | None = None
     drop_from_reference: str | None = None
@@ -80,12 +85,15 @@ def write_matrix(
     drop: str | None,
     numeric_cat: bool = False,
     mostly_null: str | None = None,
+    nan: tuple[str, ...] = (),
 ) -> None:
     columns = []
     for name in FEATURES:
         if name == drop:
             continue
         expression = ("NULL::VARCHAR" if name == "f_cat" else "NULL::DOUBLE") if name in null else column_sql(name, name in shifted)
+        if name in nan:
+            expression = "'NaN'::DOUBLE"
         if name == mostly_null:
             expression = f"CASE WHEN i % 10 = 0 THEN {expression} ELSE NULL END"
         if numeric_cat and name == "f_cat":
@@ -113,6 +121,7 @@ def write_inputs(folder: Path, fixture: Fixture) -> dict[str, Path]:
         fixture.null_in_reference,
         fixture.drop_from_reference,
         mostly_null=fixture.mostly_null_in_reference,
+        nan=fixture.nan_in_reference,
     )
     write_matrix(
         current,
@@ -122,6 +131,7 @@ def write_inputs(folder: Path, fixture: Fixture) -> dict[str, Path]:
         fixture.null_in_current,
         fixture.drop_from_current,
         fixture.cat_as_number_in_current,
+        nan=fixture.nan_in_current,
     )
     for path, mode in ((reference, fixture.corrupt_reference), (current, fixture.corrupt_current)):
         if mode:
@@ -196,6 +206,29 @@ def refused(name: str, fixture: Fixture, detail: str = "") -> Callable[[Path], P
         return problems
 
     return case
+
+
+def a_manifest_value_that_breaks_its_rule_is_refused(folder: Path) -> Problems:
+    """Each field that the check reads from a manifest is taken whole and in its own type. The message names the field and never repeats the value."""
+    paths = write_inputs(folder, Fixture(current_year=2021))
+    arguments = [f"--{name}={path}" for name, path in paths.items()] + [f"--run-id={RUN_ID}", f"--out={folder / 'out'}"]
+    problems = []
+    for side, key, value in (
+        ("reference-manifest", "newest_window_year", True),
+        ("reference-manifest", "newest_window_year", 31415),
+        ("reference-manifest", "hai_type", "HAI_1\n"),
+        ("current-manifest", "population", "synthetic detail"),
+    ):
+        held = paths[side].read_text()
+        paths[side].write_text(json.dumps(json.loads(held) | {key: value}) + "\n")
+        done = run_command(PYTHON, ["-m", "monitoring.drift_check", *arguments], cwd=ROOT, timeout=TIMEOUT)
+        paths[side].write_text(held)
+        text = done.stdout + done.stderr
+        if done.returncode != 2 or "manifest_invalid" not in text or f"{key} must be" not in text:
+            problems.append(f"a {side} with {key} {value!r} gave exit {done.returncode}: {text[:300]}")
+        if value in (31415, "synthetic detail") and str(value) in text:
+            problems.append(f"the refusal of {key} repeats the value: {text[:300]}")
+    return problems + (["a refused check left a record"] if list((folder / "out").glob("drift_*.json")) else [])
 
 
 def stalled_input_hits_the_deadline(folder: Path) -> Problems:
@@ -349,6 +382,26 @@ def record_names_its_inputs(folder: Path) -> Problems:
     return problems
 
 
+def readers_name_a_refused_type(folder: Path) -> Problems:
+    """A refused type pushes its status and no comparison value. What reads the comparison values says so, or an absent line reads as "no drift". The alert rule
+    raises nothing on a missing value."""
+    panels = {expression: panel for panel in json.loads(DASHBOARD.read_text())["panels"] for expression in [str(panel.get("targets"))]}
+    problems = []
+    for metric in ("hai_drift_share", "hai_drift_features_drifted", "hai_drift_triggered", "hai_drift_current_rows"):
+        text = " ".join(str(panel.get("description")) for expression, panel in panels.items() if metric in expression)
+        if "refused" not in text or "not that there is no drift" not in text:
+            problems.append(f"the panel of {metric} does not say what a refused type shows: {text!r}")
+    status = " ".join(str(panel.get("description")) for expression, panel in panels.items() if "hai_drift_status" in expression).lower()
+    states = json.loads(RECORD_SCHEMA.read_text())["properties"]["status"]["enum"]
+    problems += [f"the status panel does not name {word!r}" for word in (*states, "error", "feature schema", "group") if word not in status]
+    rule = importlib.import_module("yaml").safe_load(ALERT_RULES.read_text())["groups"][0]["rules"][0]
+    if "hai_drift_triggered" not in str(rule["data"]) or rule["noDataState"] != "OK":
+        problems.append(f"the drift rule raises {rule['noDataState']!r} when no type reports a trigger")
+    if "refused" not in rule["annotations"]["recovered"]:
+        problems.append(f"the recovery text does not name a refused type: {rule['annotations']['recovered']!r}")
+    return problems
+
+
 def cases() -> list[tuple[str, Callable[[Path], Problems]]]:
     return [
         ("skips_when_no_window_is_newer", skipped("no_new_window", Fixture(current_year=2021, shifted=FEATURES))),
@@ -369,11 +422,17 @@ def cases() -> list[tuple[str, Callable[[Path], Problems]]]:
             "refuses_a_kept_feature_that_loses_its_values_in_current",
             refused("feature_all_missing", Fixture(null_in_current=("f_num_b",), null_in_reference=("f_num_a",)), "f_num_b"),
         ),
+        ("refuses_a_feature_that_is_nan_in_every_current_row", refused("feature_all_missing", Fixture(nan_in_current=("f_num_a",)), "f_num_a")),
+        (
+            "refuses_when_every_feature_is_nan_in_reference",
+            refused("no_comparable_feature", Fixture(nan_in_reference=NUMERIC, features=NUMERIC)),
+        ),
         ("refuses_an_empty_feature_list", refused("features_empty", Fixture(features=()))),
         ("refuses_a_garbage_reference_matrix", refused("matrix_unreadable", Fixture(corrupt_reference="garbage"), "reference")),
         ("refuses_a_truncated_reference_matrix", refused("matrix_unreadable", Fixture(corrupt_reference="truncated"), "reference")),
         ("refuses_a_garbage_current_matrix", refused("matrix_unreadable", Fixture(corrupt_current="garbage"), "current")),
         ("refuses_a_current_matrix_with_a_damaged_footer", refused("matrix_unreadable", Fixture(corrupt_current="footer"), "current")),
+        ("refuses_a_manifest_value_that_breaks_its_rule", a_manifest_value_that_breaks_its_rule_is_refused),
         ("ends_at_the_deadline_on_a_stalled_input", stalled_input_hits_the_deadline),
         ("names_the_missing_dependency", evidently_missing),
         ("triggers_when_every_feature_drifts", checked(Fixture(shifted=FEATURES), True, len(FEATURES))),
@@ -384,6 +443,10 @@ def cases() -> list[tuple[str, Callable[[Path], Problems]]]:
         (
             "excludes_a_feature_missing_in_every_reference_row",
             checked(Fixture(null_in_reference=("f_num_a",)), False, 0, excluded=("f_num_a",)),
+        ),
+        (
+            "excludes_a_feature_that_is_nan_in_every_reference_row",
+            checked(Fixture(nan_in_reference=("f_num_a",)), False, 0, excluded=("f_num_a",)),
         ),
         (
             "excludes_a_feature_missing_in_the_whole_baseline",
@@ -405,4 +468,5 @@ def cases() -> list[tuple[str, Callable[[Path], Problems]]]:
         ("rerun_changes_nothing", rerun_is_identical),
         ("rerun_with_an_excluded_feature_changes_nothing", rerun_with_an_excluded_feature_is_identical),
         ("record_names_its_inputs", record_names_its_inputs),
+        ("readers_name_a_refused_type", readers_name_a_refused_type),
     ]

@@ -5,7 +5,13 @@ source run's ``bundle/feature_list.json`` and ``extract/manifest_<type>.json`` a
 writes the three inputs of ``monitoring.drift_check`` into ``DIR``: ``reference.parquet``, ``reference_manifest.json`` and ``features.json`` (the model's
 matrix columns). The monitored columns are the ``kept_columns`` of the feature list, the features the fitted model uses, for a version that carries them. A
 version trained before they were recorded (``columns`` only) is monitored on every listed column, and the drift check leaves out one that has no reference
-value. Nothing is written when any step is refused, and a rerun writes the same bytes.
+value. Nothing is written when any step is refused, and a rerun writes the same bytes. The manifest is read and compared first: a Production model that trained
+on another feature schema has nothing to monitor, whatever the state of its feature list and its matrix.
+
+Only a read that was answered refuses a baseline: ``artifact_missing``, ``artifact_invalid``, ``manifest_invalid`` or ``baseline_unloadable`` says that the
+artifact or the matrix is absent or damaged. A manifest whose fields that the drift loop reads break the extract contract is ``manifest_invalid`` before
+anything is compared, so it never reads as a changed schema. Every other failure of MLflow, of S3 or of the DVC remote is ``baseline_unreadable``, which says
+nothing about the model: a refused connection, a passed deadline, a denied or throttled read, a server error and any error that is not known here.
 
 Exit codes: 0 written, 2 a refused input (the message names the failure), 3 a package is missing, 4 there is nothing to monitor (no Production model, or a
 model without features). Run it from the repository root as a module, in an environment with MLflow and the pinned DVC.
@@ -14,18 +20,20 @@ model without features). Run it from the repository root as a module, in an envi
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib
 import json
 import os
 import shutil
 import sys
 import tempfile
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from monitoring import drift_config
-from monitoring.drift_check import HAI_TYPES, POPULATIONS, CheckError, deadline
+from monitoring.drift_check import HAI_TYPES, MANIFEST_RULES, CheckError, deadline, require_manifest
 from scripts.command_flags import Once
 from scripts.training import dvc_baseline, registry, run_tracking
 
@@ -45,12 +53,33 @@ class Baseline:
     features: list[str]
 
 
-def artifact(store: Any, run_id: str, path: str, scratch: Path) -> Any:
-    """Download one JSON artifact of the run; any failure to find or read it is refused by its path and the error type, never the server's own text."""
+@contextlib.contextmanager
+def reading(what: str, refusal: str) -> Iterator[None]:
+    """Name the failure of a read: ``refusal`` when the answer was that the baseline is absent or damaged, ``baseline_unreadable`` for everything else. An error
+    of a client is named by its type, never by the server's own text. The deadline of the caller keeps its own name."""
     try:
-        return json.loads(Path(store.download_artifacts(run_id, path, dst_path=str(scratch))).read_bytes())
+        yield
+    except CheckError:
+        raise
+    except dvc_baseline.BaselineRefused as error:
+        raise CheckError(refusal, str(error)) from None
+    except dvc_baseline.BaselineError as error:
+        raise CheckError("baseline_unreadable", str(error)) from None
     except Exception as error:
-        raise CheckError("artifact_missing", f"{path} of run {run_id}: {type(error).__name__}") from None
+        raise CheckError("baseline_unreadable", f"{what} cannot be read: {type(error).__name__}") from None
+
+
+def artifact(store: Any, run_id: str, path: str, scratch: Path) -> dict[str, Any]:
+    """Download one JSON artifact of the run."""
+    with reading(f"{path} of run {run_id}", "artifact_missing"):
+        body = dvc_baseline.fetch_artifact(store, run_id, path, scratch).read_bytes()
+    try:
+        document = json.loads(body)
+    except ValueError as error:
+        raise CheckError("artifact_invalid", f"{path} of run {run_id} is not valid JSON: {type(error).__name__}") from None
+    if not isinstance(document, dict):
+        raise CheckError("artifact_invalid", f"{path} of run {run_id} must hold a JSON object")
+    return document
 
 
 def write_json(path: Path, document: Any) -> None:
@@ -75,15 +104,27 @@ def fetch(
     if hai_type not in HAI_TYPES:
         raise CheckError("hai_type_invalid", f"{hai_type} is not one of {', '.join(HAI_TYPES)}")
     registered = json.loads(MODEL_CONTRACT.read_text())["registered_models"][hai_type]
-    version = registry.champion(store, registered)
+    with reading(f"the production alias of {registered}", "baseline_unloadable"):
+        version = registry.champion(store, registered)
     if version is None:
         raise CheckError("no_production_model", f"{registered} has no version under the production alias", NOTHING_TO_MONITOR)
     run_id = str(version.run_id)
     with tempfile.TemporaryDirectory(prefix="baseline_") as temporary:
         scratch = Path(temporary)
+        manifest = artifact(store, run_id, f"extract/manifest_{hai_type}.json", scratch)
+        require_manifest(manifest, MANIFEST_RULES, f"the extract manifest of run {run_id}")
+        if manifest["hai_type"] != hai_type:
+            raise CheckError("manifest_invalid", f"the extract manifest of run {run_id} breaks its contract: hai_type must be {hai_type}")
+        if model is not None and manifest["model"] != model:
+            raise CheckError(
+                "production_model_of_another_model", f"the production model of run {run_id} is {manifest['model']}, not {model}", NOTHING_TO_MONITOR
+            )
+        if feature_list_sha is not None and manifest["feature_list_sha256"] != feature_list_sha:
+            raise CheckError(
+                "feature_schema_changed", f"the production model of run {run_id} trained on another feature schema than the {model} set", NOTHING_TO_MONITOR
+            )
         listing = artifact(store, run_id, "bundle/feature_list.json", scratch)
         columns, kept = listing.get("columns"), listing.get("kept_columns")
-        manifest = artifact(store, run_id, f"extract/manifest_{hai_type}.json", scratch)
         if not isinstance(columns, list) or any(not isinstance(name, str) or not name for name in columns):
             raise CheckError("artifact_invalid", f"bundle/feature_list.json of run {run_id} must hold a list of column names")
         if not columns:
@@ -99,20 +140,8 @@ def fetch(
             if not kept:
                 raise CheckError("no_features", f"the production model of run {run_id} kept no feature", NOTHING_TO_MONITOR)
             columns = kept
-        if manifest.get("hai_type") != hai_type or manifest.get("population") not in POPULATIONS or not isinstance(manifest.get("newest_window_year"), int):
-            raise CheckError("manifest_invalid", f"the extract manifest of run {run_id} must name {hai_type}, a population and an integer newest_window_year")
-        if model is not None and manifest.get("model") != model:
-            raise CheckError(
-                "production_model_of_another_model", f"the production model of run {run_id} is {manifest.get('model')}, not {model}", NOTHING_TO_MONITOR
-            )
-        if feature_list_sha is not None and manifest.get("feature_list_sha256") != feature_list_sha:
-            raise CheckError(
-                "feature_schema_changed", f"the production model of run {run_id} trained on another feature schema than the {model} set", NOTHING_TO_MONITOR
-            )
-        try:
+        with reading(f"the training matrix of run {run_id}", "baseline_unloadable"):
             matrix = dvc_baseline.load(dvc_baseline.Run(store, run_id), project=project, deadlines=deadlines)
-        except dvc_baseline.BaselineError as error:
-            raise CheckError("baseline_unloadable", str(error)) from None
         out.mkdir(parents=True, exist_ok=True)
         staged = Path(tempfile.mkdtemp(prefix=".baseline_", dir=out))
         try:

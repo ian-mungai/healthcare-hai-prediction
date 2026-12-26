@@ -7,10 +7,17 @@ catalog (declared substitutions: no Feast, no catalog and no network). The reade
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import importlib
 import json
-from collections.abc import Callable
+import os
+import shutil
+import sys
+import threading
+import time
+from collections.abc import Callable, Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -28,6 +35,7 @@ PYTHON = str(ROOT / ".venv/bin/python")
 EVIDENTLY_PROGRAM = str(ROOT / ".tools/evidently/bin/python")
 Problems = list[str]
 MODEL = "hai_model_HAI_1"
+ABSENT = "absent"
 
 
 class MissingAlias(Exception):
@@ -63,7 +71,17 @@ def feature_document(columns: list[str], kept: Any = None) -> dict[str, Any]:
 
 
 def manifest_document(**changes: Any) -> dict[str, Any]:
-    return {"hai_type": "HAI_1", "population": "primary", "newest_window_year": 2021, "label_column": "label_value", **changes}
+    """The fields of the training extract's manifest that the drift loop reads, and one that it does not. A field with the value ``ABSENT`` is left out."""
+    held = {
+        "hai_type": "HAI_1",
+        "population": "primary",
+        "newest_window_year": 2021,
+        "model": "m2",
+        "feature_list_sha256": "a" * 64,
+        "label_column": "label_value",
+        **changes,
+    }
+    return {name: value for name, value in held.items() if value != ABSENT}
 
 
 class Baseline:
@@ -123,29 +141,280 @@ def refuses(name: str, code: int, build: Callable[[Path], Baseline]) -> Callable
 
 
 class MlflowException(Exception):
-    """The error type of the MLflow 3.18.0 client, which re-raises a failed artifact download as one; its message holds the server's own text."""
+    """The error type of the MLflow 3.18.0 client, with the name of its error code."""
+
+    def __init__(self, message: str, error_code: str = "INTERNAL_ERROR") -> None:
+        super().__init__(message)
+        self.error_code = error_code
 
 
-def baseline_names_an_unsent_artifact_without_its_detail(folder: Path) -> Problems:
-    """The tracking server cannot send the feature list: the refusal names the path and the error type, never the server's own text."""
+BACKEND_DETAIL = "synthetic backend detail 7f3a"
+
+
+class FailingReads:
+    """The MLflow 3.18.0 client over reads that fail. ``RunsArtifactRepository.download_artifacts`` hides the cause of a failed download and reports it as an
+    artifact that does not exist, an outage included, so an absent artifact and a failed read raise the same error. A listing raises its own error.
+    ``listed`` is what the listing of a folder and the listing of the run answer instead."""
+
+    def __init__(
+        self,
+        store: Any,
+        *,
+        downloads: str = "",
+        listing: bool = False,
+        call: str = "",
+        fault: Exception | None = None,
+        listed: tuple[list[Any], list[Any]] | None = None,
+    ) -> None:
+        self.store, self.downloads, self.listing, self.call = store, downloads, listing, call
+        self.fault, self.listed = fault, listed
+
+    def download_artifacts(self, run_id: str, path: str, dst_path: str | None = None) -> str:
+        if self.downloads and path.startswith(self.downloads) and self.fault is not None:
+            raise self.fault
+        if self.downloads and path.startswith(self.downloads):
+            raise MlflowException(
+                f"Failed to download artifacts from path {path!r}, please ensure that the path is correct. {BACKEND_DETAIL}", "RESOURCE_DOES_NOT_EXIST"
+            )
+        return str(self.store.download_artifacts(run_id, path, dst_path))
+
+    def list_artifacts(self, run_id: str, path: str | None = None) -> Any:
+        if self.listing:
+            raise MlflowException(BACKEND_DETAIL)
+        if self.listed is not None:
+            return self.listed[0 if path else 1]
+        return self.store.list_artifacts(run_id, path)
+
+    def __getattr__(self, name: str) -> Any:
+        if name == self.call:
+            raise ConnectionError(BACKEND_DETAIL)
+        return getattr(self.store, name)
+
+
+def named_refusal(baseline: Baseline, store: Any = None, **options: Any) -> Any:
+    """The CheckError that the fetch of the baseline ends with, through ``store`` when it is given, or None. The MLflow error module is the stand-in's."""
     drift_check = importlib.import_module("monitoring.drift_check")
-    detail = "synthetic backend detail 7f3a"
+    module = importlib.import_module("monitoring.baseline")
+    with mock.patch.dict(sys.modules, {"mlflow.exceptions": SimpleNamespace(MlflowException=MlflowException)}):
+        try:
+            module.fetch(store or baseline.store, "HAI_1", baseline.out, project=baseline.work.project, **options)
+        except drift_check.CheckError as error:
+            return error
+    return None
+
+
+def fault_problems(what: str, error: Any) -> Problems:
+    """A read that failed ends the phase: its reason is not one that refuses a type, and it never repeats the server's own text."""
+    refusals = importlib.import_module("monitoring.drift_check").BASELINE_REFUSALS
+    problems = [] if error is not None and error.name == "baseline_unreadable" and error.name not in refusals else [f"{what} was reported as {error}"]
+    return problems + ([f"{what}: the reason repeats the server's text: {error}"] if BACKEND_DETAIL in str(error) else [])
+
+
+def baseline_read_error_is_not_a_missing_artifact(folder: Path) -> Problems:
+    """The artifact is in the run and its download fails, or the folder cannot be listed either, or the registry or the run's tags cannot be read."""
     baseline = Baseline(folder)
-    sent = baseline.store.store.download_artifacts
+    problems = []
+    for path in ("bundle/", "extract/", "dvc/"):
+        problems += fault_problems(f"a failed download of {path}", named_refusal(baseline, FailingReads(baseline.store, downloads=path)))
+    problems += fault_problems("a server that does not answer", named_refusal(baseline, FailingReads(baseline.store, downloads="extract/", listing=True)))
+    for call in ("get_model_version_by_alias", "get_run"):
+        problems += fault_problems(f"a failed {call}", named_refusal(baseline, FailingReads(baseline.store, call=call)))
+    return problems
+
+
+def baseline_failed_download_with_an_empty_listing_is_a_failed_read(folder: Path) -> Problems:
+    """A download that got no answer, was denied, passed its time or failed in another way is a failed read, whether the listing then comes back empty or shows
+    another file. The not-found answer of the client proves no absence either when no listing shows another artifact of the run, or when the listing of the run
+    names the folder that its own listing leaves empty."""
+    baseline = Baseline(folder)
+    faults = (ConnectionResetError(BACKEND_DETAIL), PermissionError(BACKEND_DETAIL), TimeoutError(BACKEND_DETAIL), MlflowException(BACKEND_DETAIL))
+    not_found = MlflowException(BACKEND_DETAIL, "RESOURCE_DOES_NOT_EXIST")
+    problems = []
+    for path in ("extract/", "bundle/", "dvc/"):
+        named = [SimpleNamespace(path=name) for name in ("bundle", "dvc", "extract")]
+        other = [SimpleNamespace(path=f"{path}other.txt")]
+        for fault, inside, top in (*((fault, held, named) for fault in faults for held in ([], other)), (not_found, [], []), (not_found, [], named)):
+            store = FailingReads(baseline.store, downloads=path, fault=fault, listed=(inside, top))
+            what = f"{type(fault).__name__} {getattr(fault, 'error_code', '')} on {path}, {len(inside)} files listed in it and {len(top)} folders in the run"
+            problems += fault_problems(what, named_refusal(baseline, store))
+    return problems
+
+
+def baseline_absent_artifact_is_refused_through_the_client(folder: Path) -> Problems:
+    """The run does not hold the artifact: the client raises the same error as for an outage, and a listing that shows the run's other artifacts makes it a
+    refusal. The folder of the artifact is gone, or it holds another file."""
+    baseline = Baseline(folder)
+    held = baseline.work.store.run_folder("run1") / "artifacts"
+    problems = []
+    for path, reason in (("dvc/", "baseline_unloadable"), ("bundle/", "artifact_missing"), ("extract/", "artifact_missing")):
+        shutil.copytree(held / path, folder / "kept" / path)
+        for left in ("no folder", "another file"):
+            shutil.rmtree(held / path, ignore_errors=True)
+            if left == "another file":
+                (held / path).mkdir()
+                (held / path / "other.txt").write_text("synthetic")
+            error = named_refusal(baseline, FailingReads(baseline.store, downloads=path))
+            problems += [] if error is not None and error.name == reason else [f"an absent {path} ({left}) was reported as {error}, expected {reason}"]
+        shutil.rmtree(held / path)
+        shutil.copytree(folder / "kept" / path, held / path)
+    return problems
+
+
+def baseline_pull_that_leaves_no_file_is_a_failed_read(folder: Path) -> Problems:
+    """DVC ends its pull well and leaves no matrix. No answer said that the matrix is absent or damaged, so the phase ends."""
+    baseline = Baseline(folder)
+    dvc = importlib.import_module("scripts.training.dvc_baseline")
+    run_dvc = dvc.run_dvc
+    with mock.patch.object(dvc, "run_dvc", lambda arguments, *rest: "" if arguments[0] == "pull" else run_dvc(arguments, *rest)):
+        return fault_problems("a pull that left no file", named_refusal(baseline))
+
+
+@contextlib.contextmanager
+def s3_answering(status: int | None) -> Iterator[str]:
+    """A loopback S3 endpoint that gives every request one answer: 404 is a bucket that does not hold the object. None is an address where nothing listens."""
+    empty = b'<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><KeyCount>0</KeyCount><IsTruncated>false</IsTruncated></ListBucketResult>'
+
+    class Answer(BaseHTTPRequestHandler):
+        def answer(self) -> None:
+            listed = status == 404 and "list-type" in self.path
+            body = empty if listed else b"<Error><Code>Synthetic</Code><Message>synthetic</Message></Error>"
+            self.send_response(200 if listed else status or 500)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+
+        def log_message(self, *_: Any) -> None:
+            return
+
+    for command in ("GET", "HEAD"):
+        setattr(Answer, f"do_{command}", Answer.answer)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Answer)
+    address = f"http://127.0.0.1:{server.server_address[1]}"
+    if status is None:
+        server.server_close()
+        yield address
+        return
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield address
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=10)
+
+
+def baseline_remote_that_does_not_answer_is_not_a_damaged_baseline(folder: Path) -> Problems:
+    """The real DVC reads the matrix from an S3 remote. Only the answer that the object does not exist refuses the type. A denied read, a throttled read, an
+    address where nothing listens and a pull that passes its deadline end the phase."""
+    baseline = Baseline(folder)
+    (folder / "aws").write_text("")
+    environment = {"AWS_CONFIG_FILE": str(folder / "aws"), "AWS_SHARED_CREDENTIALS_FILE": str(folder / "aws"), "AWS_ACCESS_KEY_ID": "synthetic"}
+    environment |= {"AWS_SECRET_ACCESS_KEY": "synthetic", "AWS_DEFAULT_REGION": "us-west-2", "AWS_MAX_ATTEMPTS": "1", "DVC_REMOTE_URL": ""}
+    dvc = importlib.import_module("scripts.training.dvc_baseline")
+    problems = []
+    with mock.patch.dict(os.environ, environment):
+        dvc.run_dvc(["remote", "add", "--local", "--force", "--default", "store", "s3://bucket-for-tests/dvc/"], baseline.work.project, 60)
+        for status in (404, 403, 503, None):
+            with s3_answering(status) as address:
+                dvc.run_dvc(["remote", "modify", "--local", "store", "endpointurl", address], baseline.work.project, 60)
+                error = named_refusal(baseline)
+            if status == 404:
+                problems += [] if error is not None and error.name == "baseline_unloadable" else [f"an absent matrix was reported as {error}"]
+            else:
+                problems += fault_problems(f"the remote answer {status}", error)
+        problems += fault_problems("a pull that passes its deadline", named_refusal(baseline, deadlines=dvc.Deadlines(pull=0.05)))
+    return problems
+
+
+def baseline_changed_schema_needs_no_other_read(folder: Path) -> Problems:
+    """The manifest alone says that the model trained on another feature schema. The type trains then, also when the feature list is damaged and the matrix is
+    gone. With the same schema the damaged list refuses the type."""
+    sha = {"trained": "a" * 64, "changed": "b" * 64}
+    baseline = Baseline(folder, manifest=manifest_document(model="m2", feature_list_sha256=sha["trained"]))
+    (folder / "feature_list.json").write_text("{not json")
+    baseline.work.store.log_artifact("run1", str(folder / "feature_list.json"), "bundle")
+    shutil.rmtree(baseline.work.remote)
+    found = {name: named_refusal(baseline, model="m2", feature_list_sha=value) for name, value in sha.items()}
+    problems = [] if found["changed"].name == "feature_schema_changed" and found["changed"].code == 4 else [f"a changed schema gave {found['changed']}"]
+    return problems + ([] if found["trained"].name == "artifact_invalid" else [f"a damaged feature list gave {found['trained']}"])
+
+
+def baseline_manifest_that_breaks_its_contract_is_refused(folder: Path) -> Problems:
+    """A manifest without its schema hash, or with a value that its contract does not allow, says nothing about the schema or the model of the Production
+    model. It refuses the type and never leaves it to train, whatever the drift run compares it with. The whole value counts, so a line break at its end
+    refuses it too. The message names the field and its rule, so it is the same for every value of a field and repeats none."""
+    baseline = Baseline(folder)
+    problems = []
+    messages: dict[str, set[str]] = {}
+    for name, value in (
+        ("feature_list_sha256", ABSENT),
+        ("feature_list_sha256", "b" * 63),
+        ("feature_list_sha256", None),
+        ("feature_list_sha256", "b" * 64 + "\n"),
+        ("feature_list_sha256", BACKEND_DETAIL),
+        ("hai_type", "HAI_1\n"),
+        ("model", ABSENT),
+        ("model", "m9"),
+        ("model", "m2\n"),
+        ("model", ["m2"]),
+        ("newest_window_year", "2021"),
+        ("newest_window_year", True),
+        ("newest_window_year", 2021.0),
+        ("newest_window_year", 31415),
+        ("population", "other"),
+        ("population", "primary\n"),
+    ):
+        path = folder / "manifest_HAI_1.json"
+        path.write_text(json.dumps(manifest_document(**{name: value})) + "\n")
+        baseline.work.store.log_artifact("run1", str(path), "extract")
+        error = named_refusal(baseline, model="m2", feature_list_sha="b" * 64)
+        if error is None or (error.name, error.code) != ("manifest_invalid", 2) or name not in str(error):
+            problems.append(f"a manifest with {name} {value!r} gave {error} (exit code {getattr(error, 'code', None)})")
+        messages.setdefault(name, set()).add(str(error))
+    return problems + [f"the refusal of {name} depends on its value: {sorted(found)}" for name, found in messages.items() if len(found) != 1]
+
+
+def manifest_rules_follow_the_contract(folder: Path) -> Problems:
+    """The rules of the stored manifests take every value that the extract contract allows, and a manifest that names no newest year has nothing to compare."""
+    rules = importlib.import_module("monitoring.drift_check").MANIFEST_RULES
+    contract = json.loads((ROOT / "data_contracts/training/extract_manifest.schema.json").read_text())["properties"]
+    allowed = {name: contract[name]["enum"] for name in ("hai_type", "model", "population")}
+    allowed["newest_window_year"] = [contract["newest_window_year"]["minimum"], contract["newest_window_year"]["maximum"]]
+    allowed["feature_list_sha256"] = ["0123456789abcdef" * 4]
+    problems = [] if set(rules) == set(allowed) else [f"the rules cover {sorted(rules)}, expected {sorted(allowed)}"]
+    problems += [f"{name} refuses {value!r}, which the contract allows" for name, values in allowed.items() for value in values if not rules[name].holds(value)]
+    low, high = allowed["newest_window_year"]
+    return problems + [
+        f"newest_window_year takes {year}, which the contract refuses" for year in (low - 1, high + 1) if rules["newest_window_year"].holds(year)
+    ]
+
+
+def baseline_deadline_is_not_a_missing_artifact(folder: Path) -> Problems:
+    """The deadline ends a download that never delivers. It keeps its own name: a missing artifact refuses one type, and the deadline ends the phase."""
+    drift_check = importlib.import_module("monitoring.drift_check")
+    baseline = Baseline(folder)
 
     def download(run_id: str, path: str, dst_path: str | None = None) -> str:
-        if path.startswith("bundle/"):
-            raise MlflowException(detail)
-        return str(sent(run_id, path, dst_path))
+        time.sleep(20)
+        return ""
 
     with mock.patch.object(baseline.store, "download_artifacts", download, create=True):
         try:
-            baseline.fetch()
+            with drift_check.deadline(1):
+                baseline.fetch()
         except drift_check.CheckError as error:
-            text = str(error)
-            problems = [] if "artifact_missing" in text and "MlflowException" in text else [f"the refusal does not name its cause: {text[:300]}"]
-            return problems + ([f"the refusal repeats the tracking server's text: {text[:300]}"] if detail in text else [])
-    return ["an artifact the server could not send was read"]
+            return [] if error.name == "deadline" else [f"the deadline was reported as {error}"]
+    return ["a download that never delivers was read"]
+
+
+def baseline_refuses_an_artifact_that_is_not_an_object(folder: Path) -> Problems:
+    baseline = Baseline(folder)
+    path = folder / "manifest_HAI_1.json"
+    path.write_text("[]\n")
+    baseline.work.store.log_artifact("run1", str(path), "extract")
+    return refuses("artifact_invalid", 2, lambda top: baseline)(folder)
 
 
 def baseline_round_trip(folder: Path) -> Problems:
@@ -345,6 +614,18 @@ def current_keeps_windows_without_a_label(folder: Path) -> Problems:
     return [] if "000001:2024" in keys and len(keys) == 6 else [f"windows without a label were dropped: {keys}"]
 
 
+def current_refuses_an_empty_spine(folder: Path) -> Problems:
+    """The population spine of the publication comes back without a row. That does not say that there is no new window."""
+    drift_check = importlib.import_module("monitoring.drift_check")
+    current = Current(folder)
+    try:
+        with mock.patch.object(current.reader, "scan", return_value=[]):
+            current.build()
+    except drift_check.CheckError as error:
+        return [] if error.name == "spine_invalid" and not current.out.exists() else [f"unexpected refusal: {error}"]
+    return ["an empty spine was read as no new window"]
+
+
 def current_no_new_window(folder: Path) -> Problems:
     current = Current(folder)
     current.build(newest_window_year=2026)
@@ -425,7 +706,16 @@ def cases() -> list[tuple[str, Callable[[Path], Problems]]]:
         ("baseline_refuses_a_missing_production_alias", refuses("no_production_model", 4, lambda top: Baseline(top, alias=False))),
         ("baseline_refuses_a_model_without_features", refuses("no_features", 4, lambda top: Baseline(top, columns=[]))),
         ("baseline_refuses_missing_artifacts", refuses("artifact_missing", 2, lambda top: Baseline(top, artifacts=False))),
-        ("baseline_names_an_unsent_artifact_without_its_detail", baseline_names_an_unsent_artifact_without_its_detail),
+        ("baseline_read_error_is_not_a_missing_artifact", baseline_read_error_is_not_a_missing_artifact),
+        ("baseline_failed_download_with_an_empty_listing_is_a_failed_read", baseline_failed_download_with_an_empty_listing_is_a_failed_read),
+        ("baseline_pull_that_leaves_no_file_is_a_failed_read", baseline_pull_that_leaves_no_file_is_a_failed_read),
+        ("baseline_manifest_that_breaks_its_contract_is_refused", baseline_manifest_that_breaks_its_contract_is_refused),
+        ("manifest_rules_follow_the_contract", manifest_rules_follow_the_contract),
+        ("baseline_absent_artifact_is_refused_through_the_client", baseline_absent_artifact_is_refused_through_the_client),
+        ("baseline_remote_that_does_not_answer_is_not_a_damaged_baseline", baseline_remote_that_does_not_answer_is_not_a_damaged_baseline),
+        ("baseline_changed_schema_needs_no_other_read", baseline_changed_schema_needs_no_other_read),
+        ("baseline_deadline_is_not_a_missing_artifact", baseline_deadline_is_not_a_missing_artifact),
+        ("baseline_refuses_an_artifact_that_is_not_an_object", baseline_refuses_an_artifact_that_is_not_an_object),
         (
             "baseline_refuses_a_manifest_of_another_type",
             refuses("manifest_invalid", 2, lambda top: Baseline(top, manifest=manifest_document(hai_type="HAI_2"))),
@@ -448,6 +738,7 @@ def cases() -> list[tuple[str, Callable[[Path], Problems]]]:
         ("current_rows_after_the_baseline", current_after_the_baseline),
         ("current_follows_the_population", current_follows_the_population),
         ("current_keeps_windows_without_a_label", current_keeps_windows_without_a_label),
+        ("current_refuses_an_empty_spine", current_refuses_an_empty_spine),
         ("current_with_no_new_window", current_no_new_window),
         ("current_refuses_an_unknown_feature", current_refuses("feature_unknown", features=["c001__score__number", "not_a_column"])),
         ("current_refuses_an_unknown_population", current_refuses("population_invalid", population="other")),

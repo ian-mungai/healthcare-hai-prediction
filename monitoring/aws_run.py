@@ -7,18 +7,23 @@ phase covers the six HAI types and writes under ``<work>/drift/<run>/``: one fol
 phases, and ``records/drift_<type>.json`` after ``check``.
 
 - ``baseline`` (training image): for each type, fetches the Production model's baseline from MLflow and DVC. A type with no Production model or no features is
-  recorded as unmonitored with its reason. It is not an error, and a run where every type is unmonitored still ends well.
+  recorded as unmonitored with its reason. It is not an error, and a run where every type is unmonitored still ends well. A type whose baseline is absent or
+  damaged (``drift_check.BASELINE_REFUSALS``) stays monitored and is recorded as refused with its reason. A baseline that could not be read fails the phase.
 - ``current`` (feature store image): for each monitored type, reads the population's windows after the baseline's newest year from the latest publication.
-- ``check`` (drift image): for each monitored type, runs the drift check and writes its record. It reads files only.
+- ``check`` (drift image): for each monitored type, runs the drift check and writes its record. It reads files only. The deadline of the drift configuration
+  applies to each type, and the deadline of the job bounds the phase. A type that cannot be judged (``drift_check.CHECK_REFUSALS``), or whose baseline was
+  refused, gets a record of the status ``refused`` with the reason, and the other types go on. The gate does not train a refused type.
 - ``publish`` (training image): uploads the records to ``s3://<bucket>/drift/<run>/`` and the marker ``_complete.json`` last. The marker names the monitored
-  and unmonitored types and the SHA-256 of every record. The DAG reads only runs that have the marker.
+  and unmonitored types and the SHA-256 of every record. The DAG reads only runs that have it. When every type was refused, the run judged nothing: a marker
+  that names only the refusals replaces any earlier one of the run, the records are uploaded and the phase fails as ``every_type_refused``. The DAG refuses
+  that marker.
 
 A rerun in the same workspace resumes: ``baseline`` and ``current`` return their recorded result, and ``check`` and ``publish`` repeat safely and write the same
 bytes.
 
 ``--live-type HAI_n`` turns the task into the on-demand live check of ``monitoring.live_check`` for that one type. ``baseline`` fetches only that type,
-``current`` reads nothing, ``check`` splits the baseline by window year and ``publish`` uploads the record and Evidently's HTML report to
-``s3://<bucket>/drift_demo/<run>/``, never to ``drift/<run>/``.
+``current`` reads nothing, ``check`` splits the baseline by window year and pushes no drift metrics, and ``publish`` uploads the record and Evidently's HTML
+report to ``s3://<bucket>/drift_demo/<run>/``, never to ``drift/<run>/``.
 
 Exit codes are those of ``monitoring.drift_check``: 2 a refused input (the message names the failure), 3 a package or environment is missing.
 """
@@ -39,7 +44,7 @@ from pathlib import Path
 from typing import Any
 
 from monitoring import baseline, current_window, drift_check, drift_config, drift_gate, live_check
-from monitoring.drift_check import HAI_TYPES, CheckError, deadline
+from monitoring.drift_check import BASELINE_REFUSALS, CHECK_REFUSALS, HAI_TYPES, CheckError, deadline
 from orchestration.training_contract import MODELS, RUN_ID
 from scripts import data_key, metrics_push, phase_failure, resource_peaks
 from scripts.command_flags import Once
@@ -113,25 +118,34 @@ def baseline_phase(
     feature_list_sha: str | None = None,
     record_versions: bool = False,
 ) -> dict[str, Any]:
-    """Fetch the baseline of every type that has a Production model of the model and record the types that have none, with the reason. A live run also
-    records the Production run and version of each type it fetched, which bind its run ID to the model it checked."""
+    """Fetch the baseline of every type that has a Production model of the model and record the types that have none, with the reason. A type whose baseline
+    is absent or damaged is monitored and refused, with the reason. A live run (``record_versions``) also records the Production run and version of each type it
+    fetched, which bind its run ID to the model it checked. It checks one type, so such a baseline fails it."""
     folder = run_folder(work, run)
     if (done := read_done(folder, "baseline", run)) is not None:
         return done
     monitored: list[str] = []
     unmonitored: dict[str, str] = {}
+    refused: dict[str, str] = {}
     versions: dict[str, str] = {}
     for hai_type in hai_types:
         try:
             fetched = baseline.fetch(store, hai_type, folder / hai_type, project=project, deadlines=deadlines, model=model, feature_list_sha=feature_list_sha)
         except CheckError as error:
-            if error.code != baseline.NOTHING_TO_MONITOR:
+            if error.code == baseline.NOTHING_TO_MONITOR:
+                unmonitored[hai_type] = error.name
+                continue
+            if record_versions or error.name not in BASELINE_REFUSALS:
                 raise
-            unmonitored[hai_type] = error.name
+            sys.stderr.write(f"drift baseline of {hai_type} refused: {error}\n")
+            monitored.append(hai_type)
+            refused[hai_type] = error.name
         else:
             monitored.append(hai_type)
             versions[hai_type] = f"{fetched.run_id}:{fetched.version}"
-    done = {"phase": "baseline", "run_id": run, "monitored": monitored, "unmonitored": unmonitored} | ({} if model is None else {"model": model})
+    done = {"phase": "baseline", "run_id": run, "monitored": monitored, "unmonitored": unmonitored, "refused": refused}
+    if model is not None:
+        done["model"] = model
     if record_versions:
         done["versions"] = versions
     write_json(folder / "baseline.done.json", done)
@@ -139,14 +153,16 @@ def baseline_phase(
 
 
 def current_phase(root: Path, reader: Any, work: Path, run: str, *, features_run: str) -> dict[str, Any]:
-    """Read the current windows of every monitored type, with the population and newest window year of its baseline, from the publication ``features_run``
-    names (``latest`` for the newest one). The caller states it: a default would let a pinned run fall back to the newest publication."""
+    """Read the current windows of every monitored type whose baseline was not refused, with the population and newest window year of its baseline, from the
+    publication ``features_run`` names (``latest`` for the newest one). The caller states it: a default would let a pinned run fall back to the newest
+    publication."""
     folder = run_folder(work, run)
     if (done := read_done(folder, "current", run)) is not None:
         return done
-    types = list(require_baseline(folder, run)["monitored"])
+    base = require_baseline(folder, run)
+    types = [hai_type for hai_type in base["monitored"] if hai_type not in base.get("refused", {})]
     for hai_type in types:
-        manifest = json.loads((folder / hai_type / "reference_manifest.json").read_bytes())
+        manifest = drift_check.read_manifest(folder / hai_type / "reference_manifest.json", "reference_manifest", drift_check.REFERENCE_FIELDS)
         features = json.loads((folder / hai_type / "features.json").read_bytes())
         current_window.build(
             root,
@@ -164,42 +180,70 @@ def current_phase(root: Path, reader: Any, work: Path, run: str, *, features_run
 
 
 def push_record(record: dict[str, Any]) -> None:
-    """Hand the result of one type's check to the exit push of this job: its status, drift share, drifted count, trigger and current rows."""
+    """Hand the result of one type's check to the exit push of this job: its status, drift share, drifted count, trigger and current rows. A refused type
+    pushes its status only, as ``error``: nothing was compared, and a zero would read as "no drift"."""
     hai_type = record["hai_type"]
-    metrics_push.add("hai_drift_status", 1, hai_type=hai_type, status=record["status"])
+    metrics_push.add("hai_drift_status", 1, hai_type=hai_type, status="error" if record["status"] == "refused" else record["status"])
+    if record["status"] == "refused":
+        return
     if record["drift_share"] is not None:
         metrics_push.add("hai_drift_share", record["drift_share"], hai_type=hai_type)
     metrics_push.add("hai_drift_features_drifted", record["drifted_count"], hai_type=hai_type)
     metrics_push.add("hai_drift_triggered", 1 if record["triggered"] else 0, hai_type=hai_type)
-    metrics_push.add("hai_drift_current_rows", record["current"]["rows"], hai_type=hai_type)
+    if record["current"] is not None:
+        metrics_push.add("hai_drift_current_rows", record["current"]["rows"], hai_type=hai_type)
 
 
 def check_phase(work: Path, run: str, *, config: Path = drift_config.CONFIG) -> dict[str, Any]:
-    """Run the drift check for every monitored type and write its record under ``records/``."""
+    """Run the drift check for every monitored type, each within the deadline of the drift configuration, and write its record under ``records/``. A type
+    whose baseline was refused or whose data cannot be judged gets a refused record, and the next type is checked."""
     folder = run_folder(work, run)
-    types = list(require_baseline(folder, run)["monitored"])
+    done = require_baseline(folder, run)
+    settings, config_sha = drift_config.load(config)
+    types, refused = list(done["monitored"]), dict(done.get("refused", {}))
     for hai_type in types:
-        base = folder / hai_type
-        if not (base / "current_manifest.json").is_file():
-            raise CheckError("current_missing", f"the current window of {hai_type} has not been read in {base}")
-        written = drift_check.run(
-            Namespace(
-                reference_matrix=base / "reference.parquet",
-                reference_manifest=base / "reference_manifest.json",
-                current_matrix=base / "current.parquet",
-                current_manifest=base / "current_manifest.json",
-                features=base / "features.json",
-                run_id=run,
-                out=folder / "records",
-                config=config,
-            )
-        )
-        push_record(json.loads(Path(written).read_bytes()))
-    return {"phase": "check", "run_id": run, "types": types}
+        reason = refused.get(hai_type) or refusal_of(folder, run, hai_type, config, int(settings["deadline_seconds"]))
+        if reason is not None:
+            refused[hai_type] = reason
+            drift_check.refuse(folder / "records", run, hai_type, reason, config_sha)
+        push_record(json.loads((folder / "records" / f"drift_{hai_type}.json").read_bytes()))
+    return {"phase": "check", "run_id": run, "types": types, "refused": refused}
+
+
+def refusal_of(folder: Path, run: str, hai_type: str, config: Path, seconds: int) -> str | None:
+    """Run the drift check of one type within its deadline, on the files that the baseline and current phases left. Return None when its record is written, or
+    the name of the refusal when the type's data cannot be judged. Any other failure raises."""
+    base = folder / hai_type
+    if not (base / "current_manifest.json").is_file():
+        raise CheckError("current_missing", f"the current window of {hai_type} has not been read in {base}")
+    arguments = Namespace(
+        reference_matrix=base / "reference.parquet",
+        reference_manifest=base / "reference_manifest.json",
+        current_matrix=base / "current.parquet",
+        current_manifest=base / "current_manifest.json",
+        features=base / "features.json",
+        run_id=run,
+        out=folder / "records",
+        config=config,
+    )
+    try:
+        with deadline(seconds):
+            drift_check.run(arguments)
+    except CheckError as error:
+        if error.name not in CHECK_REFUSALS:
+            raise
+        sys.stderr.write(f"drift check of {hai_type} refused: {error}\n")
+        return error.name
+    return None
 
 
 def publish_phase(client: Any, bucket: str, work: Path, run: str) -> dict[str, Any]:
-    """Upload the records of the monitored types and then the marker that names them. Nothing is uploaded when a record is missing or foreign."""
+    """Upload the records of the monitored types and then the marker that names them. Nothing is uploaded when a record is missing or foreign.
+
+    A run whose every type was refused compared nothing and has nothing to train, so it fails here, after its records are kept. Only this phase sees the
+    monitored types, the types that train without a check and every record. Its failure ends the drift task, on which the sibling models' decisions wait too.
+    Its marker names the refusals and no files, and it is written first, so no marker of an earlier try of the run outlives it.
+    """
     folder = run_folder(work, run)
     base = require_baseline(folder, run)
     bodies: dict[str, bytes] = {}
@@ -223,15 +267,16 @@ def publish_phase(client: Any, bucket: str, work: Path, run: str) -> dict[str, A
     if "model" in base:
         marker["model"] = base["model"]
         marker["gate"] = drift_gate.decide(base["model"], base, records)
-    for name, body in bodies.items():
+    refused = {hai_type: record["skip_reason"] for hai_type, record in records.items() if record["status"] == "refused"}
+    judged_nothing = bool(records) and not base["unmonitored"] and len(refused) == len(records)
+    uploads = [*bodies.items(), (MARKER, (json.dumps(marker, indent=2, sort_keys=True) + "\n").encode())]
+    if judged_nothing:
+        uploads = [(MARKER, (json.dumps({"run_id": run, "refused": refused}, indent=2, sort_keys=True) + "\n").encode()), *bodies.items()]
+    for name, body in uploads:
         client.put_object(Bucket=bucket, Key=f"drift/{run}/{name}", Body=body, ContentType="application/json", **data_key.put_arguments())
-    client.put_object(
-        Bucket=bucket,
-        Key=f"drift/{run}/{MARKER}",
-        Body=(json.dumps(marker, indent=2, sort_keys=True) + "\n").encode(),
-        ContentType="application/json",
-        **data_key.put_arguments(),
-    )
+    if judged_nothing:
+        reasons = ", ".join(f"{hai_type} {reason}" for hai_type, reason in refused.items())
+        raise CheckError("every_type_refused", f"run {run} compared no type and has none to train: {reasons}")
     return {"phase": "publish", "run_id": run, "files": sorted(bodies)}
 
 
@@ -394,11 +439,12 @@ def main(argv: list[str] | None = None) -> int:
         config, _ = drift_config.load(arguments.config)
         if not re.fullmatch(RUN_ID, arguments.run):
             raise CheckError("run_invalid", f"{arguments.run!r} is not a run ID")
+        live = arguments.live_type
         seconds = int(config["deadline_seconds"]) if arguments.phase == "check" else PHASE_SECONDS[arguments.phase]
         startup_check.check_phase("drift", arguments.phase)
         task_capacity.apply()
-        with deadline(seconds), contextlib.ExitStack() as stack:
-            live = arguments.live_type
+        limit = contextlib.nullcontext() if arguments.phase == "check" and not live else deadline(seconds)
+        with limit, contextlib.ExitStack() as stack:
             if live and arguments.phase == "baseline" and not arguments.model:
                 raise CheckError("model_missing", "a live check needs --model: the model whose Production baseline it checks")
             if arguments.phase == "baseline":

@@ -75,6 +75,8 @@ class TrackingStore(Protocol):
 
     def download_artifacts(self, run_id: str, path: str, dst_path: str | None = None) -> str: ...
 
+    def list_artifacts(self, run_id: str, path: str | None = None) -> Sequence[Any]: ...
+
 
 @dataclass(frozen=True)
 class RunSpec:

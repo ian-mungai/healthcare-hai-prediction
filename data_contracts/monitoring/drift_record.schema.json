@@ -6,7 +6,10 @@
       "if": {
         "properties": {
           "status": {
-            "const": "skipped"
+            "enum": [
+              "refused",
+              "skipped"
+            ]
           }
         }
       },
@@ -40,6 +43,41 @@
       }
     },
     {
+      "else": {
+        "properties": {
+          "current": {
+            "type": "object"
+          },
+          "population": {
+            "type": "string"
+          },
+          "reference": {
+            "type": "object"
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "status": {
+            "const": "refused"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "current": {
+            "type": "null"
+          },
+          "population": {
+            "type": "null"
+          },
+          "reference": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    {
       "if": {
         "properties": {
           "status": {
@@ -65,7 +103,7 @@
       }
     }
   ],
-  "description": "The record the drift check writes now (schema version 2). Version 1 records, stored before excluded_features existed, lack that field; readers accept them and the writer never produces them.",
+  "description": "The record the drift check writes now (schema version 2). Version 1 records, stored before excluded_features existed, lack that field; readers accept them and the writer never produces them. A refused record stands for a type that could not be judged: it names the refusal in skip_reason, holds no comparison and triggers nothing.",
   "properties": {
     "config_sha256": {
       "pattern": "^[0-9a-f]{64}$",
@@ -94,7 +132,10 @@
         "rows",
         "window_years"
       ],
-      "type": "object"
+      "type": [
+        "object",
+        "null"
+      ]
     },
     "drift_share": {
       "maximum": 1,
@@ -189,7 +230,8 @@
     "population": {
       "enum": [
         "primary",
-        "sensitivity"
+        "sensitivity",
+        null
       ]
     },
     "reference": {
@@ -212,7 +254,10 @@
         "newest_window_year",
         "rows"
       ],
-      "type": "object"
+      "type": [
+        "object",
+        "null"
+      ]
     },
     "run_id": {
       "pattern": "^(?:(?:ingestion|promotion|features|metadata|pipeline|research|serving|bronze|silver|gold)_[a-f0-9]{8}(?:_(?:[2-9]|[1-9][0-9]))?|(?:features|research|training|reload|drift)_(?:gradient_boosting|fixed_effects|mixed_effects|elastic_net|spatial|ols)_[a-f0-9]{8}(?:_(?:[2-9]|[1-9][0-9]))?|(?:canary_deploy|stable_deploy|promote|release|canary|notice)_(?:ssi_hysterectomy|ssi_colon|clabsi|cauti|cdiff|mrsa)_[a-f0-9]{8}(?:_(?:[2-9]|[1-9][0-9]))?|ingestion_retry_[a-f0-9]{8}(?:_(?:[2-9]|[1-9][0-9]))?_[2-3])$",
@@ -223,8 +268,21 @@
     },
     "skip_reason": {
       "enum": [
+        "artifact_invalid",
+        "artifact_missing",
+        "baseline_unloadable",
+        "column_missing",
+        "deadline",
+        "feature_all_missing",
+        "feature_missing",
+        "feature_type_differs",
+        "features_invalid",
+        "manifest_invalid",
+        "matrix_unreadable",
+        "no_comparable_feature",
         "no_new_window",
         "population_not_monitored",
+        "report_failed",
         "too_few_current_rows",
         null
       ]
@@ -232,6 +290,7 @@
     "status": {
       "enum": [
         "checked",
+        "refused",
         "skipped"
       ]
     },

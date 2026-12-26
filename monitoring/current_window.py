@@ -80,6 +80,8 @@ def build(root: Path, reader: Any, *, features_run: str, population: str, hai_ty
         raise CheckError("publication_mismatch", "the historical features came from another publication or schema")
     held = {row["spine_key"]: row for row in history.frame.to_pylist()}
     spine = reader.consistent(base, lambda: reader.scan(base, "int_hospital_spine", training_extract.SPINE_FIELDS))
+    if not spine:
+        raise CheckError("spine_invalid", f"the population spine of publication {base.run_id} holds no row, so it does not say which windows are new")
     rows = []
     for entry in sorted(spine, key=lambda item: item["spine_key"]):
         match = training_extract.KEY.fullmatch(entry["spine_key"])

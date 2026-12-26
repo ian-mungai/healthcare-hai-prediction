@@ -27,6 +27,7 @@ from monitoring import aws_cases, dag_cases, drift_cases
 from monitoring.drift_cases import FEATURES, NUMERIC
 from monitoring.drift_check import HAI_TYPES
 from orchestration.training_contract import MODELS, RUN_ID
+from scripts import metrics_push
 from scripts.process import run_command
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -959,6 +960,24 @@ def check_phase_runs_the_live_check(folder: Path) -> Problems:
     return problems
 
 
+def check_phase_pushes_no_drift_metrics(folder: Path) -> Problems:
+    """A live check is a demonstration. Its values never enter the drift metrics, which hold the latest scheduled checks. The live check itself is a declared
+    stand-in that calls the sinks it is given."""
+    work = workspace_for(folder)
+    runner = importlib.import_module("monitoring.aws_run")
+    record = {"hai_type": "HAI_1", "status": "checked", "drift_share": 0.6, "drifted_count": 3, "triggered": False, "current": {"rows": 300}}
+
+    def live(arguments: Any, *, record_sinks: Any = ()) -> None:
+        for sink in record_sinks:
+            sink(record)
+
+    metrics_push.drain()
+    with mock.patch.object(runner.live_check, "run", live):
+        runner.check_live_phase(work, RUN, "HAI_1", folder / "evidently_workspace")
+    found = sorted(sample.name for sample in metrics_push.drain())
+    return [f"the live check would push {found}"] if found else []
+
+
 def check_phase_refuses_an_unmonitored_type(folder: Path) -> Problems:
     work = workspace_for(folder)
     done = work / "drift" / RUN / "baseline.done.json"
@@ -1309,11 +1328,16 @@ def cases() -> list[tuple[str, Callable[[Path], Problems]]]:
         ("live_atomic_writer_nests_and_restores_on_every_exit", the_atomic_writer_nests_and_restores_on_every_exit),
         ("live_rerun_reuses_the_recorded_outputs_byte_for_byte", a_rerun_reuses_the_recorded_outputs_byte_for_byte),
         ("live_reused_run_calls_no_sink", a_reused_run_calls_no_sink),
+        (
+            "live_refuses_a_manifest_whose_newest_year_is_no_number",
+            refused("manifest_invalid", lambda f: write_baseline(f, newest=True), "newest_window_year must be"),
+        ),
         ("live_refuses_a_manifest_older_than_the_data", a_manifest_older_than_the_data_is_refused),
         ("live_reference_years_come_from_the_data", reference_years_come_from_the_data),
         ("live_interrupted_snapshot_write_leaves_the_workspace_loadable", an_interrupted_snapshot_write_leaves_the_workspace_loadable),
         ("live_damaged_snapshot_file_is_set_aside_not_fatal", a_damaged_snapshot_file_is_set_aside_not_fatal),
         ("live_task_check_runs_the_live_check", check_phase_runs_the_live_check),
+        ("live_task_check_pushes_no_drift_metrics", check_phase_pushes_no_drift_metrics),
         ("live_task_check_refuses_an_unmonitored_type", check_phase_refuses_an_unmonitored_type),
         ("live_task_current_reads_nothing", current_phase_reads_nothing_in_live_mode),
         ("live_task_baseline_covers_only_the_live_type", baseline_phase_covers_only_the_live_type),
