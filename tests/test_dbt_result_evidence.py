@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from orchestration import launcher
-from scripts.lakehouse import dbt_package_archive, package_fixture, run_gold_e2e
+from scripts.lakehouse import dbt_package_archive, package_fixture, run_gold_e2e, run_staging_e2e
 from scripts.quality.run_worktree_checks_e2e import synthetic_archive
 from tests.support import check
 
@@ -25,6 +25,7 @@ TEST_NAME = "assert_report_input"
 TEST_ID = f"test.report_fixture.{TEST_NAME}"
 GOOD_ROWS = ((MODEL_ID, "success"), (SEED_ID, "success"), (TEST_ID, "pass"))
 RELEASE_ID = "test.report_fixture.release_copy_consistency_dim_release_.0123456789"
+MAKE_CASE = package_fixture.make_case
 
 
 @dataclass(frozen=True)
@@ -166,6 +167,80 @@ def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Rig]:
     yield harness
     check(tuple(package_fixture.ACTIVE) == active_before, "every real reservation removes its active Session")
     check(transport.released == transport.allocations, "every synthetic allocation is released, including refused controls")
+
+
+@pytest.mark.parametrize(
+    ("option", "arguments"),
+    [
+        ("--expected-failure", ["--record", "--expected-failure", f"x/../../other:mutation.patch:{TEST_NAME}"]),
+        ("--expected-failure", ["--record", "--expected-failure", f"*:mutation.patch:{TEST_NAME}"]),
+        ("--package", ["--record", "--package", "../../other"]),
+    ],
+    ids=["path_in_a_failure_name", "pattern_in_a_failure_name", "path_in_the_package"],
+)
+def test_package_cli_refuses_a_typed_name_with_a_path_before_any_launch(
+    rig: Rig, capsys: pytest.CaptureFixture[str], option: str, arguments: list[str]
+) -> None:
+    rig.transport.replies = [DbtReply(GOOD_ROWS), DbtReply(((TEST_ID, "fail"),))]
+    code: object
+    try:
+        code, diagnostics = rig.invoke(capsys, arguments)
+    except SystemExit as refusal:
+        code, diagnostics = refusal.code, capsys.readouterr().err
+    check(code == 2, f"the parser does not refuse the command line: exit {code} after {len(rig.transport.calls)} launches")
+    check(f"argument {option}" in diagnostics and "is not one plain word" in diagnostics, f"the refusal names the option and the rule: {diagnostics}")
+    check(rig.transport.allocations == [] and not (rig.folder / "out").exists(), "nothing is launched, read or written for a refused name")
+
+
+class FolderMade(Exception):
+    """The kit has removed the earlier folders of a case and made its new one."""
+
+
+@pytest.mark.parametrize(
+    "runs",
+    [
+        (("W0", "cast"), ("W0_cast", None)),
+        (("W0_cast", None), ("W0", "cast")),
+        (("W0", "cast_twice"), ("W0_cast", "twice")),
+        (("W0_cast", "twice"), ("W0", "cast_twice")),
+    ],
+    ids=["failure_then_check", "check_then_failure", "short_package_then_long", "long_package_then_short"],
+)
+def test_package_cli_removes_only_the_earlier_folders_of_the_same_case(
+    rig: Rig, capsys: pytest.CaptureFixture[str], runs: tuple[tuple[str, str | None], tuple[str, str | None]]
+) -> None:
+    """The parts of a case name can hold the character that joins them. Two different cases still never share a name, so each keeps its folder until its own
+    next run."""
+    out = package_fixture.OUT
+
+    def made(*_arguments: object) -> None:
+        raise FolderMade
+
+    def make_case(name: str, session: package_fixture.Session, patches: list[Path]) -> package_fixture.Case:
+        with pytest.raises(FolderMade):
+            MAKE_CASE(name, session, patches)
+        return rig.make_case(name, session, patches)
+
+    def run(package: str, failure: str | None) -> set[Path]:
+        """Check the package from its first selection on, with one expected failure when it is named. Returns the folders that the run made."""
+        before = set(out.glob("*--*"))
+        (out / "records" / package.lower() / "effective_selection.json").unlink(missing_ok=True)
+        rig.selector.write_text(json.dumps({**json.loads(rig.selector.read_text()), "package": package}), encoding="utf-8")
+        rig.transport.replies = [DbtReply(GOOD_ROWS), *([DbtReply(((TEST_ID, "fail"),), exit_code=1)] if failure else [])]
+        expected = ["--expected-failure", f"{failure}:mutation.patch:{TEST_NAME}"] if failure else []
+        code, diagnostics = rig.invoke(capsys, ["--record", "--package", package, *expected])
+        folders = set(out.glob("*--*")) - before
+        check(code == 0 and len(folders) == (2 if failure else 1), f"the check of {package} makes one folder for each case: {folders} {diagnostics}")
+        return folders
+
+    rig.monkeypatch.setattr(run_staging_e2e, "fixture_project", made)
+    rig.monkeypatch.setattr(package_fixture, "make_case", make_case)
+    first, second = runs
+    earlier = run(*first)
+    other = run(*second)
+    check(set(out.glob("*--*")) == earlier | other, f"the run of {second} removed {sorted(folder.name for folder in earlier if not folder.exists())}")
+    latest = run(*first)
+    check(set(out.glob("*--*")) == latest | other, f"the next run of {first} left {sorted(folder.name for folder in out.glob('*--*'))}")
 
 
 @pytest.mark.parametrize("failed_status", ["fail", "error"])

@@ -1635,6 +1635,55 @@ def removals(allowed: Path, monkeypatch: pytest.MonkeyPatch) -> list[Path]:
     return targets
 
 
+def recorded_kit(out: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Callable[[str], Exception], list[Path]]:
+    """The fixture kit with its folder at ``out``: a call makes a case of the given name up to its project and gives what stopped it. Each removal is recorded
+    and none is done."""
+    targets: list[Path] = []
+
+    def ready(*_arguments: object) -> None:
+        raise CaseReady
+
+    monkeypatch.setattr(package_fixture, "OUT", out)
+    monkeypatch.setattr(run_staging_e2e, "fixture_project", ready)
+    monkeypatch.setattr(shutil, "rmtree", lambda target, **_options: targets.append(Path(target)))
+    no_client: Any = None
+
+    def make(name: str) -> Exception:
+        with pytest.raises((CaseReady, package_fixture.FixtureError)) as stop:
+            package_fixture.make_case(name, package_fixture.Session(no_client, "none"), [])
+        return stop.value
+
+    return make, targets
+
+
+@pytest.mark.parametrize(
+    "name", ["check_a_x/../../other", "check_a_*/../../other", "*", "check_a_?--0123abcd/..", "[a-z]*", "..", ".hidden", "", "two words", "check_a\n"]
+)
+def test_the_fixture_kit_refuses_a_case_name_that_is_not_one_plain_word(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """A part of the name is typed by a person, and the kit removes the earlier folders of a name. A path or a pattern in it is refused before any removal."""
+    out = tmp_path / "out"
+    for folder in (out / "check_a_x", out / "check_a_y--0123abcd", tmp_path / "other--0123abcd"):
+        folder.mkdir(parents=True)
+    before = sorted(tmp_path.rglob("*"))
+    make, targets = recorded_kit(out, monkeypatch)
+    stop = make(name)
+    check(targets == [], f"the removal would reach {[str(target.resolve().relative_to(tmp_path.resolve())) for target in targets]}")
+    check("is not one plain word" in str(stop) and sorted(tmp_path.rglob("*")) == before, f"the name was not refused first: {stop!r}")
+
+
+def test_the_fixture_kit_removes_only_the_earlier_folders_of_its_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An earlier folder is a real folder directly in the kit's folder, with the name, two hyphens and 8 hexadecimal digits. Anything else stays."""
+    out = tmp_path / "out"
+    for name in ("case--0123abcd", "case--notes", "case--0123abcde", "case--x--0123abcd", "other--0123abcd", "records/case--89abcdef"):
+        (out / name).mkdir(parents=True)
+    (out / "case--11111111").write_text("a file\n")
+    (out / "case--22222222").symlink_to(out / "other--0123abcd", target_is_directory=True)
+    make, targets = recorded_kit(out, monkeypatch)
+    stop = make("case")
+    check(isinstance(stop, CaseReady), f"the kit did not go on to the project: {stop!r}")
+    check(targets == [out / "case--0123abcd"], f"not the earlier folder of the case alone: {sorted(target.name for target in targets)}")
+
+
 def test_a_snapshot_after_a_case_of_the_fixture_kit_leaves_the_checkout_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The kit and the staging runner can work in one process. The kit makes its case from the project of its checkout, and the runner then still replaces its
     own snapshot and nothing else."""

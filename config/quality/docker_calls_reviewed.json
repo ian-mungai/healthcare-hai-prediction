@@ -545,7 +545,7 @@
         "scripts/lakehouse/fake_docker.py": "sha256:520a8ed8139603ab5577f49d9f8c2a21fdf0507db3ee4713b74a2783b01d38d2",
         "scripts/lakehouse/launcher_cleanup.py": "sha256:271cbf7f0a014802fb8d517775b145de61c0a19473c49e6cfde8be0add9bce68",
         "scripts/lakehouse/manifest_source.py": "sha256:84b6590c90cfe05ae9e3616eee942a1260101bd626a361dfae37e41976fa6944",
-        "scripts/lakehouse/package_fixture.py": "sha256:bd2e9a9972ede7be3355b0d793eb580a9e86ca69c5dae7bcf63434a92caa9b1d",
+        "scripts/lakehouse/package_fixture.py": "sha256:8ad2a8ae896cf81915b69ce6c242ac5f895a9cc9c4fea1559c253e622ab23d74",
         "scripts/lakehouse/run_lock.py": "sha256:33df7b8211ace439c013e1daf8099081eeb0c12aed2505fd87508426e8566db6",
         "scripts/lakehouse/run_package_fixture_e2e.py": "sha256:e0d42696a3c8f7cb8520d237badb8e76505db69230be56b8ae1230b9603acf77",
         "scripts/lakehouse/run_silver_e2e.py": "sha256:8cc9da914b8b3cf71fc72980f851d8ca34722a8149904ea8231baaa3103625dd",

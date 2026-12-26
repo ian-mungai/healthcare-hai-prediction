@@ -28,6 +28,7 @@ import importlib
 import io
 import json
 import os
+import re
 import shutil
 import sys
 import uuid
@@ -46,6 +47,7 @@ from scripts.process import run_command
 ROOT = Path(__file__).resolve().parents[2]
 IMAGE = "hai-analytics:duckdb1.5.6-dbt1.11.15"
 OUT = ROOT / "data" / "package_fixture"
+CASE_NAME = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*")
 CONTAINER_OUT = "/workspace/out"
 TIMEOUT = 3600
 # The test registry a test of the kit passes; the real run never sets it.
@@ -230,14 +232,23 @@ class Case:
         }
 
 
+def plain_word(name: str) -> str:
+    """The name of a case, or a part of one. A path or a pattern in it could name folders outside ``OUT``, so only one plain word is accepted."""
+    if not CASE_NAME.fullmatch(name):
+        raise FixtureError(f"{name!r} is not one plain word: use only letters, digits, '_', '-' and '.', and do not start with '.'")
+    return name
+
+
 def make_case(name: str, session: Session, patches: list[Path]) -> Case:
     """Write a fixture case with the given patches, generated seeds and synthetic bronze database."""
+    plain_word(name)
     from scripts.lakehouse import run_staging_e2e as staging
 
     # A new folder per run: Docker Desktop's file sharing can show a folder deleted and recreated at the same path as
     # missing inside the container, so earlier runs of the case are removed and this one gets its own name.
     for earlier in OUT.glob(f"{name}--*"):
-        shutil.rmtree(earlier)
+        if re.fullmatch(re.escape(name) + "--[0-9a-f]{8}", earlier.name) and earlier.is_dir() and not earlier.is_symlink():
+            shutil.rmtree(earlier)
     name = f"{name}--{uuid.uuid4().hex[:8]}"
     folder = OUT / name
     folder.mkdir(parents=True)
@@ -395,6 +406,11 @@ def added_rows(selector: dict[str, Any]) -> dict[str, tuple[str, list[str]]]:
     return added
 
 
+def failure_case(package: str, name: str) -> str:
+    """The case name of an expected failure. The length shows where the package ends, so no other package and failure give this name, and no check does."""
+    return f"mutant{len(package)}_{package.lower()}_{name}"
+
+
 def check(package: str, selector_path: Path, patches: list[Path], record: bool, approved: Path | None, expected_failures: list[str]) -> dict[str, Any]:
     """Select, build and compare one package's patched project against its frozen selector contract [737] [889]."""
     # PyYAML ships no type hints, so it is imported by name, as in scripts/quality/repo_checks.py.
@@ -444,7 +460,7 @@ def check(package: str, selector_path: Path, patches: list[Path], record: bool, 
         mutations = {}
         for item in expected_failures:
             name, patch, test = item.split(":", 2)
-            mutant = make_case(f"check_{package.lower()}_{name}", session, [*patches, Path(patch)])
+            mutant = make_case(failure_case(package, name), session, [*patches, Path(patch)])
             _, _, mutant_statuses = dbt(mutant, ["build", "--select", f"+{test}", *exclusion, "--indirect-selection", "cautious"], session)
             if not mutant_statuses:
                 problems.append(f"expected failure {name}: the mutated build wrote no results")
@@ -484,6 +500,20 @@ def selection(case: Case, arguments: list[str], session: Session) -> list[str]:
     return sorted(json.loads(line)["unique_id"] for line in result.stdout.splitlines() if line.startswith("{"))
 
 
+def typed_word(text: str) -> str:
+    """A name from the command line, refused by the parser before anything starts."""
+    try:
+        return plain_word(text)
+    except FixtureError as error:
+        raise argparse.ArgumentTypeError(str(error)) from error
+
+
+def typed_failure(text: str) -> str:
+    """An expected failure from the command line; its name becomes a part of the name of a case."""
+    typed_word(text.split(":", 1)[0])
+    return text
+
+
 def main() -> int:
     """Run one command; a failure prints its cause and exits 1."""
     global TEST_REGISTRY
@@ -496,12 +526,14 @@ def main() -> int:
     command.add_argument("--out", type=Path, required=True)
     command.add_argument("--fixture-lakehouse", type=Path, help="the fixture bronze database, so the staging views can be read")
     command = commands.add_parser("check", help="select, build and compare a package's patched project")
-    command.add_argument("--package", action=Once, required=True)
+    command.add_argument("--package", action=Once, type=typed_word, required=True)
     command.add_argument("--selector", type=Path, required=True, help="the frozen selector contract")
     command.add_argument("--patch", type=Path, action="append", default=[], help="a patch against dbt/ (paths a/dbt/...), applied in order")
     command.add_argument("--record", action="store_true", help="record the effective selection once")
     command.add_argument("--approved", type=Path, help="the effective selection the coordinating agent approved")
-    command.add_argument("--expected-failure", action="append", default=[], metavar="NAME:PATCH:TEST", help="a mutation that must fail exactly TEST")
+    command.add_argument(
+        "--expected-failure", type=typed_failure, action="append", default=[], metavar="NAME:PATCH:TEST", help="a mutation that must fail exactly TEST"
+    )
     args = parser.parse_args()
     TEST_REGISTRY = args.test_registry
     try:

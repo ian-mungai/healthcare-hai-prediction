@@ -280,7 +280,7 @@
     {
       "module": "scripts/lakehouse/package_fixture.py",
       "pattern": null,
-      "why": "reviewed: the fixture writer globs earlier case folders in OUT = ROOT / \"data\" / \"package_fixture\" (scripts/lakehouse/package_fixture.py:238, OUT :47); Git ignores data/ (.gitignore:51); the \"ls\" at :479 is a dbt command word"
+      "why": "reviewed: the fixture writer globs earlier case folders in OUT = ROOT / \"data\" / \"package_fixture\" (scripts/lakehouse/package_fixture.py:249, OUT :49); Git ignores data/ (.gitignore:51); the \"ls\" at :496 is a dbt command word"
     },
     {
       "module": "scripts/lakehouse/pipeline_build.py",
