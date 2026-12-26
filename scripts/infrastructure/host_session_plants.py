@@ -328,7 +328,7 @@ PLANTS: dict[str, tuple[str, str]] = {
         "",
     ),
     "the state existence check gets a whole new bound": ("seconds - (time.monotonic() - started)", "seconds"),
-    "every command asks for the serial": ('arguments.command in {"status", "refresh", "session"})', "True)"),
+    "every command asks for the serial": ('arguments.command in {"status", "refresh", "session"}, places_code)', "True, places_code)"),
     "status raises on an absent service": (
         "        found, absent = self.lookup_services()\n        services = {",
         "        found, absent = self.service_states(), []\n        services = {",
@@ -347,8 +347,8 @@ PLANTS: dict[str, tuple[str, str]] = {
     ),
     "refreshes although the online store cannot be reloaded": ("        self.refuse_missing_reload()\n        group, active", "        group, active"),
     "reads no jobs outputs for a refresh": (
-        'open_session(arguments.command in {"start", "refresh", "session"}',
-        'open_session(arguments.command in {"start", "session"}',
+        "open_session(places_code, ",
+        'open_session(arguments.command in {"start", "session"}, ',
     ),
     "goes on with empty databases on a new disk": (
         "            if not new_databases:\n                raise HostSessionError(",
