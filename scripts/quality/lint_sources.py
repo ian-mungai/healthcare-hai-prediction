@@ -166,7 +166,7 @@ def refuse_size_skips(output: str, aliases: dict[str, str] | None = None) -> int
 
 def sql() -> int:
     selected = selected_suffix((".sql",), tracked=True)
-    profiles: dict[str, list[str]] = {"dbt": [], "duckdb": [], "postgres": []}
+    profiles: dict[str, list[str]] = {"dbt": [], "duckdb": []}
     excluded = []
     for name in selected:
         if name.startswith(("dbt/models/", "dbt/tests/", "dbt/macros/")):
@@ -175,8 +175,6 @@ def sql() -> int:
             excluded.append(name)
         elif name == "services/analytics/resources.sql":
             profiles["duckdb"].append(name)
-        elif name == "services/lakehouse/polaris/create-polaris-schema.sql":
-            profiles["postgres"].append(name)
         else:
             raise ValueError(f"{name}:1: SQL has no declared runtime and dialect. Ask the owner before assigning a profile.")
     sys.stdout.write(f"SQL: {len(selected) - len(excluded)} active sources, {len(excluded)} excluded sources\n")
@@ -189,8 +187,6 @@ def sql() -> int:
                 failed |= bool(masked_cli_sql(sources))
                 continue
             arguments = ["lint", "--config", str(ROOT / ".sqlfluff")]
-            if profile != "dbt":
-                arguments += ["--templater", "raw", "--dialect", profile]
             result = run_command(str(ROOT / ".tools/sqlfluff/bin/sqlfluff"), [*arguments, *["./" + name for name in sources]], cwd=ROOT, timeout=SQLFLUFF_LIMIT)
             sys.stdout.write(result.stdout)
             sys.stderr.write(result.stderr)

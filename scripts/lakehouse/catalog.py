@@ -14,9 +14,10 @@ Run from the repository root:
     scripts/lakehouse/query.sh                      # interactive DuckDB shell, bronze tables attached read-only
 
 This script is a launcher client: it makes no Docker call. The launcher (orchestration/launcher.py) creates the containers from
-``docker-compose.yaml`` and the template table. ``up`` is idempotent. On first use it generates the PostgreSQL password and the Polaris
-root secret straight into AWS Parameter Store and never prints them or saves them in a file. It asks the launcher to start the
-database, bootstrap the Polaris realm once and start Polaris, then creates the ``hai_lakehouse`` catalog whose only allowed
+``docker-compose.yaml`` and the template table. ``up`` is idempotent. On first use it generates the PostgreSQL administrator password, the password of
+the limited account ``polaris_service`` that Polaris signs in with, and the Polaris root secret straight into AWS Parameter Store and never prints them or
+saves them in a file. It asks the launcher to start the database, whose health check sets up that account on every start, bootstrap the Polaris realm
+once and start Polaris, then creates the ``hai_lakehouse`` catalog whose only allowed
 location is ``lakehouse/`` in the project bucket. A catalog that already exists must match that location exactly. The catalog names the data key in its
 ``table-default`` properties, so ``up`` needs ``DATA_KEY_ARN`` (the storage output ``data_key_arn``): an existing catalog without them is updated once.
 It also creates a read-only principal for the DuckDB viewer once and stores its credentials in Parameter Store; a
@@ -93,13 +94,16 @@ def require_stored(store: secret_store.SecretStore, name: str, persisted: bool, 
 
 
 def credentials() -> dict[str, str]:
-    """Return the catalog credentials from Parameter Store, generating the database password and the root secret there once."""
+    """Return the catalog credentials from Parameter Store, generating the two database passwords and the root secret there once.
+
+    A volume from before the limited account has no password for it yet. Every start sets that password in the database, so a new one is always right."""
     store = vault()
     initialized = (STATE / "polaris_db/PG_VERSION").exists()
     require_stored(store, secret_store.POSTGRES_PASSWORD, initialized, "the catalog database")
     require_stored(store, secret_store.POLARIS_ROOT_SECRET, initialized or BOOTSTRAPPED.exists(), "the catalog realm")
     try:
         password, _ = store.ensure(secret_store.POSTGRES_PASSWORD, secret_store.new_password)
+        store.ensure(secret_store.POLARIS_DB_PASSWORD, secret_store.new_password)
         root, _ = store.ensure(secret_store.POLARIS_ROOT_SECRET, secret_store.new_password)
     except secret_store.SecretStoreError as error:
         raise CatalogError(str(error)) from error

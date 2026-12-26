@@ -156,7 +156,7 @@ def scenarios() -> dict[str, bool]:
     image = link.call("image", {"service": "analytics", "checkout": str(REPO_ROOT), "history": True})
     history, inspect = json.dumps(image["history"]), json.dumps(image["inspect"])
     analytics_env = launcher.ComposeModel(REPO_ROOT / "docker-compose.yaml").service("analytics")["environment"]
-    results["root_credentials_not_in_analytics"] = "POLARIS_CLIENT_SECRET" not in analytics_env and "POSTGRES_PASSWORD" not in analytics_env
+    results["root_credentials_not_in_analytics"] = not {"POLARIS_CLIENT_SECRET", "POSTGRES_PASSWORD", "POLARIS_DB_PASSWORD"} & set(analytics_env)
     allocation = link.allocate()
     try:
         extensions = link.run_attempt(
@@ -170,7 +170,8 @@ def scenarios() -> dict[str, bool]:
     finally:
         link.release_allocation(allocation)
     results["extensions_installed_in_image"] = all(name in extensions for name in ("iceberg", "httpfs", "avro", "aws"))
-    values = [vault.get(name) for name in (secret_store.POSTGRES_PASSWORD, secret_store.POLARIS_ROOT_SECRET, secret_store.POLARIS_READER_CLIENT_SECRET)]
+    hidden = (secret_store.POSTGRES_PASSWORD, secret_store.POLARIS_DB_PASSWORD, secret_store.POLARIS_ROOT_SECRET, secret_store.POLARIS_READER_CLIENT_SECRET)
+    values = [vault.get(name) for name in hidden]
     scanned = "\n".join([*outputs, history, inspect])
     results["no_secret_in_outputs_or_image"] = bool(values) and not any(value and value in scanned for value in values)
     return results

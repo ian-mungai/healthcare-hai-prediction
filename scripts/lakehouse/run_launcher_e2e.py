@@ -74,10 +74,12 @@ TIMINGS = {
     "health_wait": 10,
     "restart_wait": 30,
 }
+LOCAL_ACCOUNT_FILES = ("infra/services/scripts/pg_databases.sh", "services/lakehouse/polaris/account_health.sh")
 KEYLESS = "DATA_KEY_ARN is not set to the ARN of the data key"
 DATA_KEY_ARN = "arn:aws:kms:us-west-2:" + "1" * 12 + ":key/0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
 COMPOSE_ENV_NAMES = {
     "POSTGRES_PASSWORD": "pg-",
+    "POLARIS_DB_PASSWORD": "pdb-",
     "POLARIS_CLIENT_ID": "root",
     "POLARIS_CLIENT_SECRET": "pcs-",
     "POLARIS_READER_CLIENT_ID": "reader-id",
@@ -3034,7 +3036,8 @@ def catalog_lifecycle(env: Env) -> dict[str, bool]:
             "8181/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8181"}],
             "8182/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8182"}],
         },
-        "the database has the Compose health check": polaris is not None and polaris["_body"]["Healthcheck"]["Test"][1:3] == ["pg_isready", "-U"],
+        "the database has the Compose health check": polaris is not None
+        and polaris["_body"]["Healthcheck"]["Test"] == ["CMD", "sh", "/opt/hai/account_health.sh"],
         "every create has a recorded effective-specification digest": all(
             op.get("spec_digest") for op in state["operations"].values() if op["kind"] == "create" and "svc-" in op["name"]
         ),
@@ -5302,6 +5305,119 @@ def container_output_redaction(env: Env) -> dict[str, bool]:
     }
 
 
+@case("catalog_from_another_compose_file")
+def catalog_from_another_compose_file(env: Env) -> dict[str, bool]:
+    """A running catalog that was started from other service definitions keeps its old sign-in, so ``catalog_up`` refuses it and says how to replace it.
+    A record without a digest is one that an older launcher wrote."""
+    catalog_script(env)
+    env.start()
+    phase = catalog_up(env)
+    record = env.state()["launcher"]["catalog"]
+    same = env.client().call("catalog_up")
+    started = len(starts(env, "polaris-db"))
+    refusals = []
+    for older in ({**record, "compose_digest": "0" * 64}, {name: value for name, value in record.items() if name != "compose_digest"}):
+        write_launcher_record(env, "catalog", older)
+        refusals.append(str(expect_error(lambda: env.client().call("catalog_up"))))
+    kept = catalog_phase(env) == "up" and len(env.labelled()) == 2
+    env.client().call("catalog_down")
+    env.wait(lambda: catalog_phase(env) == "down" and not env.labelled(), 30, "the catalog is down")
+    again = catalog_up(env)
+    return {
+        "the catalog came up and a second start of the same definitions changes nothing": phase == "up" and same == {"phase": "up"} and started == 1,
+        "another digest and a missing one are refused by name": all("another docker-compose.yaml" in text and "catalog down" in text for text in refusals),
+        "the refusal leaves the running catalog as it is": kept,
+        "a stop and a start replace it": again == "up" and len(starts(env, "polaris-db")) == 2,
+    }
+
+
+@case("catalog_database_account_health")
+def catalog_database_account_health(env: Env) -> dict[str, bool]:
+    """The health check of ``polaris-db`` with the files, the command and the environment that ``docker-compose.yaml`` gives it, against fake PostgreSQL
+    programs: the database is healthy only after ``pg_databases.sh`` gave ``polaris_service`` its limited account."""
+    from scripts.infrastructure import postgres_backup_fakes as fakes
+
+    folder = env.work / "polaris_db_health"
+    folder.mkdir(parents=True)
+    model = launcher.ComposeModel(ROOT / "docker-compose.yaml")
+    for mount in model.mounts("polaris-db", {}):
+        if mount.target.startswith("/opt/hai/"):
+            shutil.copy(mount.source, folder)
+    test = (model.healthcheck("polaris-db") or {})["Test"]
+    passwords = ("a-secret-value", "d-secret-value")
+    log, saved, ready = folder / "fake.log", fakes.server(folder, {"postgres": 0, "polaris": 0}), folder / "hai_account_ready"
+    log.touch()
+    environment = {
+        **model.environment("polaris-db", dict(zip(("POSTGRES_PASSWORD", "POLARIS_DB_PASSWORD"), passwords, strict=True))),
+        "PATH": f"{fakes.install_fakes(folder)}{os.pathsep}{os.environ['PATH']}",
+        "TMPDIR": str(folder),
+        "FAKE_LOG": str(log),
+        "FAKE_SERVER": str(saved),
+    }
+
+    def fault(faults: dict[str, Any]) -> None:
+        saved.write_text(json.dumps({**fakes.server_state(saved), "faults": faults}))
+
+    def check(**extra: str) -> tuple[int, str, list[str]]:
+        """One health check: its exit code, its output and the lines it added to the log of the fake programs."""
+        before = len(fakes.log_lines(log))
+        result = run_command("sh", ["account_health.sh"], cwd=folder, env={**environment, **extra}, timeout=60)
+        return result.returncode, result.stdout + result.stderr, fakes.log_lines(log)[before:]
+
+    setup_code, _, setup_log = check(FAKE_NOT_READY="yes")
+    unmarked = [not ready.exists()]
+    fault({"other_owners": 1})
+    refused_code, refused_output, _ = check()
+    unmarked.append(not ready.exists())
+    fault({})
+    code, output, lines = check()
+    marked = ready.exists()
+    again, quiet, later = check()
+    ended, _, _ = check(FAKE_NOT_READY="yes")
+    probe = "pg_isready 127.0.0.1 polaris polaris"
+    return {
+        "the check runs the mounted file with sh": test == ["CMD", "sh", "/opt/hai/account_health.sh"],
+        "a server that is not ready is unhealthy and no statement runs": setup_code != 0 and setup_log == [probe],
+        "a refused setup is unhealthy and its last line names the cause": refused_code != 0
+        and refused_output.splitlines()[-1:] == ["postgres_databases: setup refused: 1 object(s) of polaris_schema do not belong to polaris_service"],
+        "neither leaves the marker of a finished setup": all(unmarked),
+        "the next check repeats the setup and is healthy when it ends": code == 0 and marked and "postgres_databases: setup complete" in output,
+        "it gives the account its role and its schema": "psql roles" in lines and any("OWNER TO polaris_service" in line for line in lines),
+        "it restores nothing and creates no other database": not any(line.startswith("pg_restore") or "CREATE DATABASE" in line for line in lines),
+        "a later check only asks whether the server is ready": again == 0 and quiet == "" and later == [probe],
+        "a server that stops is unhealthy again": ended != 0,
+        "no password is in the output or in a command line": not any(
+            value in text for value in passwords for text in (refused_output, output, log.read_text())
+        ),
+    }
+
+
+@case("catalog_unhealthy_database", timings={"health_wait": 1.5})
+def catalog_unhealthy_database(env: Env) -> dict[str, bool]:
+    """A database whose health check refuses the limited account fails the start with the last line of that check, and no password is in the message."""
+    from scripts.infrastructure import secret_store
+
+    password = env.stand_in.values[secret_store.POLARIS_DB_PASSWORD]
+    env.daemon.health_status = "starting"
+    env.daemon.health_output = f"NOTICE: password {password}\npostgres_databases: setup refused: 1 object(s) of polaris_schema, {password}\n"
+    catalog_script(env)
+    env.start()
+    phase = catalog_up(env)
+    error = str(env.state()["launcher"]["catalog"].get("error"))
+    created = {c["Labels"].get("hai.service") for c in env.daemon.create_bodies.values()}
+    env.daemon.health_status, env.daemon.health_output = "healthy", ""
+    again = catalog_up(env)
+    return {
+        "the start fails and the catalog is down": phase == "down",
+        "the error names the service and the last line of its health check": "polaris-db was not healthy within" in error
+        and f"postgres_databases: setup refused: 1 object(s) of polaris_schema, {launcher.REDACTION_MARK}" in error,
+        "only the last line is in the error": "NOTICE" not in error,
+        "no password is in the registry or the error": password not in error and not files_holding([password], [env.registry], 0),
+        "the bootstrap and Polaris were never created": created & set(launcher.Launcher.SERVICE_ORDER) == {"polaris-db"},
+        "the next start repeats the check and comes up": again == "up",
+    }
+
+
 @case("embedded_credential_redaction")
 def embedded_credential_redaction(env: Env) -> dict[str, bool]:
     """A one-time bootstrap that prints the root secret it received inside an argument and the three-character database password it holds in its
@@ -5311,7 +5427,7 @@ def embedded_credential_redaction(env: Env) -> dict[str, bool]:
     root = "root-" + os.urandom(8).hex()
     short = "q" + os.urandom(1).hex()
     env.stand_in.values[secret_store.POLARIS_ROOT_SECRET] = root
-    env.stand_in.values[secret_store.POSTGRES_PASSWORD] = short
+    env.stand_in.values[secret_store.POLARIS_DB_PASSWORD] = short
 
     def leak(container: dict[str, Any]) -> None:
         if container["Config"]["Labels"].get("hai.service") == "polaris-bootstrap":
@@ -7546,7 +7662,9 @@ def render_templates(env: Env) -> dict[str, bool]:
         f["memory"] == 256 * 1024**2
         and f["mounts"] == compose_service_mounts("polaris-db", home)
         and f["env"]["POSTGRES_PASSWORD"] == secrets_file["POSTGRES_PASSWORD"]
-        and f["body"]["Healthcheck"]["Test"][:2] == ["CMD", "pg_isready"]
+        and f["env"]["POLARIS_DB_PASSWORD"] == secrets_file["POLARIS_DB_PASSWORD"]
+        and f["body"]["Healthcheck"]["Test"] == ["CMD", "sh", "/opt/hai/account_health.sh"]
+        and {(str(ROOT / source), f"/opt/hai/{Path(source).name}", True) for source in LOCAL_ACCOUNT_FILES} <= f["mounts"]
         # No entrypoint is sent, so the image's docker-entrypoint.sh runs: the daemon reads an empty list as "clear it" (A83).
         and "Entrypoint" not in f["body"]
         and f["body"]["NetworkingConfig"]["EndpointsConfig"][network]["Aliases"] == ["polaris-db"]
@@ -7736,11 +7854,17 @@ def render_templates(env: Env) -> dict[str, bool]:
         and credential_free(f)
     )
     requests_before = len(env.stand_in.requests())
-    renderer.recording = set()
-    render("catalog_service", [], {"service": "polaris-db"})
-    asked, renderer.recording = renderer.recording, None
-    out["a recording render reads no secret and names the one the service needs"] = len(env.stand_in.requests()) == requests_before and asked == {
-        launcher.COMPOSE_SECRETS["POSTGRES_PASSWORD"]
+    asked: dict[str, set[str]] = {}
+    for service in launcher.Launcher.SERVICE_ORDER:
+        renderer.recording = set()
+        render("catalog_service", [], {"service": service}, image_entrypoint=("/opt/polaris/entry",))
+        asked[service], renderer.recording = renderer.recording, None
+    out["a recording render reads no secret and names the ones each service needs, the administrator password for the database only"] = len(
+        env.stand_in.requests()
+    ) == requests_before and asked == {
+        "polaris-db": {launcher.COMPOSE_SECRETS["POSTGRES_PASSWORD"], launcher.COMPOSE_SECRETS["POLARIS_DB_PASSWORD"]},
+        "polaris-bootstrap": {launcher.COMPOSE_SECRETS["POLARIS_DB_PASSWORD"], launcher.COMPOSE_SECRETS["POLARIS_CLIENT_SECRET"]},
+        "polaris": {launcher.COMPOSE_SECRETS["POLARIS_DB_PASSWORD"]},
     }
     # A template that only an AWS task runs has no container on this route: the render refuses it by name, and that refusal is what the case checks.
     aws_only = {"drift_job": "the drift job runs only as the AWS drift task (infra/jobs/drift.tf); the Docker route has no container for it"}
@@ -8828,6 +8952,7 @@ def catalog_client(env: Env) -> dict[str, bool]:
     issued = {"clientId": "issued-reader-" + os.urandom(6).hex(), "clientSecret": "issued-secret-" + os.urandom(6).hex()}
     first_use = (
         secret_store.POSTGRES_PASSWORD,
+        secret_store.POLARIS_DB_PASSWORD,
         secret_store.POLARIS_ROOT_SECRET,
         secret_store.POLARIS_READER_CLIENT_ID,
         secret_store.POLARIS_READER_CLIENT_SECRET,
@@ -8924,6 +9049,11 @@ def catalog_client(env: Env) -> dict[str, bool]:
         interrupted = refusal_text(catalog.credentials)
         interrupted_writes = env.stand_in.writes() - writes_before_interruption
         interrupted_stored = secret_store.POLARIS_ROOT_SECRET in env.stand_in.values
+        # A volume from before the limited account: its administrator password and its root secret are stored, the new password is not.
+        env.stand_in.values[secret_store.POLARIS_ROOT_SECRET] = "stored-" + os.urandom(4).hex()
+        older_refused = refusal_text(catalog.credentials)
+        older_made = env.stand_in.values.pop(secret_store.POLARIS_DB_PASSWORD, "")
+        env.stand_in.values.pop(secret_store.POLARIS_ROOT_SECRET)
         (state / "polaris_db" / "PG_VERSION").unlink()
         env.stand_in.values.pop(secret_store.POSTGRES_PASSWORD)
         denied = refusal_text(create_denied)
@@ -8999,12 +9129,13 @@ def catalog_client(env: Env) -> dict[str, bool]:
         "an initialized database with no bootstrap marker and no root secret (an interruption after the realm was created) is refused and creates nothing": (
             interrupted is not None and secret_store.POLARIS_ROOT_SECRET in interrupted and not interrupted_writes and not interrupted_stored
         ),
+        "an existing volume without the password of the limited account gets a new one and is not refused": older_refused is None and bool(older_made),
         "a missing create permission failed and named the secret": denied is not None and secret_store.POSTGRES_PASSWORD in denied,
         "no secret value is in any message": not any(value in text for value in values for text in [str(denied), *outputs.values()]),
         "the launcher refused to start a service with a missing secret and created no container after its startup": refused_start.get("phase") == "down"
         and not refused_creates,
         "the failed service attempt names the missing secret as its cause": any(
-            f"secret {secret_store.POSTGRES_PASSWORD} is missing or empty" in detail and "set up the catalog first" in detail for detail in refusals
+            f"secret {secret_store.POLARIS_DB_PASSWORD} is missing or empty" in detail and "set up the catalog first" in detail for detail in refusals
         ),
         "no file under the repository or the scratch folder holds a secret value": not files_holding(
             values, [ROOT, env.temp, Path(tempfile.gettempdir())], began
@@ -11784,6 +11915,9 @@ ALL_CASES = (
     dbt_and_silver_clients,
     catalog_client,
     container_output_redaction,
+    catalog_from_another_compose_file,
+    catalog_database_account_health,
+    catalog_unhealthy_database,
     embedded_credential_redaction,
     daemon_error_text,
     secret_fetch_stall,

@@ -146,6 +146,7 @@ INPUT_CHUNK = 16 * 1024
 DEFAULT_IMAGE_LABEL = "hai.deadline_entrypoint"
 DEFAULT_IMAGE_IMPLEMENTATION = "hai.deadline_implementation"
 CAPTURE_LIMIT = 32 * 1024 * 1024
+HEALTH_LINE_LIMIT = 300
 EXCHANGE_BUDGET = 1.0
 EXCHANGE_BUDGET_CAP = 4.0
 PROBE_BUDGET = 1.0
@@ -846,6 +847,7 @@ INTERPOLATION = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?:(:?[-?])([^}]*))?\}"
 SIZE_UNITS = {"b": 1, "k": 1024, "m": 1024**2, "g": 1024**3}
 COMPOSE_ENV_NAMES = (
     "POSTGRES_PASSWORD",
+    "POLARIS_DB_PASSWORD",
     "POLARIS_CLIENT_ID",
     "POLARIS_CLIENT_SECRET",
     "POLARIS_READER_CLIENT_ID",
@@ -869,6 +871,7 @@ STACK_SECRETS = {
 SQL_ALCHEMY_CONN = "AIRFLOW_SQL_ALCHEMY_CONN"
 COMPOSE_SECRETS = {
     "POSTGRES_PASSWORD": secret_store.POSTGRES_PASSWORD,
+    "POLARIS_DB_PASSWORD": secret_store.POLARIS_DB_PASSWORD,
     "POLARIS_CLIENT_SECRET": secret_store.POLARIS_ROOT_SECRET,
     "POLARIS_READER_CLIENT_ID": secret_store.POLARIS_READER_CLIENT_ID,
     "POLARIS_READER_CLIENT_SECRET": secret_store.POLARIS_READER_CLIENT_SECRET,
@@ -2870,7 +2873,9 @@ class Renderer:
     def render_service(self, inp: RenderInput, service: str, registry_id: str) -> Rendered:
         """One catalog service container from the Compose model."""
         values = self.compose_values(self.service_names(service), inp.values)
-        secrets_in_use: dict[str, str] = {name: values[name] for name in ("POSTGRES_PASSWORD", "POLARIS_CLIENT_SECRET") if name in values}
+        secrets_in_use: dict[str, str] = {
+            name: values[name] for name in ("POSTGRES_PASSWORD", "POLARIS_DB_PASSWORD", "POLARIS_CLIENT_SECRET") if name in values
+        }
         raw = self.compose.service(service)
         env = self.compose.environment(service, values)
         command = [interpolate(str(part), values) for part in raw.get("command") or []]
@@ -7538,12 +7543,19 @@ class Launcher:
             raise LauncherError("foreign legacy containers exist; the owner reconciles them first", "refused")
         if refusal := self.catalog_checkout_refusal():
             raise LauncherError(refusal, "refused")
+        compose_digest = self.catalog_compose_digest()
         if catalog["phase"] in ("up", "starting"):
+            if catalog.get("compose_digest") != compose_digest:
+                raise LauncherError(
+                    "the catalog services were started from another docker-compose.yaml; stop them (python -m scripts.lakehouse.catalog down) and start again",
+                    "refused",
+                )
             return {"phase": catalog["phase"]}
         if catalog["phase"] == "tearing_down":
             raise LauncherError("the catalog is being torn down", "refused")
         ctx.state["launcher"]["catalog"] = {
             "id": ctx.key,
+            "compose_digest": compose_digest,
             "phase": "starting",
             "step": "limits",
             "services": {},
@@ -7554,6 +7566,11 @@ class Launcher:
         }
         self.spawn("catalog:limits", "cataloglimits", self.compute_catalog_limits)
         return {"phase": "starting"}
+
+    def catalog_compose_digest(self) -> str:
+        """The digest of the catalog services' definitions in the Compose file, before any value is filled in."""
+        model = self.compose_for(self.cfg.root)
+        return hashlib.sha256(json.dumps([model.service(service) for service in self.SERVICE_ORDER], sort_keys=True).encode()).hexdigest()
 
     def compute_catalog_limits(self) -> dict[str, int]:
         """Worker: each long-running service's limit, its share of the plan's free memory (Polaris 25%, its database 10%)."""
@@ -7672,11 +7689,12 @@ class Launcher:
                 return
             started = catalog.setdefault("waiting_since", {}).setdefault(service, time.time())
             if time.time() - started > self.timings.health_wait:
-                self.fail_catalog(catalog, f"{service} was not healthy within {self.timings.health_wait:.0f} s")
+                last = f"; last health check: {health[service]}" if health.get(service) else ""
+                self.fail_catalog(catalog, f"{service} was not healthy within {self.timings.health_wait:.0f} s{last}")
                 return
-            container_id = attempt["container_id"]
+            container_id, secrets = attempt["container_id"], self.attempt_secrets(state, attempt)
             health_key = self.operation_key(f"health:{service}", catalog)
-            actions.append(lambda: self.spawn(health_key, "health", self.read_health, container_id))
+            actions.append(lambda: self.spawn(health_key, "health", self.read_catalog_health, container_id, secrets))
 
     def record_network_op(self, state: dict[str, Any], kind: str, network: str | None = None, name: str | None = None) -> str:
         """Record a network operation with the identity it acts on (the network name, and the ID for a removal)."""
@@ -7786,6 +7804,18 @@ class Launcher:
         """Worker: the container's health status."""
         info = self.docker.inspect(container_id)
         return "gone" if info is None else str(((info.get("State") or {}).get("Health") or {}).get("Status", "none"))
+
+    def read_catalog_health(self, container_id: str, secrets: SecretSources) -> str:
+        """Worker: the container's health status. One that is not healthy is followed by the last line of its last health check, with the container's
+        credentials redacted, because that line names the cause and is gone with the container."""
+        info = self.docker.inspect(container_id)
+        health = ((info or {}).get("State") or {}).get("Health") or {}
+        status = "gone" if info is None else str(health.get("Status", "none"))
+        checks = health.get("Log") or []
+        if status == "healthy" or not checks:
+            return status
+        lines = redact(str(checks[-1].get("Output") or ""), container_secrets(info, secrets, self.key)).strip().splitlines()
+        return f"{status}, {lines[-1][:HEALTH_LINE_LIMIT]}" if lines else status
 
     def on_health(self, key: str, outcome: str, value: Any) -> None:
         """Record a service's health."""

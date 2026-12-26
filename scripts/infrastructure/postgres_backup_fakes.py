@@ -199,6 +199,12 @@ else:
 """
 
 
+PG_ISREADY = """#!/bin/sh
+echo "pg_isready $PGHOST $PGUSER $3" >> "$FAKE_LOG"
+[ -z "${FAKE_NOT_READY:-}" ]
+"""
+
+
 class TrackedBody:
     """A response body that records the size of every read, so a case can prove that a dump is read in bounded chunks."""
 
@@ -290,10 +296,10 @@ def fake_dump(tables: int) -> bytes:
 
 
 def install_fakes(folder: Path) -> Path:
-    """Write the three fake programs into ``folder/bin`` and return that folder."""
+    """Write the four fake programs into ``folder/bin`` and return that folder."""
     bin_folder = folder / "bin"
     bin_folder.mkdir(parents=True, exist_ok=True)
-    for name, text in (("pg_dump", PG_DUMP), ("pg_restore", PG_RESTORE), ("psql", PSQL)):
+    for name, text in (("pg_dump", PG_DUMP), ("pg_restore", PG_RESTORE), ("psql", PSQL), ("pg_isready", PG_ISREADY)):
         path = bin_folder / name
         path.write_text(text, encoding="utf-8")
         path.chmod(path.stat().st_mode | stat.S_IXUSR)

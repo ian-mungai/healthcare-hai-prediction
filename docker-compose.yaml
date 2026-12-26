@@ -10,8 +10,9 @@ x-polaris-database: &polaris-database
   POLARIS_PERSISTENCE_TYPE: relational-jdbc
   POLARIS_PERSISTENCE_RELATIONAL_JDBC_DATABASE_TYPE: postgresql
   QUARKUS_DATASOURCE_JDBC_URL: jdbc:postgresql://polaris-db:5432/polaris
-  QUARKUS_DATASOURCE_USERNAME: polaris
-  QUARKUS_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:?run through scripts/lakehouse/catalog.py}
+  # The limited account that owns the schema of Polaris only. The administrator password stays in polaris-db.
+  QUARKUS_DATASOURCE_USERNAME: polaris_service
+  QUARKUS_DATASOURCE_PASSWORD: ${POLARIS_DB_PASSWORD:?run through scripts/lakehouse/catalog.py}
 
 x-aws-profile: &aws-profile
   type: bind
@@ -27,16 +28,22 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run through scripts/lakehouse/catalog.py}
       POSTGRES_DB: polaris
       POSTGRES_INITDB_ARGS: --encoding UTF8 --data-checksums
+      # Read by pg_databases.sh, which the health check runs once per container: the account of the Polaris service and the one database.
+      POLARIS_DB_PASSWORD: ${POLARIS_DB_PASSWORD:?run through scripts/lakehouse/catalog.py}
+      PG_ROLES: polaris_service:POLARIS_DB_PASSWORD
+      PG_DATABASES: polaris:polaris
     # Computed by scripts/lakehouse/catalog.py from the memory free when the service starts; kept for its life.
     mem_limit: ${POLARIS_DB_MEMORY_LIMIT:?run through scripts/lakehouse/catalog.py}
     volumes:
       # The catalog database lives in the ignored data/lakehouse/ folder, so recreating the container keeps the tables.
       - ./data/lakehouse/polaris_db:/var/lib/postgresql/data
-      - ./services/lakehouse/polaris/create-polaris-schema.sql:/docker-entrypoint-initdb.d/create-polaris-schema.sql:ro
+      - ./infra/services/scripts/pg_databases.sh:/opt/hai/pg_databases.sh:ro
+      - ./services/lakehouse/polaris/account_health.sh:/opt/hai/account_health.sh:ro
     healthcheck:
-      test: ["CMD", "pg_isready", "-U", "polaris", "-d", "polaris"]
+      # Healthy only after the account and its schema are set up, so the bootstrap and Polaris wait for them.
+      test: ["CMD", "sh", "/opt/hai/account_health.sh"]
       interval: 5s
-      timeout: 2s
+      timeout: 60s
       retries: 15
 
   polaris-bootstrap:

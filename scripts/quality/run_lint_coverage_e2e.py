@@ -421,14 +421,6 @@ SAMPLES = (
         "format %d has arg",
         support=(("services/probe/second.go", "package main\n\nfunc main() {}\n"),),
     ),
-    Sample(
-        "sql_postgres",
-        "sqlfluff",
-        "services/lakehouse/polaris/create-polaris-schema.sql",
-        "CREATE SCHEMA IF NOT EXISTS polaris_schema;\n",
-        "create schema if not exists polaris_schema;\n",
-        "CP01",
-    ),
     Sample("sql_duckdb", "sqlfluff", "services/analytics/resources.sql", "SELECT 1 AS id\n", "select 1 as id\n", "CP01"),
     Sample(
         "sql_duckdb_cli_masking",
@@ -451,7 +443,6 @@ SAMPLES = (
         )
         for name, path, small in (
             ("sql_size_skip_model", "dbt/models/probe.sql", "select 1 as id\n"),
-            ("sql_size_skip_postgres", "services/lakehouse/polaris/create-polaris-schema.sql", "create schema if not exists polaris_schema;\n"),
             ("sql_size_skip_masked_cli", "services/analytics/resources.sql", ".output /dev/null\nselect 1 as id;\n"),
         )
     ),

@@ -414,7 +414,8 @@ def gold_publish_sentinel(env: Env) -> dict[str, bool]:
         env.wait(started(env, launch), 20, launch)
         stop_launch(env, client, principal, launch)
     writer, reader = env.secret_values["POLARIS_GOLD_WRITER_CLIENT_SECRET"], env.secret_values["POLARIS_READER_CLIENT_SECRET"]
-    root, database = env.secret_values["POLARIS_CLIENT_SECRET"], env.secret_values["POSTGRES_PASSWORD"]
+    root = env.secret_values["POLARIS_CLIENT_SECRET"]
+    databases = (env.secret_values["POSTGRES_PASSWORD"], env.secret_values["POLARIS_DB_PASSWORD"])
     bodies = {
         (c["Labels"].get("hai.template"), c["Labels"].get("hai.launch")): c
         for c in env.daemon.create_bodies.values()
@@ -436,9 +437,9 @@ def gold_publish_sentinel(env: Env) -> dict[str, bool]:
     return {
         "the writer secret is in the writer jobs only": where(writer) == {"gold_publish:w1", "gold_publish:w2"},
         "the reader secret is in the reconcile job only": where(reader) == {"gold_publish:r1"},
-        "the root secret and the database password are in no gold specification": not where(root) and not where(database),
+        "the root secret and the database passwords are in no gold specification": not any(where(secret) for secret in (root, *databases)),
         "each secret sits only in POLARIS_CLIENT_SECRET": only_in_secret_variable(writer) and only_in_secret_variable(reader),
-        "no secret value is in the registry, the launcher log or the case folders": not any(value in texts for value in (writer, reader, root, database)),
+        "no secret value is in the registry, the launcher log or the case folders": not any(value in texts for value in (writer, reader, root, *databases)),
         "the export specification holds no AWS or catalog variable": all(
             not any(entry.startswith(("AWS", "POLARIS")) for entry in body["Env"]) for (template, _), body in bodies.items() if template == "gold_export"
         ),

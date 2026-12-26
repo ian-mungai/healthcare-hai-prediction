@@ -147,6 +147,7 @@ class FakeDocker:
         self.on_start: Callable[[dict[str, Any]], None] | None = None
         self.health_delay = 0.2
         self.health_status = "healthy"
+        self.health_output = ""
         self.fail_remove = 0
         self.fail_list = False
         self.connect_refusals: list[tuple[int, str]] = []
@@ -579,7 +580,8 @@ class FakeDocker:
         """Mark a running container with a health check healthy (or as the test set)."""
         with self.lock:
             if container["State"]["Running"] and container["State"]["Health"] is not None:
-                container["State"]["Health"] = {"Status": self.health_status}
+                log = [{"ExitCode": int(self.health_status != "healthy"), "Output": self.health_output}] if self.health_output else []
+                container["State"]["Health"] = {"Status": self.health_status, "Log": log}
 
     def finish(self, container: dict[str, Any], code: int, action: str = "die") -> None:
         """End a running container with an exit code."""
