@@ -451,6 +451,16 @@ REFUSED_KEY_OPTIONS = {
     "--jobs --before-data-key apply example.tfplan": "no jobs apply takes it",
     "--before-data-key validate": "for a plan or an apply",
     "--before-data-key --data-key-cutover plan": "give only one of the two options",
+    "--new-account --new-account apply": "Select --new-account once",
+    **{
+        f"{options} --new-account apply": "takes no other option"
+        for options in ("--iam", "--jobs", "--before-data-key", "--data-key-cutover", "--mlflow-retention", "--disable-state-protection")
+    },
+    # The option makes its own plan: it takes no plan of the caller, and so no plan of another checkout or of another time.
+    **{
+        f"--new-account {action}": "makes the plan itself"
+        for action in ("validate", "plan", "plan -out=example.tfplan", "apply example.tfplan", "apply -auto-approve", "apply -refresh=false")
+    },
     "--admin-profile example_admin --before-data-key review-key example.tfplan": "takes no option but --data-key-cutover",
     "--admin-profile example_admin --mlflow-retention apply-key example.tfplan": "takes no option but --data-key-cutover",
 }
@@ -512,6 +522,70 @@ def test_wrapper_preserves_explicit_options_without_inherited_arguments(
     check(terraform_arguments[0].startswith("-chdir="), 'terraform_arguments[0].startswith("-chdir=")')
     if action == "apply":
         check("--check-plan" in output[: output.index("terraform")], '"--check-plan" in output[: output.index("terraform")]')
+
+
+@pytest.mark.parametrize(
+    "answer", ["apply\n", "apply\nmore", "apply", " apply\n", "apply \n", "\tapply\n", "apply\t\n", "yes\n", "Apply\n", "apply now\n", "\n", ""]
+)
+def test_the_first_storage_apply_makes_its_own_plan_and_applies_it_after_the_typed_word(
+    answer: str, tmp_path: Path, wrapper_environment: dict[str, str]
+) -> None:
+    """The calls of ``--new-account apply`` in their order: the render, the plan into a file of the wrapper, the checks of that file and, only after the typed
+    word, the apply of that same file. The word counts only as a whole line without a blank beside it: an input that ends before the end of that line applies
+    nothing."""
+    script = Path(__file__).resolve().parents[1] / "scripts" / "infrastructure" / "terraform.sh"
+    calls = tmp_path / "calls.txt"
+    for name in ("example_python", "terraform"):
+        stub = tmp_path / name
+        stub.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "{name} $*" >> "{calls}"\n', encoding="utf-8")
+        stub.chmod(0o700)
+    wrapper_environment.update({"PYTHON_BIN": str(tmp_path / "example_python"), "PATH": f"{tmp_path}{os.pathsep}{wrapper_environment['PATH']}"})
+    result = run_command("/bin/bash", [str(script), "--new-account", "apply"], env=wrapper_environment, timeout=60, input_text=answer)
+    made = calls.read_text(encoding="utf-8").splitlines()
+    saved = made[1].rsplit("-out=", 1)[-1]
+    infra = f"-chdir={script.parents[2] / 'infra'}"
+    render = "example_python -m scripts.infrastructure.render_project_config --stack storage --new-account --verify-identity"
+    expected = [
+        render,
+        f"terraform {infra} plan -input=false -out={saved}",
+        f"{render} --check-plan {saved}",
+        f"example_python -m scripts.infrastructure.data_key_cutover check-apply {saved}",
+    ]
+    applied = answer.startswith("apply\n")
+    check(made == [*expected, *([f"terraform {infra} apply -input=false {saved}"] if applied else [])], f"the calls after {answer!r}: {made}")
+    check(result.returncode == (0 if applied else 1), f"exit {result.returncode} after {answer!r}: {result.stderr}")
+    check(applied or "Not applied" in result.stderr, f"the refusal says that nothing was applied: {result.stderr}")
+    check(saved.startswith("/") and saved.endswith(".tfplan") and not Path(saved).parent.exists(), f"the plan file of the wrapper is gone afterwards: {saved}")
+
+
+@pytest.mark.parametrize("failing", ["example_python", "terraform"])
+def test_the_first_storage_apply_stops_at_the_first_refusal(failing: str, tmp_path: Path, wrapper_environment: dict[str, str]) -> None:
+    """A refused render and a failed plan each end the run before the next call: nothing is asked and nothing is applied."""
+    script = Path(__file__).resolve().parents[1] / "scripts" / "infrastructure" / "terraform.sh"
+    calls = tmp_path / "calls.txt"
+    for name in ("example_python", "terraform"):
+        stub = tmp_path / name
+        stub.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "{name}" >> "{calls}"\nexit {2 if name == failing else 0}\n', encoding="utf-8")
+        stub.chmod(0o700)
+    wrapper_environment.update({"PYTHON_BIN": str(tmp_path / "example_python"), "PATH": f"{tmp_path}{os.pathsep}{wrapper_environment['PATH']}"})
+    result = run_command("/bin/bash", [str(script), "--new-account", "apply"], env=wrapper_environment, timeout=60, input_text="apply\n")
+    made = calls.read_text(encoding="utf-8").splitlines()
+    check(made == ["example_python", "terraform"][: 1 if failing == "example_python" else 2], f"the calls when {failing} fails: {made}")
+    check(result.returncode == 2 and "Type" not in result.stdout, f"exit {result.returncode}, and no question: {result.stdout}")
+
+
+def test_a_first_storage_apply_that_stops_names_the_way_back(tmp_path: Path, wrapper_environment: dict[str, str]) -> None:
+    """The option does not go on with an apply that stopped. The wrapper ends with the exit code of Terraform and says where the way back is written."""
+    script = Path(__file__).resolve().parents[1] / "scripts" / "infrastructure" / "terraform.sh"
+    (tmp_path / "example_python").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+    (tmp_path / "terraform").write_text('#!/usr/bin/env bash\nfor word in "$@"; do [[ "$word" != apply ]] || exit 7; done\n', encoding="utf-8")
+    for name in ("example_python", "terraform"):
+        (tmp_path / name).chmod(0o700)
+    wrapper_environment.update({"PYTHON_BIN": str(tmp_path / "example_python"), "PATH": f"{tmp_path}{os.pathsep}{wrapper_environment['PATH']}"})
+    result = run_command("/bin/bash", [str(script), "--new-account", "apply"], env=wrapper_environment, timeout=60, input_text="apply\n")
+    check(result.returncode == 7, f"the exit code of the apply: {result.returncode}: {result.stderr}")
+    named = "does not go on with an apply that stopped" in result.stderr and "docs/terraform_state_migration.md" in result.stderr
+    check(named and "way back after a first apply that stopped" in result.stderr, f"the way back is named: {result.stderr}")
 
 
 @pytest.mark.parametrize(
@@ -1262,6 +1336,30 @@ def test_the_before_key_guard_names_every_key_resource_of_the_storage_stack() ->
         declared and declared == set(renderer.DATA_KEY_RESOURCES),
         f"the guard reads the key resources infra/kms.tf declares: {declared} {renderer.DATA_KEY_RESOURCES}",
     )
+
+
+def test_the_first_storage_apply_names_every_resource_of_the_main_file() -> None:
+    text = (Path(__file__).resolve().parents[1] / "infra" / "main.tf").read_text(encoding="utf-8")
+    declared = {f"{kind}.{name}" for kind, name in re.findall(r'^resource "(\w+)" "(\w+)"', text, re.MULTILINE)}
+    check(
+        len(declared) == 7 and declared == renderer.FIRST_STORAGE_RESOURCES,
+        f"the first apply of a new account creates what infra/main.tf declares: {declared ^ renderer.FIRST_STORAGE_RESOURCES}",
+    )
+
+
+@pytest.mark.parametrize("stack", ["iam", "both", "dvc"])
+def test_cli_the_first_storage_apply_belongs_to_the_storage_stack(
+    environment: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], stack: str
+) -> None:
+    """The wrapper refuses the option for another stack. A direct call of the renderer is refused too, before any read and any write."""
+    (tmp_path / ".env").write_text("\n".join(f"{key}={value}" for key, value in environment.items()), encoding="utf-8")
+    monkeypatch.setattr(renderer, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(renderer, "run_command", lambda program, *_args, **_kwargs: pytest.fail(f"a refused render starts {program}"))
+    monkeypatch.setattr(sys, "argv", ["renderer", "--stack", stack, "--new-account"])
+    with pytest.raises(SystemExit):
+        renderer.main()
+    check("--new-account needs --stack storage" in capsys.readouterr().err, "the refusal names the option")
+    check([path.name for path in tmp_path.iterdir()] == [".env"], "a refused render writes nothing")
 
 
 def test_cli_iam_render_always_reads_the_key_and_refuses_the_before_key_option(

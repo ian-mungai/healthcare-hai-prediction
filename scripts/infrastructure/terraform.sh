@@ -12,6 +12,7 @@ mlflow_retention=false
 athena_retention=false
 data_key_cutover=false
 before_data_key=false
+new_account=false
 prometheus_retention=false
 state_admin=""
 access_logging=""
@@ -49,6 +50,11 @@ while [[ $# -gt 0 ]]; do
     --before-data-key)
       [[ "$before_data_key" == false ]] || { printf 'Select --before-data-key once.\n' >&2; exit 2; }
       before_data_key=true
+      shift
+      ;;
+    --new-account)
+      [[ "$new_account" == false ]] || { printf 'Select --new-account once.\n' >&2; exit 2; }
+      new_account=true
       shift
       ;;
     --prometheus-history-retention)
@@ -120,6 +126,13 @@ while [[ $# -gt 0 ]]; do
     *) break ;;
   esac
 done
+if [[ "$new_account" == true ]]; then
+  # The first storage apply of a new, empty account, which works only from nothing (docs/terraform_state_migration.md, first storage of a new account).
+  [[ "$stack" == storage && -z "$admin_profile$state_admin$access_logging" && "$data_key_cutover$before_data_key$disable_state_protection" == falsefalsefalse && "$mlflow_retention$athena_retention$prometheus_retention" == falsefalsefalse ]] || {
+    printf -- '--new-account is for the first storage apply of a new, empty AWS account and takes no other option.\n' >&2
+    exit 2
+  }
+fi
 if [[ "$mlflow_retention" == true ]]; then
   [[ "$stack" == storage ]] || { printf 'The MLflow retention rule belongs to the storage stack: use it without --iam, --platform, --services, --jobs or --alerts.\n' >&2; exit 2; }
 fi
@@ -188,6 +201,10 @@ case "$action" in
 esac
 if [[ "$before_data_key" == true && ( "$action" == validate || ( "$stack" == jobs && "$action" != plan ) ) ]]; then
   printf -- '--before-data-key is for a plan or an apply of the storage stack and for a plan of the jobs stack: a job without the data key could write nothing, so no jobs apply takes it.\n' >&2
+  exit 2
+fi
+if [[ "$new_account" == true && ( "$action" != apply || $# -ne 0 ) ]]; then
+  printf -- '--new-account takes the action apply and nothing after it: it makes the plan itself, shows it and asks before it applies it.\n' >&2
   exit 2
 fi
 if [[ ( "$keep_launch_hold" == true || -n "$continue_token" ) && ( "$stack" != services || "$action" != apply ) ]]; then
@@ -262,6 +279,9 @@ fi
 if [[ "$stack" == storage && "$before_data_key" == true ]]; then
   render_args+=(--before-data-key)
 fi
+if [[ "$stack" == storage && "$new_account" == true ]]; then
+  render_args+=(--new-account)
+fi
 if [[ "$stack" == storage && "$prometheus_retention" == true ]]; then
   render_args+=(--prometheus-history-retention)
 fi
@@ -325,7 +345,7 @@ elif [[ -n "$admin_profile" ]]; then
   exit 2
 fi
 
-if [[ "$action" == apply ]]; then
+if [[ "$action" == apply && "$new_account" == false ]]; then
   [[ $# -eq 1 && "$1" != -* ]] || { printf 'Apply requires one reviewed saved-plan path.\n' >&2; exit 2; }
   plan_path="$1"
   if [[ "$plan_path" != /* ]]; then
@@ -361,7 +381,8 @@ if [[ "$action" != validate ]]; then
 fi
 
 state_admin_given="$state_admin"
-if [[ "$stack" == storage ]]; then
+if [[ "$stack" == storage && "$new_account" == false ]]; then
+  # With --new-account the renderer refuses every record of a deployment and every answer of S3 but the one that the bucket does not exist.
   # Once the owner approved the state administrator, every storage render carries it: a plan without it would remove the bucket's state statements and
   # lifecycle rules. A different --state-admin is refused. A plan or apply without an approved administrator is refused too when the live bucket already holds
   # the state protection (a checkout without the record), unless --disable-state-protection says that the protection goes on purpose.
@@ -381,7 +402,7 @@ if [[ "$stack" == storage && -n "$state_admin" ]]; then
   render_args+=(--state-admin "$state_admin")
 fi
 access_logging_given="$access_logging"
-if [[ "$stack" == storage ]]; then
+if [[ "$stack" == storage && "$new_account" == false ]]; then
   # Every storage render carries the access logging reader on record: a plan without it would remove the logging setting of the project bucket
   # (prevent_destroy in infra/logging.tf refuses that too) and the saved-plan check refuses a plan that lacks it. The reader of a pending record counts too,
   # because the apply that stopped may have made the setting. A different reader than the approved one is refused.
@@ -395,6 +416,17 @@ if [[ "$stack" == storage && -n "$access_logging" ]]; then
   render_args+=(--access-logging "$access_logging")
 fi
 unset AWS_PROFILE AWS_DEFAULT_PROFILE AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_SECURITY_TOKEN
+if [[ "$new_account" == true ]]; then
+  # The first storage apply takes no plan from its caller. It makes the plan here, from this checkout and from the inputs that it has just rendered from .env,
+  # so no plan of another checkout or of another time can be applied. Terraform prints the plan. The renderer then checks the plan file (--check-plan) and
+  # the apply below takes that same file, which goes when the run ends.
+  first_plan_folder="$(mktemp -d)"
+  trap 'rm -rf "$first_plan_folder"' EXIT
+  plan_path="$first_plan_folder/first_storage.tfplan"
+  "$python_bin" -m "$renderer" "${render_args[@]}"
+  terraform -chdir="$directory" plan -input=false -out="$plan_path"
+  render_args+=(--check-plan "$plan_path")
+fi
 # Services and alerts validation needs no rendered inputs or applied platform stack.
 if [[ ( "$stack" != services && "$stack" != alerts ) || "$action" != validate ]]; then
   "$python_bin" -m "$renderer" ${render_args[@]+"${render_args[@]}"}
@@ -452,6 +484,20 @@ if [[ "$action" == apply && "$stack" == storage && ( -n "$state_admin_given" || 
       exit 1
     }
   fi
+  exit 0
+fi
+if [[ "$new_account" == true ]]; then
+  # Every check of the plan above passed. Only the typed word applies it, as a whole line with no blank beside it: read fails on an input that ends before the end of its line.
+  printf 'Apply the plan above, the first storage of the account of .env? Type "apply" to continue: '
+  if ! IFS= read -r answer || [[ "$answer" != apply ]]; then
+    printf 'Not applied.\n' >&2
+    exit 1
+  fi
+  terraform -chdir="$directory" apply -input=false "$plan_path" || {
+    code=$?
+    printf -- '--new-account does not go on with an apply that stopped. Go back to nothing first: docs/terraform_state_migration.md (way back after a first apply that stopped).\n' >&2
+    exit "$code"
+  }
   exit 0
 fi
 if [[ "$action" == validate ]]; then

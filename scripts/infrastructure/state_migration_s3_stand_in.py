@@ -2,7 +2,7 @@
 
 Real Terraform and boto3 talk to it through ``AWS_ENDPOINT_URL_S3`` and ``AWS_ENDPOINT_URL_STS``, so the backend block, the lock file and the copy make the
 same calls they make against AWS. It answers path-style S3 requests (object PUT with ``If-None-Match``, GET, HEAD, DELETE, ListObjectsV2 and the versioning,
-policy, lifecycle, logging and tag reads, the policy, lifecycle and tag writes, and the policy read of other named buckets), the STS ``GetCallerIdentity``
+policy, lifecycle, logging and tag reads and writes, and the policy read of other named buckets), the STS ``GetCallerIdentity``
 query and the two public facts that the IAM plan reads (an SSM parameter and the EC2 instance type offerings). For the apply of the IAM stack it keeps the
 roles, their inline and attached policies, the managed policies and the identity provider that the administrator creates (``iam_call``). A permissions
 boundary must be one that the case put into ``iam_boundaries``. Each access key belongs to a role.
@@ -92,6 +92,29 @@ TRUSTED_SERVICES = {"dlm.amazonaws.com", "ecs-tasks.amazonaws.com"}
 HOST_IMAGE = "/aws/service/ecs/optimized-ami/amazon-linux-2023/arm64/recommended/image_id"
 # S3 keeps this setting of a lifecycle write beside the rules, and the AWS provider waits until a read answers it.
 MINIMUM_SIZE = "x-amz-transition-default-minimum-object-size"
+# The parts of a bucket that are there only once a client put them, by their query, each with the code that a read answers before that. S3 itself gives a new
+# bucket a public access block, ownership controls and a default encryption. The stand-in holds none until the first put, which the AWS provider reads as unset.
+UNSET = {
+    "publicAccessBlock": "NoSuchPublicAccessBlockConfiguration",
+    "ownershipControls": "OwnershipControlsNotFoundError",
+    "encryption": "ServerSideEncryptionConfigurationNotFoundError",
+    "cors": "NoSuchCORSConfiguration",
+    "website": "NoSuchWebsiteConfiguration",
+    "replication": "ReplicationConfigurationNotFoundError",
+    "object-lock": "ObjectLockConfigurationNotFoundError",
+}
+# The settings among them that a client puts whole. A read answers the document as it came.
+PUT_WHOLE = ("publicAccessBlock", "ownershipControls", "encryption")
+# What a bucket answers that nobody configured: the owner alone in its access control list, no transfer acceleration and the owner as the payer.
+FIXED = {
+    "acl": (
+        "<AccessControlPolicy><Owner><ID>stand-in</ID></Owner><AccessControlList><Grant>"
+        '<Grantee xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="CanonicalUser"><ID>stand-in</ID></Grantee>'
+        "<Permission>FULL_CONTROL</Permission></Grant></AccessControlList></AccessControlPolicy>"
+    ),
+    "accelerate": '<AccelerateConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"/>',
+    "requestPayment": '<RequestPaymentConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Payer>BucketOwner</Payer></RequestPaymentConfiguration>',
+}
 
 
 @dataclass(frozen=True)
@@ -117,6 +140,10 @@ class Faults:
     unavailable_once: set[str] = field(default_factory=set)
     # The first refusal of each named IAM or STS action loses its answer: the write breaks as a closed connection breaks it.
     broken_answer_once: set[str] = field(default_factory=set)
+    # What a bucket that does not exist answers. S3 answers 404 NoSuchBucket.
+    absent: tuple[int, str] = (404, "NoSuchBucket")
+    # The bucket settings, named by their query, whose write is denied, as S3 denies a write that no policy of the caller grants.
+    deny_setting: set[str] = field(default_factory=set)
 
 
 @dataclass
@@ -896,17 +923,17 @@ class Handler(BaseHTTPRequestHandler):
     def dispatch(self, role: str, method: str, name: str, key: str, query: dict[str, list[str]]) -> int:
         if name == S3_CONTROL and key.startswith("tags/"):
             # The policies of the project user hold none of the three S3 Control tag actions. On this answer the provider uses the bucket's own tag calls.
-            asked = {"GET": "ListTagsForResource", "POST": "TagResource", "DELETE": "UntagResource"}.get(method, method)
-            arn = self.bucket.identities.get(role, (ACCOUNT, role))[1]
-            error = f"<Error><Code>AccessDenied</Code><Message>User: {arn} is not authorized to perform: s3:{asked}</Message></Error>"
+            error = self.tag_denial(role, {"GET": "ListTagsForResource", "POST": "TagResource", "DELETE": "UntagResource"}.get(method, method))
             return self.reply(403, f"<ErrorResponse>{error}<RequestId>stand-in</RequestId></ErrorResponse>".encode())
+        if not self.bucket.name and not key and not query and method == "PUT":
+            return self.create_bucket(role, name)
         if name in self.bucket.other_policies and not key and method == "GET" and "policy" in query:
             policy = self.bucket.other_policies[name]
             if self.bucket.faults.deny_all or role in ("unknown", "anonymous"):
                 return self.error(403, "AccessDenied")
             return self.error(404, "NoSuchBucketPolicy") if policy is None else self.reply(200, json.dumps(policy).encode(), "application/json")
         if name != self.bucket.name:
-            return self.error(404, "NoSuchBucket")
+            return self.error(*self.bucket.faults.absent)
         if not key:
             return self.bucket_call(role, method, query)
         if not self.allowed(role, key):
@@ -970,14 +997,54 @@ class Handler(BaseHTTPRequestHandler):
                 return 200
             if method == "DELETE":
                 store.objects.pop(key, None)
+                if store.versioning == "Enabled":
+                    store.history.add(key)
                 return self.reply(204)
         self.refusal = f"MethodNotAllowed: {method} of an object"
         return self.error(405, "MethodNotAllowed")
+
+    def tag_denial(self, role: str, asked: str) -> str:
+        arn = self.bucket.identities.get(role, (ACCOUNT, role))[1]
+        return f"<Error><Code>AccessDenied</Code><Message>User: {arn} is not authorized to perform: s3:{asked}</Message></Error>"
+
+    def create_bucket(self, role: str, name: str) -> int:
+        """CreateBucket in an account that holds no bucket. A create that carries tags needs ``s3:TagResource``, which no policy of the project user holds: on
+        this answer the AWS provider creates the bucket without tags and writes them with the bucket's own tag call."""
+        store = self.bucket
+        body = self.read_body()
+        if store.faults.deny_all or role in ("unknown", "anonymous"):
+            return self.error(403, "AccessDenied")
+        if b"<Tags>" in body:
+            return self.reply(403, self.tag_denial(role, "TagResource").encode())
+        store.name, store.versioning, store.policy, store.lifecycle_document = name, "", None, None
+        store.tags, store.settings, store.lifecycle_minimum, store.logging, store.history = {}, {}, {}, None, set()
+        return self.reply(200, headers={"Location": f"/{name}"})
 
     def bucket_call(self, role: str, method: str, query: dict[str, list[str]]) -> int:
         store = self.bucket
         if store.faults.deny_all or role in ("unknown", "anonymous"):
             return self.error(403, "AccessDenied")
+        if self.headers.get("x-amz-expected-bucket-owner", store.owner) != store.owner:
+            return self.error(403, "AccessDenied")
+        if method == "DELETE" and not query:
+            # No policy of the project user holds s3:DeleteBucket, and S3 removes only a bucket without an object, an old version and a delete marker.
+            if role != "administrator":
+                return self.error(403, "AccessDenied")
+            if store.objects or store.history:
+                return self.error(409, "BucketNotEmpty")
+            store.name = ""
+            return self.reply(204)
+        if method == "PUT" and store.faults.deny_setting & query.keys():
+            self.read_body()
+            return self.error(403, "AccessDenied")
+        part = next((name for name in UNSET if name in query), None)
+        if method == "PUT" and (part in PUT_WHOLE or "versioning" in query):
+            body = self.read_body()
+            if part is None:
+                store.versioning = str(ElementTree.fromstring(body).findtext("{*}Status"))
+            else:
+                store.settings[part] = body
+            return self.reply(200)
         if method == "PUT" and ("policy" in query or "lifecycle" in query):
             body = self.read_body()
             if "policy" in query:
@@ -991,20 +1058,27 @@ class Handler(BaseHTTPRequestHandler):
             store.lifecycle_document = body
             store.lifecycle_minimum = {name: value for name in (MINIMUM_SIZE,) if (value := self.headers.get(name))}
             return self.reply(200, headers=store.lifecycle_minimum)
+        if method == "PUT" and "logging" in query:
+            sent = ElementTree.fromstring(self.read_body())
+            store.logging = (str(sent.findtext(".//{*}TargetBucket")), str(sent.findtext(".//{*}TargetPrefix")))
+            return self.reply(200)
         if method == "PUT" and "tagging" in query:
             sent = ElementTree.fromstring(self.read_body())
             store.tags = {str(tag.findtext("{*}Key")): str(tag.findtext("{*}Value")) for tag in sent.iterfind(".//{*}Tag")}
             return self.reply(204)
         if method == "HEAD" and not query:
-            return self.reply(200)
+            return self.reply(200, headers={"x-amz-bucket-region": "us-west-2"})
         if method != "GET":
             self.refusal = f"MethodNotAllowed: {method} of the bucket"
             return self.error(405, "MethodNotAllowed")
         if "versioning" in query:
-            return self.reply(
-                200,
-                f'<VersioningConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Status>{store.versioning}</Status></VersioningConfiguration>'.encode(),
-            )
+            # S3 sends no status for a bucket whose versioning was never set.
+            status = f"<Status>{store.versioning}</Status>" if store.versioning else ""
+            return self.reply(200, f'<VersioningConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">{status}</VersioningConfiguration>'.encode())
+        if part is not None:
+            return self.reply(200, store.settings[part]) if part in store.settings else self.error(404, UNSET[part])
+        if fixed := next((answer for name, answer in FIXED.items() if name in query), None):
+            return self.reply(200, fixed.encode())
         if "tagging" in query:
             tags = "".join(f"<Tag><Key>{escape(name)}</Key><Value>{escape(value)}</Value></Tag>" for name, value in store.tags.items())
             return self.reply(200, f'<Tagging xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><TagSet>{tags}</TagSet></Tagging>'.encode())
@@ -1055,9 +1129,14 @@ class StateBucket:
 
     def __init__(self, roles: dict[str, str], identities: dict[str, tuple[str, str]] | None = None, name: str = BUCKET) -> None:
         self.name = name
+        # The account that owns the bucket. A request that expects another owner is denied, as S3 does. An empty ``name`` is an account without a bucket.
+        self.owner = ACCOUNT
+        self.settings: dict[str, bytes] = {}
         self.roles = roles
         self.identities = identities or {}
         self.objects: dict[str, bytes] = {}
+        # The keys that a delete left an old version and a delete marker of, which S3 keeps while versioning is on.
+        self.history: set[str] = set()
         self.seen: list[Seen] = []
         self.refused: list[tuple[Seen, str]] = []
         self.faults = Faults()

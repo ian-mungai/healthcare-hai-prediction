@@ -52,7 +52,7 @@ The install script builds every environment with one Python 3.13 interpreter, th
 
    2. Create the project key when it does not exist yet. The IAM inputs name it. When the storage stack is already applied, follow the [owner order](docs/terraform_state_migration.md#owner-order) and then step 1 of the [data key cutover](docs/terraform_state_migration.md#data-key-cutover).
 
-      Stop here in a new AWS account. These steps change an applied storage stack. This repository has no command yet for its first apply: a plan with `--before-data-key` needs the applied stack. The wrapper refuses to apply a plan with the write denies before the key exists.
+      In a new, empty AWS account, do the [first storage of a new account](docs/terraform_state_migration.md#first-storage-of-a-new-account) and then the [order of a new account](docs/terraform_state_migration.md#order-of-a-new-account), which takes the place of the owner order. Go on with step 3 once the key exists. The wrapper refuses to apply a plan with the write denies before the key exists.
 
    3. Render the Terraform inputs: `.venv/bin/python -m scripts.infrastructure.render_project_config --stack both`. The command refuses while the storage state holds no key.
 

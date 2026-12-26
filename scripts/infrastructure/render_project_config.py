@@ -444,6 +444,87 @@ def storage_before_data_key(iam: Mapping[str, str], directory: Path) -> None:
     project_data_key_absent(result.stdout if result.returncode == 0 else None, iam)
 
 
+# The resources of infra/main.tf, which the first storage apply of a new account creates, by address. tests/test_project_config.py checks the list.
+FIRST_STORAGE_RESOURCES = frozenset(
+    {
+        "aws_s3_bucket.data",
+        "aws_s3_bucket_lifecycle_configuration.data",
+        "aws_s3_bucket_ownership_controls.data",
+        "aws_s3_bucket_policy.tls",
+        "aws_s3_bucket_public_access_block.data",
+        "aws_s3_bucket_server_side_encryption_configuration.data",
+        "aws_s3_bucket_versioning.data",
+    }
+)
+
+# The records of the state protection and of the data key in plans/state_migration/, beside the record of the move of each stack.
+DEPLOYMENT_RECORDS = ("state_protection", "data_key_cutover", "data_key_plan", "data_key_policy_plan")
+
+
+# The way on from each thing that --new-account refuses. The guide gives the commands.
+WAY_BACK = "do the steps of the way back after a first apply that stopped"
+DEPLOYED_WAY = "The storage stack is applied already: go on with the order of a new account or the owner order where the deployment stands"
+BACKEND_WAY = "Move infra/backend.tf aside and run this command again"
+STATE_WAY = f"When the first apply finished, go on with a plan with --before-data-key. When it stopped, {WAY_BACK}"
+WORKSPACE_WAY = "Use the default workspace and run this command again"
+BUCKET_WAY = (
+    f"When the bucket holds data, take the owner order in the checkout that holds its state. When a first apply that stopped left it, {WAY_BACK}. After a "
+    "denied read, apply the policies of the project user or, for a name of another account, take the steps for another bucket name. After any other answer, "
+    "run this command again later"
+)
+PLAN_WAY = "The plan comes from this checkout: use a clean checkout of a released commit and run this command again"
+
+
+def new_account_refusal(found: str, way_on: str) -> ConfigurationError:
+    """The refusal of ``--new-account``: what was found and the way on from there."""
+    return ConfigurationError(
+        f"--new-account makes the first storage of a new AWS account and works only from nothing: {found}. Nothing was applied. {way_on}. The steps are in "
+        "docs/terraform_state_migration.md (first storage of a new account)."
+    )
+
+
+def refuse_unless_nothing(root: Path, storage: Mapping[str, str]) -> None:
+    """Refuse unless the first storage apply starts from nothing: the checkout holds no record of a deployment, no backend and no state of the storage stack
+    and selects the default workspace, and no account holds the bucket of ``.env``. The option does not go on with a first apply that stopped, so it reads
+    neither a state nor a live bucket: a state file is refused whatever it holds, and so is every answer of S3 but the one that the bucket does not exist."""
+    from scripts.infrastructure import access_logging, state_migration, state_protection
+
+    names = (*DEPLOYMENT_RECORDS, *state_protection.STATE_STACKS)
+    records = [*(root / state_protection.RECORD.with_name(f"{name}.json") for name in names), root / access_logging.RECORD]
+    if held := [path.relative_to(root).as_posix() for path in records if os.path.lexists(path)]:
+        raise new_account_refusal(f"this checkout holds a record of a deployment ({', '.join(held)})", DEPLOYED_WAY)
+    directory = root / "infra"
+    for name, kind, way_on in (
+        ("backend.tf", "backend for its state", BACKEND_WAY),
+        (".terraform/terraform.tfstate", "backend for its state", DEPLOYED_WAY),
+        ("terraform.tfstate", "state", STATE_WAY),
+    ):
+        if os.path.lexists(directory / name):
+            raise new_account_refusal(f"the storage stack has a {kind} (infra/{name})", way_on)
+    try:
+        state_migration.terraform_environment()
+        state_migration.refuse_named_workspaces(directory)
+    except state_migration.Stopped as stopped:
+        raise new_account_refusal(str(stopped), WORKSPACE_WAY) from None
+    target = state_protection.Deployment(storage["aws_profile"], storage["aws_region"], storage["data_bucket_name"], storage["expected_account_id"])
+    if found := state_protection.bucket_found(target):
+        raise new_account_refusal(found, BUCKET_WAY)
+
+
+def first_storage_plan(plan: dict[str, Any]) -> None:
+    """Refuse a plan that is not exactly one create of each resource of ``infra/main.tf``. An output may be created or stay without a value. The wrapper made
+    ``plan`` in this run from a checkout without a state, so whatever else it holds comes from the configuration or from a state that appeared since."""
+    found = [f"{item.get('address')} {' '.join(item['change']['actions'])}" for item in plan.get("resource_changes", [])]
+    found += [
+        f"output {name} {' '.join(item['actions'])}" for name, item in plan.get("output_changes", {}).items() if item["actions"] not in (["create"], ["no-op"])
+    ]
+    wanted = [f"{name} create" for name in FIRST_STORAGE_RESOURCES]
+    if sorted(found) != sorted(wanted):
+        other = {f"{entry} twice" if found.count(entry) > 1 else entry for entry in found if entry not in wanted or found.count(entry) > 1}
+        other |= {f"no {entry}" for entry in wanted if entry not in found}
+        raise new_account_refusal(f"the plan is not exactly the seven creates of infra/main.tf ({', '.join(sorted(other))})", PLAN_WAY)
+
+
 def selected_services(services: object, allowed: tuple[str, ...] = ("host_root", "budget_alerts")) -> list[str]:
     """The service selection in the order of a Terraform set, or a refusal of any other form."""
     if not isinstance(services, list) or any(name not in allowed for name in services) or len(set(services)) != len(services):
@@ -696,6 +777,13 @@ def main() -> None:
         help="Render the storage inputs or the DVC remote with no data key, for the time before the key exists; refused once it does (no IAM render).",
     )
     parser.add_argument(
+        "--new-account",
+        action="store_true",
+        help="Render the storage inputs with no data key for the first storage apply of a new, empty account, which works only from nothing: a checkout "
+        "without a state and an account without the bucket. With --check-plan, the plan is the one that the wrapper made in the same run: it must be "
+        "exactly the seven creates of infra/main.tf.",
+    )
+    parser.add_argument(
         "--state-admin",
         metavar="role/NAME",
         help="Render terraform_state_enabled and terraform_state_admin_principals for the storage stack (the state prefix of the project bucket, with the "
@@ -754,6 +842,12 @@ def main() -> None:
                     "key that the administrator created."
                 )
             storage_inputs |= {"data_key_enabled": False, "data_key_writes_required": False}
+        if arguments.new_account:
+            if arguments.stack != "storage" or arguments.before_data_key or storage_inputs != storage:
+                raise ConfigurationError("--new-account needs --stack storage and takes no other option of the storage stack.")
+            # The project profile signs the first storage apply: a null in the inputs overrides whatever default the variable has.
+            storage_inputs |= {"data_key_enabled": False, "data_key_writes_required": False, "key_admin_profile": None}
+            refuse_unless_nothing(REPO_ROOT, storage)
         selected = {"storage": (REPO_ROOT / "infra", storage_inputs), "iam": (REPO_ROOT / "infra" / "iam", iam)}
         if arguments.before_data_key and arguments.stack == "storage":
             storage_before_data_key(storage, selected["storage"][0])
@@ -777,6 +871,8 @@ def main() -> None:
             if arguments.stack == "iam" and arguments.admin_profile is None:
                 verify_owner_only_resources(plan)
             verify_plan_variables(plan, values, preparation)
+            if arguments.new_account:
+                first_storage_plan(plan)
         if arguments.verify_identity and arguments.admin_profile is not None and arguments.stack == "storage":
             from scripts.infrastructure.data_key_cutover import verify_administrator_identity
             from scripts.infrastructure.state_protection import Refused

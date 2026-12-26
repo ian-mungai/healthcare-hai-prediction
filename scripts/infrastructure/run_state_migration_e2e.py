@@ -53,10 +53,14 @@ project is touched. The cases are:
   rules as no change) and the pending record stays pending;
 - the read-back compares each of the two live state lifecycle rules whole with the same expected rule: a changed expiration, version window, filter, status
   or transition of either rule, a missing rule and a repeated one are refused and the pending record stays pending;
-- the owner order and the first steps of the data key cutover, as the guide writes them (``owner_order_case``): the committed sheets, wrapper and
-  renderers and the committed IAM preparation without the services on the data key, in a copy of this checkout, with the real storage, iam and jobs stacks and
-  the pinned AWS provider, up to the review of the key plan;
-- the IAM stand-in of that case: each call that the service refuses in a role plan and each operation or list filter that the stand-in does not model is
+- the owner order and the first steps of the data key cutover, as the guide writes them (``owner_order_case``): the committed sheets, wrapper, renderers and
+  IAM preparation in a copy of this checkout, with the real storage, iam and jobs stacks and the pinned AWS provider, up to the review of the key plan;
+- the first storage apply of a new account (``new_account_case``), with the commands and answers that the page of the guide shows compared whole with a
+  written copy before the first command runs, each wrong guide made from that copy refused, and the commands then run as written and in order: what
+  refuses an empty account without ``--new-account``, each refusal of the option, steps 3 to 5 of the first storage (its own plan of the seven creates that
+  only the typed word applies), steps 1 to 4 of the order of a new account and steps 8 and 9 on a made-up key, the way back from nothing, from a bucket in
+  use and after each of three applies that stopped, and another bucket name once;
+- the IAM stand-in of the owner order: each call that the service refuses in a role plan and each operation or list filter that the stand-in does not model is
   refused and stores nothing, each accepted call reads back whole, probes generated from the installed IAM model (each member of each modelled operation
   below its min, above its max, outside its pattern or enum, missing when required, given twice, given in another form, and an unknown member, at every
   depth) are refused by name, every principal of a printed key policy is compared by its whole ARN in the closed policy form, and a refused request
@@ -105,6 +109,7 @@ from unittest import mock
 
 from scripts.command_flags import Once
 from scripts.infrastructure import state_migration, state_protection
+from scripts.infrastructure.new_account_case import changed_guides, new_account, refusals_before_any_plan, stopped_new_account
 from scripts.infrastructure.owner_order_case import (
     iam_model_probes,
     iam_stand_in,
@@ -4906,6 +4911,31 @@ def owner_order_before_the_data_key(template: Path, work: Path, problems: list[s
     owner_order(work, problems)
 
 
+def first_storage_guide_is_the_written_one(template: Path, work: Path, problems: list[str]) -> None:
+    """The page of the guide shows the written commands and answers, and each guide that shows others is refused at reading (``new_account_case``)."""
+    del template, work
+    changed_guides(problems)
+
+
+def first_storage_option_refusals(template: Path, work: Path, problems: list[str]) -> None:
+    """What refuses an empty account without ``--new-account``, and the refusals of the option that need no request (``new_account_case``)."""
+    del template
+    refusals_before_any_plan(work, problems)
+
+
+def first_storage_of_a_new_account(template: Path, work: Path, problems: list[str]) -> None:
+    """The first storage apply of an empty account with ``--new-account``, which plans and asks, what an account that holds the bucket refuses and the
+    order of a new account that follows (``new_account_case``)."""
+    del template
+    new_account(work, problems)
+
+
+def first_storage_after_a_stopped_apply(template: Path, work: Path, problems: list[str]) -> None:
+    """First storage applies that stopped and the way back to nothing after each, up to the run that creates all seven (``new_account_case``)."""
+    del template
+    stopped_new_account(work, problems)
+
+
 def iam_stand_in_refuses_as_the_service(template: Path, work: Path, problems: list[str]) -> None:
     """The IAM stand-in of the owner order refuses what the service refuses and what it does not model, reads each accepted call back whole and
     loses no parallel connection."""
@@ -5011,6 +5041,10 @@ def main() -> int:
             iam_stand_in_refuses_the_model_probes,
             refused_requests_fail_the_owner_order,
             owner_order_before_the_data_key,
+            first_storage_guide_is_the_written_one,
+            first_storage_option_refusals,
+            first_storage_of_a_new_account,
+            first_storage_after_a_stopped_apply,
         )
         for case in cases:
             if not chosen or case.__name__ in chosen:

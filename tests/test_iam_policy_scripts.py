@@ -321,10 +321,27 @@ class FakeIam:
         return list(self.calls)
 
 
+class FakeKms:
+    """The key service: ``answer`` is the error code of the read of the project's key alias, or None when the alias exists."""
+
+    def __init__(self) -> None:
+        self.answer: str | None = "NotFoundException"
+        self.asked: list[str] = []
+
+    def describe_key(self, KeyId: str) -> dict[str, Any]:
+        self.asked.append(KeyId)
+        if self.answer == "no connection":
+            raise EndpointConnectionError(endpoint_url="https://kms.example")
+        if self.answer is not None:
+            raise ClientError({"Error": {"Code": self.answer, "Message": "example private diagnostic"}}, "DescribeKey")
+        return {"KeyMetadata": {"Arn": SERVICE_KEY}}
+
+
 class FakeSession:
     def __init__(self, iam: FakeIam, account: str = ACCOUNT, arn: str = "arn:aws:iam::111111111111:user/example_administrator") -> None:
         self.iam, self.account, self.arn = iam, account, arn
         self.profiles: list[str] = []
+        self.kms = FakeKms()
 
     def __call__(self, profile_name: str, **_: Any) -> FakeSession:
         self.profiles.append(profile_name)
@@ -333,6 +350,8 @@ class FakeSession:
     def client(self, service: str) -> Any:
         if service == "iam":
             return self.iam
+        if service == "kms":
+            return self.kms
         return type("Sts", (), {"get_caller_identity": lambda _self: {"Account": self.account, "Arn": self.arn}})()
 
 
@@ -350,7 +369,9 @@ def env_file(tmp_path: Path) -> Path:
 def arguments(
     env_file: Path, action: str, admin: str = "example_administrator", policies: list[str] | None = None, digest: str | None = None
 ) -> argparse.Namespace:
-    return argparse.Namespace(data_key_arn=SERVICE_KEY, action=action, admin_profile=admin, env_file=env_file, policies=policies, digest=digest)
+    return argparse.Namespace(
+        data_key_arn=SERVICE_KEY, before_data_key=False, action=action, admin_profile=admin, env_file=env_file, policies=policies, digest=digest
+    )
 
 
 CONFIRMED = {manage_policies.CONFIRMATION_VARIABLE: manage_policies.CONFIRMATION}
@@ -3984,6 +4005,83 @@ def test_service_export(env_file: Path, tmp_path: Path, key: str | None) -> None
         with pytest.raises((ConfigurationError, render_policy.PolicyRenderError), match="--data-key-arn"):
             manage_policies.run(args, {}, FakeSession(iam))
         check(not list(output.glob("*.json")), "no partial export of a different key")
+
+
+def before_the_key(env_file: Path, action: str, *extra: str) -> argparse.Namespace:
+    """The command of the first run in a new account, parsed as the owner types it."""
+    command = [action, "--env-file", str(env_file), "--admin-profile", "example_administrator", "--before-data-key", *extra]
+    return manage_policies.build_parser().parse_args(command)
+
+
+def test_the_policies_before_the_data_key_are_every_policy_but_kms(env_file: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """A new account has no key yet, and only the kms template names it. The later run with the key adds the kms policy and changes nothing else."""
+    kms = f"{PROJECT}_kms_policy"
+    iam = FakeIam()
+    check(manage_policies.run(before_the_key(env_file, "plan"), {}, FakeSession(iam)) == 0, "the plan before the key must succeed")
+    digest = DIGEST_LINE.findall(capsys.readouterr().out)[0]
+    check(iam.writes() == [], f"the plan writes nothing: {iam.writes()}")
+    check(manage_policies.run(before_the_key(env_file, "apply", "--digest", digest), CONFIRMED, FakeSession(iam)) == 0, "the apply before the key must succeed")
+    wanted = {f"{PROJECT}_{service}_policy" for service in TEMPLATE_SERVICES} - {kms}
+    check(set(iam.policies) == wanted and len(wanted) == POLICY_COUNT - 1, f"every policy but kms exists: {sorted(wanted ^ set(iam.policies))}")
+    first = copy.deepcopy(iam.policies)
+    check(plan_and_apply(env_file, iam) == 0, "the run with the key must succeed")
+    check(SERVICE_KEY in json.dumps(iam.policies[kms]["document"]), "the kms policy names the project key")
+    check({name: iam.policies[name]["document"] for name in first} == {name: first[name]["document"] for name in first}, "the other policies stay")
+
+
+@pytest.mark.parametrize("action", ["plan", "apply"])
+def test_the_policies_before_the_data_key_take_no_key(env_file: Path, action: str) -> None:
+    session = FakeSession(FakeIam())
+    given = before_the_key(env_file, action, "--data-key-arn", SERVICE_KEY, *(["--digest", UNMATCHED_DIGEST] if action == "apply" else []))
+    with pytest.raises(render_policy.PolicyRenderError, match="--before-data-key"):
+        manage_policies.run(given, CONFIRMED, session)
+    check(not session.profiles, "the two options together stop before the first client")
+
+
+@pytest.mark.parametrize("action", ["plan", "apply"])
+def test_the_policies_before_the_data_key_are_refused_once_the_live_kms_policy_names_a_key(env_file: Path, action: str) -> None:
+    iam = applied_iam(env_file)
+    iam.calls.clear()
+    with pytest.raises(render_policy.PolicyRenderError, match="names a key"):
+        manage_policies.run(before_the_key(env_file, action, *(["--digest", UNMATCHED_DIGEST] if action == "apply" else [])), CONFIRMED, FakeSession(iam))
+    check(iam.writes() == [], f"nothing is written: {iam.writes()}")
+
+
+@pytest.mark.parametrize("action", ["plan", "apply"])
+@pytest.mark.parametrize("answer", [None, "AccessDeniedException", "InvalidArnException", "ThrottlingException", "NotFound", "no connection"])
+def test_the_policies_before_the_data_key_need_the_answer_that_the_key_alias_does_not_exist(env_file: Path, action: str, answer: str | None) -> None:
+    """A live account without a kms policy can hold the key: only the key service can say that it does not."""
+    iam = FakeIam()
+    session = FakeSession(iam)
+    session.kms.answer = answer
+    wanted = "the data key exists" if answer is None else "did not answer that the data key does not exist"
+    with pytest.raises(render_policy.PolicyRenderError, match=wanted) as refusal:
+        manage_policies.run(before_the_key(env_file, action, *(["--digest", UNMATCHED_DIGEST] if action == "apply" else [])), CONFIRMED, session)
+    check(session.kms.asked == [f"alias/{PROJECT}_data_{ENV['ENVIRONMENT']}"], f"the alias of the project's key is read: {session.kms.asked}")
+    check("example private diagnostic" not in str(refusal.value) and SERVICE_KEY not in str(refusal.value), f"nothing is echoed: {refusal.value}")
+    check(iam.writes() == [], f"nothing is written: {iam.writes()}")
+
+
+def test_only_the_run_before_the_data_key_asks_the_key_service(env_file: Path) -> None:
+    session = FakeSession(FakeIam())
+    given = manage_policies.build_parser().parse_args(
+        ["plan", "--env-file", str(env_file), "--admin-profile", "example_administrator", "--data-key-arn", SERVICE_KEY]
+    )
+    manage_policies.run(given, {}, session)
+    check(session.kms.asked == [], f"a run with the key sends no new request: {session.kms.asked}")
+
+
+def test_the_help_of_the_time_before_the_key_says_what_it_leaves_out(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        manage_policies.build_parser().parse_args(["plan", "--help"])
+    text = " ".join(capsys.readouterr().out.split())
+    check("leaves out the kms policy" in text, f"the help of the option names what it leaves out: {text}")
+
+
+def test_the_export_takes_no_option_for_the_time_before_the_key(env_file: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        before_the_key(env_file, "export")
+    check("unrecognized arguments: --before-data-key" in capsys.readouterr().err, "the export writes the kms template too, so it needs the key")
 
 
 OTHER_SERVICE_KEY = SERVICE_KEY[:-1] + "5"

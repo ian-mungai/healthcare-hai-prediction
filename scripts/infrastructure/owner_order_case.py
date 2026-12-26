@@ -150,6 +150,25 @@ STAND_IN_OUTPUTS: dict[str, dict[str, Any]] = {
     "services": {"host_capacity_binding": BINDING},
     "alerts": {},
 }
+# The one S3 command of the stand-in for the AWS CLI: delete-bucket with exactly the options that the guide writes, sent to the stand-in bucket with botocore,
+# the library of the AWS CLI. A refusal ends as the AWS CLI ends it, with the error code in its message.
+DELETE_BUCKET = """if arguments[:2] == ["s3api", "delete-bucket"]:
+    import boto3
+    from botocore.config import Config
+    from botocore.exceptions import ClientError
+
+    options = dict(zip(arguments[2::2], arguments[3::2]))
+    if len(arguments) != 10 or sorted(options) != ["--bucket", "--expected-bucket-owner", "--profile", "--region"]:
+        sys.exit("the stand-in takes delete-bucket only with --bucket, --expected-bucket-owner, --region and --profile")
+    session = boto3.Session(profile_name=options["--profile"], region_name=options["--region"])
+    try:
+        session.client("s3", config=Config(s3={"addressing_style": "path"})).delete_bucket(
+            Bucket=options["--bucket"], ExpectedBucketOwner=options["--expected-bucket-owner"]
+        )
+    except ClientError as error:
+        sys.exit(f"An error occurred ({error.response['Error']['Code']}) when calling the DeleteBucket operation")
+    sys.exit(0)
+"""
 TERRAFORM = """#!/bin/bash
 # Real Terraform; a plan takes no refresh, and every call is logged.
 printf '%s\\n' "$*" >> "{log}"
@@ -193,7 +212,7 @@ class OwnerCheckout:
             profile: {"Account": ACCOUNT, "Arn": IDENTITIES["administrator" if profile == ADMIN_PROFILE else "project"][1]} for profile in profiles.values()
         }
         caller = (
-            f"#!{sys.executable}\nimport json, sys\narguments = sys.argv[1:]\ncallers = {callers!r}\n"
+            f"#!{sys.executable}\nimport json, sys\narguments = sys.argv[1:]\ncallers = {callers!r}\n{DELETE_BUCKET}"
             "profile = arguments[arguments.index('--profile') + 1] if '--profile' in arguments else None\n"
             f"sys.stdout.write(json.dumps(callers.get(profile, callers[{PROJECT_PROFILE!r}])))\n"
         )

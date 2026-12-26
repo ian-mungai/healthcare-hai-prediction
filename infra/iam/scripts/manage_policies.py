@@ -57,6 +57,11 @@ Policies are customer-managed, one per service. Each managed policy holds at mos
 names the variables accept (the size check of ``scripts/infrastructure/run_policy_e2e.py``). A join gives the user every policy of the group at once, so it
 comes after every policy of the group is narrowed.
 
+``--before-data-key`` is for the first run in a new account: the storage stack needs these policies before it can hold the data key. ``plan`` and ``apply``
+then take no ``--data-key-arn`` and hold every policy but ``kms``, the only one that names the key. The run is refused when the live ``kms`` policy names a
+key and unless the key service answers the administrator that the alias of the project's key does not exist. The later run with ``--data-key-arn`` adds the
+``kms`` policy.
+
 One plan is not built by these rules: the merge of ``s3content`` into ``s3`` and of ``ssmcap`` and ``ssmforward`` into ``ssm``. While any of the three merged
 policies exists, the only plan is the merge, and it is made only from the recorded start: the project user, its two groups, every attachment and every default
 version exactly as commit 53c9b7a (integrate/round11) leaves them (``merge_start_problems``). Its order is fixed: publish the final ``s3`` and ``ssm``
@@ -91,7 +96,15 @@ from typing import Any
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 
-from infra.iam.scripts.render_policy import POLICIES_DIRECTORY, TEMPLATE_PREFIX, PolicyRenderError, load_documents, placeholder_values, render_policy_document
+from infra.iam.scripts.render_policy import (
+    POLICIES_DIRECTORY,
+    TEMPLATE_PREFIX,
+    PolicyRenderError,
+    load_documents,
+    placeholder_values,
+    render_policy_document,
+    template_service,
+)
 from scripts.infrastructure.policy_evaluator import as_list
 from scripts.infrastructure.render_project_config import REPO_ROOT, SECRET_NAME_SETTINGS, ConfigurationError, load_configuration, project_data_key
 
@@ -109,6 +122,8 @@ GROUP_SERVICES = {
     "data": ("athena", "glue", "iam", "kms", "s3", "secretsmanager", "ssm", "sts"),
     "platform": ("autoscaling", "budgets", "cloudwatch", "dlm", "ec2", "ecr", "ecs", "logs", "sns"),
 }
+# The one service whose policy names the data key.
+KEY_SERVICE = "kms"
 MAX_GROUP_POLICIES = 10
 # The usage filters of ListEntitiesForPolicy. Without one IAM lists the entities that use the policy as a permissions boundary with the attached ones.
 PERMISSIONS_POLICY = "PermissionsPolicy"
@@ -1239,7 +1254,7 @@ def make_plan(
     every change of it belongs to the selected policies. Every refusal of the full plan is a refusal of a scoped plan. A live kms policy that names a key other
     than ``data_key`` is refused: the project key is never replaced. Read-only."""
     state = read_state(iam, names)
-    refuse_another_key(state[POLICIES].get(names.policy("kms")), data_key)
+    refuse_another_key(state[POLICIES].get(names.policy(KEY_SERVICE)), data_key)
     merge = bool(set(merged_policies(names)) & state[POLICIES].keys())
     if merge:
         differences = merge_start_problems(names, state, documents, recorded or {})
@@ -1413,14 +1428,32 @@ def export_templates(iam: Any, names: Names, values: Mapping[str, str], output: 
 
 
 def connect(session_factory: SessionFactory, admin_profile: str, region: str, account: str, names: Names) -> tuple[Any, Any]:
-    """The administrator's IAM client, after checking the profile is in the configured account and is not the project user."""
+    """The administrator's IAM client and session, after checking the profile is in the configured account and is not the project user."""
     session = session_factory(profile_name=admin_profile, region_name=region)
     identity = session.client("sts").get_caller_identity()
     if identity["Account"] != account:
         raise RuntimeError("the administrator profile is in another account than .env names; no policy was read or changed")
     if identity["Arn"].endswith(f":user/{names.user}"):
         raise RuntimeError("the administrator profile authenticates as the project user; use the administrator profile")
-    return session.client("iam"), identity
+    return session.client("iam"), session
+
+
+def refuse_existing_key(session: Any, names: Names) -> None:
+    """Refuse the run before the data key unless the key service answers that the alias of the project's key does not exist. A live account without a ``kms``
+    policy can hold the key, so the policies prove nothing about it. Every other answer is a refusal too, one about missing rights included."""
+    try:
+        session.client("kms").describe_key(KeyId=f"alias/{names.project}_data_{names.environment}")
+    except ClientError as error:
+        if error.response.get("Error", {}).get("Code") == "NotFoundException":
+            return
+    except BotoCoreError:
+        pass
+    else:
+        raise PolicyRenderError("the data key exists, so --before-data-key is over: pass --data-key-arn from the storage output. No policy was changed.")
+    raise PolicyRenderError(
+        "the key service did not answer that the data key does not exist, so --before-data-key cannot be used. The administrator profile needs "
+        "kms:DescribeKey. No policy was changed."
+    )
 
 
 def final_snapshot(iam: Any, names: Names, expected: State) -> tuple[State | None, list[str]]:
@@ -1453,25 +1486,33 @@ def run(arguments: argparse.Namespace, environment: Mapping[str, str], session_f
     if arguments.action == "apply" and not DIGEST_PATTERN.fullmatch(arguments.digest or ""):
         raise ConfigurationError("Pass --digest with the 64-character digest that the reviewed plan printed; nothing was read or changed.")
     names = Names(storage["project_name"], storage["environment"])
-    if arguments.data_key_arn is None:
+    before_data_key = arguments.action != "export" and arguments.before_data_key
+    if before_data_key and arguments.data_key_arn is not None:
+        raise PolicyRenderError("--before-data-key is for the time before the data key exists and takes no --data-key-arn. No policy was changed.")
+    if arguments.data_key_arn is None and not before_data_key:
         raise PolicyRenderError("The kms policy needs --data-key-arn from the storage output data_key_arn. No policy was changed.")
     values = placeholder_values(storage)
-    values["DATA_KEY_ARN"] = project_data_key(json.dumps(arguments.data_key_arn), storage)
+    if not before_data_key:
+        values["DATA_KEY_ARN"] = project_data_key(json.dumps(arguments.data_key_arn), storage)
     if arguments.action == "export":
         iam, _ = connect(session_factory, arguments.admin_profile, storage["aws_region"], storage["expected_account_id"], names)
         arguments.output_directory.mkdir(parents=True, exist_ok=True)
         for path in export_templates(iam, names, values, arguments.output_directory):
             sys.stdout.write(f"Exported {path.name}\n")
         return 0
-    rendered = load_documents(values, None, POLICIES_DIRECTORY, overrides=secret_overrides)
+    templates = {template_service(path.stem) for path in POLICIES_DIRECTORY.glob(f"{TEMPLATE_PREFIX}*_policy.json")}
+    services = templates - {KEY_SERVICE} if before_data_key else None
+    rendered = load_documents(values, services, POLICIES_DIRECTORY, overrides=secret_overrides)
     selected = set(arguments.policies) if arguments.policies else None
     if selected and selected - rendered.keys():
         raise PolicyRenderError(f"unknown policy templates: {', '.join(sorted(selected - rendered.keys()))}")
     documents = {names.policy(service): document for service, document in rendered.items()}
     for service in rendered:
         group_of(names, service)
-    iam, _ = connect(session_factory, arguments.admin_profile, storage["aws_region"], storage["expected_account_id"], names)
-    plan = make_plan(iam, names, documents, selected, start_documents(names, placeholder_values(storage)), values["DATA_KEY_ARN"])
+    iam, session = connect(session_factory, arguments.admin_profile, storage["aws_region"], storage["expected_account_id"], names)
+    if before_data_key:
+        refuse_existing_key(session, names)
+    plan = make_plan(iam, names, documents, selected, start_documents(names, placeholder_values(storage)), values.get("DATA_KEY_ARN"))
     for note in user_other_grants(names, plan.state):
         sys.stdout.write(f"NOTE {note}\n")
     for step in plan.steps:
@@ -1513,6 +1554,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         dest="policies",
         help="Apply the full plan only if every change belongs to this service, for example sns; otherwise refuse and name the others. Repeat as needed.",
+    )
+    common.add_argument(
+        "--before-data-key",
+        action="store_true",
+        help="The first run in a new account, before the data key exists. It leaves out the kms policy and applies every other one. Refused with "
+        "--data-key-arn, with a live kms policy that names a key and unless the key service answers that the project's key alias does not exist.",
     )
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)

@@ -42,6 +42,7 @@ from typing import Any
 
 import boto3
 from botocore.config import Config
+from botocore.exceptions import ClientError
 
 from scripts.infrastructure.aws_answers import MalformedAnswer, mapping, member, members, refusal_code
 from scripts.infrastructure.render_project_config import OWNER_PRINCIPAL_RULE, ConfigurationError, load_configuration, owner_principal
@@ -307,6 +308,24 @@ def policy_text(s3: Any, bucket: str) -> str | None:
         if refusal_code(error) in NO_POLICY:
             return None
         raise Refused("the live bucket policy could not be read, so the state protection cannot be checked") from None
+
+
+def bucket_found(target: Deployment) -> str | None:
+    """None only when S3 answers the read of the bucket policy with 404 ``NoSuchBucket``: no account holds a bucket of that name. Else what S3 answered, in
+    words that hold nothing of the answer but its status."""
+    try:
+        s3_client(target).get_bucket_policy(Bucket=target.bucket)
+    except ClientError as error:
+        code, status = error.response.get("Error", {}).get("Code"), error.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+        if (code, status) == ("NoSuchBucket", 404):
+            return None
+        if code == "AccessDenied":
+            return "S3 denied the project profile the bucket of .env (AccessDenied), so another account holds it or the profile may not read it"
+        if code != "NoSuchBucketPolicy":
+            return f"S3 answered for the bucket of .env with HTTP status {status if isinstance(status, int) else 'unknown'} and not that it does not exist"
+    except Exception as error:
+        return f"S3 gave no answer about the bucket of .env ({type(error).__name__})"
+    return "S3 shows the bucket of .env"
 
 
 def protected(target: Deployment) -> bool:

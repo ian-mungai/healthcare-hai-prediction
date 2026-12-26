@@ -1,7 +1,7 @@
 ---
 title: Terraform state migration
 description: How the state of the six stacks moves into the project bucket, what protects it, the owner steps and rollback.
-last_updated: 2026-12-24
+last_updated: 2026-12-25
 ---
 
 # Terraform state migration
@@ -144,6 +144,7 @@ The end-to-end (E2E) test is `scripts/infrastructure/run_state_migration_e2e.py`
 - the fail-closed state protection, the lifecycle rules by key and the documented forms of the policy and the lifecycle rules on every path that compares them
 - the first prefix apply with no record and the retry against a live bucket with a wrong deny or a state rule that expires current state
 - the missing saved before-list after the switch, the failed restore, the one project profile for all six stacks, a linked state file and the backend text
+- the first storage of a new account, with each command taken from its block in this guide and run in the order of the guide: steps 3 to 5 of the first storage, the way back with the answers of its step 1, another bucket name and steps 1 to 4, 8 and 9 of the order of a new account. The test holds its own copy of the commands and answers of those four lists. It reads each list as the page shows it and compares it with that copy before it runs a command. So change a command or an answer in both places. Beside them a list takes only prose. The test refuses another block, HTML, code of more than one word and a second numbered list. A paragraph, bullet or table cell that names an answer elsewhere must also stand in that copy, word for word. The test does not see a command in plain words or as one word of code, such as the emptying of a bucket in use. It also does not see a sentence that contradicts an answer without its name, the target of a link or a text outside the four lists
 
 The test also covers the owner order below and the first steps of the data key cutover in their written order (the committed sheets, wrapper, renderers and IAM preparation with the real storage, IAM and jobs stacks: the detach of the old logging bucket, the refusal of the prefix sheet while the bucket still carries the old tags, the plan and apply that bring the storage stack to this code, the state prefix apply, `record pre-key`, the five moves (`storage`, `alerts`, `jobs`, `platform` and `services`), the IAM move and the IAM plan each refused before the key with no role created, the check of the detach, the administrator's plan of the key on its own, `review-key` refused to the project profile, the administrator's `review-key` and the check that the whole ARN of every principal named in the printed key policy exists in a stand-in of IAM that holds only the role of the running host and the names of the eight permissions boundaries. Each IAM request must decode exactly into the input of its operation in the installed botocore IAM service model and meet every constraint that the model states for each member at every depth (required, length, size, pattern and enum). Every policy document that the stand-in keeps must parse into one closed form (version, statements, effect, principals, actions, resources and conditions). The printed key policy must parse into the same form. The stand-in also refuses a role with another boundary, a second role, policy or provider of one name, a trusted principal that does not exist, an issuer with a query, a port or no https, a full quota and every operation or list filter that it does not model. The stand-in records every request that it refuses. The case fails on any one of them, also when Terraform sent it again with success. It does not prove that the boundaries exist in the account or what they allow, that AWS accepts the actions, resources, condition keys and service principals of a policy, that the account has the default quotas or that KMS accepts the key policy. The attended apply proves those. The resources of the IAM stack that are no part of IAM are in its state before the case starts, so their creation is not covered. The case ends at the administrator's review of the key. Three steps have no stand-in and stay attended: the create of the eight permissions boundaries, the update of the project user's policies (`infra/iam/scripts/manage_policies.py`) and the apply of the key, which needs KMS, with what follows it (the IAM move, the one IAM apply with the key grants and the key policy update that names the roles). The guards of the later steps have their own cases with saved plans. Their applies in this order are proven only in the attended run).
 
@@ -155,12 +156,130 @@ These steps come before the data key exists. The committed configuration already
 
 ### Before you start
 
-- Check that the storage stack is applied: `terraform -chdir=infra output bucket_name` prints the bucket of `.env`. These steps move a deployment that exists. They do not set up a new AWS account. This repository has no command yet for the first apply of the storage stack.
+- Check that the storage stack is applied: `terraform -chdir=infra output bucket_name` prints the bucket of `.env`. In a new, empty AWS account, do the [first storage of a new account](#first-storage-of-a-new-account) first.
 - Check that the project profile in `.env` signs in as the project user. Both sheets use the project profile.
 - Choose the state administrator, the principal that can recover the state: one role or user of the account, named without a wildcard. The prefix sheet asks for it as `role/NAME` or `user/NAME`.
 - Apply the policies of the project profile before you move the iam stack, because the iam plan reads the stack as the project profile.
-- Use the checkout whose stack folders hold the live `terraform.tfstate` files.
+- Use the checkout whose stack folders hold the live `terraform.tfstate` files. The move sheet refuses a stack that has no local state. In a new account, the [order of a new account](#order-of-a-new-account) says when each stack is applied and moved.
 - Start no apply, host session change or other Terraform command of a stack while its move runs.
+
+### First storage of a new account
+
+For a new, empty AWS account only. The option `--new-account` plans and applies the storage stack without a key and without the write denies. It creates the seven resources of `infra/main.tf`: the bucket, its lifecycle rules, its ownership controls, its policy, its public access block, its default encryption and its versioning.
+
+The option works only from nothing: the checkout holds no state of the storage stack and no account holds the bucket of `.env`. It does not go on with an apply that stopped.
+
+In this section and in the [order of a new account](#order-of-a-new-account), each command that you run stands in a block of its own. Run the blocks of a step in their order. Where a step lists answers, the answer of its command decides. An answer that the step does not list means stop.
+
+1. **Prepare the account** (administrator): create the project user and its access key and fill `.env`. The project profile of `.env` must sign in as that user.
+2. **Apply the project user's policies** (administrator). Plan and read the steps:
+
+   ```sh
+   .venv/bin/python -m infra.iam.scripts.manage_policies plan --admin-profile <admin> --before-data-key
+   ```
+
+   Then apply that plan with the digest that the plan printed:
+
+   ```sh
+   CONFIRM_IAM_POLICIES=apply-healthcare-hai-prediction-policies .venv/bin/python -m infra.iam.scripts.manage_policies apply --admin-profile <admin> --before-data-key --digest <digest>
+   ```
+
+   The option `--before-data-key` leaves out the `kms` policy, because only that policy names the data key. It refuses `--data-key-arn` and a live `kms` policy that names a key. A missing `kms` policy proves nothing, so the command also asks the key service for the alias `alias/<project>_data_<environment>` with the administrator profile. It goes on only when the answer is that the alias does not exist. The administrator profile needs `kms:DescribeKey` for that read.
+3. **Move a tracked `infra/backend.tf` aside** (project profile). The first apply of a stack writes local state, so the wrapper refuses the file. The move sheet writes the same text back. The command does nothing in a checkout without the file:
+
+   ```sh
+   if [ -e infra/backend.tf ]; then mv infra/backend.tf infra/backend.tf.aside; fi
+   ```
+
+   Then initialize the stack:
+
+   ```sh
+   terraform -chdir=infra init
+   ```
+
+4. **Plan and apply** (project profile):
+
+   ```sh
+   bash scripts/infrastructure/terraform.sh --new-account apply
+   ```
+
+   The command takes nothing after `apply`. It makes the plan itself from this checkout and `.env` and prints it. Read the plan. It must hold exactly the seven creates. The command then asks. Type `apply` and press Return to apply that plan. Any other answer applies nothing.
+5. **Check the result** (project profile):
+
+   ```sh
+   bash scripts/infrastructure/terraform.sh --before-data-key plan
+   ```
+
+   - **`No changes`:** Go on. The first storage is applied.
+6. Go on with the [order of a new account](#order-of-a-new-account). Its step 9 adds the retention options.
+
+**What the option refuses:** the command takes no saved plan, no other action, no other stack and no other option of the wrapper. So it can apply only a plan that it made in the same run from this checkout and `.env`. Its inputs hold no key and no key administrator. It makes these checks before the plan and again before the question:
+
+- The checkout holds no record of a deployment in `plans/`, no `backend.tf`, no switched backend and no state file `infra/terraform.tfstate`, whatever the file holds. It selects the default Terraform workspace and holds no named workspace. `TF_WORKSPACE` and `TF_DATA_DIR` are not set.
+- S3 answers the project profile that the bucket of `.env` does not exist: status 404 with the code `NoSuchBucket`. Every other answer is refused: a bucket that exists, a denied read, another error and no answer.
+
+Before the question it also reads the plan. The plan must be exactly one create of each of the seven resources. An output may be created.
+
+A refused command applies nothing. The refusal names what the command found. Each one has its own way on:
+
+| Found | Way on |
+| --- | --- |
+| A state file `infra/terraform.tfstate` | When the first apply finished (step 5 prints `No changes`), go on with the [order of a new account](#order-of-a-new-account). When it stopped, take the [way back](#way-back-after-a-first-apply-that-stopped). |
+| A record of a deployment or a switched backend | The storage stack is applied already. Go on with the [order of a new account](#order-of-a-new-account) or the [owner order](#owner-order) at the step where the deployment stands. |
+| A file `infra/backend.tf` | Do step 3, then run step 4 again. |
+| A selected workspace that is not the default one | Select the default workspace, then run step 4 again. |
+| Named workspaces in `infra/terraform.tfstate.d` | Move that folder away, then run step 4 again. The refusal comes also when the default workspace is selected, because Terraform would find the named ones. |
+| `TF_WORKSPACE` or `TF_DATA_DIR` | Unset the variable that the refusal names, then run step 4 again. |
+| A bucket that exists | When it holds data, the account is not new: take the [owner order](#owner-order) in the checkout that holds its state. When a first apply that stopped left it, take the [way back](#way-back-after-a-first-apply-that-stopped). |
+| A denied read of the bucket | Apply the project user's policies (step 2), then run step 4 again. When S3 still denies the read, another account owns the name: take [another bucket name](#another-bucket-name). |
+| Another answer of S3 or none | Run step 4 again later. |
+| Another plan than the seven creates | The plan comes from this checkout. Use a clean checkout of a released commit and run step 4 again. |
+
+#### Way back after a first apply that stopped
+
+Only for a first apply that stopped after you typed `apply`. The command cannot go on with it, because it reads no state and no live bucket. Go back to nothing and start again, in this order:
+
+1. **Remove the bucket** (administrator), with `S3_BUCKET`, `AWS_ACCOUNT_ID` and `AWS_REGION` of `.env`:
+
+   ```sh
+   aws s3api delete-bucket --bucket <bucket> --expected-bucket-owner <account> --region <region> --profile <admin>
+   ```
+
+   - **No output:** Go on. The bucket is removed.
+   - **`NoSuchBucket`:** Go on. The create of the bucket failed or an earlier way back removed it.
+   - **`BucketNotEmpty`:** Stop. S3 removes only a bucket without an object, without an old version of one and without a delete marker. Leave the state file where it is. When a deployment uses this bucket, the account is not new: take the [owner order](#owner-order), never this option. When only the stopped apply made the bucket and something was written into it since, no command of this repository finishes that apply. Save what you need from the bucket elsewhere, remove every object, old version and delete marker from it and run this step again.
+   - **`AccessDenied`:** Stop. The policies of the project user hold no `s3:DeleteBucket`, so use the administrator. When the administrator gets this answer, another account owns the name: take [another bucket name](#another-bucket-name).
+2. **Move the state file away** (project profile), after step 1 said to go on:
+
+   ```sh
+   if [ -e infra/terraform.tfstate ]; then ln infra/terraform.tfstate "infra/stopped_first_apply_$(date -u +%Y%m%dT%H%M%SZ).tfstate" && rm infra/terraform.tfstate; fi
+   ```
+
+   The command does nothing when the stopped apply left no state file. The new name holds the time, so each stopped apply keeps its own record. `ln` fails when the name exists and the state file then stays where it is: run the command again.
+3. **Start again** (project profile), as in step 4 of the first storage:
+
+   ```sh
+   bash scripts/infrastructure/terraform.sh --new-account apply
+   ```
+
+   When this apply stops too, start again at step 1 of this list.
+
+Any other answer to a command of this list means stop: fix its cause and run the same command again.
+
+Nothing in the storage stack stops the removal. `prevent_destroy` in `infra/main.tf` stops only Terraform. The bucket policy of the first apply denies only requests without TLS. So the removal works the same after each setting that the stopped apply wrote.
+
+S3 can refuse the name of a removed bucket for some time. AWS names no limit ([bucket naming rules](https://docs.aws.amazon.com/AmazonS3/latest/userguide/bucketnamingrules.html)). The AWS provider keeps trying the create for up to 20 minutes while S3 answers `OperationAborted`. When the create still fails, take the way back again later or take [another bucket name](#another-bucket-name).
+
+**Rollback of a first apply that finished:** steps 1 and 2 of this list. Do this only before any data is in the bucket.
+
+#### Another bucket name
+
+The policies of the project user name the bucket of `.env`. The way back removes the bucket of `.env`. So finish with the old name before you change it, in this order:
+
+1. **Finish the way back with the old name:** its steps 1 and 2. They remove the bucket that this account holds under the old name and keep the state file of the stopped apply as a record. When step 1 answered `AccessDenied` to the administrator, another account owns the name and this account holds nothing under it: do step 2 alone.
+2. **Change the name:** set `S3_BUCKET` in `.env` to a name that no account holds.
+3. **Apply the project user's policies again** (administrator): step 2 of the first storage. The policies of the first run name the old bucket.
+4. **Start again** (project profile): step 4 of the first storage.
 
 ### Steps
 
@@ -228,6 +347,142 @@ These steps come before the data key exists. The committed configuration already
 
 6. Commit the five `backend.tf` files: `infra/backend.tf` of the storage stack and `infra/<STACK>/backend.tf` of the other four stacks. Commit `infra/iam/backend.tf` after the move of the iam stack. Leave the OIDC plan role disabled.
 
+### Order of a new account
+
+After the first storage apply, a new account takes the steps of the owner order and of the data key cutover in another order. Only the storage stack has a state before the key exists. The IAM stack needs the key. Every other stack needs the IAM stack.
+
+1. **Protect the state prefix** (project profile), as owner order step 3 describes it:
+
+   ```sh
+   scripts/infrastructure/owner/state_prefix_apply.sh
+   ```
+
+   Name the administrator that creates the key in step 5, because the wrapper takes the key only from the state administrator.
+2. **Record the time before the key** (project profile):
+
+   ```sh
+   .venv/bin/python -m scripts.infrastructure.data_key_cutover record pre-key
+   ```
+
+3. **Move only the storage stack** (project profile):
+
+   ```sh
+   scripts/infrastructure/owner/state_migration.sh storage
+   ```
+
+   The move sheet refuses the other stacks, because they have no state yet.
+4. **Plan and review the key** (administrator), as [data key cutover](#data-key-cutover) steps 1.2 and 1.3 describe them. Plan the key on its own:
+
+   ```sh
+   bash scripts/infrastructure/terraform.sh --admin-profile <admin> --data-key-cutover plan -target=aws_kms_key.data -target=aws_kms_alias.data -out <absolute path of the saved plan>
+   ```
+
+   Review that plan and read the key policy that the review prints:
+
+   ```sh
+   bash scripts/infrastructure/terraform.sh --admin-profile <admin> review-key <the saved plan>
+   ```
+
+5. **Create the key** (administrator): the `apply-key` command of step 1.3, then step 1.4. This is the first step of this order that needs real AWS. The E2E test walks steps 1 to 4 against a stand-in. It then walks steps 8 and 9 on a state with a made-up key.
+6. **Prepare and apply the IAM stack, then move it:**
+   1. Create the boundaries and run `manage_policies` with `--data-key-arn` (administrator, cutover step 2).
+   2. Move a tracked `infra/iam/backend.tf` aside (project profile):
+
+      ```sh
+      if [ -e infra/iam/backend.tf ]; then mv infra/iam/backend.tf infra/iam/backend.tf.aside; fi
+      ```
+
+      Initialize the stack:
+
+      ```sh
+      terraform -chdir=infra/iam init
+      ```
+
+      Then plan and apply the IAM stack with the two wrapper commands of cutover step 2.
+   3. Move it (project profile):
+
+      ```sh
+      DATA_KEY_ARN=<the key ARN> scripts/infrastructure/owner/state_migration.sh iam
+      ```
+
+      Cutover step 2 moves the stack before it applies it, because there the stack exists already. Here the apply comes first.
+7. **Name the roles in the key policy** (project profile): cutover steps 3.1 and 3.2. KMS refuses a principal that does not exist, so create the Auto Scaling service-linked role first when the account has none.
+8. **Turn on the access logs** (project profile). The guard of the access logs admits only their own changes, so this plan takes no retention option. It names the reader, because there is no record of one yet. `role/NAME` is the principal that may read the logs.
+   1. Plan:
+
+      ```sh
+      bash scripts/infrastructure/terraform.sh --data-key-cutover --access-logging role/NAME plan -out <absolute path of the saved plan>
+      ```
+
+   2. Check:
+
+      ```sh
+      .venv/bin/python -m scripts.infrastructure.access_logging check-plan --access-logging role/NAME <the saved plan>
+      ```
+
+   3. Apply:
+
+      ```sh
+      bash scripts/infrastructure/terraform.sh --data-key-cutover --access-logging role/NAME apply <the saved plan>
+      ```
+
+9. **Add the retention options** (project profile), after the access logs and before step 11, whose last plan may add nothing but the write denies. Leave out an option that you do not want.
+   1. Plan:
+
+      ```sh
+      bash scripts/infrastructure/terraform.sh --mlflow-retention --athena-retention --prometheus-history-retention --data-key-cutover plan -out <absolute path of the saved plan>
+      ```
+
+   2. Apply:
+
+      ```sh
+      bash scripts/infrastructure/terraform.sh --mlflow-retention --athena-retention --prometheus-history-retention --data-key-cutover apply <the saved plan>
+      ```
+
+10. **Apply and move the other stacks**, one at a time in this order. Each one reads what the one before it wrote:
+
+    | Stack | Needs before its first apply |
+    | --- | --- |
+    | `platform` | the network and the host resources of the IAM stack |
+    | `alerts` | the platform output `alerts_topic_arn` |
+    | `services` | the platform outputs, the container images in the registries of the platform stack, the key and the stage `roles-named` or `services-named` |
+    | `jobs` | the services output `host_capacity_binding`, the platform outputs `host_private_ip` and `alerts_topic_arn`, the container images, the key and the same stage |
+
+    Run these five commands for each stack. Move a tracked `infra/<STACK>/backend.tf` aside:
+
+    ```sh
+    if [ -e infra/<STACK>/backend.tf ]; then mv infra/<STACK>/backend.tf infra/<STACK>/backend.tf.aside; fi
+    ```
+
+    Initialize the stack:
+
+    ```sh
+    terraform -chdir=infra/<STACK> init
+    ```
+
+    Plan it:
+
+    ```sh
+    bash scripts/infrastructure/terraform.sh --<STACK> plan -out <absolute path of the saved plan>
+    ```
+
+    Apply that plan:
+
+    ```sh
+    bash scripts/infrastructure/terraform.sh --<STACK> apply <the saved plan>
+    ```
+
+    Move it:
+
+    ```sh
+    DATA_KEY_ARN=<the key ARN> scripts/infrastructure/owner/state_migration.sh <STACK>
+    ```
+
+    No jobs apply takes `--before-data-key`.
+11. **Finish the cutover:** cutover step 4 for the storage stack only, then steps 5 and 6. Give the plan of cutover step 6 the retention options of step 9 above. Commit the six `backend.tf` files.
+
+**No unprotected state moves:** the first copy of the IAM stack and of each stack of step 10 in the bucket names the data key. The bucket policy protects the state prefix by then. Only the storage state moves before the key, so only its backend is initialized again in step 11. The move from the local state stays necessary, because no tool of this repository starts a stack on the S3 backend.
+
 ### Check the result
 
 - The last step of the prefix sheet reads the live bucket and stops unless the protection is there.
@@ -284,7 +539,7 @@ The order keeps every write working up to step 6: every writer names the key bef
 - a plan that removes a lifecycle rule of a retention option is refused with the name of the rule and the option.
 - a plan that turns the write denies on is applied only at `roles-named` or `services-named` and only when its policy is known, its denies name the recorded key and the whole plan is the in-place update of the bucket policy that adds exactly the two denies of `infra/main.tf` to a policy that holds neither name. A replaced statement and any other change of a resource, an output, an attribute or a statement is refused.
 
-**The retention options:** `--mlflow-retention`, `--athena-retention` and `--prometheus-history-retention` render the lifecycle rules for replaced MLflow versions, Athena results and Prometheus blocks. A rule exists only while its option is given, so a full storage plan without the option removes the rule. Give every full storage plan and its apply each option that the applied stack uses. The commands below show all three: leave out one that you do not want to switch on. A plan of the key alone (`-target=aws_kms_key.data`) takes none of them. To end a retention for good, change the guard (`RETENTION_RULES` in `scripts/infrastructure/data_key_cutover.py`) in a reviewed change first.
+**The retention options:** `--mlflow-retention`, `--athena-retention` and `--prometheus-history-retention` render the lifecycle rules for replaced MLflow versions, Athena results and Prometheus blocks. A rule exists only while its option is given, so a full storage plan without the option removes the rule. Give every full storage plan and its apply each option that the applied stack uses. The commands below show all three: give only the ones that the applied stack uses. Switch an option on with a storage plan of its own. The guards of the log target (step 3.4) and of the write denies (step 6) refuse a plan that also adds a retention rule. A plan of the key alone (`-target=aws_kms_key.data`) takes none of them. To end a retention for good, change the guard (`RETENTION_RULES` in `scripts/infrastructure/data_key_cutover.py`) in a reviewed change first.
 
 **What an apply of the jobs or the services stack is judged by:** when the saved plan gives its tasks the data key, the wrapper applies it only at `roles-named` or `services-named` and only with the recorded key. Before that the key policy names no role, so KMS would refuse every write of the tasks. The plan itself is allowed at every stage. The platform stack takes the key only for a selected service and refuses its plan and its apply before `services-named`.
 
@@ -303,7 +558,7 @@ The order keeps every write working up to step 6: every writer names the key bef
    - **A key created by a failed apply:** the provider records the key in the state as soon as KMS created it. When a later part of the create fails (for example the rotation setting), the state holds `aws_kms_key.data` as tainted and has no `data_key_arn` output. From then on `--before-data-key` refuses, because it reads the key resource from the state. A new plan would replace the tainted key. `prevent_destroy` refuses that plan. Retry in the storage stack folder: `terraform -chdir=infra untaint 'aws_kms_key.data[0]'` (it changes only the state record, with the backend settings of the last init), then plan, review and apply the key again (steps 1.2 to 1.4, with the stage still `pre-key`). The recovery has its own shape, compared field by field: the plan holds the existing key (with its ARN), changes nothing of it or only its rotation settings to those of `infra/kms.tf` and creates the alias on that key. `review-key` refuses a plan with no existing key, a plan that turns the rotation off and a plan that changes any other field, the key policy included. `prevent_destroy` stays on.
    - **State after:** the key, its alias and its first key policy exist and the stage `key` is recorded. No role exists that the key policy could name. The bucket default is SSE-S3 and no write is denied for its encryption. From now on `--before-data-key` refuses, because the storage state holds the key.
 2. **The boundaries, then the roles with their key grants** (administrator): the eight permissions boundaries of `infra/iam/boundary/` exist in the account before the IAM apply, because IAM refuses a role that names a boundary that does not exist. Render every boundary that carries the key ARN and create or update them: `.venv/bin/python -m infra.iam.scripts.render_policy --boundary --data-key-arn "$(terraform -chdir=infra output -raw data_key_arn)" --output-directory <new folder>` renders the two delivery boundaries (`delivery`, `code_staging`) and the five family boundaries of the project roles (`role`, `host`, `launch`, `catalog`, `ingest`). The renderer evaluates a scratch copy of the stack without its backend, so it needs no initialized stack folder, no state and no credentials and works before and after the IAM state moves. The renderer refuses a key of another account or region and refuses a boundary that names the key when it is not given. Each of the seven holds the statement `UseTheDataKeyThroughS3`: `kms:Decrypt` and `kms:GenerateDataKey` on that key only, with `kms:ViaService` set to S3 in the project region. The `deploy` boundary carries none. The names join the project, the environment, the family and `boundary` with underscores for `role`, `host`, `launch`, `catalog` and `ingest`. They are `<project>_<name>_boundary` for `delivery`, `deploy` and `code_staging`. Then move the IAM state: `DATA_KEY_ARN=<the key ARN> scripts/infrastructure/owner/state_migration.sh iam` (project profile). Commit `infra/iam/backend.tf`. Then plan and apply the IAM stack once through the wrapper: `bash scripts/infrastructure/terraform.sh --iam --admin-profile <admin> plan -out <absolute path of the saved plan>`, then `bash scripts/infrastructure/terraform.sh --iam --admin-profile <admin> apply <the saved plan>`. The committed preparation sets `data_key_enabled`, so the render reads the storage output `data_key_arn` and refuses when it is missing. The wrapper refuses `--before-data-key` for the IAM stack.
-   - Every `infra.iam.scripts.manage_policies` command now needs `--data-key-arn` from the storage output `data_key_arn`, including plan, apply and export. The administrator updates the project user’s Logs and KMS policies before the key policy update. Leave the IAM input `data_key_services` empty. Check that the Auto Scaling service-linked role exists before naming it. KMS refuses a missing principal.
+   - Every `infra.iam.scripts.manage_policies` command now needs `--data-key-arn` from the storage output `data_key_arn`, including plan, apply and export. In a new account, this run adds the `kms` policy that `--before-data-key` left out. The administrator updates the project user’s Logs and KMS policies before the key policy update. Leave the IAM input `data_key_services` empty. Check that the Auto Scaling service-linked role exists before naming it. KMS refuses a missing principal.
    - **State after:** every role that the committed preparation and defaults switch on exists with its boundary. Each role that reads or writes the bucket holds its key grant. The GitHub plan role does not exist while `github_oidc_plan_role_enabled` is off (its default). The Athena workgroup writes its results with SSE-KMS under the key. The key policy does not name the roles yet, so no role can use the key.
 3. **The roles in the key policy, then the log target** (project profile). The key policy names the roles first, then one reviewed apply changes the data bucket in place, then the administrator deletes the old logging bucket ([Remove the separate logging bucket](#remove-the-separate-logging-bucket-owner-steps)):
    1. **Name the roles** (the key policy on its own, through its own entry point, so a pending log target change stays out of this plan and each guard admits only its own change): `bash scripts/infrastructure/terraform.sh --data-key-cutover plan -target=aws_kms_key.data -out <absolute path of the saved plan>`, then `bash scripts/infrastructure/terraform.sh review-key-policy <the saved plan>`, read its output, then `bash scripts/infrastructure/terraform.sh apply-key-policy <the saved plan>`. The render names the roles (`data_key_roles_named` at its default, true), so the plan is the one in-place update of `aws_kms_key.data` that adds the service statements and any missing reader and writer statements. Give the two actions the saved plan and no other option (they refuse `--admin-profile`). Both run the same checks themselves, so a direct call of `data_key_cutover check-key-policy-plan` or `apply-key-policy` skips none: the recorded stage `key` or `roles-named`, the deployment of `.env`, the identity of the project profile, no Terraform argument or variable from the environment, the saved plan's variables (the write denies off, the roles named, no administrator profile, the approved state administrator and logging reader, every other input at the default that the saved plan declares) and the whole plan. A targeted plan is never complete, so completeness alone is not asked for. The plan must be the in-place update of the recorded key (its ARN and key ID equal the record) that changes nothing but its key policy. Nothing else may change: another resource, an output change or a log target change is refused. The policy before the update must be the key policy that this checkout renders for the recorded stage and the planned policy the one that it renders for `services-named`, each compared whole as the first key policy is. The service policy adds nine statements to `roles-named`. The IAM output `data_key_service_roles` must match the service lists and each listed role must exist. The rendering for `roles-named` adds the two role statements. The reader statement names the lakehouse reader and the readers of the project role table. The writer statement names the lakehouse writer, the writers of the table and each delivery role whose switches are on by their committed values (`delivery_switch` in `infra/kms_key_roles.json`). Each role is named by its ARN in the project account (no path). The IAM state only confirms the roles: its output `data_key_roles` must name the same roles with the same uses. The IAM state (`terraform -chdir=infra/iam state pull`) must hold each of them once, at that ARN. A plan or an IAM state that names other roles is refused. So is an administrator that is any role of the table. `review-key-policy` prints the key policy under the line `key policy of the saved plan:` and records the SHA-256 of the file in `plans/state_migration/data_key_policy_plan.json`. `apply-key-policy` applies only the file with that SHA-256. A plan of another file is refused, as is a plan that nobody reviewed. The ordinary storage apply refuses every plan that changes the key policy.

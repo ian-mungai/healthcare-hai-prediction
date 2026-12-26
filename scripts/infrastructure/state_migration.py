@@ -886,7 +886,7 @@ def admit_outputs(settings: Settings, stacks: tuple[str, ...], pulled: tuple[str
     for dependency in dependencies:
         try:
             if not backend_switched(dependency):
-                selected = selected_workspace(dependency)
+                selected = selected_workspace(dependency.folder)
                 if selected not in ("", "default"):
                     named = selected if WORKSPACE_NAME.fullmatch(selected) else "with an invalid name"
                     raise Stopped(f"stack {dependency.stack} selects workspace {named}; the migration reads only the default workspace")
@@ -907,25 +907,21 @@ def backend_switched(settings: Settings) -> bool:
         raise Stopped("local state: the backend marker cannot be read") from None
 
 
-def selected_workspace(settings: Settings) -> str:
+def selected_workspace(folder: Path) -> str:
     """The workspace that ``.terraform/environment`` of the stack folder selects, as Terraform reads it (surrounding space removed); empty when the file
     is absent, which Terraform takes as the default workspace."""
-    environment = found_bytes(settings.folder / ".terraform" / "environment", "local state: the selected workspace (.terraform/environment)")
+    environment = found_bytes(folder / ".terraform" / "environment", "local state: the selected workspace (.terraform/environment)")
     try:
         return (environment or b"").decode("utf-8").strip()
     except UnicodeDecodeError:
         raise Stopped("local state: the workspaces cannot be read") from None
 
 
-def refuse_named_workspaces(settings: Settings) -> None:
+def refuse_named_workspaces(folder: Path) -> None:
     """Only the default workspace moves: Terraform finds named local workspaces at init and would start a state migration of its own."""
-    selected = selected_workspace(settings)
+    selected = selected_workspace(folder)
     try:
-        named = (
-            [path.name for path in (settings.folder / "terraform.tfstate.d").iterdir() if path.is_dir()]
-            if (settings.folder / "terraform.tfstate.d").is_dir()
-            else []
-        )
+        named = [path.name for path in (folder / "terraform.tfstate.d").iterdir() if path.is_dir()] if (folder / "terraform.tfstate.d").is_dir() else []
     except OSError:
         raise Stopped("local state: the workspaces cannot be read") from None
     if selected not in ("", "default"):
@@ -940,7 +936,7 @@ def read_local(settings: Settings) -> tuple[bytes, Fingerprint]:
     changes is refused before anything is written; the version and JSON checks before it name the common causes."""
     if backend_switched(settings):
         raise Stopped("local state: backend already switched")
-    refuse_named_workspaces(settings)
+    refuse_named_workspaces(settings.folder)
     data = found_bytes(settings.local_state, "local state: terraform.tfstate")
     if data is None:
         raise Stopped("local state: missing")
@@ -1721,4 +1717,8 @@ def run(arguments: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(run(sys.argv[1:]))
+    # ``python -m`` loads this file as ``__main__``, and ``render_project_config`` imports the module by its package name: a second copy with classes of its
+    # own. Run the package copy, so that every module shares one ``Stopped``.
+    from scripts.infrastructure.state_migration import run as packaged_run
+
+    raise SystemExit(packaged_run(sys.argv[1:]))

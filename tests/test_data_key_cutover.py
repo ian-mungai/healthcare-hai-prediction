@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -992,6 +993,232 @@ def test_the_guide_upgrades_a_moved_deployment_without_a_second_state_move() -> 
 def apply_check(root: Path, plan: dict[str, Any], capsys: pytest.CaptureFixture[str], reader: str | None = None) -> tuple[int, str]:
     options = [] if reader is None else ["--access-logging", reader]
     return cutover(root, ["check-apply", *options, saved(root, plan)], capsys)
+
+
+FIRST_CREATES = (
+    "aws_s3_bucket.data",
+    "aws_s3_bucket_lifecycle_configuration.data",
+    "aws_s3_bucket_ownership_controls.data",
+    "aws_s3_bucket_policy.tls",
+    "aws_s3_bucket_public_access_block.data",
+    "aws_s3_bucket_server_side_encryption_configuration.data",
+    "aws_s3_bucket_versioning.data",
+)
+BUCKET_ADDRESS, BLOCK, VERSIONING = FIRST_CREATES[0], FIRST_CREATES[4], FIRST_CREATES[6]
+# The bucket and the account of another deployment.
+OTHER_BUCKET, OTHER_ACCOUNT = "example-other-data", "2" * 12
+# The inputs that the render of the first storage apply writes for the deployment of the checkout, written out here and not read from the renderer.
+FIRST_INPUTS = {
+    "aws_profile": "example_project_dev",
+    "aws_region": "us-west-2",
+    "data_bucket_name": BUCKET,
+    "data_key_enabled": False,
+    "data_key_writes_required": False,
+    "environment": "dev",
+    "expected_account_id": ACCOUNT,
+    "key_admin_profile": None,
+    "project_name": "example_project",
+}
+# What every refusal of the option says beside what it found.
+ONLY_FROM_NOTHING = ("works only from nothing", "Nothing was applied", "docs/terraform_state_migration.md")
+Edit = Callable[[dict[str, Any]], object]
+
+
+def first_storage(edit: Edit | None = None) -> dict[str, Any]:
+    """The plan that the wrapper makes for the first storage apply of an empty account, in the form of Terraform 1.16: a create of each of the seven resources
+    and of each output that has a value. An output of the data key has none before and none after, which Terraform names no-op. ``edit`` changes the plan."""
+    plan = {
+        "complete": True,
+        "errored": False,
+        "variables": {name: {"value": value} for name, value in FIRST_INPUTS.items()} | {"terraform_state_enabled": {"value": False}},
+        "resource_changes": [{"address": address, "change": {"actions": ["create"]}} for address in FIRST_CREATES],
+        "output_changes": {name: {"actions": ["create"]} for name in ("bucket_name", "dataset_prefixes", "collection_prefixes")}
+        | {name: {"actions": ["no-op"]} for name in ("data_key_arn", "data_key_alias")},
+        "configuration": {"root_module": {"variables": {"terraform_state_enabled": {"default": False}}}},
+    }
+    if edit is not None:
+        edit(plan)
+    return plan
+
+
+def actions_of(address: str, *actions: str) -> Edit:
+    return lambda plan: change_of(plan, address).update(actions=list(actions))
+
+
+def another_entry(address: str, *actions: str, **fields: str) -> Edit:
+    return lambda plan: plan["resource_changes"].append({"address": address, "change": {"actions": list(actions)}, **fields})
+
+
+def without_entry(address: str) -> Edit:
+    return lambda plan: plan.update(resource_changes=[item for item in plan["resource_changes"] if item["address"] != address])
+
+
+def output_actions(name: str, *actions: str) -> Edit:
+    return lambda plan: plan["output_changes"].update({name: {"actions": list(actions)}})
+
+
+def input_value(name: str, value: object) -> Edit:
+    return lambda plan: plan["variables"].update({name: {"value": value}})
+
+
+def administrator_by_default(plan: dict[str, Any]) -> None:
+    """A checkout whose own default of ``key_admin_profile`` names an administrator: the plan holds that default, and the provider would sign with it."""
+    plan["variables"]["key_admin_profile"] = {"value": ADMIN}
+    plan["configuration"]["root_module"]["variables"]["key_admin_profile"] = {"default": ADMIN}
+
+
+# Each plan: what is changed in the plan of the seven creates and the words of the refusal (None for the plan that passes). A resource that the plan leaves as
+# it is, updates, replaces or deletes was there before, and so was an output that it updates or deletes: the option does not start from nothing.
+FIRST_PLANS: dict[str, tuple[Edit | None, str | None]] = {
+    "the-seven-creates": (None, None),
+    "a-setting-that-is-there-already": (actions_of(VERSIONING, "no-op"), f"{VERSIONING} no-op"),
+    "a-bucket-that-is-there-already": (actions_of(BUCKET_ADDRESS, "no-op"), "aws_s3_bucket.data no-op"),
+    "an-update-of-the-bucket": (actions_of(BUCKET_ADDRESS, "update"), "aws_s3_bucket.data update"),
+    "a-replacement": (actions_of(VERSIONING, "delete", "create"), f"{VERSIONING} delete create"),
+    "a-delete": (actions_of(BLOCK, "delete"), f"{BLOCK} delete"),
+    "a-resource-that-no-file-declares": (another_entry("aws_kms_key.data[0]", "delete"), "aws_kms_key.data[0] delete"),
+    "an-earlier-object-of-a-resource": (another_entry(VERSIONING, "delete", deposed="00000001"), f"{VERSIONING} delete"),
+    "the-data-key": (another_entry("aws_kms_key.data[0]", "create"), "aws_kms_key.data[0] create"),
+    "the-access-logging": (another_entry("aws_s3_bucket_logging.data[0]", "create"), "aws_s3_bucket_logging.data[0] create"),
+    "a-data-source": (another_entry("data.aws_caller_identity.current", "read"), "data.aws_caller_identity.current read"),
+    "a-missing-resource": (without_entry(BLOCK), f"no {BLOCK} create"),
+    "a-resource-twice": (another_entry(BLOCK, "create"), f"{BLOCK} create twice"),
+    "an-output-that-changes": (output_actions("bucket_name", "update"), "output bucket_name update"),
+    "an-output-that-no-file-declares": (output_actions("other", "delete"), "output other delete"),
+    "an-administrator-profile-by-default": (administrator_by_default, "inputs differ"),
+    "an-administrator-profile": (input_value("key_admin_profile", ADMIN), "inputs differ"),
+    "a-data-key": (input_value("data_key_enabled", True), "inputs differ"),
+    "another-region": (input_value("aws_region", "us-east-1"), "inputs differ"),
+    "another-account": (input_value("expected_account_id", OTHER_ACCOUNT), "inputs differ"),
+    "another-bucket": (input_value("data_bucket_name", OTHER_BUCKET), "inputs differ"),
+    "an-input-that-is-not-its-default": (input_value("terraform_state_enabled", True), "terraform_state_enabled is not its committed default"),
+    "a-plan-that-failed": (lambda plan: plan.update(errored=True), "complete, successful"),
+}
+
+
+def first_account(root: Path, monkeypatch: pytest.MonkeyPatch) -> StateBucket:
+    """The checkout of a new account: it holds no record of a deployment, and the account holds no bucket with the name of ``.env``."""
+    shutil.rmtree(root / "plans", ignore_errors=True)
+    monkeypatch.delenv("TF_WORKSPACE", raising=False)
+    monkeypatch.delenv("TF_DATA_DIR", raising=False)
+    bucket = BUCKETS[root]
+    bucket.name = OTHER_BUCKET
+    return bucket
+
+
+def first_render(root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], plan: dict[str, Any] | None = None) -> tuple[int, str]:
+    """The render of the first storage apply as the wrapper runs it: before the plan, and with the plan that the wrapper made (``plan``)."""
+    from scripts.infrastructure import render_project_config as renderer
+
+    checked = [] if plan is None else ["--check-plan", saved(root, plan)]
+    monkeypatch.setattr(renderer, "REPO_ROOT", root)
+    monkeypatch.setattr(sys, "argv", ["render_project_config", "--stack", "storage", "--new-account", "--verify-identity", *checked])
+    code = 0
+    try:
+        renderer.main()
+    except SystemExit as stopped:
+        code = int(stopped.code or 0)
+    captured = capsys.readouterr()
+    return code, captured.out + captured.err
+
+
+@pytest.mark.parametrize("name", FIRST_PLANS)
+def test_the_first_storage_apply_of_a_new_account_takes_only_the_plan_of_the_seven_creates(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], name: str
+) -> None:
+    edit, refusal = FIRST_PLANS[name]
+    first_account(checkout, monkeypatch)
+    code, output = first_render(checkout, monkeypatch, capsys, first_storage(edit))
+    if refusal is None:
+        check(code == 0, f"{name} passes: exit {code}: {output}")
+        return
+    check(code == 2 and refusal in output, f"{name} is refused by name: exit {code}: {output}")
+    check(ADMIN not in output and OTHER_BUCKET not in output and OTHER_ACCOUNT not in output, f"{name}: the refusal echoes no value of the plan: {output}")
+    check(
+        "inputs differ" in refusal or "default" in refusal or "successful" in refusal or "a clean checkout of a released commit" in output,
+        f"{name}: the way on: {output}",
+    )
+
+
+def test_the_render_of_the_first_storage_apply_writes_no_key_and_no_administrator(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Terraform takes a null from the inputs file over a default (seen with Terraform 1.16), so the project profile signs whatever a default says."""
+    first_account(checkout, monkeypatch)
+    code, output = first_render(checkout, monkeypatch, capsys)
+    written = json.loads((checkout / "infra/deployment.auto.tfvars.json").read_text(encoding="utf-8"))
+    check(code == 0 and written == FIRST_INPUTS, f"the inputs of the first storage apply: exit {code}: {sorted(written)}: {output}")
+
+
+def state_file(text: str) -> Callable[[Path, StateBucket, pytest.MonkeyPatch], object]:
+    return lambda root, bucket, monkeypatch: (root / "infra/terraform.tfstate").write_text(text, encoding="utf-8")
+
+
+def absent_answer(status: int, code: str) -> Callable[[Path, StateBucket, pytest.MonkeyPatch], object]:
+    def answer(root: Path, bucket: StateBucket, monkeypatch: pytest.MonkeyPatch) -> None:
+        bucket.faults.absent = (status, code)
+
+    return answer
+
+
+def bucket_there(policy: dict[str, Any] | None = None, denied: bool = False) -> Callable[[Path, StateBucket, pytest.MonkeyPatch], object]:
+    def there(root: Path, bucket: StateBucket, monkeypatch: pytest.MonkeyPatch) -> None:
+        bucket.name, bucket.policy, bucket.faults.deny_all = BUCKET, policy, denied
+
+    return there
+
+
+# The bucket policy that the first storage apply writes.
+TRANSPORT_POLICY = {
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Sid": "DenyInsecureTransport",
+            "Effect": "Deny",
+            "Principal": "*",
+            "Action": "s3:*",
+            "Resource": [f"arn:aws:s3:::{BUCKET}", f"arn:aws:s3:::{BUCKET}/*"],
+            "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+        }
+    ],
+}
+TAINTED_BUCKET = {"mode": "managed", "type": "aws_s3_bucket", "name": "data", "instances": [{"status": "tainted", "attributes": {"id": BUCKET}}]}
+# What is there when the option runs, and the words that name it in the refusal. A first apply that stopped leaves the state file, which holds the bucket as
+# tainted when its create failed part way. A bucket that S3 does not answer for with 404 NoSuchBucket may exist, in this account or in another one.
+NOT_NOTHING: dict[str, tuple[Callable[[Path, StateBucket, pytest.MonkeyPatch], object], str]] = {
+    "a-state-with-a-tainted-bucket": (state_file(json.dumps({"version": 4, "resources": [TAINTED_BUCKET], "outputs": {}})), "infra/terraform.tfstate"),
+    "a-state-with-an-old-output": (
+        state_file(json.dumps({"version": 4, "resources": [], "outputs": {"bucket_name": {"value": BUCKET, "type": "string"}}})),
+        "infra/terraform.tfstate",
+    ),
+    "a-state-without-a-resource": (state_file(json.dumps({"version": 4, "resources": [], "outputs": {}})), "infra/terraform.tfstate"),
+    "an-empty-state-file": (state_file(""), "infra/terraform.tfstate"),
+    "a-bucket-that-is-there-and-empty": (bucket_there(), "S3 shows the bucket of .env"),
+    "a-bucket-with-a-policy": (bucket_there(TRANSPORT_POLICY), "S3 shows the bucket of .env"),
+    "a-bucket-of-another-account": (bucket_there(denied=True), "AccessDenied"),
+    "an-answer-with-another-code": (absent_answer(404, "NotFound"), "HTTP status 404"),
+    "a-busy-service": (absent_answer(503, "SlowDown"), "HTTP status 503"),
+    "the-code-of-a-missing-bucket-with-another-status": (absent_answer(500, "NoSuchBucket"), "HTTP status 500"),
+    "no-answer": (lambda root, bucket, monkeypatch: monkeypatch.setenv("AWS_ENDPOINT_URL_S3", "http://127.0.0.1:1"), "S3 gave no answer"),
+}
+
+
+@pytest.mark.parametrize("planned", [False, True])
+@pytest.mark.parametrize("name", NOT_NOTHING)
+def test_the_first_storage_apply_works_only_from_nothing(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], name: str, planned: bool
+) -> None:
+    """The render before the plan and the one with the plan of the seven creates each refuse a state file, whatever it holds, and every answer of S3 but the
+    one that the bucket does not exist. The refusal names what was found and its own way on, and it writes no input."""
+    prepare, found = NOT_NOTHING[name]
+    prepare(checkout, first_account(checkout, monkeypatch), monkeypatch)
+    code, output = first_render(checkout, monkeypatch, capsys, first_storage() if planned else None)
+    check(code == 2 and found in output, f"{name} is refused by name: exit {code}: {output}")
+    way_on = "go on with a plan with --before-data-key" if found == "infra/terraform.tfstate" else "take the owner order"
+    named = all(words in output for words in (*ONLY_FROM_NOTHING, way_on, "way back after a first apply that stopped"))
+    check(named, f"{name}: the refusal says where the option works and names its own way on: {output}")
+    check(BUCKET not in output and ACCOUNT not in output, f"{name}: the refusal echoes no value of .env: {output}")
+    check(not (checkout / "infra/deployment.auto.tfvars.json").exists(), f"{name}: the refusal writes no input")
 
 
 def only_logging_setting(actions: list[str]) -> dict[str, Any]:
