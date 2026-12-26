@@ -91,6 +91,7 @@ import boto3
 from botocore.config import Config
 
 from scripts import data_key
+from scripts.command_flags import Once
 from scripts.infrastructure import data_key_policy
 from scripts.infrastructure.aws_answers import body_bytes, mapping, member, refusal_code, refused
 from scripts.infrastructure.policy_form import PolicyFormError, PolicyStatement, parse_policy
@@ -1209,7 +1210,7 @@ def main(arguments: list[str]) -> int:
         command.add_argument("plan", type=Path, help="The absolute path of the saved plan.")
         if name == "check-apply":
             command.add_argument("--access-logging", help="The reader of the wrapper's --access-logging option.")
-            command.add_argument("--stack", choices=("storage", "jobs", "services"), default="storage", help="The stack of the saved plan.")
+            command.add_argument("--stack", action=Once, choices=("storage", "jobs", "services"), default="storage", help="The stack of the saved plan.")
         elif name in ("check-key-plan", "apply-key"):
             command.add_argument("--admin-profile", required=True, help="The profile of the named administrator, who creates the key.")
     parsed = parser.parse_args(arguments)

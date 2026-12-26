@@ -112,7 +112,9 @@ class Rig:
         return package_fixture.Case(name, folder)
 
     def invoke(self, capsys: pytest.CaptureFixture[str], arguments: list[str] | None = None) -> tuple[int, str]:
-        argv = ["package_fixture", "check", "--package", PACKAGE, "--selector", str(self.selector), *(arguments if arguments is not None else ["--record"])]
+        given = arguments if arguments is not None else ["--record"]
+        package = [] if "--package" in given else ["--package", PACKAGE]
+        argv = ["package_fixture", "check", *package, "--selector", str(self.selector), *given]
         self.monkeypatch.setattr(sys, "argv", argv)
         code = package_fixture.main()
         captured = capsys.readouterr()

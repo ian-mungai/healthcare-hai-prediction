@@ -29,8 +29,8 @@ MLFLOW_HOST = "192.0.2.10"
 ENTRIES = ("bronze_load", "train_extract", "train_train", "promote", "drift_baseline", "drift_current", "serve", "metadata", "features_feast")
 
 
-class Reached(Exception):
-    """The first real code of the job ran, so the startup check passed."""
+class Reached(BaseException):
+    """The first real code of the job ran, so the startup check passed. It is no ``Exception``: a job that goes on after a failed part does not catch it."""
 
 
 @pytest.fixture(autouse=True)

@@ -344,14 +344,26 @@ ADDRESS = re.compile(rf"(?:{WITH_HOST}|{PATH_ONLY})(?:\?(?:{NAME}|[:@/?\[\]])*+)
 # The scheme, host, path, query and fragment of an address, each with the mark that sets it off (RFC 3986, appendix B). A part that is not there is empty.
 PARTS = re.compile(r"([^:/?#]++:)?(//[^/?#]*+)?([^?#]*+)(\?[^#]*+)?(#.*+)?")
 # A web page in the first bytes of a file, by the rows for HTML of the table in the MIME Sniffing standard of WHATWG (section 7.1): after whitespace bytes
-# (section 3: tab, line feed, form feed, carriage return, space) a name of the table in any case, then a space or ``>``, its tag-terminating bytes. Three
-# things differ from the table. The bytes of a byte order mark count as blanks. A comment before the name is skipped and is no page by itself, because a data
-# file may start with one; it ends as the HTML standard reads it (sections 13.2.5.43 to 13.2.5.52): at once in ``<!-->`` and ``<!--->``, else at the next
-# ``-->`` or ``--!>``. Between ``<!doctype`` and ``html`` stand one or more blanks, where the table has one space.
+# (section 3: tab, line feed, form feed, carriage return, space) a name of the table in any case, then a space or ``>``, its tag-terminating bytes. Four
+# things differ from the table. The name ``meta`` counts too, because an error page may start with it. The bytes of a byte order mark count as blanks. A
+# comment before the name is skipped and is no page by itself, because a data file may start with one; it ends as the HTML standard reads it (sections
+# 13.2.5.43 to 13.2.5.52): at once in ``<!-->`` and ``<!--->``, else at the next ``-->`` or ``--!>``. Between ``<!doctype`` and ``html`` stand one or more
+# blanks, where the table has one space.
 BLANK = rb"[\t\n\x0c\r ]"
+COMMENTS = rb"(?:<!--(?:-?>|.*?--!?>)" + BLANK + rb"*+)*+"
 PAGE_START = re.compile(
-    rb"[\xef\xbb\xbf\t\n\x0c\r ]*+(?:<!--(?:-?>|.*?--!?>)" + BLANK + rb"*+)*+"
-    rb"<(?:!doctype" + BLANK + rb"++html|html|head|script|iframe|h1|div|font|table|a|style|title|b|body|br|p)[ >]",
+    rb"[\xef\xbb\xbf\t\n\x0c\r ]*+"
+    + COMMENTS
+    + rb"<(?:!doctype"
+    + BLANK
+    + rb"++html|html|head|script|iframe|h1|div|font|table|a|style|title|b|body|br|p|meta)[ >]",
+    re.DOTALL | re.IGNORECASE,
+)
+# Any other markup at the start of a csv or txt file, such as the error document ``<Error><Code>`` of S3 or ``<form action="/login">``: a whole first tag, XML
+# declaration or document type, whose name ends at a blank, ``/`` or ``>``. A tag that a delimiter follows at once is the first cell of a table, which may hold
+# such a text (``<header_id>,count``), and so is a tag that does not end.
+MARKUP_START = re.compile(
+    rb"[\xef\xbb\xbf\t\n\x0b\x0c\r ]*+" + COMMENTS + rb"<(?:!doctype(?=" + BLANK + rb")|[?a-z][^\t\n\x0c\r />,;|]*+(?=[\t\n\x0c\r />]))[^>]*+>(?![,;|])",
     re.DOTALL | re.IGNORECASE,
 )
 
@@ -748,9 +760,21 @@ def known_failure(code: object) -> str:
     return text if text in KNOWN_FAILURES or re.fullmatch(r"http_\d{3}", text) else "unrecognised_failure"
 
 
-def page_for_data(prefix: bytes, media: str | None) -> bool:
-    """Whether the reply to a csv or txt data request is a page: it says so in its media type, or its text starts with markup after any byte order mark."""
-    return (media or "").split(";")[0].strip().lower() == "text/html" or prefix.lstrip(b"\xef\xbb\xbf\xfe\xff\x00 \r\n\t\v\f").startswith(b"<")
+def text_start(start: bytes) -> bytes:
+    """START, the first bytes of a file, in one byte for each ASCII character: a text with the byte order mark of UTF-16 is read in that encoding,
+    and the NUL bytes of one without the mark are left out."""
+    return start.decode("utf-16", errors="replace").encode() if start.startswith((b"\xff\xfe", b"\xfe\xff")) else start.replace(b"\x00", b"")
+
+
+def starts_page(start: bytes) -> bool:
+    """Whether START, the first bytes of a file, begins a web page (``PAGE_START``)."""
+    return PAGE_START.match(text_start(start)) is not None
+
+
+def page_for_data(start: bytes, media: str | None) -> bool:
+    """Whether the reply to a csv or txt data request is a page or an error document: its media type names a page, or its text starts with markup."""
+    kind = (media or "").split(";")[0].strip().lower()
+    return kind == "text/html" or starts_page(start) or MARKUP_START.match(text_start(start)) is not None
 
 
 def inspect_payload(path: Path, expected_format: str, role: str, media: str | None = None) -> str | None:
@@ -760,9 +784,9 @@ def inspect_payload(path: Path, expected_format: str, role: str, media: str | No
     prefix = start[:8192].lstrip(b"\xef\xbb\xbf \r\n\t").lower()
     if not prefix:
         return "empty_response"
-    if PAGE_START.match(start) and (expected_format != "html" or role in {"data", "api_page"}):
+    if starts_page(start) and (expected_format != "html" or role in {"data", "api_page"}):
         return "html_instead_of_data"
-    if expected_format in {"csv", "txt"} and role in {"data", "api_page"} and page_for_data(prefix, media):
+    if expected_format in {"csv", "txt"} and role in {"data", "api_page"} and page_for_data(start, media):
         return "html_instead_of_data"
     if expected_format in {"zip", "xlsx", "docx"}:
         try:

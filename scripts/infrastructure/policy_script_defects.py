@@ -92,8 +92,8 @@ COPIED = (
     "scripts/infrastructure/state_migration.py",
     "scripts/infrastructure/state_protection.py",
 )
-MANAGE, RENDER = COPIED[1], COPIED[0]
-SECRET_STORE, VARIABLES = COPIED[4], COPIED[5]
+MANAGE, RENDER = "infra/iam/scripts/manage_policies.py", "infra/iam/scripts/render_policy.py"
+SECRET_STORE, VARIABLES = "scripts/infrastructure/secret_store.py", "infra/iam/variables.tf"
 CONFIRMATION_CHECK = 'if arguments.action == "apply" and environment.get(CONFIRMATION_VARIABLE) != CONFIRMATION:'
 CONFIRMATION_REFUSAL = 'raise ConfigurationError(f"Set {CONFIRMATION_VARIABLE}={CONFIRMATION} to apply; nothing was read or changed.")'
 REFUSE_UNCONFIRMED = "test_apply_refuses_without_the_confirmation_word_before_any_aws_call"

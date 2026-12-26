@@ -512,7 +512,9 @@ class Sandbox:
             (self.root / path).chmod(0o755)
 
     def environment(self, groups: str, extra: dict[str, str]) -> dict[str, str]:
-        base = {key: value for key, value in os.environ.items() if not key.startswith(("CI_", "GIT_", "GITHUB_", "STUB_"))}
+        # A full CI run hands its own shard settings down, which would change what the sandbox's run starts.
+        outer = ("ACQUISITION_", "CI_", "FEATURE_", "GIT_", "GITHUB_", "LAUNCHER_", "POLICY_", "SECRET_METADATA", "STUB_")
+        base = {key: value for key, value in os.environ.items() if not key.startswith(outer)}
         return {
             **base,
             "PYTHON_BIN": str(self.root / "bin_python"),
@@ -3013,8 +3015,9 @@ def run_planted(base: Path, case_name: str, dispatcher: str, records: str | None
 def main() -> int:
     # The cases are outer launches: a run_ci.sh worker sets the session marker for its own launches, which would make every case a nested one.
     os.environ.pop(SESSION_VARIABLE, None)
-    # A shell starts a background job with SIGINT ignored, and every program below would inherit that.
+    # A shell starts a background job with SIGINT ignored and a detached run has SIGHUP ignored. Every program below would inherit both.
     signal.signal(signal.SIGINT, signal.default_int_handler)
+    signal.signal(signal.SIGHUP, signal.SIG_DFL)
     started = datetime.now(UTC)
     before = {name: sha256_of(ROOT / name) for name in WATCHED}
     # Case names on the command line run only those cases, without the plants (a quick check while a change is made).

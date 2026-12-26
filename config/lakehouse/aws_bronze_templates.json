@@ -71,6 +71,7 @@
     "scripts/lakehouse/bronze_unsourced.py",
     "scripts/lakehouse/bronze_writer.py",
     "scripts/lakehouse/checksums.py",
+    "scripts/lakehouse/dbt_package_archive.py",
     "scripts/lakehouse/deferred_models.py",
     "scripts/lakehouse/dictionary.py",
     "scripts/lakehouse/ecs_engine.py",

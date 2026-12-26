@@ -221,9 +221,8 @@ class Observer:
         """Look at a reply when it arrives: whether it states a length (no headers state none), and an HTTP 429 of a split source's unit writes the
         source's hold at once, with the resume time."""
         status = getattr(response, "status", None) or getattr(response, "code", None)
-        headers = getattr(response, "headers", None) or {}
-        codings = {coding.strip().lower() for coding in (headers.get("Transfer-Encoding") or "").split(",")}
-        self.unstated = status == 200 and headers.get("Content-Length") is None and "chunked" not in codings
+        stated = redownload_controls.header_values(response, "content-length") or "chunked" in redownload_controls.list_members(response, "transfer-encoding")
+        self.unstated = status == 200 and not stated
         if status == 429 and self.on_429 is not None and self.source is not None and self.limited is None:
             self.limited = self.on_429(response)
 

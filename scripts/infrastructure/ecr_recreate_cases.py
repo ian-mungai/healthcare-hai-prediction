@@ -41,6 +41,7 @@ OWNER = "scripts/infrastructure/owner"
 STAND_INS = Path(world.__file__).resolve()
 # The two real programs and every module of the repository that they import.
 REAL_CODE = (
+    "scripts/data_key.py",
     "scripts/command_flags.py",
     "scripts/process.py",
     "scripts/sdk_logs.py",

@@ -121,7 +121,9 @@ class Publisher(urllib.request.HTTPSHandler):
         headers = Message()
         for name, value in reply.headers.items():
             headers[name] = value
-        return Answer(io.BytesIO(reply.read()), headers, request.full_url, reply.status)
+        answer: Any = Answer(io.BytesIO(reply.read()), headers, request.full_url, reply.status)
+        answer.chunked = getattr(reply, "chunked", False)
+        return answer
 
 
 def opener(web: Web) -> transport.ReviewedTransport:

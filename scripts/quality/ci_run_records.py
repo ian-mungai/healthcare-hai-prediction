@@ -54,6 +54,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from scripts.command_flags import Once
 from scripts.process import SubprocessError, run_command
 from scripts.quality import lock_env
 from scripts.quality.case_shards import replace_text
@@ -417,9 +418,9 @@ def main() -> int:
             command.add_argument("--seconds", type=int, required=True)
             command.add_argument("--evidence", default="", help="the folder below the run folder that a combining step reads")
         if name in ("end", "finish"):
-            command.add_argument("--result", choices=("passed", "failed"), required=True)
+            command.add_argument("--result", action=Once, choices=("passed", "failed"), required=True)
         if name == "reuse":
-            command.add_argument("--from", dest="earlier", type=Path, required=True, help="the earlier run folder")
+            command.add_argument("--from", action=Once, dest="earlier", type=Path, required=True, help="the earlier run folder")
             command.add_argument("workers", nargs="+")
     arguments = parser.parse_args()
     folder = arguments.folder.absolute()

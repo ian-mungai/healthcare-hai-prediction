@@ -190,6 +190,7 @@ def catalog_bootstrap(client: Answers) -> None:
         "OM_API": "http://127.0.0.1:8585/api",
         "OM_ADMIN_PASSWORD": "synthetic",
         "OM_BOT_PARAMETERS": '{"lineage": "/example/lineage", "ingestion": "/example/ingestion"}',
+        "DATA_KEY_ARN": SYNTHETIC_DATA_KEY,
     }
     with (
         mock.patch.object(module.base, "call", lambda *_args, **_options: (200, {})),

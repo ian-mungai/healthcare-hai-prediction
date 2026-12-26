@@ -1611,7 +1611,8 @@ def case_fa25(c: Checker) -> None:
         environment = {**DEPLOYED_FEAST_FIXED, **DEPLOYED_FEAST_SECRETS, **variables, "FEAST_RUN_FOLDER": str(world.folder)}
         with world.running(environment):
             code, _, err = entry_point(lambda: feast_job.main(["materialize", "--run", SET_RUN, "--mode", "publish_fixture"]))
-        c.check("a key the promote action does not write fails the step by name", code == 1 and "latest.json" in err and world.loaded == [])
+        named = code == 1 and "promote/production/HAI_1/ cannot be listed" in err
+        c.check("a key the promote action does not write fails the step, which names its prefix", named and world.loaded == [])
 
 
 def case_fa26(c: Checker) -> None:

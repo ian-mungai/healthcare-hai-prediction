@@ -1712,10 +1712,33 @@ PAGE = b"<!-- maintenance --><html><body>Unavailable</body></html>"
         (b"\xef\xbb\xbf \r\n\t<script>location.reload()</script>", "text/plain"),
         ("\ufeff\n<div>Unavailable</div>".encode("utf-16-le"), "text/plain"),
         (b"\x0c\x0b<meta charset='utf-8'>", "application/octet-stream"),
+        (b"\xef\xbb\xbf<?xml version='1.0'?><Error><Code>SlowDown</Code></Error>", "application/xml"),
+        ("\ufeff<?xml version='1.0'?><Error/>".encode("utf-16-be"), "text/plain"),
+        (b"<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>", "application/xml"),
+        (b'<html\n lang="en"><body>Unavailable</body></html>', "text/csv"),
+        (b'<form method="post" action="/login">Sign in</form>', "text/plain"),
+        ("<Error><Code>SlowDown</Code></Error>".encode("utf-16-le"), "text/csv"),
+        (b"<!-- edge 7 -->\n<h2>Service unavailable</h2>", "text/csv"),
+        (b"<!DOCTYPE\n  Error SYSTEM 'e.dtd'>\n<Error/>", "text/csv"),
         (b"The service is unavailable.", "text/html"),
         (b"The service is unavailable.", "Text/HTML; charset=UTF-8"),
     ],
-    ids=["comment", "marked_script", "wide_div", "feed_meta", "html_media", "html_media_with_charset"],
+    ids=[
+        "comment",
+        "marked_script",
+        "wide_div",
+        "feed_meta",
+        "xml_error",
+        "wide_xml",
+        "bare_xml_error",
+        "html_on_two_lines",
+        "form",
+        "wide_without_mark",
+        "h2_after_comment",
+        "xml_doctype",
+        "html_media",
+        "html_media_with_charset",
+    ],
 )
 def test_a_page_in_place_of_a_csv_or_txt_data_unit_is_refused_and_completes_nothing(tmp_path: Path, name: str, body: bytes, media: str) -> None:
     world = World(tmp_path, [name])
@@ -1779,9 +1802,10 @@ def members_world(folder: Path, files: dict[tuple[str, ...], tuple[str, bytes]])
     return world
 
 
+@pytest.mark.parametrize("page", [PAGE, b"<Error><Code>AccessDenied</Code></Error>"], ids=["html", "xml_error"])
 @pytest.mark.parametrize("chain", [("release/data.csv",), ("release/DATA.TXT",), ("one.zip", "shared.csv")], ids=["csv", "upper_txt", "nested_csv"])
-def test_an_archive_whose_csv_or_txt_data_member_is_a_page_is_refused_and_names_the_member(tmp_path: Path, chain: tuple[str, ...]) -> None:
-    world = members_world(tmp_path, {("plain.csv",): ("data", csv_body(1)), chain: ("data", b"\xef\xbb\xbf\r\n" + PAGE)})
+def test_an_archive_whose_csv_or_txt_data_member_is_a_page_is_refused_and_names_the_member(tmp_path: Path, chain: tuple[str, ...], page: bytes) -> None:
+    world = members_world(tmp_path, {("plain.csv",): ("data", csv_body(1)), chain: ("data", b"\xef\xbb\xbf\r\n" + page)})
     failed = world.run()["units"]["failed"]
     check([item["reason"] for item in failed] == ["html_instead_of_data"], f"the member is refused as a page: {failed}")
     check("/".join(chain) in failed[0]["detail"] and "plain.csv" not in failed[0]["detail"], f"the detail names the one member: {failed}")
@@ -1799,7 +1823,9 @@ def test_an_archive_keeps_its_reference_members_and_other_data_members_that_star
 
 
 def headers_without_length(world: World, url: str, **headers: str) -> None:
-    reply = Response(world.bodies[url], url, headers=headers)
+    """Serve the file of URL without a length. ``http.client`` marks a reply whose chunks it took off the body, as it does for the one coding ``chunked``."""
+    reply: Any = Response(world.bodies[url], url, headers=headers)
+    reply.chunked = headers.get("Transfer-Encoding", "").lower() == "chunked"
     del reply.headers["Content-Length"]
     world.site.override[url] = reply
 
@@ -1816,9 +1842,12 @@ def test_a_reply_that_states_no_length_completes_and_is_named_in_the_run_record(
     lines: list[dict] = []
     units = world.run(log=lines.append)["units"]
     notes = {item["snapshot_id"]: item.get("notes") for item in units["completed"]}
-    expected = {unit["snapshot_id"]: found for unit, found in zip(world.units, (UNKNOWN, None, None, None, UNKNOWN), strict=True)}
-    check(notes == expected, f"only the reply with neither a length nor chunks is named: {notes}")
-    check({line["snapshot_id"]: line.get("notes") for line in lines} == expected, f"the job log names it too: {lines}")
+    expected = {unit["snapshot_id"]: found for unit, found in zip(world.units[:3], (UNKNOWN, None, None), strict=True)}
+    check(notes == expected, f"only the reply with neither a length nor chunks is named: {notes}; failed: {units['failed']}")
+    refused = {item["snapshot_id"] for item in units["failed"]}
+    check(refused == {unit["snapshot_id"] for unit in world.units[3:]}, f"a reply whose body keeps a transfer coding is refused: {units['failed']}")
+    logged = {line["snapshot_id"]: line.get("notes") for line in lines}
+    check(logged == {**dict.fromkeys(refused), **expected}, f"the job log names it too: {lines}")
 
 
 def test_a_reply_without_a_length_does_not_name_the_next_unit_that_uses_a_connection_of_its_own(tmp_path: Path) -> None:

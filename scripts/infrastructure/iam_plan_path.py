@@ -17,6 +17,7 @@ import contextlib
 import copy
 import functools
 import json
+import os
 import re
 import threading
 from collections.abc import Iterator, Mapping, Sequence
@@ -24,9 +25,11 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, cast
+from unittest import mock
 from urllib.parse import parse_qs, quote, urlsplit
 from xml.sax.saxutils import escape
 
+from scripts import data_key
 from scripts.infrastructure import policy_cases as pc
 from scripts.infrastructure import state_migration
 from scripts.infrastructure import terraform_eval as terraform
@@ -413,7 +416,10 @@ def backend_profile(work: Path) -> tuple[str, list[str]]:
         f"AWS_REGION={R}\nAWS_PROFILE={PROFILE}\nAWS_ACCOUNT_ID={A}\nPROJECT_NAME={P}\nS3_BUCKET={B}\nENVIRONMENT={E}\n", encoding="utf-8"
     )
     try:
-        profile = state_migration.load_settings(root, "iam").profile
+        # The key of the caller's environment belongs to its own deployment, not to this one.
+        with mock.patch.dict(os.environ):
+            os.environ.pop(data_key.VARIABLE, None)
+            profile = state_migration.load_settings(root, "iam").profile
     except state_migration.Stopped as stop:
         return PROFILE, [f"IAM plan path: the state migration does not sign the iam backend as the project profile ({stop.line})"]
     return profile, [] if profile == PROFILE else [f"IAM plan path: the state migration signs the iam backend as {profile}, not as the project profile"]

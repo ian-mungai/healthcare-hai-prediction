@@ -32,7 +32,7 @@ def refuse_page(path: Path, member: str, role: str) -> None:
     if role != "data" or Path(member).suffix.lower() not in {".csv", ".txt"}:
         return
     with path.open("rb") as handle:
-        if page_for_data(handle.read(8192), None):
+        if page_for_data(handle.read(65536), None):
             raise PageMember(member)
 
 

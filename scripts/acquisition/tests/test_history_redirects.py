@@ -55,7 +55,12 @@ def test_a_redirect_reply_without_headers_is_listed_as_not_verified(monkeypatch:
     url = "https://example.org/dataset/example/resource/original/download/example.xlsx"
     candidates.write_text(json.dumps({"candidates": [{"url": url, "evidence": {}}]}), encoding="utf-8")
     build_opener = urllib.request.build_opener
-    monkeypatch.setattr(history_redirects.urllib.request, "build_opener", lambda *handlers: build_opener(*handlers, Answers(None)))
+
+    def stand_in_opener(redirects: urllib.request.BaseHandler, _https: urllib.request.BaseHandler) -> Any:
+        """The opener of the script with the stand-in in the place of its HTTPS handler, so the test sends no request."""
+        return build_opener(redirects, Answers(None))
+
+    monkeypatch.setattr(history_redirects.urllib.request, "build_opener", stand_in_opener)
     monkeypatch.setattr(sys, "argv", ["history_redirects", "--candidates", str(candidates), "--output", str(output)])
     history_redirects.main()
     found = json.loads(output.read_text(encoding="utf-8"))

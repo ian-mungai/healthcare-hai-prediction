@@ -884,7 +884,7 @@ def the_bucket_client_makes_one_bounded_try(folder: Path) -> Problems:
     config = held.get("config")
     if config is None:
         return ["the client takes the SDK's own timeouts and repeats"]
-    found = (config.connect_timeout, config.read_timeout, config.retries.get("total_max_attempts"))
+    found = (config.get("connect_timeout"), config.get("read_timeout"), config.get("retries", {}).get("total_max_attempts"))
     return [] if found == (5, 10, 1) else [f"the client connects, reads and tries {found}"]
 
 

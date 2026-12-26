@@ -1573,6 +1573,8 @@ def single_field_reads(source: str) -> Counter[tuple[str, str]]:
                     return not (isinstance(owner, ast.Name) and owner.id in requests)
                 case ast.Call(func=ast.Name(id="getattr"), args=[owner, ast.Constant(value="headers"), *_]):
                     return not (isinstance(owner, ast.Name) and owner.id in requests)
+                case ast.Call(func=ast.Name(id="headers_of") | ast.Attribute(attr="headers_of")):
+                    return True
                 case ast.Name(id=key):
                     return key in headers
             return False
@@ -1608,6 +1610,7 @@ READ_SAMPLES = {
     "index_of_an_own_table": ('def f(reply):\n    fields = {"A": 1}\n    fields["B"] = 2\n    return fields["A"]', {}),
     "name_of_a_field": ("def f(reply, field):\n    return getattr(reply, 'headers', {}).get(field)", {("f", "field"): 1}),
     "parser_of_the_first_field": ("def f(reply):\n    return reply.headers.get_content_type()", {("f", "get_content_type"): 1}),
+    "header_set_of_the_helper": ('def f(reply):\n    fields = rate_limit.headers_of(reply)\n    return fields.get("A")', {("f", "A"): 1}),
     "own_request": ('def f(url):\n    outgoing = HttpsRequest(url)\n    return outgoing.headers.get("Accept")', {}),
     "request_of_a_caller": ('def f(outgoing: urllib.request.Request):\n    return outgoing.headers.get("Accept")', {}),
     "reply_under_the_name_of_a_request": ('def f(url):\n    item = Request(url)\n    item = send(item)\n    return item.headers.get("A")', {("f", "A"): 1}),

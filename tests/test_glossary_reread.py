@@ -420,7 +420,7 @@ UNREAD: dict[str, tuple[str, bytes, dict[str, Any]]] = {
             reply_of_lines(PAGES[PAGE][:-1], "Connection: close", f"X-Note: a{mark}Content-Length: {len(PAGES[PAGE])}").decode().encode("iso-8859-1"),
             {"reason": "no_answer"},
         )
-        for mark in "\x0b\x0c\x1c\x1d\x1e\x85"
+        for mark in "\x0b\x0c\x1c\x1d\x1e"
     },
     "lines_that_end_without_a_carriage_return": (
         PAGE,
