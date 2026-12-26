@@ -48,8 +48,8 @@ SUBSTITUTIONS = (
     "airflow_steps.UNAVAILABLE_SECONDS is 1 second: a staged input that is not there yet is waited for one second, not ten minutes",
     "the wait between two attempts of a task that Airflow retries is 1 second, not the delay the DAG names; the number of retries is the DAG's",
     "the layer acceptance report (orchestration/layer_report.py): its listing, closing evidence and acceptance functions are replaced by the stand-ins of the "
-    "airflow_mode_cases rig, because they read the S3 object versions and the ECS hosts, which the bridge does not model, and the staged code archive, which "
-    "the rig does not stage",
+    "airflow_mode_cases rig, because they read the S3 object versions and the ECS hosts, which the bridge does not model",
+    "the staged code archive: a small archive with a valid run manifest of synthetic declarations, because the image does not mount the declaration files",
     "the fake task ends at its first status read (finish_after 1) and its exit codes are planned by the scenario",
     "USER is set when the environment has none: the check runs python without the image entrypoint that adds the passwd entry for the user id",
     "the Airflow metadata database is SQLite in a temporary folder and DAG.test() runs the tasks in process (no scheduler, no API server)",
@@ -69,6 +69,8 @@ BAG: dict[str, Any] = {}
 SOURCES = (
     "config/orchestration/host_jobs.json",
     "orchestration/airflow_steps.py",
+    "orchestration/archive_reader.py",
+    "orchestration/run_manifest.py",
     "airflow_plugins/hai_timetables.py",
     "orchestration/dag_runtime.py",
     "orchestration/ingestion_schedule.py",
@@ -258,11 +260,34 @@ def rig_modules() -> SimpleNamespace:
     return SimpleNamespace(cases=cases, fake=ecs_fake)
 
 
+def code_archive() -> bytes:
+    """A staged code archive with a valid run manifest. Its declarations are synthetic, because the image does not mount the checkout's declaration files."""
+    from orchestration import run_manifest
+
+    publish = {
+        "backup_prefix": "lakehouse/silver/catalog_backups/",
+        "branch_prefix": "silver_publish_",
+        "maintenance": {"expire_after_days": 7, "orphan_after_days": 7, "retain_sets": 3},
+        "namespaces": {"real": "silver"},
+        "runs_table": "publish_runs",
+        "tables": {"example": {"merge_key": ["example_key"]}},
+    }
+    contract, commit = json.dumps({"publish": publish}), "a" * 40
+    manifest = run_manifest.build(
+        revision=commit,
+        bronze_map=json.dumps({"tables": [{"table": "example"}]}),
+        sources="sources:\n  - name: bronze\n    tables:\n      - name: example\n",
+        contracts=dict.fromkeys(run_manifest.LAYERS, contract),
+        pins_code="",
+    )
+    return bytes(rig_modules().cases.silver_archive(manifest.to_bytes(), commit))
+
+
 def make_rig(*, capacity: str | None = None, hold: str | Exception | None = None) -> Any:
-    """A rig with the fake ECS finishing its task at the first status read, the real clock for task times, and the SSM answers of a services stack that
-    is not applying (the hold clear), unless ``hold`` says otherwise."""
+    """A rig that stages a code archive for every run, with the fake ECS finishing its task at the first status read, the real clock for task times, and the
+    SSM answers of a services stack that is not applying (the hold clear), unless ``hold`` says otherwise."""
     cases = rig_modules().cases
-    rig = cases.Rig(capacity=cases.CAPACITY if capacity is None else capacity)
+    rig = cases.Rig(capacity=cases.CAPACITY if capacity is None else capacity, archive=code_archive())
     rig.ecs.clock = time.time
     rig.ecs.finish_after = 1
     answer: list[str | Exception] = [cases.CLEAR if hold is None else hold]

@@ -234,11 +234,12 @@ def host_definitions() -> dict[str, frozenset[str]]:
 
 
 class Rig:
-    """The stand-in cloud, the staged inputs and the launch services of one case."""
+    """The stand-in cloud, the staged inputs and the launch services of one case. With ``archive``, every staged run holds that code archive and its digest,
+    and the preflight reads its run manifest with the production reader."""
 
-    def __init__(self, capacity: str = CAPACITY, host_cap: str | None = str(JOB_MEMORY)) -> None:
+    def __init__(self, capacity: str = CAPACITY, host_cap: str | None = str(JOB_MEMORY), archive: bytes | None = None) -> None:
         preflight, steps = importlib.import_module("orchestration.ecs_preflight"), importlib.import_module("orchestration.airflow_steps")
-        self.host_cap = host_cap
+        self.host_cap, self.archive = host_cap, archive
         self.built: Any = None  # the production launch services, when held_rig builds them
         self.cap_reads = 0  # how often the preflight asked for the host job cap
         self.cloud: list[str] = []  # the staged-input S3 reads and writes, in order
@@ -273,7 +274,7 @@ class Rig:
             task_definition=self.adapter.task_definition,
             host_job_cap=self.read_host_cap,
             read_record=steps.object_reader(self.stage, BUCKET),
-            code_manifest=self.read_manifest,
+            code_manifest=self.read_manifest if archive is None else preflight.s3_manifest_reader(self.stage, BUCKET),
         )
         self.preflight.host_launch_hold = lambda: "clear"  # no services apply is running; held_rig puts the production hold reader here
         self.services = steps.LaunchServices(
@@ -303,8 +304,8 @@ class Rig:
         )
 
     def read_manifest(self, code_run: str, digest: str) -> str:
-        """The stand-in of the preflight's manifest reader: the rig binds a digest that no archive has. The cases of ``silver_archive_cases`` install the real
-        reader (``ecs_preflight.s3_manifest_reader``) over staged archives."""
+        """The stand-in of the preflight's manifest reader for a rig with no archive, which binds a digest that no archive has. ``manifest_rig`` puts the
+        production reader in its place and stages the silver archive only, so a read of another run's archive fails."""
         self.manifest_reads.append((code_run, digest))
         return "0" * 64
 
@@ -323,8 +324,11 @@ class Rig:
         ]
 
     def stage_runs(self, *runs: str) -> None:
+        digest = DIGEST if self.archive is None else hashlib.sha256(self.archive).hexdigest()
         for run in runs:
-            self.stage.objects[RUN_KEY.format(run=run, name="code.sha256")] = DIGEST.encode() + b"\n"
+            self.stage.objects[RUN_KEY.format(run=run, name="code.sha256")] = digest.encode() + b"\n"
+            if self.archive is not None:
+                self.stage.objects[RUN_KEY.format(run=run, name="code.tar.gz")] = self.archive
 
     def tasks_started(self) -> int:
         return self.ecs.count("run_task")
@@ -390,6 +394,7 @@ class World:
         self.dag_runs: list[tuple[str, str, dict[str, str]]] = []  # the DAG runs that a task asked the Airflow API to create
         self.dag_run_exists = False  # the API answers that the run exists already (409)
         self.dag_run_error: Exception | None = None  # the API call raises this
+        self.pushed: dict[tuple[str, str], Any] = {}  # what a task left under a key of its own, by task ID and key
         self.paused: set[str] = set()  # the DAGs that Airflow holds paused
         self.existing_conf: Any = "same"  # the settings the existing run was started with ("same" as the request that found it, or a dict, or None)
 
@@ -420,6 +425,9 @@ class World:
         def xcom_pull(task_ids: str) -> Any:
             return self.results.get(task_ids)
 
+        def xcom_push(key: str, value: Any) -> None:
+            self.pushed[(task_id, key)] = value
+
         instance = SimpleNamespace(
             try_number=attempt,
             dag_id=self.dag_id,
@@ -428,6 +436,7 @@ class World:
             map_index=-1,
             get_task_states=get_task_states,
             xcom_pull=xcom_pull,
+            xcom_push=xcom_push,
         )
         self.context = {"params": self.params, "ti": instance}
 
