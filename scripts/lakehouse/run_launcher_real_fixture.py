@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from orchestration import launcher
-from scripts.lakehouse import package_fixture, run_lock
+from scripts.lakehouse import dbt_package_archive, package_fixture, run_lock
 from scripts.process import run_command
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -174,10 +174,11 @@ def scenarios(run: Run) -> None:
     scratch = ROOT / "data" / "e2e" / "launcher_real" / "scratch_packages"
     shutil.rmtree(scratch, ignore_errors=True)
     scratch.mkdir(parents=True)
+    pinned = json.loads((ROOT / dbt_package_archive.RECORD).read_text())["archive"]["sha256"]
     deps = client.run_attempt(principal, "dbt_deps", "deps", ["deps"], {"packages_host": str(scratch)}, checkout=ROOT)
     run.step(
-        "dbt_deps: packages from the lock file into an empty scratch folder",
-        deps.ok and (scratch / "dbt_utils").is_dir(),
+        "dbt_deps: the set of the pinned archive in an empty scratch store, published by a rename through the mount",
+        deps.ok and [path.name for path in scratch.iterdir()] == [pinned] and (scratch / pinned / "dbt_utils").is_dir(),
         exit=deps.exit_code,
         installed=sorted(p.name for p in scratch.iterdir()),
     )

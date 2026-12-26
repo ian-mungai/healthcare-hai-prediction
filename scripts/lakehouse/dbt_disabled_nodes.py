@@ -16,6 +16,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from scripts.lakehouse import dbt_package_archive
+
 ROOT = Path(__file__).resolve().parents[2]
 DBT = ROOT / ".tools" / "sqlfluff" / "bin" / "dbt"
 PROJECT = "hai"
@@ -30,10 +32,14 @@ def compile_manifest(project: Path, target: Path) -> dict[str, Any]:
     """Compile the dbt project with the lint target (an in-memory DuckDB with nothing attached) and return its manifest."""
     from scripts.process import run_command
 
+    try:
+        packages = dbt_package_archive.dbt_setting(project)
+    except dbt_package_archive.ArchiveError as error:
+        raise DisabledNodesError(str(error)) from error
     environment = {
         "DUCKDB_MEMORY_LIMIT": "2GB",
         "JOB_THREADS": "1",
-        "DBT_PACKAGES_INSTALL_PATH": str((ROOT / "data/analytics/dbt/dbt_packages").resolve()),
+        **packages,
     }
     result = run_command(
         str(DBT),

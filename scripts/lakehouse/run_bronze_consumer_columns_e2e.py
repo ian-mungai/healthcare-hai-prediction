@@ -31,6 +31,7 @@ from scripts.lakehouse import bronze_consumer_columns as columns
 from scripts.lakehouse import bronze_consumer_declare as declare
 from scripts.lakehouse import bronze_consumer_lineage as lineage
 from scripts.lakehouse import bronze_consumer_precheck as precheck
+from scripts.lakehouse import dbt_package_archive
 
 ROOT = Path(__file__).resolve().parents[2]
 MACRO = "dbt/macros/state_columns.sql"
@@ -229,7 +230,7 @@ def unwalkable_cases() -> dict[str, bool]:
 
 def scratch_plants(root: Path) -> None:
     """Edit a scratch copy of the dbt project: one plant for each case that reads the real compile."""
-    shutil.copytree(ROOT / "dbt", root / "dbt", ignore=shutil.ignore_patterns("target", "logs", "dbt_packages"))
+    dbt_package_archive.copy_project(ROOT / "dbt", root / "dbt")
 
     def replace(path: str, old: str, new: str) -> None:
         text = (root / path).read_text()
@@ -264,8 +265,8 @@ TARGET_MACRO = (
 
 def cli_plants(root: Path) -> None:
     """A scratch copy for the real command: a recursive reader of a new bronze source, a struct read and a macro that branches on the target."""
-    shutil.copytree(ROOT / "dbt", root / "dbt", ignore=shutil.ignore_patterns("target", "logs", "dbt_packages"))
-    (root / columns.CONTRACT).parent.mkdir(parents=True)
+    dbt_package_archive.copy_project(ROOT / "dbt", root / "dbt")
+    (root / columns.CONTRACT).parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(ROOT / columns.CONTRACT, root / columns.CONTRACT)
     shutil.copyfile(ROOT / declare.TARGET_BRANCHES, root / declare.TARGET_BRANCHES)
     sources = root / SOURCES
@@ -475,7 +476,7 @@ def cases() -> dict[str, bool]:
     with tempfile.TemporaryDirectory(prefix="bronze_columns_case_") as folder:
         scratch = Path(folder)
         scratch_plants(scratch)
-        compiled = declare.compile_project(scratch / "dbt", scratch / "target", packages=ROOT / "data/analytics/dbt/dbt_packages")
+        compiled = declare.compile_project(scratch / "dbt", scratch / "target")
         planted, failures = declare.derive(compiled, scratch)
     results.update(plant_cases(planted, sorted(failures), contract, project))
     results.update(guard_cases())

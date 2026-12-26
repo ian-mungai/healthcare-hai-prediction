@@ -12,11 +12,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
 from typing import Any
 
+from scripts.lakehouse import dbt_package_archive
 from scripts.lakehouse.pipeline_build import layer_selection
 from scripts.lakehouse.run_duckdb_spill_cases import rendered
 from scripts.process import run_command
@@ -79,10 +81,12 @@ def build(arguments: list[str], failing: bool = False, singular: bool = False) -
     with tempfile.TemporaryDirectory(prefix="marker_case_") as scratch:
         folder = Path(scratch)
         output = rendered("pinned_silver_bounded", folder, 20 * 2**30)
+        built_project = project(folder, failing, singular)
         built = run_command(
             sys.executable,
-            ["-c", CHILD, str(folder), str(project(folder, failing, singular)), json.dumps(arguments), json.dumps(output)],
+            ["-c", CHILD, str(folder), str(built_project), json.dumps(arguments), json.dumps(output)],
             cwd=ROOT,
+            env={**os.environ, **dbt_package_archive.synthetic_setting(built_project)},
             timeout=300,
         )
         database = Path(output["path"])

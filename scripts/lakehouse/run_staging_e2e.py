@@ -56,6 +56,7 @@ from scripts.lakehouse import (
     bronze_metadata,
     catalog,
     dbt_disabled_nodes,
+    dbt_package_archive,
     deferred_models,
     geography_file_periods,
     gold_checks,
@@ -5647,7 +5648,7 @@ def launch(template: str, launch_id: str, args: list[str], params: dict[str, Any
             client.release_allocation(allocation)
 
 
-DBT_SNAPSHOT = CASES / "_dbt_snapshot"
+DBT_SNAPSHOT = CASES / "_dbt_snapshot" / "dbt"
 # Folders dbt writes or installs into; they are not the code under test.
 DBT_GENERATED = ("target", "dbt_packages", "logs")
 
@@ -5662,10 +5663,14 @@ def dbt_tree_sha256() -> str:
 
 
 def snapshot_dbt() -> None:
-    """Copy dbt/ once; every fixture case copies this snapshot, so an edit during the run never reaches a case."""
-    if DBT_SNAPSHOT.exists():
-        shutil.rmtree(DBT_SNAPSHOT)
-    shutil.copytree(REPO_ROOT / "dbt", DBT_SNAPSHOT)
+    """Copy dbt/ once; every fixture case copies this snapshot, so an edit during the run never reaches a case. The snapshot of an earlier run is removed with
+    its folder, so any other folder in its place, also one behind a link, is refused first."""
+    folder = DBT_SNAPSHOT.parent
+    if folder.resolve() != CASES.resolve() / "_dbt_snapshot":
+        raise RuntimeError(f"{folder} leads to {folder.resolve()}, which is not the snapshot folder of the fixture cases. Nothing was removed")
+    if folder.exists():
+        shutil.rmtree(folder)
+    dbt_package_archive.copy_project(REPO_ROOT / "dbt", DBT_SNAPSHOT)
 
 
 def build_cases(jobs: list[tuple[str, tuple[Stored, ...], frozenset[str]]], workers: int) -> dict[str, tuple[int, dict[str, str]] | BaseException]:
@@ -5779,8 +5784,8 @@ def real_query(database: str, sql: str) -> launcher.AttemptResult:
 
 
 def install_packages() -> None:
-    """Install the dbt packages from dbt/package-lock.yml into the shared package folder; the project mount stays read-only."""
-    packages = OUT / "dbt_packages"
+    """Install the dbt packages from dbt/package-lock.yml into the checkout's store of package sets; the project mount stays read-only."""
+    packages = REPO_ROOT / dbt_package_archive.SETS
     packages.mkdir(parents=True, exist_ok=True)
     result = launch("dbt_deps", "deps", ["deps"], {"packages_host": str(packages.resolve())})
     if not result.ok:
@@ -5804,7 +5809,8 @@ def dbt_build(case: str, target: str, project: bool = False) -> tuple[int, dict[
         results_path = CASES / case / "target/run_results.json"
         # A build that dies leaves no results of its own; never read the previous run's.
         results_path.unlink(missing_ok=True)
-        result = launch("fixture_dbt", f"build-{case}", ["build"], {**case_paths(case), "packages_host": str((OUT / "dbt_packages").resolve())}, case)
+        packages = dbt_package_archive.project_packages(CASES / case / "project")
+        result = launch("fixture_dbt", f"build-{case}", ["build"], {**case_paths(case), "packages_host": str(packages)}, case)
     else:
         run_id = CURRENT_RUN.get("id")
         if not run_id:
@@ -5815,7 +5821,7 @@ def dbt_build(case: str, target: str, project: bool = False) -> tuple[int, dict[
         try:
             # A real build runs on the run's snapshot of the dbt project and packages, with the recorded pins.
             principal = client.principal_run(run_id)
-            provenance.request_snapshot(client, principal, run_id, REPO_ROOT, (OUT / "dbt_packages").resolve())
+            provenance.request_snapshot(client, principal, run_id, REPO_ROOT, dbt_package_archive.project_packages(REPO_ROOT / "dbt"))
             result = client.run_attempt(principal, "real_dbt", f"build-{case}", ["build"], {}, checkout=REPO_ROOT)
         except (launcher.ClientError, provenance.ProvenanceError) as error:
             raise RuntimeError(f"the launcher refused the real build: {error}") from error
@@ -5846,10 +5852,10 @@ def generator_objects(objects: Iterable[Stored]) -> list[ipps_file_labels.Stored
 STATE_CCN_MATCHES = "source_id,facility_key,ccn,evidence\nHCAI_UTIL,106000001,050001,synthetic fixture match\nIL,1001,140001,synthetic fixture match\n"
 
 
-def fixture_project(case_dir: Path, objects: tuple[Stored, ...], unlabelled: frozenset[str]) -> None:
-    """Copy the dbt project into the case and write its label and twin seeds with the real generator functions."""
+def fixture_project(source: Path, case_dir: Path, objects: tuple[Stored, ...], unlabelled: frozenset[str]) -> None:
+    """Copy the dbt project ``source`` into the case and write its label and twin seeds with the real generator functions."""
     project = case_dir / "project"
-    shutil.copytree(DBT_SNAPSHOT if DBT_SNAPSHOT.exists() else REPO_ROOT / "dbt", project)
+    dbt_package_archive.copy_project(source, project)
     stored = generator_objects(objects)
     rows = [row for row in ipps_file_labels.labels(stored, {}) if row["object_key"] not in unlabelled]
     (project / "seeds/ipps_occmix_copy_labels.csv").write_text(ipps_file_labels.as_csv(rows, ipps_file_labels.LABEL_COLUMNS))
@@ -5948,7 +5954,7 @@ def run_fixture(case: str, objects: tuple[Stored, ...], unlabelled: frozenset[st
     if case_dir.exists():
         shutil.rmtree(case_dir)
     case_dir.mkdir(parents=True)
-    fixture_project(case_dir, objects, unlabelled)
+    fixture_project(DBT_SNAPSHOT if DBT_SNAPSHOT.exists() else REPO_ROOT / "dbt", case_dir, objects, unlabelled)
     if case in PROJECT_PATCHES:
         relative, old, new = PROJECT_PATCHES[case]
         patched = case_dir / "project" / relative

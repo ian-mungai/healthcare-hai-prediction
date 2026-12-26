@@ -40,7 +40,7 @@ from typing import Any
 from unittest import mock
 
 from orchestration import launcher
-from scripts.lakehouse import manifest_source, run_lock
+from scripts.lakehouse import dbt_package_archive, manifest_source
 from scripts.lakehouse.run_launcher_e2e import (
     PIN_SUBMIT,
     PINS_RUN,
@@ -2203,6 +2203,7 @@ class Dbt:
         """One dbt invocation; returns the exit code and the output."""
         env = {k: v for k, v in os.environ.items() if not k.startswith(("HAI_", "DBT_"))}
         env |= {"DBT_PROFILES_DIR": str(self.folder), "DBT_TARGET_PATH": str(self.folder / "target"), "DBT_LOG_PATH": str(self.folder / "logs")}
+        env |= dbt_package_archive.synthetic_setting(self.folder / "project")
         env |= environment or {}
         command = [*arguments, "--project-dir", str(self.folder / "project"), *(["--target", target] if target else [])]
         completed = run_command(str(TOOLS_DBT), command, cwd=self.folder, env=env, timeout=600)
@@ -2392,14 +2393,13 @@ def hook_command_coverage(env: Env) -> dict[str, bool]:
 def marker_project_compile(env: Env) -> dict[str, bool]:
     """920: the real project parses with the macros and compiles the marker with the values, and stops without them (host dbt, ``lint`` target, no build)."""
     folder = env.work / "dbt_project"
-    shutil.copytree(ROOT / "dbt", folder / "project", ignore=shutil.ignore_patterns("target", "logs", "dbt_packages"))
+    dbt_package_archive.copy_project(ROOT / "dbt", folder / "project")
     (folder / "profiles.yml").write_text((ROOT / "dbt" / "profiles.yml").read_text())
-    packages = run_lock.main_checkout(ROOT) / "data" / "analytics" / "dbt" / "dbt_packages"
     base = {
         "DBT_PROFILES_DIR": str(folder),
         "DBT_TARGET_PATH": str(folder / "target"),
         "DBT_LOG_PATH": str(folder / "logs"),
-        "DBT_PACKAGES_INSTALL_PATH": str(packages),
+        **dbt_package_archive.dbt_setting(folder / "project"),
     }
     environment = {k: v for k, v in os.environ.items() if not k.startswith(("HAI_", "DBT_"))} | base
 

@@ -11,9 +11,9 @@ seed-paths: ["seeds"]
 test-paths: ["tests"]
 macro-paths: ["macros"]
 clean-targets: []
-# Packages install outside the project, which the dbt container mounts read-only: the container sets
-# DBT_PACKAGES_INSTALL_PATH to its output mount, and on the host the default is the same ignored folder.
-packages-install-path: "{{ env_var('DBT_PACKAGES_INSTALL_PATH', '../data/analytics/dbt/dbt_packages') }}"
+# The folder of the pinned packages, outside the project, which the dbt container mounts read-only. The program that starts dbt sets it
+# (scripts/lakehouse/dbt_package_archive.py). There is no default, so a dbt command without the setting stops.
+packages-install-path: "{{ env_var('DBT_PACKAGES_INSTALL_PATH') }}"
 
 flags:
   send_anonymous_usage_stats: false

@@ -28,6 +28,7 @@ from unittest import mock
 
 from scripts.lakehouse import code_archive, manifest_source
 from scripts.process import run_command
+from scripts.quality.run_worktree_checks_e2e import PACKAGE_ENTRY
 
 ROOT = Path(__file__).resolve().parents[2]
 BASELINE = "config/acquisition/baseline_run"
@@ -83,8 +84,8 @@ def pin_archive(destination: Path) -> None:
     shutil.copy2(source, destination / relative)
 
 
-def make_origin(work: Path, environment: Mapping[str, str]) -> Path:
-    """The repository that a local build reads: dbt project and lock, the baseline run folder, and an LFS-stored registry."""
+def make_origin(work: Path, environment: Mapping[str, str], entry: str = PACKAGE_ENTRY) -> Path:
+    """The repository that a local build reads: dbt project with the package folder ``entry`` and lock, the baseline run folder, and an LFS-stored registry."""
     origin = work / "origin"
     origin.mkdir()
     git(["init", "-q", "-b", "main"], origin, environment)
@@ -93,7 +94,7 @@ def make_origin(work: Path, environment: Mapping[str, str]) -> Path:
     for name in (code_archive.LOCK, code_archive.RECORD):
         (origin / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / name, origin / name)
-    (origin / "dbt/dbt_project.yml").write_text("name: fixture\nversion: '1.0'\n")
+    (origin / "dbt/dbt_project.yml").write_text(f"name: fixture\nversion: '1.0'\n{entry}")
     for name in manifest_source.FILES:  # the declaration files that the run manifest of the archive is made from
         (origin / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / name, origin / name)
@@ -170,6 +171,22 @@ def case_a_checkout_without_lfs_objects_is_refused_before_anything_is_written(wo
     else:
         raise AssertionError("an archive that holds a Git LFS pointer file was built")
     require(not (work / "out").exists(), "a refused build left its output folder")
+
+
+def case_a_project_that_reads_another_package_folder_is_refused(work: Path, environment: Mapping[str, str]) -> None:
+    """A task runs dbt on the archived project with the archived packages, which it names in the environment, so the archived project file must read that."""
+    default = "packages-install-path: \"{{ env_var('DBT_PACKAGES_INSTALL_PATH', '../other_packages') }}\"\n"
+    for number, entry in enumerate(("", "packages-install-path: other_packages\n", default)):
+        folder = work / str(number)
+        folder.mkdir()
+        origin = make_origin(folder, environment, entry)
+        try:
+            build(origin, folder / "out", environment)
+        except ValueError as error:
+            require("dbt/dbt_project.yml" in str(error) and PACKAGE_ENTRY.strip() in str(error), str(error))
+        else:
+            raise AssertionError(f"an archive was built whose dbt reads another package folder: {entry!r}")
+        require(not (folder / "out").exists(), "a refused build left its output folder")
 
 
 def registry_checker(work: Path, environment: Mapping[str, str]) -> Callable[[bytes], str]:
@@ -317,6 +334,7 @@ CASES: dict[str, Callable[[Path, Mapping[str, str]], None]] = {
     "a clean CI checkout builds the bytes of the local build": case_a_clean_ci_checkout_builds_the_bytes_of_the_local_build,
     "the archive carries the baseline run folder with the real registry": case_the_archive_carries_the_baseline_run_folder_with_the_real_registry,
     "a checkout without LFS objects is refused before anything is written": case_a_checkout_without_lfs_objects_is_refused_before_anything_is_written,
+    "a project that reads another package folder is refused": case_a_project_that_reads_another_package_folder_is_refused,
     "the check refuses every form that Git LFS takes as a pointer": case_the_check_refuses_every_form_that_git_lfs_takes_as_a_pointer,
     "the check accepts every near miss that Git LFS refuses": case_the_check_accepts_every_near_miss_that_git_lfs_refuses,
     "the check accepts an empty file": case_the_check_accepts_an_empty_file,

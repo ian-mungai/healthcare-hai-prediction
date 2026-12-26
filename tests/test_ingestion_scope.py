@@ -19,9 +19,10 @@ import pytest
 from orchestration import ecs_lineage
 from scripts.acquisition import source_registry
 from scripts.ingestion import scope
-from scripts.lakehouse import bronze, glue_mirror, manifest_source, pins
+from scripts.lakehouse import bronze, dbt_package_archive, glue_mirror, manifest_source, pins
 from scripts.process import run_command
 from scripts.quality import dbt_manifest_labels
+from scripts.quality.run_worktree_checks_e2e import PACKAGE_ENTRY, synthetic_archive
 from tests.support import check
 from tests.test_ingestion_scope_logic import use_a_repository_elsewhere
 
@@ -112,7 +113,7 @@ def derive(files: dict[str, str], table_map: dict[str, Any]) -> tuple[dict[str, 
     with tempfile.TemporaryDirectory(prefix="hai_scope_test_") as scratch:
         work = Path(scratch)
         project = write_project(files, work)
-        manifest = dbt_manifest_labels.parse_manifest(project, project, work)
+        manifest = dbt_manifest_labels.parse_manifest(project, project, work, synthetic=True)
         return scope.derive_scope(manifest, table_map, scope.read_copy_tables(project))
 
 
@@ -128,16 +129,15 @@ def base_project() -> tuple[dict[str, list[str]], list[str], dict[str, str], dic
 @pytest.fixture(scope="module")
 def real_scope() -> Iterator[tuple[dict[str, Any], list[str], float]]:
     """The scope of the repository's own project, parsed once for the cases that read it."""
-    yield scope.scope_of_project(ROOT / "dbt", TABLE_MAP, ROOT)
+    yield scope.scope_of_project(ROOT / "dbt", TABLE_MAP)
 
 
 def mutated_real(change: Any) -> tuple[dict[str, Any], list[str]]:
     """The scope of a scratch copy of the real dbt project after ``change(project_dir)`` edited it."""
     with tempfile.TemporaryDirectory(prefix="hai_scope_real_") as scratch:
-        project = Path(scratch) / "dbt"
-        shutil.copytree(ROOT / "dbt", project)
+        project = dbt_package_archive.copy_project(ROOT / "dbt", Path(scratch) / "dbt")
         change(project)
-        report, problems, _ = scope.scope_of_project(project, TABLE_MAP, ROOT)
+        report, problems, _ = scope.scope_of_project(project, TABLE_MAP)
         return report, problems
 
 
@@ -209,7 +209,7 @@ def deferred_project(deferred: list[str], copy_tables: dict[str, str], table_map
     with tempfile.TemporaryDirectory(prefix="hai_scope_test_") as scratch:
         work = Path(scratch)
         project = write_project(files, work)
-        manifest = dbt_manifest_labels.parse_manifest(project, project, work)
+        manifest = dbt_manifest_labels.parse_manifest(project, project, work, synthetic=True)
         return scope.derive_scope(manifest, table_map, scope.read_copy_tables(project), scope.read_deferred_models(project))
 
 
@@ -593,19 +593,23 @@ def test_relative_paths_are_read_from_the_callers_folder(tmp_path: Path, monkeyp
 def test_a_macro_file_that_only_an_installed_package_declares_is_never_replaced(
     flag: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The pinned dbt reads the macro folder that an installed package's own project file names, outside the project and its package folder. A broken
+    """The pinned dbt reads the macro folder that a pinned package's own project file names, outside the project and its package folder. A broken
     macro there fails the parse, which proves the read. The whole macro file is then refused as a destination and keeps its bytes."""
     use_a_repository_elsewhere(monkeypatch, tmp_path)
     models, declared, copies, table_map = base_project()
-    project = write_project(synthetic_files(models, declared, copies), tmp_path / "work")
-    package = project / "dbt_packages/shared_package"
-    package.mkdir(parents=True)
-    (package / "dbt_project.yml").write_text("name: shared_package\nversion: '1.0'\nconfig-version: 2\nmacro-paths: [../../../shared_macros]\n")
-    macro = tmp_path / "work/shared_macros/shared.sql"
+    work = tmp_path / "work"
+    project = write_project(synthetic_files(models, declared, copies), work).rename(work / "dbt")
+    with (project / "dbt_project.yml").open("a") as project_file:
+        project_file.write(PACKAGE_ENTRY)
+    to_the_checkout = "/".join([".."] * len((dbt_package_archive.SETS / "set/shared_package").parts))
+    package = f"name: shared_package\nversion: '1.0'\nconfig-version: 2\nmacro-paths: [{to_the_checkout}/shared_macros]\n"
+    synthetic_archive(work, {"shared_package": {"dbt_project.yml": package.encode()}})
+    monkeypatch.setattr(dbt_package_archive, "ROOT", work)
+    macro = work / "shared_macros/shared.sql"
     macro.parent.mkdir()
     map_path = tmp_path / "map.json"
     map_path.write_text(json.dumps(table_map))
-    arguments = ["--project", str(project), "--table-map", str(map_path), "--no-packages"]
+    arguments = ["--project", str(project), "--table-map", str(map_path)]
     macro.write_text("{% macro shared_value() %}1\n")
     code = scope.main([*arguments, "--out", str(tmp_path / "broken.json")])
     err = capsys.readouterr().err

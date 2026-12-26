@@ -29,7 +29,7 @@ from typing import Any
 
 from scripts.lakehouse import bronze_consumer_columns as columns
 from scripts.lakehouse import bronze_consumer_lineage as lineage
-from scripts.lakehouse import deferred_models
+from scripts.lakehouse import dbt_package_archive, deferred_models
 
 ROOT = Path(__file__).resolve().parents[2]
 DBT = ROOT / ".tools" / "sqlfluff" / "bin" / "dbt"
@@ -75,14 +75,18 @@ DYNAMIC_READERS = (
 )
 
 
-def compile_project(project: Path, target: Path, packages: Path | None = None) -> Path:
+def compile_project(project: Path, target: Path) -> Path:
     """Compile the dbt project with the lint target and return the folder of the compiled models."""
     from scripts.process import run_command
 
+    try:
+        packages = dbt_package_archive.dbt_setting(project)
+    except dbt_package_archive.ArchiveError as error:
+        raise columns.ConsumerColumnsError(str(error)) from error
     environment = {
         "DUCKDB_MEMORY_LIMIT": "2GB",
         "JOB_THREADS": "1",
-        "DBT_PACKAGES_INSTALL_PATH": str((packages or ROOT / "data/analytics/dbt/dbt_packages").resolve()),
+        **packages,
     }
     arguments = ["compile", "--target", "lint", "--project-dir", str(project), "--profiles-dir", str(project), "--target-path", str(target)]
     result = run_command(str(DBT), arguments, env=environment, timeout=COMPILE_SECONDS)
@@ -312,7 +316,7 @@ def run(root: Path | None = None, write: bool = False) -> int:
     """Check or write the contract file against a compile of the real dbt project."""
     base = root or ROOT
     with tempfile.TemporaryDirectory(prefix="bronze_columns_") as folder:
-        compiled = compile_project(base / "dbt", Path(folder) / "target", packages=ROOT / "data/analytics/dbt/dbt_packages")
+        compiled = compile_project(base / "dbt", Path(folder) / "target")
         derived, unparsed = derive(compiled, base)
         placed = layering(lineage.read_models(compiled))
     path = base / columns.CONTRACT

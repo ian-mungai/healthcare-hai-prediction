@@ -31,9 +31,7 @@ def document_of(derived: dict[str, list[str]]) -> dict[str, Any]:
 def parse_project(root: Path) -> dict[str, Any]:
     """The manifest of a ``dbt parse`` of the repository's project with its locked packages."""
     with tempfile.TemporaryDirectory(prefix="hai_gold_inputs_") as scratch:
-        work = Path(scratch)
-        labels.install_packages(root, work / "dbt_packages")
-        return labels.parse_manifest(root / labels.PROJECT, root / labels.PROJECT, work, work / "dbt_packages")
+        return labels.parse_manifest(root / labels.PROJECT, root / labels.PROJECT, Path(scratch))
 
 
 def unlisted_suite_files(suites_root: Path) -> list[str]:

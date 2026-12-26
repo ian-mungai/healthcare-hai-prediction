@@ -457,11 +457,11 @@ step "pip install" install_host_dependencies
 step "pip check" "$python" -m pip check
 step "switch .venv to the new environment" switch_environment
 step "install_markdownlint" install_markdownlint
+step "dbt package archive" fetch_dbt_archive
 step "install_sqlfluff" "$python" -m scripts.quality.install_sqlfluff
 step "install_dvc" "$python" -m scripts.quality.install_dvc
 step "install_lint_tools" "$python" -m scripts.quality.install_lint_tools
 step "TFLint AWS ruleset" install_tflint_ruleset
-step "dbt package archive" fetch_dbt_archive
 step "pre-commit hooks" install_hooks
 step ".env file" make_env_file
 step "push gate (pre_push install-shim)" "$python" -m scripts.quality.pre_push install-shim

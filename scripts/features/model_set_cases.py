@@ -43,9 +43,9 @@ def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def run_tool(arguments: list[str], seconds: int) -> Any:
+def run_tool(arguments: list[str], seconds: int, environment: dict[str, str] | None = None) -> Any:
     """Run this interpreter (the tool environment's) in the repository root with a deadline."""
-    return run_command(sys.executable, arguments, cwd=ROOT, env=columns.tool_environment(ROOT), timeout=seconds)
+    return run_command(sys.executable, arguments, cwd=ROOT, env=environment or columns.tool_environment(), timeout=seconds)
 
 
 def write_json(path: Path, document: dict[str, Any]) -> str:
@@ -120,6 +120,7 @@ def build_set(folder: Path, run: str, feature_set: str, pin_sha: str, extract_sh
             feature_set,
         ],
         1200,
+        columns.dbt_environment(ROOT / "dbt"),
     )
 
 

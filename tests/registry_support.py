@@ -71,7 +71,7 @@ def scope_report() -> dict[str, Any]:
     """The real scope report of the repository (one pinned dbt parse for the whole test run)."""
     from scripts.ingestion import scope
 
-    report, problems, _ = scope.scope_of_project(ROOT / "dbt", ROOT / "config/lakehouse/bronze_tables.json", ROOT)
+    report, problems, _ = scope.scope_of_project(ROOT / "dbt", ROOT / "config/lakehouse/bronze_tables.json")
     check(not problems, f"The real scope report has problems: {problems}")
     return report
 

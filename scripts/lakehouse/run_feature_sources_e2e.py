@@ -40,8 +40,8 @@ from typing import Any
 
 from scripts.command_flags import Once
 from scripts.features import materialize_cases
+from scripts.lakehouse import dbt_package_archive, feature_shards
 from scripts.lakehouse import feature_columns as shell
-from scripts.lakehouse import feature_shards
 from scripts.lakehouse import feature_sources as sources
 
 SQL_TREES = ("dbt/models/features", "dbt/macros/features", "dbt/tests/features", "dbt/models/gold", "dbt/models/silver")
@@ -1070,7 +1070,7 @@ def run_resolved(damage: Damage, base: Path, admitted: bool = True) -> tuple[lis
     """
     with tempfile.TemporaryDirectory(prefix="feature_sources_resolved_") as folder:
         scratch = Path(folder)
-        shutil.copytree(sources.REPO_ROOT / "dbt", scratch / "dbt", ignore=shutil.ignore_patterns("target", "logs", "dbt_packages"))
+        dbt_package_archive.copy_project(sources.REPO_ROOT / "dbt", scratch / "dbt")
         damage(scratch)
         shell.STARTED_STEPS.clear()
         problems, _ = (sources.resolved_check if admitted else sources.built_check)(scratch, base)
@@ -1147,7 +1147,7 @@ def relation_types(database: Path) -> dict[str, str]:
         sources.REPO_ROOT / ".tools/sqlfluff/bin/python",
         ["-c", TYPES_PROGRAM, str(database)],
         sources.REPO_ROOT,
-        shell.tool_environment(sources.REPO_ROOT),
+        shell.tool_environment(),
         "read the relation types",
     )
     types: dict[str, str] = json.loads(output.strip().splitlines()[-1])
@@ -1166,7 +1166,7 @@ def checksum_results(base: Path, only: list[str] | None = None) -> list[dict[str
                     sources.REPO_ROOT / ".tools/sqlfluff/bin/python",
                     ["-c", INSERT_PROGRAM, str(run.database), SPINE_ROW],
                     sources.REPO_ROOT,
-                    shell.tool_environment(sources.REPO_ROOT),
+                    shell.tool_environment(),
                     "insert one synthetic hospital-window",
                 )
                 after = shell.read_relations(run.database)

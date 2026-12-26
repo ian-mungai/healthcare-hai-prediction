@@ -6368,6 +6368,7 @@ COMMIT_PATH_INPUTS = {
         "uv.lock",
         "scripts/quality/lint_sources.py",
         "scripts/quality/install_sqlfluff.py",
+        "scripts/lakehouse/dbt_package_archive.py",
     ],
     "model-metadata": [
         "dbt/models/gold/dimensions/dim_county.sql",

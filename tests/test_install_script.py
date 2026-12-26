@@ -111,11 +111,11 @@ EXPECTED_STEPS = (
     "-m pip install --no-cache-dir --require-hashes --only-binary=:all: -r",
     "-m pip check",
     "-m scripts.quality.install_markdownlint",
+    "-m scripts.lakehouse.dbt_package_archive verify",
     "-m scripts.quality.install_sqlfluff",
     "-m scripts.quality.install_dvc",
     "-m scripts.quality.install_lint_tools",
     "--init --config .tflint.hcl",
-    "-m scripts.lakehouse.dbt_package_archive verify",
     "-m pre_commit install",
     "-m scripts.quality.pre_push install-shim",
 )
@@ -272,7 +272,7 @@ def test_a_failed_step_stops_the_script_and_is_named(tmp_path: Path) -> None:
     for step, marker, later in (
         ("install_sqlfluff", "scripts.quality.install_sqlfluff", "scripts.quality.install_dvc"),
         ("pip install", "-m pip install", "-m pip check"),
-        ("TFLint AWS ruleset", "--init --config .tflint.hcl", "scripts.lakehouse.dbt_package_archive"),
+        ("TFLint AWS ruleset", "--init --config .tflint.hcl", "pre_commit install"),
         ("install-shim", "install-shim", ""),
     ):
         folder = tmp_path / re.sub(r"\W", "_", step)
@@ -452,8 +452,8 @@ def test_the_dbt_archive_is_fetched_only_when_its_verification_fails(tmp_path: P
     fetch = next(index for index, call in enumerate(calls) if "dbt_package_archive fetch" in call)
     check(verify < fetch, f"the fetch must follow the failed verification: {calls}")
     check(
-        any("pre_commit install" in call for call in calls[fetch:]) and any("install-shim" in call for call in calls[fetch:]),
-        "the steps after the fetch must run",
+        any("install_sqlfluff" in call for call in calls[fetch:]) and any("install-shim" in call for call in calls[fetch:]),
+        "the steps after the fetch must run, the SQLFluff step that reads the archive among them",
     )
 
     folder = tmp_path / "both"
@@ -462,10 +462,10 @@ def test_the_dbt_archive_is_fetched_only_when_its_verification_fails(tmp_path: P
     result = checkout.run(fail_on="dbt_package_archive")
     output = result.stdout + result.stderr
     check(result.returncode == 1, f"a failed verification and a failed fetch must exit 1: {result.returncode}")
-    check("FAILED at step 12 of 15 (dbt package archive)" in output, f"the failure must name the archive step: {output}")
+    check("FAILED at step 8 of 15 (dbt package archive)" in output, f"the failure must name the archive step: {output}")
     calls = checkout.calls()
     check(any("dbt_package_archive fetch" in call for call in calls), f"the fetch must have run: {calls}")
-    check(not any("pre_commit" in call or "install-shim" in call for call in calls), f"no later step may run: {calls}")
+    check(not any("install_sqlfluff" in call or "install-shim" in call for call in calls), f"no later step may run: {calls}")
     check(not any(checkout.temporary.iterdir()), "the temporary folder must be removed")
 
 
@@ -759,7 +759,7 @@ def test_a_failure_after_the_switch_puts_the_old_link_back_and_removes_only_the_
     removes only the unconfirmed new folder, so the next whole run succeeds and builds beside the old folder."""
     checkout, old, new, result = old_and_new_after(tmp_path, fail_on="scripts.quality.install_lint_tools")
     output = result.stdout + result.stderr
-    check(result.returncode == 1 and "FAILED at step 10 of 15 (install_lint_tools)" in output, f"the later step must fail: {output}")
+    check(result.returncode == 1 and "FAILED at step 11 of 15 (install_lint_tools)" in output, f"the later step must fail: {output}")
     check(
         new == old and (old / "bin/python").exists() and environments(checkout) == [old.name],
         f"the old link is back and only the unconfirmed new folder is removed: {environments(checkout)}",
@@ -1282,7 +1282,7 @@ def test_a_failed_install_restores_every_link_and_does_not_block_the_next_run(tm
 
     failed = checkout.run(lock="lock B", fail_on="-m scripts.quality.install_lint_tools")
     output = failed.stdout + failed.stderr
-    check(failed.returncode == 1 and "FAILED at step 10 of 15" in output, output)
+    check(failed.returncode == 1 and "FAILED at step 11 of 15" in output, output)
     check(os.readlink(checkout.root / ".venv") == prior and os.readlink(tool) == text and tool.is_dir(), f"every link is back: {output}")
     check(journals(checkout) == [] and environments(checkout) == [Path(prior).name] and not (checkout.root / ".tools/dvc-new").exists(), output)
 

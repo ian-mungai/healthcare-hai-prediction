@@ -633,10 +633,10 @@ def destination_problems(out: Path, timing_out: Path | None) -> list[str]:
     return found
 
 
-def scope_of_project(project_dir: Path, table_map_path: Path, root: Path | None) -> tuple[dict[str, Any], list[str], float]:
+def scope_of_project(project_dir: Path, table_map_path: Path, synthetic: bool = False) -> tuple[dict[str, Any], list[str], float]:
     """Parse a dbt project with the pinned dbt and derive its scope; returns the report, its problems and the parse seconds.
 
-    ``root`` is the repository whose locked package archive supplies the dbt packages; None parses without packages (a synthetic project).
+    The packages are the ones that the project pins; ``synthetic`` parses a synthetic project, which pins none.
     """
     # dbt runs in a scratch folder, where a relative project path would not resolve.
     project_dir = project_dir.absolute()
@@ -645,14 +645,10 @@ def scope_of_project(project_dir: Path, table_map_path: Path, root: Path | None)
     deferred = read_deferred_models(project_dir)
     with tempfile.TemporaryDirectory(prefix="hai_scope_") as scratch:
         work = Path(scratch)
-        packages = None
-        if root is not None:
-            dbt_manifest_labels.install_packages(root, work / "dbt_packages")
-            packages = work / "dbt_packages"
         began = time.monotonic()
         try:
-            manifest = dbt_manifest_labels.parse_manifest(project_dir, project_dir, work, packages)
-        except ProcessGroupSurvived:
+            manifest = dbt_manifest_labels.parse_manifest(project_dir, project_dir, work, synthetic)
+        except (ProcessGroupSurvived, dbt_package_archive.ArchiveError):
             raise
         except TimeoutExpired as expired:
             raise ScopeError(f"the dbt parse of {project_dir} did not finish within {expired.timeout} s") from expired
@@ -681,7 +677,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         refused = destination_problems(arguments.out, arguments.timing_out)
         if refused:
             raise ScopeError("; ".join(refused))
-        report, problems, seconds = scope_of_project(arguments.project, arguments.table_map, None if arguments.no_packages else ROOT)
+        report, problems, seconds = scope_of_project(arguments.project, arguments.table_map, synthetic=arguments.no_packages)
         for line in problems:
             sys.stdout.write(f"{line}\n")
         counts = report["counts"]

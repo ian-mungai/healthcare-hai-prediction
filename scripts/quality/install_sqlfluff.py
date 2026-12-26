@@ -7,10 +7,11 @@ Run from the repository root:
 The versions are pinned with hashes by the ``sqlfluff`` group of ``uv.lock`` (``scripts/quality/lock_env.py`` exports it). They go into their own virtual
 environment, ``.tools/sqlfluff``, because dbt-core caps pathspec below the version MyPy needs in ``.venv``. pip
 verifies every hash and installs wheels only. The environment is built by the configured builder, whatever Python runs this installer, at its final
-path ``.tools/sqlfluff-<key>`` (``python_version.build_environment``; the key hashes the builder and the export), dbt packages are installed from
-``dbt/package-lock.yml`` into the ignored ``data/analytics/dbt/dbt_packages`` before ``.tools/sqlfluff`` is switched, and ``.tools/sqlfluff`` links to
-it last through a journaled switch; a failure at any step removes only the new folder, so the existing link and environment stay as they were. A rerun
-with the same requirements changes nothing.
+path ``.tools/sqlfluff-<key>`` (``python_version.build_environment``; the key hashes the builder and the export). The dbt packages go into the ignored
+``data/analytics/dbt/package_sets`` before ``.tools/sqlfluff`` is switched. They come from the hash-checked local archive only: run
+``scripts/lakehouse/dbt_package_archive.py`` ``verify`` or ``fetch`` first, as ``scripts/install.sh`` does. ``.tools/sqlfluff`` links to the new folder last
+through a journaled switch; a failure at any step removes only the new folder, so the existing link and environment stay as they were. A rerun with the same
+requirements changes nothing.
 """
 
 from __future__ import annotations
@@ -24,13 +25,12 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+from scripts.lakehouse import dbt_package_archive
 from scripts.process import run_command
 from scripts.quality import lock_env, python_version
 
 ROOT = Path(__file__).resolve().parents[2]
 DESTINATION = ROOT / ".tools/sqlfluff"
-DBT_PROJECT = ROOT / "dbt"
-DBT_WORK = ROOT / "data/analytics/dbt/deps"
 
 
 @contextmanager
@@ -96,17 +96,16 @@ def install() -> str:
     return message
 
 
-def install_packages(environment: Path = DESTINATION) -> str:
-    """Install the dbt packages from the committed lock file using ``environment``; return what happened."""
-    lock = DBT_PROJECT / "package-lock.yml"
-    before = lock.read_bytes()
-    env = {**os.environ, "DBT_PROFILES_DIR": str(DBT_PROJECT), "DBT_LOG_PATH": str(DBT_WORK / "logs"), "DBT_TARGET_PATH": str(DBT_WORK / "target")}
-    result = run_command(str(environment / "bin/dbt"), ["deps", "--project-dir", str(DBT_PROJECT)], cwd=ROOT, env=env, timeout=600)
-    if result.returncode:
-        raise SystemExit(f"dbt deps failed:\n{(result.stdout + result.stderr)[-2000:]}")
-    if lock.read_bytes() != before:
-        raise SystemExit("dbt deps changed dbt/package-lock.yml. Restore it and pin the packages there")
-    return "installed  dbt packages from dbt/package-lock.yml"
+def install_packages() -> str:
+    """Install the dbt packages from the local archive that ``config/lakehouse/dbt_package_archive.json`` pins by SHA-256; return what happened."""
+    try:
+        dbt_package_archive.project_packages(ROOT / "dbt")
+    except (dbt_package_archive.ArchiveError, OSError) as error:
+        raise SystemExit(
+            f"the dbt packages were not installed ({type(error).__name__}: {error}). "
+            "When the archive is missing or changed, run .venv/bin/python -m scripts.lakehouse.dbt_package_archive fetch"
+        ) from error
+    return "installed  dbt packages from the pinned archive"
 
 
 def main() -> int:
@@ -114,7 +113,7 @@ def main() -> int:
     token, defer = python_version.active_run_token()
     message, built = prepare(token)
     try:
-        packages_message = install_packages(built[0] if built is not None else DESTINATION)
+        packages_message = install_packages()
     except BaseException:
         if built is not None:
             python_version.discard_own(built[0], built[1], token)

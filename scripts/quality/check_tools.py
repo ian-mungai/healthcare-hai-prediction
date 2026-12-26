@@ -16,7 +16,8 @@ It checks six things and names each problem with its fix:
    check compares those saved files with a fresh ``uv`` export. It does not inspect the installed packages. A copy that differs, is missing or cannot be read,
    a lock that cannot be read and a uv command of the export that does not finish within its own timeout are each named with the command
    to run.
-4. The dbt package archive that the model gates read is present and verifies against its record (``scripts.lakehouse.dbt_package_archive``).
+4. The dbt package archive that the model gates read is present and verifies against its record, and the package set of that archive holds
+   exactly its packages (``scripts.lakehouse.dbt_package_archive``, which publishes a set that is not there yet).
 5. The push gate is installed (``scripts.quality.pre_push check-shim``).
 6. The python of ``.venv``, of each lock-installed tool environment in ``.tools`` and of the yamllint environment that the lint command selects
    (``lint_sources.yamllint_environment``, the leftover ``.tools/yamllint`` included) reports the project Python (``requires-python`` in pyproject.toml),
@@ -36,7 +37,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from scripts.lakehouse.dbt_package_archive import ArchiveError, verify
+from scripts.lakehouse.dbt_package_archive import ArchiveError, project_packages, verify
 from scripts.process import LaunchesNotStopped, TimeoutExpired, run_command
 from scripts.quality import lock_env, python_version
 from scripts.quality.lint_sources import yamllint_environment, yamllint_version
@@ -263,6 +264,10 @@ def archive_problems(root: Path) -> list[str]:
         verify(root)
     except (ArchiveError, OSError, ValueError, KeyError) as error:
         return [f"the dbt package archive does not verify ({type(error).__name__}: {error}); copy data/analytics/dbt/package_archive from the main checkout"]
+    try:
+        project_packages(root / "dbt")
+    except ArchiveError as error:
+        return [str(error)]
     return []
 
 
@@ -288,7 +293,7 @@ def main() -> int:
         sys.stderr.write("Fix each problem above and repeat the check. If the rule seems wrong, ask the owner. See README.md#install (check-tools).\n")
         return 1
     sys.stdout.write(
-        "verified   the worktree links, the environments' Python, the pinned tools, the lock environments, the dbt package archive and the push gate\n"
+        "verified   the worktree links, the environments' Python, the pinned tools, the lock environments, the dbt packages, their archive and the push gate\n"
     )
     return 0
 

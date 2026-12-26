@@ -53,8 +53,8 @@ from unittest import mock
 from scripts.command_flags import Once
 from scripts.features import feature_schema as schema_module
 from scripts.features import features_input, features_publish, features_publish_cases, materialize_cases, rebuild_cases
+from scripts.lakehouse import dbt_package_archive, gold_publish, publish_case_report
 from scripts.lakehouse import feature_columns as columns
-from scripts.lakehouse import gold_publish, publish_case_report
 from scripts.lakehouse.gold_publish_record import PublishError
 from scripts.process import CompletedProcess, TimeoutExpired, run_command
 
@@ -2287,7 +2287,7 @@ def run_tool(arguments: list[str], seconds: int, extra: dict[str, str] | None = 
 
     It names the interpreter instead of using this runner's own, so publish_offline can run under .venv (the launcher needs it) while its
     dbt build children still get dbt."""
-    return run_command(str(TOOL_PYTHON), arguments, cwd=ROOT, env={**columns.tool_environment(ROOT), **(extra or {})}, timeout=seconds)
+    return run_command(str(TOOL_PYTHON), arguments, cwd=ROOT, env={**columns.tool_environment(), **(extra or {})}, timeout=seconds)
 
 
 class LocalBuild:
@@ -2332,7 +2332,9 @@ class LocalBuild:
             raise RuntimeError(f"features build exited {result.returncode}: {(result.stdout + result.stderr)[-600:]}")
         return folder
 
-    def build(self, folder: Path, run: str, extra: list[str] | None = None) -> Any:
+    def build(self, folder: Path, run: str, extra: list[str] | None = None, project: Path = ROOT / "dbt") -> Any:
+        """Build ``project`` in a run folder, with the package set that this project pins."""
+        packages = dbt_package_archive.dbt_setting(project)
         arguments = [
             "-m",
             "scripts.features.features_build",
@@ -2343,7 +2345,7 @@ class LocalBuild:
             "--folder",
             str(folder),
             "--project",
-            str(ROOT / "dbt"),
+            str(project),
             "--source-sha256",
             "a" * 64,
             "--input-sha256",
@@ -2352,7 +2354,7 @@ class LocalBuild:
             sha256(folder / "gold_input/manifest.json"),
             *(extra or []),
         ]
-        return run_tool(arguments, 1500, self.environment)
+        return run_tool(arguments, 1500, {**self.environment, **packages})
 
 
 def build_process_cases(report: Report) -> None:
@@ -2546,15 +2548,12 @@ def mutated_validation(folder: Path, old: str, new: str) -> Any:
 def task_environment_case(report: Report, build: LocalBuild, base: Path, first: Path) -> None:
     """The build and the validation with the variables that the driver and the task definition give them. The silver marker defect stayed hidden because no
     fixture ran with those values. Each step ends as it does in the task, and a new process reads the file, as the validate container does."""
-    packages = base / "task_packages"
-    shutil.copytree(Path(columns.tool_environment(ROOT).get("DBT_PACKAGES_INSTALL_PATH", ROOT / "data/analytics/dbt/dbt_packages")), packages)
     folder = base / "run_task"
     build.environment = {
         "HAI_DUCKDB_TEMP_DIRECTORY": str(base / "task_spill"),
         "HAI_DUCKDB_MAX_TEMP_BYTES": str(1 << 30),
         "DUCKDB_MEMORY_LIMIT": "2GB",
         "JOB_THREADS": "2",
-        "DBT_PACKAGES_INSTALL_PATH": str(packages),
         "DBT_TARGET_PATH": str(folder / "target"),
         "DBT_LOG_PATH": str(folder / "logs"),
         "STAGING_E2E_CASE": str(folder),
@@ -2604,7 +2603,7 @@ def base_selection_case(report: Report, build: LocalBuild, base: Path, first: Pa
     folder.mkdir()
     shutil.copytree(first / "gold_input", folder / "gold_input")
     shutil.copy2(first / "gold_pins.json", folder / "gold_pins.json")
-    done = build.build(folder, RUN, ["--project", str(root / "dbt"), "--feature-set", "base"])
+    done = build.build(folder, RUN, ["--feature-set", "base"], root / "dbt")
     results_path = folder / "features_work/build/target/run_results.json"
     nodes = [str(item["unique_id"]) for item in json.loads(results_path.read_text())["results"]] if results_path.is_file() else []
     model_set_nodes = [node for node in nodes if any(table in node for table in model_tables)]

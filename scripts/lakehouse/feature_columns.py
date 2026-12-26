@@ -45,7 +45,7 @@ from typing import Any, NamedTuple
 
 from scripts.command_flags import Once
 from scripts.features.feature_schema import FILTER_NAME
-from scripts.lakehouse import duckdb_bounds
+from scripts.lakehouse import dbt_package_archive, duckdb_bounds
 from scripts.process import TimeoutExpired, run_command
 
 yaml: Any = importlib.import_module("yaml")
@@ -205,19 +205,28 @@ def selected_nodes(manifest: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def tool_environment(tool_root: Path) -> dict[str, str]:
-    """The environment of a dbt or DuckDB step: no usage statistics, and the verified dbt packages when the checkout has them."""
-    env = {**os.environ, "DBT_SEND_ANONYMOUS_USAGE_STATS": "false"}
-    packages = (tool_root / ".tools").resolve().parent / "data" / "analytics" / "dbt" / "dbt_packages"
-    if packages.is_dir():
-        env["DBT_PACKAGES_INSTALL_PATH"] = str(packages)
-    return env
+def tool_environment() -> dict[str, str]:
+    """The environment of a step that starts no dbt: no usage statistics and no package folder, so a dbt start that it reaches by mistake finds none."""
+    inherited = {name: value for name, value in os.environ.items() if name != dbt_package_archive.SETTING}
+    return {**inherited, "DBT_SEND_ANONYMOUS_USAGE_STATS": "false"}
+
+
+def dbt_environment(project: Path) -> dict[str, str]:
+    """The environment of a dbt step on the project folder ``project``: that of ``tool_environment`` with the packages that this project pins."""
+    try:
+        return {**tool_environment(), **dbt_package_archive.dbt_setting(project)}
+    except dbt_package_archive.ArchiveError as error:
+        raise BuildError(str(error)) from error
 
 
 def copy_project(root: Path, project: Path, contract: bool = True) -> None:
-    """Copy the dbt project to a scratch folder for a build: ``contract=False`` switches the model contracts off, and the lists ``on-run-start`` and
-    ``on-run-end`` are emptied, so no run hook (the project's own or one added) acts on the scratch databases. ``feature_sources`` pins the project's lists."""
-    shutil.copytree(root / "dbt", project, ignore=shutil.ignore_patterns("target", "logs", "dbt_packages"))
+    """Copy the dbt project and its package record to a scratch folder for a build: ``contract=False`` switches the model contracts off, and the lists
+    ``on-run-start`` and ``on-run-end`` are emptied, so no run hook (the project's own or one added) acts on the scratch databases. ``feature_sources`` pins the
+    project's lists."""
+    try:
+        dbt_package_archive.copy_project(root / "dbt", project)
+    except dbt_package_archive.ArchiveError as error:
+        raise BuildError(str(error)) from error
     path = project / "dbt_project.yml"
     text = path.read_text()
     if not contract:
@@ -262,7 +271,7 @@ def dbt_arguments(project: Path, profiles: Path, work: Path) -> list[str]:
 def worker(tool_root: Path, action: str, *arguments: str) -> str:
     """Run one DuckDB step of this module in the tool environment."""
     python = tool_root / ".tools/sqlfluff/bin/python"
-    return step(python, ["-m", "scripts.lakehouse.feature_columns", "--worker", action, *arguments], REPO_ROOT, tool_environment(tool_root), f"worker {action}")
+    return step(python, ["-m", "scripts.lakehouse.feature_columns", "--worker", action, *arguments], REPO_ROOT, tool_environment(), f"worker {action}")
 
 
 def build_shell(root: Path, folder: Path, tool_root: Path = REPO_ROOT) -> Path:
@@ -279,7 +288,7 @@ def build_shell(root: Path, folder: Path, tool_root: Path = REPO_ROOT) -> Path:
     copy_project(root, project)
     full, shell = folder / "full.duckdb", folder / "shell.duckdb"
     profiles = write_profile(folder / "gold_profiles", full, locked=False)
-    env = tool_environment(tool_root)
+    env = dbt_environment(project)
 
     def run_dbt(*arguments: str) -> str:
         return step(dbt, [*arguments, *dbt_arguments(project, profiles, folder / "gold_work")], root, env, f"dbt {' '.join(arguments[:3])}")
@@ -329,7 +338,7 @@ def run_features(root: Path, folder: Path, shell: Path, tool_root: Path = REPO_R
     stage_one.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(shell, stage_one)
     dbt = tool_root / ".tools/sqlfluff/bin/dbt"
-    env = tool_environment(tool_root)
+    env = dbt_environment(project)
     database = folder / "features.duckdb"
     filters = sorted(path.stem for path in (root / FILTER_FOLDER).glob("*.sql") if FILTER_NAME.fullmatch(path.stem))
     worker(tool_root, "stage_two", str(shell), str(database), *filters)
@@ -374,7 +383,7 @@ def list_selection(project: Path, profiles: Path, work: Path, root: Path, tool_r
             *dbt_arguments(project, profiles, work),
         ],
         root,
-        tool_environment(tool_root),
+        dbt_environment(project),
         "dbt ls tag:features",
     )
     rows = [json.loads(line) for line in listing.splitlines() if line.startswith("{")]
@@ -394,7 +403,7 @@ def admission(root: Path, folder: Path, tool_root: Path = REPO_ROOT) -> list[tup
         tool_root / ".tools/sqlfluff/bin/python",
         ["-m", "scripts.lakehouse.feature_allowlist", str(path), str(root)],
         REPO_ROOT,
-        tool_environment(tool_root),
+        tool_environment(),
         "feature_allowlist",
     )
     pairs: list[tuple[str, str]] = [(where, message) for where, message in json.loads(output)]
@@ -406,7 +415,7 @@ def parsed_manifest(project: Path, profiles: Path, work: Path, root: Path, tool_
 
     ``feature_sources`` checks this manifest against the allow lists before the project builds anything.
     """
-    step(tool_root / ".tools/sqlfluff/bin/dbt", ["parse", *dbt_arguments(project, profiles, work)], root, tool_environment(tool_root), "dbt parse")
+    step(tool_root / ".tools/sqlfluff/bin/dbt", ["parse", *dbt_arguments(project, profiles, work)], root, dbt_environment(project), "dbt parse")
     manifest: dict[str, Any] = json.loads((work / "target" / "manifest.json").read_text())
     manifest["feature_selection"] = list_selection(project, profiles, work, root, tool_root)
     return manifest
@@ -418,7 +427,7 @@ def compile_manifest(run: FeatureRun, root: Path, tool_root: Path = REPO_ROOT) -
         tool_root / ".tools/sqlfluff/bin/dbt",
         ["compile", "--select", "tag:features", *dbt_arguments(run.project, run.profiles, run.work)],
         root,
-        tool_environment(tool_root),
+        dbt_environment(run.project),
         "dbt compile tag:features",
     )
     manifest: dict[str, Any] = json.loads((run.work / "target" / "manifest.json").read_text())

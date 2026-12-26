@@ -199,6 +199,14 @@ sys.exit(1 if problems else 0)
 PYTHON
 }
 
+# The SQLFluff installer takes the dbt packages from the archive that the record pins by SHA-256, so the archive is verified or fetched before it.
+archive_precedes_the_package_install() {
+  local archive install
+  archive="$(grep -nF 'if ! .venv/bin/python -m scripts.lakehouse.dbt_package_archive verify; then' "$1" | head -1 | cut -d: -f1)"
+  install="$(grep -nF '.venv/bin/python -m scripts.quality.install_sqlfluff' "$1" | cut -d: -f1)"
+  [[ "$archive" =~ ^[0-9]+$ && "$install" =~ ^[0-9]+$ ]] && ((archive < install))
+}
+
 check "every key input and cache dependency path of the workflow is a tracked file" every_key_input_is_tracked "$workflow"
 check "no hosted cache has a constant key" no_cache_has_a_constant_key "$workflow"
 check "the Terraform provider key names every lock file" provider_key_names_every_lock_file "$workflow"
@@ -206,6 +214,8 @@ check "every lock file holds a provider hash for every supported host" every_loc
 check "the Terraform cache path is the folder the setup step exports" terraform_cache_path_is_the_one_exported "$workflow"
 check "the dbt cache path is the folder of the package archive" dbt_cache_path_is_the_archive_folder "$workflow"
 check "the Terraform providers are saved once, only after a fill that was checked" providers_are_saved_only_after_a_checked_fill "$workflow"
+check "ci.yml verifies or fetches the dbt package archive before the packages are installed from it" archive_precedes_the_package_install "$workflow"
+check "the image workflow verifies or fetches the dbt package archive before the packages are installed from it" archive_precedes_the_package_install "$image_workflow"
 
 # A YAML alias cannot reach into another file, so the image workflow holds its own copy of the shared setup steps. Each copy must stay the step that ci.yml anchors,
 # so the checks above hold for both files. The two files are parsed and the steps compared as YAML nodes, key for key, each value by its type and its spelling: a

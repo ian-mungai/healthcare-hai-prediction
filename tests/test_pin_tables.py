@@ -16,9 +16,8 @@ from typing import Any
 import pytest
 
 from orchestration import run_manifest
-from scripts.lakehouse import manifest_source, pins
+from scripts.lakehouse import dbt_package_archive, manifest_source, pins
 from scripts.process import run_command
-from scripts.quality import dbt_manifest_labels
 from tests.support import check
 
 yaml: Any = importlib.import_module("yaml")  # the PyYAML type stubs are not in the lock, so the module is typed Any
@@ -447,14 +446,12 @@ BRONZE_READ = re.compile(r'"lakehouse"\."bronze"\."([a-z0-9_]+)"( at \(version =
 
 def test_every_bronze_read_of_the_compiled_project_is_pinned_in_a_real_build(tmp_path: Path) -> None:
     pins_text = json.dumps({table: "5" for table in manifest_source.mapped_tables(ROOT / TABLE_MAP_FILE)})
-    # The locked packages come from the verified archive into this test's own folder, so a checkout with no installed packages compiles the same.
-    dbt_manifest_labels.install_packages(ROOT, tmp_path / "dbt_packages")
     environment = {
         "DUCKDB_MEMORY_LIMIT": "1GB",
         "JOB_THREADS": "1",
         "HAI_BUILD_PINS_JSON": pins_text,
         "DBT_SEND_ANONYMOUS_USAGE_STATS": "false",
-        "DBT_PACKAGES_INSTALL_PATH": str(tmp_path / "dbt_packages"),
+        **dbt_package_archive.dbt_setting(ROOT / "dbt"),
     }
     arguments = [
         "compile",

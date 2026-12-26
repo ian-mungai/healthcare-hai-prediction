@@ -3,7 +3,16 @@
 Refresh and fetch are explicit host operations: refresh pins new tarballs and rewrites the record; fetch rebuilds the
 recorded archive on a fresh clone (or in CI) from the recorded URLs and refuses any byte that differs.
 Verify and install read only local files and refuse a changed lock, record or archive.
+``project_packages`` is the only way to a package folder. It takes the project folder that dbt will run and compares the packages with the pins of that project.
+It also refuses a project whose ``dbt_project.yml`` does not take the package folder from the environment setting, because dbt would then read another folder.
+A program that starts dbt on the host takes the environment setting from ``dbt_setting``, or from ``synthetic_setting`` for a synthetic project without pins.
 The upstream tarballs remain immutable members of the local archive. Installation validates every member before copying files.
+
+Each verified archive becomes one folder in the store ``data/analytics/dbt/package_sets``, named by the SHA-256 of the archive. The folder gets its name when it
+is complete, and no program writes to it, repairs it or removes it after that, so a program that reads it sees one set for its whole run and an installation
+waits for no other one. Only its files are read-only, so ``git worktree remove`` removes it together with its worktree. Other pins give another folder.
+No program removes an old one: a set takes a few megabytes, and nothing knows who still reads it. A person may, when no command runs in any checkout that
+uses this store, because the store of a checkout may be a link to that of another one.
 """
 
 from __future__ import annotations
@@ -17,6 +26,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import sys
 import tarfile
@@ -31,6 +41,15 @@ ROOT = Path(__file__).resolve().parents[2]
 RECORD = Path("config/lakehouse/dbt_package_archive.json")
 LOCK = Path("dbt/package-lock.yml")
 ARCHIVES = Path("data/analytics/dbt/package_archive")
+SETS = Path("data/analytics/dbt/package_sets")
+SETTING = "DBT_PACKAGES_INSTALL_PATH"
+ENTRY = "packages-install-path"
+ENTRY_LINE = f"{ENTRY}: \"{{{{ env_var('{SETTING}') }}}}\""
+# The template that dbt renders to exactly the setting: nothing stands before or after it, and dbt stops without the setting, because there is no default.
+SETTING_TEMPLATE = re.compile(rf"""\{{\{{\s*env_var\(\s*(['"]){SETTING}\1\s*\)\s*\}}\}}""")
+STAGING = ".staging_"
+# The folders that dbt writes in a project; a copy of a project leaves them out.
+GENERATED = ("target", "logs", "dbt_packages")
 LIMIT = 64 * 1024 * 1024
 
 
@@ -122,6 +141,8 @@ def verified_content(
     archive = archive or root / relative
     if archive.is_symlink() or archive.resolve() != archive.absolute():
         raise ArchiveError("archive path may not contain a link")
+    if archive.exists() and not archive.is_file():
+        raise ArchiveError("archive path is not a file")
     data = archive.read_bytes()
     if len(data) > LIMIT or len(data) != document["archive"]["size"] or sha(data) != document["archive"]["sha256"]:
         raise ArchiveError("archive size or hash differs from the pinned record")
@@ -330,34 +351,146 @@ def refresh(root: Path) -> dict[str, Any]:
     return document
 
 
-def install(root: Path, lock: Path, record: Path, archive: Path, destination: Path, expected_record: str) -> None:
-    """Verify before reading or copying package content; install an exact replacement set from local bytes only."""
-    _verified, document, members = verified_content(root, lock=lock, record=record, archive=archive, record_sha256=expected_record)
-    destination.mkdir(parents=True, exist_ok=True)
-    # Only the record's own package folders and this tool's stale staging folders may be replaced; anything else stops the install first.
-    names = {str(row["name"]) for row in document["packages"]}
-    foreign = sorted(path.name for path in destination.iterdir() if path.name not in names and not path.name.startswith(".package_install_"))
-    if foreign:
-        raise ArchiveError(f"the package folder {destination} holds entries that are not locked packages: {', '.join(foreign)}; nothing was removed")
-    with tempfile.TemporaryDirectory(prefix=".package_install_", dir=destination) as temporary:
+def dbt_setting(project: Path) -> dict[str, str]:
+    """The environment setting that gives dbt the folder of ``project_packages`` for a run of ``project``. It replaces one of the caller's environment."""
+    return {SETTING: str(project_packages(project))}
+
+
+def synthetic_setting(project: Path) -> dict[str, str]:
+    """The setting for a synthetic project, which pins no packages: only the folder ``dbt_packages`` inside the project itself, which dbt also reads when the
+    project file has no entry for it. A project that names packages is refused, because its packages must be compared with its pins. So
+    is one whose folder is a link or holds anything, because dbt would read it."""
+    named = [name for name in (LOCK.name, "packages.yml", "dependencies.yml") if (project / name).exists()]
+    if named:
+        raise ArchiveError(f"{project} is not a synthetic project without packages: it holds {', '.join(named)}")
+    require_setting(project, may_omit=True)
+    folder = project.resolve() / "dbt_packages"
+    problems = differences(folder, {"packages": []}, {}) if os.path.lexists(folder) else []
+    if problems:
+        raise ArchiveError(
+            f"{folder} must be empty or absent for a project without a lock: {'; '.join(problems)}. Remove it, or pin the packages in {LOCK.name}"
+        )
+    return {SETTING: str(folder)}
+
+
+def require_setting(project: Path, may_omit: bool = False) -> None:
+    """Refuse a project whose ``dbt_project.yml`` makes dbt read its packages from another folder than the setting names. dbt loads the file with the same YAML
+    rules (the last of two equal keys counts, and aliases and merged keys are resolved), renders the text of the entry and joins it to the project folder. No
+    argument or variable of dbt replaces the entry. ``may_omit`` accepts a file without the entry, for which dbt reads ``dbt_packages`` in the project."""
+    path = project / "dbt_project.yml"
+    try:
+        document = yaml.safe_load(path.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError, RecursionError, yaml.YAMLError) as error:
+        raise ArchiveError(f"{path} cannot be read ({type(error).__name__}: {error}); it must have the line {ENTRY_LINE}") from error
+    entries = document if isinstance(document, dict) else {}
+    if ENTRY not in entries and may_omit:
+        return
+    value = entries.get(ENTRY)
+    if not isinstance(value, str) or not SETTING_TEMPLATE.fullmatch(value):
+        found = f"{ENTRY} is {value!r}" if ENTRY in entries else f"the file has no {ENTRY}"
+        raise ArchiveError(f"dbt would not read the checked packages for {path}: {found}. Write this line in it: {ENTRY_LINE}")
+
+
+def project_packages(project: Path) -> Path:
+    """The package folder for a dbt run of the folder ``project``: the set of the archive that this project pins with the lock in it and the record of its
+    checkout (``copy_project`` puts the record beside a scratch copy). No other folder supplies a pin. The set is in the store of this program's checkout and
+    is published when it is not there yet. A project without an archive beside it, as a scratch copy, takes the archive of this program's checkout.
+    """
+    project = project.resolve()
+    require_setting(project)
+    home, lock = project.parent, project / LOCK.name
+    record = home / RECORD
+    try:
+        pins = record.read_bytes()
+        relative = Path(json.loads(pins)["archive"]["path"])
+        archives = [place / relative for place in (home, ROOT.resolve())]
+        archive = next((path for path in archives if path.is_file() and path.resolve() == path), archives[0])
+        _archive, document, members = verified_content(home, lock=lock, record=record, archive=archive, record_sha256=sha(pins))
+    except (OSError, ValueError, KeyError, TypeError, tarfile.TarError) as error:
+        checkout = home if (home / "scripts/lakehouse/dbt_package_archive.py").is_file() else ROOT
+        raise ArchiveError(
+            f"the dbt packages of {project} have no verified archive to compare with ({type(error).__name__}: {error}); "
+            f"run .venv/bin/python -m scripts.lakehouse.dbt_package_archive fetch in {checkout}"
+        ) from error
+    return package_set(ROOT.resolve() / SETS, document, members)
+
+
+def package_set(store: Path, document: dict[str, Any], members: dict[str, bytes]) -> Path:
+    """The folder of a verified archive in ``store``, which holds exactly its packages. It is published when nothing has its name and compared at each use. One
+    that differs, a link included, is refused and stays as it is, because a program may read it. The target of a link may be a folder that a program changes.
+    """
+    folder = store / str(document["archive"]["sha256"])
+    try:
+        if not os.path.lexists(folder):
+            publish_set(folder, document, members)
+        problems = differences(folder, document, members)
+    except OSError as error:
+        raise ArchiveError(f"the package set {folder} cannot be written or read ({type(error).__name__}: {error})") from error
+    if problems:
+        # The dbt_deps job runs this file outside a checkout and sees the store under the name of its mount.
+        place, first = (SETS / folder.name, "cd to the checkout; ") if Path("/") == ROOT else (folder, "")
+        name = shlex.quote(str(place))
+        raise ArchiveError(
+            f"{place} is not the package set of its archive: {'; '.join(problems)}. Nothing was changed. "
+            f"Remove it when no command runs in any checkout that uses this store ({first}rm -rf {name}) and repeat this command"
+        )
+    return folder
+
+
+def publish_set(folder: Path, document: dict[str, Any], members: dict[str, bytes]) -> None:
+    """Write the packages in a staging folder of this call, make its files read-only and give the complete folder its name with one rename. The rename onto
+    the set that another process published first is refused, so that set stays and this call removes only its own staging."""
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=STAGING, dir=folder.parent) as temporary:
         staging = Path(temporary)
         for row in document["packages"]:
             for name, content in package_tree(members[row["filename"]], row["name"]).items():
                 path = staging / row["name"] / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(content)
-        # The folder is read again: an entry that appeared while staging is never removed; it stops the install instead.
-        entries = [path for path in destination.iterdir() if path != staging]
-        late = sorted(path.name for path in entries if path.name not in names and not path.name.startswith(".package_install_"))
-        if late:
-            raise ArchiveError(f"the package folder {destination} gained entries that are not locked packages: {', '.join(late)}; nothing was removed")
-        for path in entries:
-            if path.is_dir() and not path.is_symlink():
-                shutil.rmtree(path)
-            else:
-                path.unlink()
-        for path in staging.iterdir():
-            os.replace(path, destination / path.name)
+        for path in [*staging.rglob("*"), staging]:
+            path.chmod(0o755 if path.is_dir() else 0o444)
+        try:
+            os.rename(staging, folder)
+        except OSError:
+            if not os.path.lexists(folder):
+                raise
+
+
+def differences(folder: Path, document: dict[str, Any], members: dict[str, bytes]) -> list[str]:
+    """What the package folder holds other than exactly the packages of a verified archive, one line for each package or other entry."""
+    if folder.is_symlink() or not folder.is_dir():
+        return ["it is a link or no folder"]
+    problems = []
+    names = {str(row["name"]) for row in document["packages"]}
+    for row in sorted(document["packages"], key=lambda row: str(row["name"])):
+        name = str(row["name"])
+        wanted = package_tree(members[row["filename"]], name)
+        found = {path.relative_to(folder / name).as_posix(): path for path in (folder / name).rglob("*") if path.is_symlink() or not path.is_dir()}
+        differing = sorted(path for path in wanted.keys() | found.keys() if path not in wanted or path not in found or not holds(found[path], wanted[path]))
+        if (folder / name).is_symlink() or not (folder / name).is_dir():
+            problems.append(f"{name} is missing")
+        elif differing:
+            problems.append(f"{name} differs in {len(differing)} files, the first is {name}/{differing[0]}")
+    return problems + [f"{path.name} is not a locked package" for path in sorted(folder.iterdir()) if path.name not in names]
+
+
+def copy_project(project: Path, target: Path) -> Path:
+    """Copy a dbt project without its generated folders and put its package record beside the copy, as a checkout has it, so that the copy keeps its pins.
+    Returns the copy."""
+    source, record = project.parent / RECORD, target.parent / RECORD
+    if record.exists() and not (source.is_file() and record.read_bytes() == source.read_bytes()):
+        raise ArchiveError(f"{target.parent} holds a project with another package record; copy {project} to a folder of its own")
+    shutil.copytree(project, target, ignore=shutil.ignore_patterns(*GENERATED))
+    if source.is_file():
+        record.parent.mkdir(parents=True, exist_ok=True)
+        record.write_bytes(source.read_bytes())
+    return target
+
+
+def holds(path: Path, content: bytes) -> bool:
+    """Whether the path is a file with exactly these bytes, and no link, which a container that mounts the folder could not follow."""
+    return path.is_file() and not path.is_symlink() and path.read_bytes() == content
 
 
 def main() -> int:
@@ -381,7 +514,10 @@ def main() -> int:
         else:
             if not all((args.lock, args.record, args.archive, args.destination, args.record_sha256)):
                 parser.error("install requires lock, record, archive, destination and record-sha256")
-            install(args.root, args.lock, args.record, args.archive, args.destination, args.record_sha256)
+            _archive, document, members = verified_content(
+                args.root, lock=args.lock, record=args.record, archive=args.archive, record_sha256=args.record_sha256
+            )
+            package_set(args.destination, document, members)
             result = "packages installed from the verified local archive without network"
         sys.stdout.write(json.dumps(result, indent=2) + "\n")
         return 0

@@ -22,6 +22,7 @@ from pathlib import Path
 from scripts.process import clear_git_environment, run_command
 from scripts.quality import dockerfile_layouts
 from scripts.quality.hook_stage import hook_stage
+from scripts.quality.run_worktree_checks_e2e import PACKAGE_ENTRY, synthetic_archive
 
 ROOT = Path(__file__).resolve().parents[2]
 COPIED = (
@@ -30,6 +31,7 @@ COPIED = (
     ".yamllint",
     ".sqlfluff",
     "config/quality_tools.json",
+    "scripts/lakehouse/dbt_package_archive.py",
     "scripts/process.py",
     "scripts/quality/repo_checks.py",
     "scripts/quality/document_paths.py",
@@ -43,7 +45,7 @@ COPIED = (
     "scripts/quality/lint_sources.py",
 )
 SNAPSHOT = (*COPIED, "scripts/quality/run_lint_coverage_e2e.py")
-PROJECT = "name: hai\nversion: '1.0.0'\nconfig-version: 2\nprofile: hai\nmodel-paths: [models]\nmacro-paths: [macros]\n"
+PROJECT = f"name: hai\nversion: '1.0.0'\nconfig-version: 2\nprofile: hai\nmodel-paths: [models]\nmacro-paths: [macros]\n{PACKAGE_ENTRY}"
 PROFILE = "hai:\n  target: lint\n  outputs:\n    lint:\n      type: duckdb\n      path: ':memory:'\n      threads: 1\n"
 YAML_PROFILE = (ROOT / ".yamllint").read_text()
 # The project config sets large_file_skip_byte_limit = 0, so SQLFluff never skips a file.
@@ -550,11 +552,12 @@ def fixture(repo: Path, mutant: bool) -> None:
         path.write_text(text)
     for name in (".venv", ".tools"):
         (repo / name).symlink_to(ROOT / name)
-    (repo / ".gitignore").write_text(".venv\n.tools\n__pycache__/\nignored.py\n")
+    (repo / ".gitignore").write_text(".venv\n.tools\n__pycache__/\ndata/\nignored.py\n")
     (repo / "ignored.py").write_text("invalid ignored Python source\n")
     (repo / "dbt").mkdir()
     (repo / "dbt/dbt_project.yml").write_text(PROJECT)
     (repo / "dbt/profiles.yml").write_text(PROFILE)
+    synthetic_archive(repo)
 
 
 def sample_case(sample: Sample, out: Path, mutant: bool) -> dict[str, object]:

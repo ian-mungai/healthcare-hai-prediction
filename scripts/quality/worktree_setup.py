@@ -8,9 +8,11 @@ It makes or verifies, in this order, each item that Git ignores:
 
 1. ``.venv`` and ``.tools`` as links to the folders of the main checkout. These two are the only links the command makes at the worktree's top, and a
    link inside a copied folder is made only for a link of the main checkout's folder that points into a copied folder, and then to the worktree's own copy.
-2. The dbt ``dbt_packages`` and ``package_archive`` folders and the ``.terraform`` folder of the stacks ``infra``, ``infra/iam``, ``infra/services`` and
-   ``infra/platform``, copied from the main checkout (no state file is ever copied). A Terraform provider package is copied only when a lock file of the
-   worktree pins its version and its files match an ``h1:`` hash there. A version that no lock file pins is left out and named.
+2. The dbt ``package_archive`` folder and the ``.terraform`` folder of the stacks ``infra``, ``infra/iam``, ``infra/services`` and ``infra/platform``,
+   copied from the main checkout (no state file is ever copied). The copied archive must be the one that the record of the worktree pins by SHA-256
+   (``scripts.lakehouse.dbt_package_archive``). The first dbt command of the worktree publishes the package set from it. A Terraform provider package is
+   copied only when a lock file of the worktree pins its version and its files match an ``h1:`` hash there. A version that no lock file pins is left out
+   and named.
 3. ``.env`` and ``infra/deployment.auto.tfvars.json``, copied only when absent, in mode 0600. They hold the account, bucket and profile names and no credential.
 4. The ``.terraform`` folder of ``infra/jobs``, made by ``terraform init -backend=false`` from the copied providers (the main checkout may hold none to copy).
    An existing folder is accepted only when the providers of the lock file are all there and ``terraform modules -json`` succeeds, which it does only when
@@ -72,13 +74,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import BinaryIO
 
+from scripts.lakehouse import dbt_package_archive
 from scripts.process import SubprocessError, run_command
 from scripts.quality import lock_env
 
 LINKS = (".venv", ".tools")
 STACKS = ("infra", "infra/iam", "infra/services", "infra/platform")
 CACHES = tuple(f"{stack}/.terraform" for stack in STACKS)
-TREES = ("data/analytics/dbt/dbt_packages", "data/analytics/dbt/package_archive", *CACHES)
+TREES = (str(dbt_package_archive.ARCHIVES), *CACHES)
 COPIED_FILES = (".env", "infra/deployment.auto.tfvars.json")
 JOBS = "infra/jobs"
 LOCK_FILE = ".terraform.lock.hcl"
@@ -804,6 +807,15 @@ def copy_tree(setup: Setup, relative: str) -> None:
         report.note(f"copied {relative} ({copied} files added, {verified} already there)" if copied else f"verified {relative} ({verified} files)")
 
 
+def check_archive(setup: Setup, relative: str) -> None:
+    """Verify the copied dbt package archive against the worktree's own record and lock."""
+    try:
+        dbt_package_archive.verify(setup.worktree)
+    except (OSError, ValueError, KeyError) as error:
+        repair = f"run .venv/bin/python -m scripts.lakehouse.dbt_package_archive fetch in {setup.worktree}"
+        setup.report.problem(relative, f"the dbt package archive does not verify ({type(error).__name__}: {error}); {repair}")
+
+
 def copy_file(setup: Setup, relative: str) -> None:
     """Copy a file in mode 0600 when the worktree has none; a file that is there is kept, and a different one is reported."""
     report, source = setup.report, setup.main / relative
@@ -1048,6 +1060,7 @@ def setup(worktree: Path, main: Path) -> Report:
             attempt(state, name, link_item)
         for relative in TREES:
             attempt(state, relative, copy_tree)
+        attempt(state, str(dbt_package_archive.ARCHIVES), check_archive)
         for relative in COPIED_FILES:
             attempt(state, relative, copy_file)
         attempt(state, JOBS, lambda current, _: initialise_jobs(current))

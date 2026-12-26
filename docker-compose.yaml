@@ -169,8 +169,8 @@ services:
       DBT_PROFILES_DIR: /workspace/dbt
       DBT_TARGET_PATH: /workspace/out/target
       DBT_LOG_PATH: /workspace/out/logs
-      # Packages install from dbt/package-lock.yml into the writable output mount; the project stays read-only.
-      DBT_PACKAGES_INSTALL_PATH: /workspace/out/dbt_packages
+      # The launcher mounts the packages of the run's snapshot here, read-only (orchestration/launcher.py).
+      DBT_PACKAGES_INSTALL_PATH: /workspace/packages
       # DuckDB's memory limit for the lakehouse target, computed by scripts/lakehouse/memory_budget.py before each run.
       DUCKDB_MEMORY_LIMIT: ${DUCKDB_MEMORY_LIMIT:-}
       JOB_THREADS: ${JOB_THREADS:-}

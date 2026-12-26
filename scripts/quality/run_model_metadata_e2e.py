@@ -34,6 +34,7 @@ import yaml
 from scripts.process import LaunchCancelled, LaunchesNotStopped, LaunchPool, ProcessGroupSurvived, TimeoutExpired, clear_git_environment, run_command
 from scripts.quality import dbt_manifest_labels, label_guard_fixtures, model_metadata
 from scripts.quality.hook_stage import hook_stage
+from scripts.quality.run_worktree_checks_e2e import PACKAGE_ENTRY, synthetic_archive
 
 ROOT = Path(__file__).resolve().parents[2]
 PRE_COMMIT = ROOT / ".venv" / "bin" / "pre-commit"
@@ -119,7 +120,7 @@ def document(base: dict[str, Any], change: Callable[[dict[str, Any]], object]) -
 
 
 BASE = {
-    PROJECT: "name: sample\nversion: '1.0.0'\nconfig-version: 2\nvars:\n  copy_tables:\n    raw_public: a\n    raw_owner: b\n",
+    PROJECT: f"name: sample\nversion: '1.0.0'\nconfig-version: 2\n{PACKAGE_ENTRY}vars:\n  copy_tables:\n    raw_public: a\n    raw_owner: b\n",
     MACROS: (
         "{% macro read_staged(table) %}\nselect * from {{ ref('stg_' ~ table) }}\n{% endmacro %}\n\n\n"
         "{% macro gold_fact(silver_model, grain, surrogate_keys) %}\nselect silver.*"
@@ -1735,10 +1736,14 @@ def scratch_repo(root: Path, checker: Path, hook_config: Path) -> Path:
     shutil.copy(hook_config, repo / ".pre-commit-config.yaml")
     shutil.copy(checker, repo / "scripts" / "quality" / "model_metadata.py")
     (repo / ".venv").symlink_to(ROOT / ".venv")
-    (repo / ".git" / "info" / "exclude").write_text(".venv\n.tools\n__pycache__/\n")
+    (repo / ".git" / "info" / "exclude").write_text(".venv\n.tools\n__pycache__/\ndata/\n")
     shutil.copy(ROOT / "scripts" / "process.py", repo / "scripts" / "process.py")
+    (repo / "scripts" / "lakehouse").mkdir()
+    for name in ("__init__.py", "dbt_package_archive.py"):
+        shutil.copy(ROOT / "scripts" / "lakehouse" / name, repo / "scripts" / "lakehouse" / name)
     (repo / ".tools").symlink_to(ROOT / ".tools")
     write(repo, BASE)
+    synthetic_archive(repo)
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "chore: scratch setup")
     return repo

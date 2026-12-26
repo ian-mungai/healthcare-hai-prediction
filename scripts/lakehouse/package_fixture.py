@@ -8,8 +8,8 @@ Run from a checkout or a package worktree:
     .venv/bin/python -m scripts.lakehouse.package_fixture check --package S1 --selector <selectors/s1.yml> --patch <file> --approved <json>
 
 Every container is an attempt of a launcher template (``fixture_dbt``, ``fixture_init`` or ``duckdb_helper``) on the pinned analytics image with
-no network: no AWS profile, catalog or secret is used, so a fresh worktree needs only the image and the dbt packages already installed in
-the main checkout. The kit is a launcher client and makes no Docker call; its launches run under one allocation, which admits one heavy job
+no network: no AWS profile, catalog or secret is used, so a fresh worktree needs only the image and the pinned dbt package archive.
+The kit is a launcher client and makes no Docker call; its launches run under one allocation, which admits one heavy job
 at a time across worktrees (a caller's ``HAI_ALLOCATION`` is reused). Every fixture enforces the physical release-copy invariant. A
 baseline fingerprints every relation of a build file opened read-only: row count, ordered columns with types and an
 order-independent content hash (the sum of each row's lower 64 MD5 bits and the XOR of each row's full MD5, as text in
@@ -40,7 +40,7 @@ from typing import Any
 
 from orchestration import launcher
 from scripts.command_flags import Once
-from scripts.lakehouse import run_lock
+from scripts.lakehouse import dbt_package_archive, run_lock
 from scripts.process import run_command
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -203,14 +203,6 @@ def baseline(build_file: Path, out: Path, fixture_lakehouse: Path | None) -> dic
     return {"manifest": str(manifest_path), "relations": len(prints["relations"]), "views_skipped": len(prints["views_skipped"])}
 
 
-def packages_from_main() -> Path:
-    """The dbt packages installed in the main checkout, copied for offline builds [888]."""
-    source = run_lock.main_checkout(ROOT) / "data" / "analytics" / "dbt" / "dbt_packages"
-    if not (source / "dbt_utils").is_dir():
-        raise FixtureError(f"dbt packages are not installed in {source}; run scripts/lakehouse/dbt.sh deps in the main checkout")
-    return source
-
-
 @dataclass(frozen=True)
 class Case:
     """One fixture case folder under data/package_fixture/ and the container paths the launcher mounts it at."""
@@ -219,12 +211,21 @@ class Case:
     folder: Path
 
     @property
+    def packages(self) -> Path:
+        """The set of the packages that the case's project pins, for offline builds [888]."""
+        try:
+            return dbt_package_archive.project_packages(self.folder / "project")
+        except (dbt_package_archive.ArchiveError, OSError) as error:
+            raise FixtureError(f"the case {self.name} has no dbt packages: {error}") from error
+
+    @property
     def params(self) -> dict[str, Any]:
-        """Return fixture paths and an empty variable map for the launcher template."""
+        """Return fixture paths and an empty variable map for the launcher template. Every dbt command of the case reads them, so each one gets packages that
+        were compared just before it."""
         return {
             "case_host": str(self.folder.resolve()),
             "case_container": f"{CONTAINER_OUT}/{self.name}",
-            "packages_host": str((OUT / "dbt_packages").resolve()),
+            "packages_host": str(self.packages),
             "dbt_vars": {},
         }
 
@@ -240,12 +241,8 @@ def make_case(name: str, session: Session, patches: list[Path]) -> Case:
     name = f"{name}--{uuid.uuid4().hex[:8]}"
     folder = OUT / name
     folder.mkdir(parents=True)
-    packages = OUT / "dbt_packages"
-    if not (packages / "dbt_utils").is_dir():
-        shutil.copytree(packages_from_main(), packages, dirs_exist_ok=True)
-    # The project comes from this checkout's dbt/, never from the staging runner's last snapshot.
-    staging.DBT_SNAPSHOT = ROOT / "dbt"
-    staging.fixture_project(folder, staging.BASE, frozenset())
+    case = Case(name, folder)
+    staging.fixture_project(ROOT / "dbt", folder, staging.BASE, frozenset())
     for patch in patches:
         # The case folder sits inside the repository's ignored data/ folder; without the ceiling, git apply resolves the
         # patch's paths from the repository root and skips every file outside the case project without an error.
@@ -253,6 +250,8 @@ def make_case(name: str, session: Session, patches: list[Path]) -> Case:
         applied = run_command("git", ["apply", "-p2", "--verbose", str(patch.resolve())], cwd=folder / "project", env=environment, timeout=60)
         if applied.returncode or "Applied patch" not in applied.stderr:
             raise FixtureError(f"patch {patch.name} does not apply to dbt/: {(applied.stderr or 'no file was patched').strip()[-300:]}")
+    # A package problem stops the case here, before its bronze database is built.
+    _ = case.packages
     objects = staging.BASE
     (folder / "bronze.csv").write_text(staging.fixture_csv(objects))
     (folder / "copies.csv").write_text(staging.copies_csv(objects))
@@ -276,7 +275,7 @@ def make_case(name: str, session: Session, patches: list[Path]) -> Case:
     result = session.run("fixture_init", f"init-{name}", [], params)
     if not result.ok:
         raise FixtureError(f"fixture bronze database failed: {result.stderr.strip()[-500:]}")
-    return Case(name, folder)
+    return case
 
 
 def dbt(case: Case, args: list[str], session: Session | None = None) -> tuple[int, str, dict[str, str]]:

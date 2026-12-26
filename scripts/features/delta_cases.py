@@ -10,6 +10,8 @@ import shutil
 from pathlib import Path
 from typing import Any
 
+from scripts.lakehouse import dbt_package_archive
+
 SUPPORT = ("int_spine_validation_measures", "int_county_adjacency")
 
 
@@ -185,8 +187,9 @@ def snapshot_identity(report: Any, build: Any, first: Path, base: Path) -> None:
     """Build a snapshot with semantically equal but byte-different seed input and verify its identity."""
     snapshot = base / "identity_snapshot"
     root = Path(__file__).resolve().parents[2]
-    for directory in ("dbt", "scripts", "orchestration", "data_contracts"):
-        shutil.copytree(root / directory, snapshot / directory, ignore=shutil.ignore_patterns("__pycache__", "target", "logs", "dbt_packages"))
+    dbt_package_archive.copy_project(root / "dbt", snapshot / "dbt")
+    for directory in ("scripts", "orchestration", "data_contracts"):
+        shutil.copytree(root / directory, snapshot / directory, ignore=shutil.ignore_patterns("__pycache__"))
     seed = snapshot / "dbt/seeds/features/frozen_hai_outcome_controls.csv"
     seed.write_bytes(seed.read_bytes() + b"\n")
     expected = hashlib.sha256(seed.read_bytes()).hexdigest()
@@ -195,7 +198,7 @@ def snapshot_identity(report: Any, build: Any, first: Path, base: Path) -> None:
     shutil.copytree(first / "gold_input", folder / "gold_input")
     shutil.copy2(first / "gold_pins.json", folder / "gold_pins.json")
     run_id = json.loads((folder / "gold_pins.json").read_text())["run_id"]
-    result = build.build(folder, run_id, ["--project", str(snapshot / "dbt")])
+    result = build.build(folder, run_id, project=snapshot / "dbt")
     report.case(
         "E06a",
         "DT8 DT9",

@@ -195,7 +195,7 @@ def derived_scope(root: Path) -> dict[str, Any]:
     root = root.resolve()
     key = parse_inputs_digest(root)
     if key not in PARSED:
-        report, problems, _ = scope.scope_of_project(root / "dbt", root / TABLE_MAP, root)
+        report, problems, _ = scope.scope_of_project(root / "dbt", root / TABLE_MAP)
         if problems:
             raise scope.ScopeError("; ".join(problems))
         PARSED[key] = scope.report_bytes(report)

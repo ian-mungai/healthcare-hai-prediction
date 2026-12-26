@@ -35,6 +35,7 @@ ROOT = Path(__file__).resolve().parents[2]
 REVISION = re.compile(r"[0-9a-f]{40}")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 PROJECT = "dbt"
+PROJECT_FILE = "dbt/dbt_project.yml"
 PACKAGES = "dbt_packages"
 LOCK = "dbt/package-lock.yml"
 RECORD = "config/lakehouse/dbt_package_archive.json"
@@ -135,7 +136,7 @@ def compose(git_tar: Path, packages: Path, output: Path) -> str:
 
 
 def build(output: Path, revision: str = "HEAD", root: Path = ROOT) -> dict[str, str]:
-    """Export ``revision``, install its locked dbt packages from the pinned local archive and write ``code.tar.gz`` and ``code.sha256`` to a new folder."""
+    """Export ``revision``, add the package set of its pinned local archive and write ``code.tar.gz`` and ``code.sha256`` to a new folder."""
     from scripts.lakehouse import dbt_package_archive  # needs PyYAML, which the task images do not carry, so only the host build imports it
 
     if output.exists():
@@ -146,15 +147,13 @@ def build(output: Path, revision: str = "HEAD", root: Path = ROOT) -> dict[str, 
         git_tar = folder / "git.tar"
         git(["archive", "--format=tar", f"--output={git_tar}", commit], root)
         with tarfile.open(git_tar) as source:
-            for name in (LOCK, RECORD):
+            for name in (LOCK, RECORD, PROJECT_FILE):
                 member = source.extractfile(name)
                 if member is None:
                     raise ArchiveError(f"the revision has no {name}")
-                (folder / Path(name).name).write_bytes(member.read())
-        record = folder / Path(RECORD).name
-        packages = folder / PACKAGES
-        archive = root / json.loads(record.read_text())["archive"]["path"]
-        dbt_package_archive.install(root, folder / Path(LOCK).name, record, archive, packages, hashlib.sha256(record.read_bytes()).hexdigest())
+                (folder / name).parent.mkdir(parents=True, exist_ok=True)
+                (folder / name).write_bytes(member.read())
+        packages = dbt_package_archive.project_packages(folder / PROJECT)
         built = folder / "code.tar.gz"
         revision_id = compose(git_tar, packages, built)
         digest = hashlib.sha256(built.read_bytes()).hexdigest()
@@ -205,8 +204,8 @@ def check(archive: Path, digest_file: Path | None = None, expected: str = "") ->
     for name, head in sorted(found.heads.items()):
         if is_pointer(head):
             raise ArchiveError(f"{name} is a Git LFS pointer file, not the file: check out with the Git LFS objects (actions/checkout lfs: true)")
-    if f"{PROJECT}/dbt_project.yml" not in found.names:
-        raise ArchiveError(f"the archive has no {PROJECT}/dbt_project.yml")
+    if PROJECT_FILE not in found.names:
+        raise ArchiveError(f"the archive has no {PROJECT_FILE}")
     lock = found.files.get(LOCK)
     if lock is None:
         raise ArchiveError(f"the archive has no {LOCK}")

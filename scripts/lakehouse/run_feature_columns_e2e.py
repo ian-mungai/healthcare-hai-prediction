@@ -30,8 +30,8 @@ from pathlib import Path
 from typing import Any
 
 from scripts.command_flags import Once
+from scripts.lakehouse import dbt_package_archive, feature_shards
 from scripts.lakehouse import feature_columns as columns
-from scripts.lakehouse import feature_shards
 
 Docs = dict[str, dict[str, dict[str, str]]]
 MODEL = "int_spine_hospital_measures"
@@ -89,7 +89,7 @@ def cases() -> list[tuple[str, Callable[[Docs], None], str | None]]:
 def scratch_root(folder: Path) -> Path:
     """A copy of the dbt project whose hospital measures model gives one more column than the YAML documents."""
     root = folder / "root"
-    shutil.copytree(columns.REPO_ROOT / "dbt", root / "dbt", ignore=shutil.ignore_patterns("target", "logs", "dbt_packages"))
+    dbt_package_archive.copy_project(columns.REPO_ROOT / "dbt", root / "dbt")
     for name in SCRATCH_FILES:
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(columns.REPO_ROOT / name, root / name)
@@ -105,7 +105,7 @@ def scratch_root(folder: Path) -> Path:
 def rejected_project_case(folder: Path) -> dict[str, Any]:
     """The column check admits the project before it builds: a ``run_query`` in a model is reported, and no dbt run, compile or worker starts."""
     root = folder / "rejected"
-    shutil.copytree(columns.REPO_ROOT / "dbt", root / "dbt", ignore=shutil.ignore_patterns("target", "logs", "dbt_packages"))
+    dbt_package_archive.copy_project(columns.REPO_ROOT / "dbt", root / "dbt")
     path = root / SQL_MODEL
     path.write_text("{% if execute %}{% do run_query('select 1') %}{% endif %}\n" + path.read_text())
     columns.STARTED_STEPS.clear()
@@ -144,7 +144,7 @@ def two_yaml_files_case(folder: Path) -> dict[str, Any]:
 def hooked_filter_case(folder: Path) -> dict[str, Any]:
     """A post-hook on a bridge filter model must not reach its table: the table holds the rows of its own seed only."""
     root = folder / "hooked"
-    shutil.copytree(columns.REPO_ROOT / "dbt", root / "dbt", ignore=shutil.ignore_patterns("target", "logs", "dbt_packages"))
+    dbt_package_archive.copy_project(columns.REPO_ROOT / "dbt", root / "dbt")
     for name in SCRATCH_FILES:
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(columns.REPO_ROOT / name, root / name)
@@ -159,7 +159,7 @@ def hooked_filter_case(folder: Path) -> dict[str, Any]:
         columns.REPO_ROOT / ".tools/sqlfluff/bin/python",
         ["-c", SEEDS_QUERY, str(database), "select distinct source_seed from main.feature_bridge_geography_measures"],
         columns.REPO_ROOT,
-        columns.tool_environment(columns.REPO_ROOT),
+        columns.tool_environment(),
         "read the filter table",
     ).strip()
     return {

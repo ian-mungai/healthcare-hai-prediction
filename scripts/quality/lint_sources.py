@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from scripts.lakehouse import dbt_package_archive
 from scripts.process import LaunchesNotStopped, TimeoutExpired, find_program, run_command
 from scripts.quality import dockerfile_reader
 from scripts.quality.repo_checks import load_yaml
@@ -187,7 +188,13 @@ def sql() -> int:
                 failed |= bool(masked_cli_sql(sources))
                 continue
             arguments = ["lint", "--config", str(ROOT / ".sqlfluff")]
-            result = run_command(str(ROOT / ".tools/sqlfluff/bin/sqlfluff"), [*arguments, *["./" + name for name in sources]], cwd=ROOT, timeout=SQLFLUFF_LIMIT)
+            environment = dict(os.environ)
+            if profile == "dbt":
+                environment.update(dbt_package_archive.dbt_setting(ROOT / "dbt"))
+            else:
+                arguments += ["--templater", "raw", "--dialect", profile]
+            arguments += ["./" + name for name in sources]
+            result = run_command(".tools/sqlfluff/bin/sqlfluff", arguments, cwd=ROOT, env=environment, timeout=SQLFLUFF_LIMIT)
             sys.stdout.write(result.stdout)
             sys.stderr.write(result.stderr)
             failed |= bool(result.returncode) | bool(refuse_size_skips(result.stdout + result.stderr))
@@ -224,6 +231,7 @@ def macro_usage(sources: list[str]) -> int:
                 "--no-use-colors",
             ],
             cwd=ROOT,
+            env={**os.environ, **dbt_package_archive.dbt_setting(ROOT / "dbt")},
             timeout=180,
         )
         sys.stdout.write(result.stdout)

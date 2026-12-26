@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from collections.abc import Callable, Sequence
@@ -29,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from scripts.command_flags import Once
+from scripts.lakehouse import dbt_package_archive
 from scripts.process import CompletedProcess, TimeoutExpired, run_command
 from scripts.quality import typecheck, typecheck_importers
 
@@ -97,7 +99,8 @@ def launch(root: Path, step: dict[str, Any], seconds: int) -> CompletedProcess[s
     if name == "mypy":
         return run_command(sys.executable, ["-m", "mypy", "--check-untyped-defs", "--disallow-untyped-defs", "--", *listed], cwd=root, timeout=seconds)
     if name == "sqlfluff":
-        return run_command(".tools/sqlfluff/bin/sqlfluff", ["lint", "--config", ".sqlfluff", *listed], cwd=root, timeout=seconds)
+        environment = {**os.environ, **dbt_package_archive.dbt_setting(root / "dbt")}
+        return run_command(".tools/sqlfluff/bin/sqlfluff", ["lint", "--config", ".sqlfluff", *listed], cwd=root, env=environment, timeout=seconds)
     if name == "docker_calls":
         return run_command(sys.executable, ["-m", "scripts.quality.docker_calls"], cwd=root, timeout=seconds)
     return run_command(sys.executable, ["-m", "scripts.quality.ci_group_files", "--root", str(root)], cwd=root, timeout=seconds)
@@ -111,7 +114,7 @@ def run_step(root: Path, step: dict[str, Any], seconds: int) -> dict[str, Any]:
         code, text = result.returncode, result.stdout + result.stderr
     except TimeoutExpired:
         code, text, error = 1, "", f"check {step['name']} exceeded its deadline of {seconds} seconds and was stopped"
-    except FileNotFoundError as missing:
+    except (FileNotFoundError, dbt_package_archive.ArchiveError) as missing:
         code, text, error = 1, "", f"check {step['name']} could not start: {missing}"
     return {"name": step["name"], "exit": code, "seconds": round(time.monotonic() - started, 1), "output": text, "error": error}
 

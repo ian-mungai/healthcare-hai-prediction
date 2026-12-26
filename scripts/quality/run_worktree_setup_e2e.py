@@ -29,14 +29,17 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
+from scripts.lakehouse.dbt_package_archive import RECORD
 from scripts.process import clear_git_environment, run_command
 from scripts.quality import worktree_setup
+from scripts.quality.run_worktree_checks_e2e import synthetic_archive
 
 ROOT = Path(__file__).resolve().parents[2]
 PIN_FILE = "services/orchestration/constraints-3.13.txt"
 PINS = "apache-airflow==3.1.0\n"
 STACKS = ("infra", "infra/iam", "infra/services", "infra/platform")
-TREES = ("data/analytics/dbt/dbt_packages", "data/analytics/dbt/package_archive", *(f"{stack}/.terraform" for stack in STACKS))
+PACKAGE_ARCHIVE = "data/analytics/dbt/package_archive"
+TREES = (PACKAGE_ARCHIVE, *(f"{stack}/.terraform" for stack in STACKS))
 PROVIDER_FOLDER = "providers/registry.terraform.io/hashicorp/aws/6.66.0/linux_amd64"
 PROVIDER_FILE = "terraform-provider-aws_v6.66.0_x5"
 JOBS_PROVIDER = f"infra/jobs/.terraform/{PROVIDER_FOLDER}/{PROVIDER_FILE}"
@@ -214,15 +217,15 @@ class Scene:
             write(self.main / stack / ".terraform.lock.hcl", LOCK)
         write(self.main / "infra/jobs/main.tf", 'module "flow" {\n  source = "../services/tests/flow"\n}\n')
         write(self.main / "infra/services/tests/flow/main.tf", "# flow\n")
-        git(self.main, "add", ".gitignore", "README.md", "infra")
+        synthetic_archive(self.main, {"dbt_utils": {"macros/binary.bin": BINARY}})
+        git(self.main, "add", ".gitignore", "README.md", "infra", "config", "dbt")
         git(self.main, "commit", "--quiet", "-m", "chore: start")
         with (self.main / ".git/info/exclude").open("a") as handle:
             handle.write(INFO_EXCLUDE)
         for name in (".venv", ".tools"):
             write(self.main / name / "marker.txt", f"{name}\n")
-        write(self.main / "data/analytics/dbt/dbt_packages/dbt_utils/dbt_project.yml", "name: dbt_utils\n")
-        write(self.main / "data/analytics/dbt/dbt_packages/dbt_utils/macros/binary.bin", BINARY, 0o755)
-        write(self.main / "data/analytics/dbt/package_archive/95b9/archive.tgz", "archive\n")
+        self.archive = str(json.loads((self.main / RECORD).read_text())["archive"]["path"])
+        (self.main / self.archive).chmod(0o755)
         for stack in STACKS:
             write(self.main / stack / ".terraform/terraform.tfstate", "backend marker that holds state\n")
         for stack in ("infra", "infra/platform"):
@@ -411,31 +414,43 @@ def second_run_changes_nothing(scene: Scene) -> list[str]:
 def differing_file_refused(scene: Scene) -> list[str]:
     problems: list[str] = []
     scene.run()
-    target = scene.worktree / "data/analytics/dbt/dbt_packages/dbt_utils/dbt_project.yml"
-    target.write_text("name: edited\n")
+    target = scene.worktree / scene.archive
+    target.write_text("edited\n")
     code, output = scene.run()
     expect(problems, code == 1, f"exit {code}")
-    expect(problems, "data/analytics/dbt/dbt_packages/dbt_utils/dbt_project.yml" in output and "differs" in output, f"the file is not named: {output}")
-    expect(problems, target.read_text() == "name: edited\n", "the differing file was overwritten")
+    expect(problems, scene.archive in output and "differs" in output, f"the file is not named: {output}")
+    expect(problems, target.read_text() == "edited\n", "the differing file was overwritten")
+    return problems
+
+
+def archive_other_than_the_record_named(scene: Scene) -> list[str]:
+    problems: list[str] = []
+    archive = scene.main / scene.archive
+    for label, change in (("an edited archive", lambda: archive.write_text("edited\n")), ("a missing archive", archive.unlink)):
+        change()
+        shutil.rmtree(scene.worktree / "data", ignore_errors=True)
+        code, output = scene.run()
+        expect(problems, code == 1 and "the dbt package archive does not verify" in output, f"{label}: exit {code}: {output}")
+        expect(problems, f"dbt_package_archive fetch in {scene.worktree.resolve()}" in output, f"{label}: the repair is not named: {output}")
     return problems
 
 
 def missing_source_named(scene: Scene) -> list[str]:
     problems: list[str] = []
-    shutil.rmtree(scene.main / "data/analytics/dbt/package_archive")
+    shutil.rmtree(scene.main / PACKAGE_ARCHIVE)
     code, output = scene.run()
     expect(problems, code == 1, f"exit {code}")
-    expect(problems, "data/analytics/dbt/package_archive" in output and "main checkout" in output, f"the missing item is not named: {output}")
+    expect(problems, PACKAGE_ARCHIVE in output and "main checkout" in output, f"the missing item is not named: {output}")
     expect(problems, (scene.worktree / PIN_FILE).is_file() and (scene.worktree / ".env").is_file(), "the other items were not done")
     return problems
 
 
 def empty_folder_filled(scene: Scene) -> list[str]:
     problems: list[str] = []
-    (scene.worktree / "data/analytics/dbt/dbt_packages").mkdir(parents=True)
+    (scene.worktree / PACKAGE_ARCHIVE).mkdir(parents=True)
     code, output = scene.run()
     expect(problems, code == 0, f"exit {code}: {output}")
-    expect(problems, (scene.worktree / "data/analytics/dbt/dbt_packages/dbt_utils/dbt_project.yml").is_file(), "the empty folder was not filled")
+    expect(problems, (scene.worktree / scene.archive).is_file(), "the empty folder was not filled")
     return problems
 
 
@@ -498,13 +513,13 @@ def destination_not_ignored_refused(scene: Scene) -> list[str]:
 
 def nested_link_in_a_copy_tree_refused(scene: Scene) -> list[str]:
     problems: list[str] = []
-    folder = scene.worktree / "data/analytics/dbt/dbt_packages"
-    folder.mkdir(parents=True)
-    (folder / "dbt_utils").symlink_to(scene.victim)
+    link = (scene.worktree / scene.archive).parent
+    link.parent.mkdir(parents=True)
+    link.symlink_to(scene.victim)
     code, output = scene.run()
-    expect(problems, code == 1 and "dbt_packages/dbt_utils" in output, f"exit {code}: {output}")
+    expect(problems, code == 1 and f"{PACKAGE_ARCHIVE}/{link.name}" in output, f"exit {code}: {output}")
     expect(problems, files_below(scene.victim) == [], f"a write went through the link: {files_below(scene.victim)}")
-    expect(problems, (folder / "dbt_utils").is_symlink() and (folder / "dbt_utils").resolve() == scene.victim.resolve(), "the link was replaced")
+    expect(problems, link.is_symlink() and link.resolve() == scene.victim.resolve(), "the link was replaced")
     expect(problems, (scene.worktree / PIN_FILE).is_file() and (scene.worktree / ".env").is_file(), "the other items were not done")
     return problems
 
@@ -545,19 +560,19 @@ def link_in_a_destination_parent_refused(scene: Scene) -> list[str]:
 
 def swap_during_the_run_cannot_redirect(scene: Scene) -> list[str]:
     problems: list[str] = []
-    folder = scene.worktree / "data/analytics/dbt/dbt_packages"
+    folder = scene.worktree / PACKAGE_ARCHIVE
 
     def swap(name: str) -> None:
         if folder.is_symlink() or not folder.is_dir():
             return
-        folder.rename(folder.with_name("dbt_packages_moved"))
+        folder.rename(folder.with_name("package_archive_moved"))
         folder.symlink_to(scene.victim)
 
     code, output = scene.run(around=before_publish(swap))
     expect(problems, files_below(scene.victim) == [], f"a write went through the swapped folder: {files_below(scene.victim)} (exit {code}: {output})")
     expect(problems, folder.is_symlink(), "the swap did not happen, so the case proved nothing")
     again, output = scene.run()
-    expect(problems, again == 1 and "dbt_packages" in output, f"the next run did not refuse the link: exit {again}: {output}")
+    expect(problems, again == 1 and PACKAGE_ARCHIVE in output, f"the next run did not refuse the link: exit {again}: {output}")
     expect(problems, files_below(scene.victim) == [], "the next run wrote through the link")
     return problems
 
@@ -602,8 +617,8 @@ def tracked_descendants_refused(scene: Scene) -> list[str]:
     problems: list[str] = []
     probe = scene.top / "fs_probe"
     tracked = (
-        ("data/analytics/dbt/dbt_packages/dbt_utils/dbt_project.yml", "data/analytics/dbt/dbt_packages", True),
-        ("Data/Analytics/dbt/dbt_packages/dbt_utils/dbt_project.yml", "data/analytics/dbt/dbt_packages", fs_equates(probe, "data", "Data")),
+        (scene.archive, PACKAGE_ARCHIVE, True),
+        (scene.archive.replace("data/analytics", "Data/Analytics"), PACKAGE_ARCHIVE, fs_equates(probe, "data", "Data")),
         (".tools/inner.txt", ".tools", True),
         ("infra", "infra/.terraform", True),
     )
@@ -627,13 +642,11 @@ def tracked_descendants_refused(scene: Scene) -> list[str]:
 
 def tracked_other_names_do_not_block(scene: Scene) -> list[str]:
     problems: list[str] = []
-    for name in (".toolz", ".tools_extra/x.txt", "data/analytics/dbt/dbt_packages_extra/x.txt", ".env_template"):
+    for name in (".toolz", ".tools_extra/x.txt", f"{PACKAGE_ARCHIVE}_extra/x.txt", ".env_template"):
         scene.track_in_index(name)
     code, output = scene.run()
     expect(problems, code == 0, f"exit {code}: {output}")
-    expect(
-        problems, (scene.worktree / ".tools").is_symlink() and (scene.worktree / "data/analytics/dbt/dbt_packages").is_dir(), "a different name blocked a write"
-    )
+    expect(problems, (scene.worktree / ".tools").is_symlink() and (scene.worktree / PACKAGE_ARCHIVE).is_dir(), "a different name blocked a write")
     return problems
 
 
@@ -766,14 +779,14 @@ def source_link_outside_main_not_copied(scene: Scene) -> list[str]:
 def pipe_in_place_of_a_file_refused(scene: Scene) -> list[str]:
     problems: list[str] = []
     os.mkfifo(scene.worktree / ".env")
-    folder = scene.worktree / "data/analytics/dbt/dbt_packages/dbt_utils"
-    folder.mkdir(parents=True)
-    os.mkfifo(folder / "dbt_project.yml")
+    archive = scene.worktree / scene.archive
+    archive.parent.mkdir(parents=True)
+    os.mkfifo(archive)
     code, output = scene.run()
-    expect(problems, code == 1 and ".env" in output and "dbt_project.yml" in output, f"exit {code}: {output}")
+    expect(problems, code == 1 and ".env" in output and scene.archive in output, f"exit {code}: {output}")
     expect(
         problems,
-        stat.S_ISFIFO((scene.worktree / ".env").lstat().st_mode) and stat.S_ISFIFO((folder / "dbt_project.yml").lstat().st_mode),
+        stat.S_ISFIFO((scene.worktree / ".env").lstat().st_mode) and stat.S_ISFIFO(archive.lstat().st_mode),
         "a pipe was replaced",
     )
     return problems
@@ -1378,8 +1391,9 @@ CASES: dict[str, tuple[Case, dict[str, Any]]] = {
     "fresh_worktree_gets_every_ignored_input": (fresh_setup, {}),
     "second_run_changes_nothing": (second_run_changes_nothing, {}),
     "a_differing_file_is_refused_and_kept": (differing_file_refused, {}),
+    "an_archive_other_than_the_record_is_named": (archive_other_than_the_record_named, {}),
     "a_missing_source_is_named_and_the_rest_is_done": (missing_source_named, {}),
-    "an_empty_package_folder_is_filled": (empty_folder_filled, {}),
+    "an_empty_archive_folder_is_filled": (empty_folder_filled, {}),
     "a_differing_env_file_is_kept": (differing_env_kept, {}),
     "a_link_to_another_folder_is_refused": (link_to_another_folder_refused, {}),
     "a_stale_pin_file_is_refused": (stale_pin_file_refused, {}),

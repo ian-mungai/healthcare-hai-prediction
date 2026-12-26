@@ -8219,7 +8219,7 @@ def snapshot_request(env: Env, principal: dict[str, Any]) -> dict[str, Any]:
 
 @case("snapshot_copy")
 def snapshot_copy(env: Env) -> dict[str, bool]:
-    """914: a snapshot copy is published once, read-only and hashed; later writes to the shared package folder do not reach it."""
+    """914: a snapshot copy is published once, read-only and hashed; later writes to the package folder it was made from do not reach it."""
     instance = host_launcher(env, "none")
     run = env.acquire_run("run_a")
     reply = snapshot_request(env, run)
@@ -8239,8 +8239,7 @@ def snapshot_copy(env: Env) -> dict[str, bool]:
         "the copy is read-only": not os.access(folder / "project", os.W_OK) or (folder.stat().st_mode & 0o222) == 0,
         "the project and the packages are both in the copy": (folder / "project" / "dbt_project.yml").is_file()
         and (folder / "packages" / "dbt_utils").is_dir(),
-        "a later write to the shared package folder does not reach the copy": inside == "select 1"
-        and not (folder / "packages" / "dbt_utils" / "new.sql").exists(),
+        "a later write to that package folder does not reach the copy": inside == "select 1" and not (folder / "packages" / "dbt_utils" / "new.sql").exists(),
         "the reader guard is released": all(not g["readers"] for g in state["guards"].values()),
         "generated folders are not copied": not (folder / "project" / "target").exists(),
     }
@@ -8862,7 +8861,7 @@ def client_exit_codes(env: Env) -> dict[str, bool]:
 @case("kit_launcher_client")
 def kit_launcher_client(env: Env) -> dict[str, bool]:
     """919: the kit's calls go through the launcher; every dbt call carries the A42 variable and the case folder is the only writable mount."""
-    from scripts.lakehouse import package_fixture
+    from scripts.lakehouse import dbt_package_archive, package_fixture
 
     def start_hook(container: dict[str, Any]) -> None:
         if container["Config"]["Labels"].get("hai.template") == "duckdb_helper":
@@ -8871,14 +8870,15 @@ def kit_launcher_client(env: Env) -> dict[str, bool]:
     env.daemon.on_start = start_hook
     env.start()
     package_fixture.TEST_REGISTRY = str(env.registry)
+    checkout = synthetic_archive(env.work)[0]
+    (checkout / "dbt/dbt_project.yml").write_text(f"name: sample\n{dbt_package_archive.ENTRY_LINE}\n")
     try:
-        with package_fixture.reservation() as session:
+        with mock.patch.object(dbt_package_archive, "ROOT", checkout), package_fixture.reservation() as session:
             case_folder = env.work / "kitcase"
             (case_folder / "target").mkdir(parents=True, exist_ok=True)
-            (env.work / "kitpackages").mkdir(exist_ok=True)
+            dbt_package_archive.copy_project(checkout / "dbt", case_folder / "project")
             case = package_fixture.Case("kitcase", case_folder)
             package_fixture.OUT = env.work
-            (env.work / "dbt_packages").mkdir(exist_ok=True)
             code, _, _ = package_fixture.dbt(case, ["build"], session)
             rows = package_fixture.duckdb_query(env.work / "kitcase" / "x.duckdb", "select 1", session)
             listing = package_fixture.selection(case, ["+a"], session)
@@ -11015,6 +11015,8 @@ def dbt_archive_boundary(env: Env) -> dict[str, bool]:
         {},
     )
     clean = renderer.render(inp, env.registry_id())
+    other_project = replace(inp, params={**inp.params, "project_host": str(ROOT / "dbt")})
+    second_source = expect_error_of(lambda: renderer.render(other_project, env.registry_id()))
     original = archive.read_bytes()
     archive.write_bytes(original + b"tamper")
     tampered = expect_error_of(lambda: renderer.render(inp, env.registry_id()))
@@ -11026,6 +11028,7 @@ def dbt_archive_boundary(env: Env) -> dict[str, bool]:
         "archive bytes are mounted read-only": any(m["Target"] == "/workspace/archive" and m["ReadOnly"] for m in clean.body["HostConfig"]["Mounts"]),
         "tampered archive is refused for hash mismatch": isinstance(tampered, launcher.LauncherError) and "archive" in str(tampered).lower(),
         "changed lock without refresh is refused": isinstance(changed_lock, launcher.LauncherError) and "lock" in str(changed_lock).lower(),
+        "the lock of another project is refused": isinstance(second_source, launcher.LauncherError) and "project_host" in str(second_source),
     }
 
 
@@ -11069,72 +11072,6 @@ def dbt_archive_record_hash(env: Env) -> dict[str, bool]:
     return {
         "the admitted hash is the verified bytes' hash": bool(verified) and admitted == hashlib.sha256(original).hexdigest(),
         "a record changed before the verification is refused": isinstance(before, launcher.LauncherError) and "record" in str(before).lower(),
-    }
-
-
-@case("dbt_archive_install_scope")
-def dbt_archive_install_scope(env: Env) -> dict[str, bool]:
-    """916 (N2): the package install replaces only the locked packages and its own stale staging; any other entry stops it before removal."""
-    from scripts.lakehouse import dbt_package_archive
-
-    checkout, lock, archive, record = synthetic_archive(env.work)
-    expected = hashlib.sha256(record.read_bytes()).hexdigest()
-
-    def install(destination: Path) -> BaseException | None:
-        try:
-            dbt_package_archive.install(checkout, lock=lock, record=record, archive=archive, destination=destination, expected_record=expected)
-        except dbt_package_archive.ArchiveError as error:
-            return error
-        return None
-
-    foreign = env.work / "foreign_destination"
-    (foreign / "dbt_utils").mkdir(parents=True)
-    (foreign / "keep.txt").write_text("not a package")
-    refused_foreign = install(foreign)
-    stale = env.work / "stale_destination"
-    (stale / "dbt_utils").mkdir(parents=True)
-    (stale / "dbt_utils" / "old.txt").write_text("previous install")
-    (stale / ".package_install_old").mkdir()
-    replaced = install(stale)
-    return {
-        "an unrelated entry stops the install": isinstance(refused_foreign, dbt_package_archive.ArchiveError) and "keep.txt" in str(refused_foreign),
-        "nothing was removed from that folder": (foreign / "keep.txt").exists() and (foreign / "dbt_utils").is_dir(),
-        "a folder with only locked packages and stale staging is replaced": replaced is None
-        and sorted(path.name for path in stale.iterdir()) == ["dbt_project_evaluator", "dbt_utils"]
-        and not (stale / "dbt_utils" / "old.txt").exists(),
-    }
-
-
-@case("dbt_archive_install_late_foreign")
-def dbt_archive_install_late_foreign(env: Env) -> dict[str, bool]:
-    """916 (N2, delta 3): an unrelated entry that appears after the first check, while packages are staged, is never removed."""
-    from scripts.lakehouse import dbt_package_archive
-
-    checkout, lock, archive, record = synthetic_archive(env.work)
-    expected = hashlib.sha256(record.read_bytes()).hexdigest()
-    destination = env.work / "late_destination"
-    (destination / "dbt_utils").mkdir(parents=True)
-    real_tree = dbt_package_archive.package_tree
-    wrote: list[bool] = []
-
-    def tree_with_late_writer(*args: Any, **kwargs: Any) -> Any:
-        # Another host writer adds a file once the first check has passed: staging exists, so the install is copying package content.
-        if any(path.name.startswith(".package_install_") for path in destination.iterdir()):
-            (destination / "keep.txt").write_text("not a package")
-            wrote.append(True)
-        return real_tree(*args, **kwargs)
-
-    outcome: BaseException | None = None
-    try:
-        with mock.patch.object(dbt_package_archive, "package_tree", tree_with_late_writer):
-            dbt_package_archive.install(checkout, lock=lock, record=record, archive=archive, destination=destination, expected_record=expected)
-    except dbt_package_archive.ArchiveError as error:
-        outcome = error
-    return {
-        "the late writer ran after the first check": bool(wrote),
-        "the late entry survives": (destination / "keep.txt").exists() and (destination / "keep.txt").read_text() == "not a package",
-        "the install stops and names it": isinstance(outcome, dbt_package_archive.ArchiveError) and "keep.txt" in str(outcome),
-        "no staging folder is left behind": not any(path.name.startswith(".package_install_") for path in destination.iterdir()),
     }
 
 
@@ -11783,8 +11720,6 @@ ALL_CASES = (
     deadline_relay_refused,
     dbt_archive_boundary,
     dbt_archive_record_hash,
-    dbt_archive_install_scope,
-    dbt_archive_install_late_foreign,
     dbt_archive_fetch_publication,
     dbt_archive_fetch_races,
     staging_pool_cancel_unresolved,

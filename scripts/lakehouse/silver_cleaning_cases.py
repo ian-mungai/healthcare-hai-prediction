@@ -68,7 +68,7 @@ def macro_list(file: str, name: str) -> list[str]:
 
 def compile_real(folder: Path) -> Path:
     """Compile the real silver models and the never-fill test with the offline ``lint`` target; returns the compiled folder."""
-    environment = {**feature_columns.tool_environment(ROOT), "JOB_THREADS": "1", "DUCKDB_MEMORY_LIMIT": "1GB"}
+    environment = {**feature_columns.dbt_environment(ROOT / "dbt"), "JOB_THREADS": "1", "DUCKDB_MEMORY_LIMIT": "1GB"}
     arguments = ["-c", DBT_CODE, "compile", "--project-dir", "dbt", "--profiles-dir", "dbt", "--target", "lint", "--target-path", str(folder / "target")]
     done = run_command(
         str(TOOL_PYTHON),

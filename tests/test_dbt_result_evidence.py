@@ -13,7 +13,8 @@ from typing import Any
 import pytest
 
 from orchestration import launcher
-from scripts.lakehouse import package_fixture, run_gold_e2e
+from scripts.lakehouse import dbt_package_archive, package_fixture, run_gold_e2e
+from scripts.quality.run_worktree_checks_e2e import synthetic_archive
 from tests.support import check
 
 PACKAGE = "REPORT_FIXTURE"
@@ -89,6 +90,8 @@ class Rig:
         folder = self.folder / "cases" / name
         target = folder / "target"
         target.mkdir(parents=True, exist_ok=True)
+        if not (folder / "project").exists():
+            dbt_package_archive.copy_project(self.folder / "checkout/dbt", folder / "project")
         identifiers = {*self.transport.selected, "model.report_fixture.unselected_not_run", "model.report_fixture.dim_release"}
         nodes = {
             unique_id: {
@@ -152,6 +155,8 @@ def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Rig]:
         encoding="utf-8",
     )
     harness = Rig(tmp_path, selector, transport, monkeypatch)
+    synthetic_archive(tmp_path / "checkout")
+    monkeypatch.setattr(dbt_package_archive, "ROOT", tmp_path / "checkout")
     active_before = tuple(package_fixture.ACTIVE)
     monkeypatch.setattr(package_fixture.launcher, "load_client", lambda *_args, **_kwargs: transport)
     monkeypatch.setattr(package_fixture, "make_case", harness.make_case)

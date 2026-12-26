@@ -2199,12 +2199,10 @@ class Renderer:
         )
 
     def render_dbt_deps(self, inp: RenderInput, template: Template, name: str, registry_id: str) -> Rendered:
-        """``dbt deps`` from the lock file into the shared package folder, the only writable mount."""
-        self.only_params(inp, ("packages_host", "project_host"))
+        """``dbt deps`` from the lock file into the checkout's store of package sets, the only writable mount."""
+        self.only_params(inp, ("packages_host",))
         packages = self.allowed(str(inp.params["packages_host"]), "packages_host")
-        project = Path(str(inp.params.get("project_host") or self.checkout / "dbt"))
-        if resolve_checked(project, "project_host") not in (self.checkout.resolve() / "dbt", self.main.resolve() / "dbt"):
-            raise LauncherError("project_host must be dbt/ of this checkout or the main checkout", "args")
+        project = self.checkout / "dbt"
         env = {
             **self.allocation_env(inp, ("JOB_THREADS",)),
             "DBT_PROFILES_DIR": "/workspace/dbt",
@@ -2218,7 +2216,7 @@ class Renderer:
         try:
             # The hash is read first and the verification binds to it, so the job is admitted with the hash of the bytes that were verified.
             record_sha = hashlib.sha256(record.read_bytes()).hexdigest()
-            archive = dbt_package_archive.verify(self.checkout, lock=project / "package-lock.yml", record_sha256=record_sha)
+            archive = dbt_package_archive.verify(self.checkout, record_sha256=record_sha)
         except (dbt_package_archive.ArchiveError, OSError, ValueError, KeyError) as error:
             raise LauncherError(f"dbt package archive refused: {error}", "args") from error
         module = self.checkout / "scripts/lakehouse/dbt_package_archive.py"
@@ -10971,11 +10969,10 @@ def main() -> int:
 
 
 def dbt_command(client: LauncherClient, arguments: list[str]) -> int:
-    """`dbt deps` is an attempt of ``dbt_deps`` on the shared package folder; every other command is a ``real_dbt`` launch of a real run."""
+    """`dbt deps` publishes the package set that this checkout locks (``dbt_deps``); every other command is a ``real_dbt`` launch of a real run."""
     root = client.config.root
     if arguments[:1] == ["deps"]:
-        main = run_lock.main_checkout(root) if client.config.registry.kind == "real" else root
-        packages = main / "data" / "analytics" / "dbt" / "dbt_packages"
+        packages = root / dbt_package_archive.SETS
         packages.mkdir(parents=True, exist_ok=True)
         allocation = client.allocate()
         try:

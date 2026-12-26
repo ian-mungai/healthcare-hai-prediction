@@ -8,13 +8,12 @@ finding names the manifest ``unique_id``. ``outside`` lists the complete future 
 metadata check enforces those.
 
 Run from the repository root: ``.venv/bin/python -m scripts.quality.dbt_manifest_labels``. It uses ``.tools/sqlfluff/bin/dbt`` (dbt-core 1.11.15 with
-dbt-duckdb, the in-memory ``lint`` target) and installs the locked dbt packages into a scratch folder from the verified local archive, so no network,
-catalog or credential is used and the repository is not written.
+dbt-duckdb, the in-memory ``lint`` target) and the package set of the verified local archive (``scripts/lakehouse/dbt_package_archive.py``), so no network,
+catalog or credential is used. It writes nothing else in the repository.
 """
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import sys
@@ -106,21 +105,21 @@ def manifest_problems(manifest: dict[str, Any], outside: Collection[str] = OUTSI
     return sorted(problems)
 
 
-def parse_environment(work: Path, packages: Path | None, profiles: Path) -> dict[str, str]:
-    """The environment of one parse: the host environment without dbt variables, and every dbt output redirected into the scratch folder."""
+def parse_environment(work: Path, packages: dict[str, str], profiles: Path) -> dict[str, str]:
+    """The environment of one parse: the host environment without dbt variables, the package setting and every dbt output redirected into the scratch folder."""
     environment = {key: value for key, value in os.environ.items() if not key.startswith("DBT_")}
     environment.update(
         DBT_SEND_ANONYMOUS_USAGE_STATS="false", DBT_PROFILES_DIR=str(profiles), DBT_TARGET_PATH=str(work / "target"), DBT_LOG_PATH=str(work / "logs")
     )
-    if packages is not None:
-        environment["DBT_PACKAGES_INSTALL_PATH"] = str(packages)
-    return environment
+    return environment | packages
 
 
-def parse_manifest(project_dir: Path, profiles: Path, work: Path, packages: Path | None = None) -> dict[str, Any]:
-    """Run the pinned ``dbt parse`` on one project and return its manifest; a failed or missing parse raises ManifestError."""
+def parse_manifest(project_dir: Path, profiles: Path, work: Path, synthetic: bool = False) -> dict[str, Any]:
+    """Run the pinned ``dbt parse`` on one project and return its manifest; a failed or missing parse raises ManifestError. The parse reads
+    the package set that the project pins; ``synthetic`` is for a synthetic project, which pins none."""
     if not DBT.exists():
         raise ManifestError("dbt is missing: run .venv/bin/python -m scripts.quality.install_sqlfluff")
+    packages = dbt_package_archive.synthetic_setting(project_dir) if synthetic else dbt_package_archive.dbt_setting(project_dir)
     arguments = ["parse", "--project-dir", str(project_dir), "--target", TARGET, "--no-partial-parse", "--no-use-colors", "--no-send-anonymous-usage-stats"]
     result = run_command(str(DBT), arguments, cwd=work, env=parse_environment(work, packages, profiles), timeout=PARSE_SECONDS)
     manifest = work / "target" / "manifest.json"
@@ -138,23 +137,15 @@ def project_problems(files: dict[str, str], outside: Collection[str] = OUTSIDE_P
             path = project / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
-        return manifest_problems(parse_manifest(project, project, work), outside)
-
-
-def install_packages(root: Path, destination: Path) -> None:
-    """Install the locked dbt packages into a scratch folder from the verified local archive; no network and no write to the repository."""
-    record = root / dbt_package_archive.RECORD
-    archive = dbt_package_archive.verify(root)
-    dbt_package_archive.install(root, root / dbt_package_archive.LOCK, record, archive, destination, hashlib.sha256(record.read_bytes()).hexdigest())
+        return manifest_problems(parse_manifest(project, project, work, synthetic=True), outside)
 
 
 def repository_problems(root: Path = ROOT, outside: Collection[str] = OUTSIDE_PUBLIC_SCOPE) -> tuple[list[str], float]:
     """Parse the repository's own dbt project with its locked packages and check the manifest; return the findings and the parse seconds."""
     with tempfile.TemporaryDirectory(prefix="hai_manifest_labels_") as scratch:
         work = Path(scratch)
-        install_packages(root, work / "dbt_packages")
         began = time.monotonic()
-        manifest = parse_manifest(root / PROJECT, root / PROJECT, work, work / "dbt_packages")
+        manifest = parse_manifest(root / PROJECT, root / PROJECT, work)
         seconds = time.monotonic() - began
     return manifest_problems(manifest, outside), seconds
 

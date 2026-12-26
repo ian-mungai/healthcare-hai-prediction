@@ -24,6 +24,7 @@ Every blocked case must print its own message, so a failure for another reason c
 
 from __future__ import annotations
 
+import gzip
 import io
 import json
 import os
@@ -31,10 +32,10 @@ import shutil
 import sys
 import tarfile
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
-from scripts.lakehouse.dbt_package_archive import ARCHIVES, RECORD, pack, sha
+from scripts.lakehouse.dbt_package_archive import ARCHIVES, RECORD, SETS, pack, package_set, sha, verified_content
 from scripts.process import clear_git_environment, run_command
 from scripts.quality.check_tools import OTHER_EXECUTABLES
 from scripts.quality.hook_stage import hook_stage
@@ -46,6 +47,7 @@ PYTHON = ROOT / ".venv" / "bin" / "python"
 PRE_COMMIT = ROOT / ".venv" / "bin" / "pre-commit"
 ARCHIVE_FILES = (RECORD, "dbt/package-lock.yml")
 ARCHIVE_FOLDER = str(ARCHIVES)
+SAMPLE_PACKAGES: Mapping[str, Mapping[str, bytes]] = {"sample_package": {}}
 PROJECT = version(ROOT)
 OTHER = f"3.{int(PROJECT.split('.')[1]) - 1}"
 
@@ -171,24 +173,32 @@ def head_cases() -> list[tuple[str, bool, str]]:
     return rows
 
 
-def synthetic_archive(repo: Path) -> None:
-    """A one-package dbt lock, its pinned record and the aggregate archive they name, built the way scripts.lakehouse.dbt_package_archive packs it."""
-    lock = "packages:\n  - name: sample_package\n    package: sample/sample_package\n    version: 1.0.0\nsha1_hash: sample\n"
-    tree = io.BytesIO()
-    with tarfile.open(fileobj=tree, mode="w:gz") as package_archive:
-        content = b"name: sample_package\nversion: '1.0.0'\n"
-        member = tarfile.TarInfo("sample_package-1.0.0/dbt_project.yml")
-        member.size = len(content)
-        package_archive.addfile(member, io.BytesIO(content))
-    package = tree.getvalue()
-    filename = "sample_package-1.0.0.tar.gz"
-    data = pack({filename: package})
+# The line of a dbt project file that makes dbt read its packages from the folder that a program checked and gives it.
+PACKAGE_ENTRY = "packages-install-path: \"{{ env_var('DBT_PACKAGES_INSTALL_PATH') }}\"\n"
+
+
+def synthetic_archive(repo: Path, packages: Mapping[str, Mapping[str, bytes]] = SAMPLE_PACKAGES) -> None:
+    """A dbt lock with ``packages`` (the files of each beside its dbt_project.yml), its pinned record and the aggregate archive they name, built the way
+    scripts.lakehouse.dbt_package_archive packs it, and a project file when the repository has none. Equal packages always give the same archive."""
+    lock = "packages:\n" + "".join(f"  - name: {name}\n    package: sample/{name}\n    version: 1.0.0\n" for name in packages) + "sha1_hash: sample\n"
+    tarballs, rows = {}, []
+    for name, files in sorted(packages.items()):
+        tree = io.BytesIO()
+        with gzip.GzipFile(fileobj=tree, mode="wb", mtime=0) as packed, tarfile.open(fileobj=packed, mode="w") as package_archive:
+            for member_path, content in {"dbt_project.yml": f"name: {name}\nversion: '1.0.0'\n".encode(), **files}.items():
+                member = tarfile.TarInfo(f"{name}-1.0.0/{member_path}")
+                member.size = len(content)
+                package_archive.addfile(member, io.BytesIO(content))
+        filename = f"{name}-1.0.0.tar.gz"
+        package = tarballs[filename] = tree.getvalue()
+        row = {"name": name, "package": f"sample/{name}", "version": "1.0.0", "filename": filename, "url": "https://example.invalid/sample"}
+        rows.append({**row, "size": len(package), "sha256": sha(package)})
+    data = pack(tarballs)
     relative = ARCHIVES / sha(lock.encode()) / f"packages_{sha(data)}.tar"
-    row = {"name": "sample_package", "package": "sample/sample_package", "version": "1.0.0", "filename": filename, "url": "https://example.invalid/sample"}
     record = {
         "schema_version": 1,
         "lock_sha256": sha(lock.encode()),
-        "packages": [{**row, "size": len(package), "sha256": sha(package)}],
+        "packages": rows,
         "archive": {"path": str(relative), "size": len(data), "sha256": sha(data)},
     }
     for path, text in (("dbt/package-lock.yml", lock), (RECORD, json.dumps(record, indent=2) + "\n")):
@@ -196,6 +206,8 @@ def synthetic_archive(repo: Path) -> None:
         (repo / path).write_text(text)
     (repo / relative).parent.mkdir(parents=True, exist_ok=True)
     (repo / relative).write_bytes(data)
+    if not (repo / "dbt/dbt_project.yml").exists():
+        (repo / "dbt/dbt_project.yml").write_text(f"name: sample\n{PACKAGE_ENTRY}")
 
 
 def stand_in_python(path: Path, reports: str | None, mode: int = 0o755, minor: str = PROJECT) -> None:
@@ -404,6 +416,11 @@ def tools_cases() -> list[tuple[str, bool, str]]:
 
     def no_archive(_: Path, repo: Path) -> None:
         shutil.rmtree(repo / ARCHIVE_FOLDER)
+
+    def changed_set(_: Path, repo: Path) -> None:
+        _archive, document, members = verified_content(repo.resolve())
+        package = package_set(repo.resolve() / SETS, document, members) / "sample_package"
+        (package / "dbt_project.yml").unlink()
 
     def damaged_archive(_: Path, repo: Path) -> None:
         archive = next((repo / ARCHIVE_FOLDER).rglob("*.tar"))
@@ -620,6 +637,7 @@ def tools_cases() -> list[tuple[str, bool, str]]:
     )
     case("missing_package_archive_is_refused", "the dbt package archive does not verify", no_archive)
     case("damaged_package_archive_is_refused", "the dbt package archive does not verify", damaged_archive)
+    case("changed_package_set_is_refused", "is not the package set of its archive: sample_package differs in 1 files", changed_set)
     case("missing_push_gate_is_refused", "The Git config hook hai-push-input", no_gate)
     return rows
 

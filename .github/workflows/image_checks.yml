@@ -104,11 +104,11 @@ jobs:
           bash scripts/quality/hosted_python_env.sh "${ENV_CACHE_HIT:-false}" "$HOME/hai_wheelhouse"
           .venv/bin/python -m pip check
           .venv/bin/python -m scripts.quality.install_markdownlint
-          .venv/bin/python -m scripts.quality.install_sqlfluff
-          # The launcher E2E renders dbt_deps jobs from the pinned local package archive, which Git does not track.
+          # Git does not track the pinned dbt package archive. The SQLFluff installer takes the dbt packages from it and the launcher E2E renders dbt_deps jobs from it.
           if ! .venv/bin/python -m scripts.lakehouse.dbt_package_archive verify; then
             .venv/bin/python -m scripts.lakehouse.dbt_package_archive fetch
           fi
+          .venv/bin/python -m scripts.quality.install_sqlfluff
           mkdir -p "$HOME/.terraform.d/plugin-cache"
           echo "TF_PLUGIN_CACHE_DIR=$HOME/.terraform.d/plugin-cache" >> "$GITHUB_ENV"
 

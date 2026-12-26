@@ -78,7 +78,7 @@ def isolated(arguments: list[str]) -> dict[str, Any]:
         sys.executable,
         ["-m", "scripts.features.materialize_compare", "child", *arguments],
         cwd=ROOT,
-        env=columns.tool_environment(ROOT),
+        env=columns.tool_environment(),
         timeout=BUILD_SECONDS,
         own_session=True,
     )

@@ -250,7 +250,7 @@
     {
       "module": "scripts/lakehouse/dbt_package_archive.py",
       "pattern": null,
-      "why": "reviewed: install lists the destination package folder (scripts/lakehouse/dbt_package_archive.py:339, :350) and its staging folder (:359) with iterdir; the destination is data/analytics/dbt/dbt_packages (--destination, :371), which Git ignores (.gitignore:42 data/)"
+      "why": "reviewed: differences lists a package set, or the package folder of a synthetic project, with iterdir (scripts/lakehouse/dbt_package_archive.py:475; SETS :44) and rglob (:469), and publish_set lists its own staging with rglob (:451); the folder is below data/analytics/dbt/package_sets of a checkout (or --destination, :504) or below a scratch folder, and Git ignores data/ (.gitignore:51)"
     },
     {
       "module": "scripts/lakehouse/feature_allowlist.py",
@@ -280,7 +280,7 @@
     {
       "module": "scripts/lakehouse/package_fixture.py",
       "pattern": null,
-      "why": "reviewed: the fixture writer globs earlier case folders in OUT = ROOT / \"data\" / \"package_fixture\" (scripts/lakehouse/package_fixture.py:237, OUT :47); Git ignores data/ (.gitignore:42); the \"ls\" at :480 is a dbt command word"
+      "why": "reviewed: the fixture writer globs earlier case folders in OUT = ROOT / \"data\" / \"package_fixture\" (scripts/lakehouse/package_fixture.py:238, OUT :47); Git ignores data/ (.gitignore:51); the \"ls\" at :479 is a dbt command word"
     },
     {
       "module": "scripts/lakehouse/pipeline_build.py",
@@ -320,7 +320,7 @@
     {
       "module": "scripts/lakehouse/run_launcher_real_fixture.py",
       "pattern": null,
-      "why": "reviewed: the real-fixture case lists the scratch package folder with iterdir (scripts/lakehouse/run_launcher_real_fixture.py:182; scratch = ROOT / \"data\" / \"e2e\" / \"launcher_real\" / \"scratch_packages\", :174); Git ignores data/ (.gitignore:42)"
+      "why": "reviewed: the real-fixture case lists the scratch store of package sets with iterdir (scripts/lakehouse/run_launcher_real_fixture.py:181, :183; scratch = ROOT / \"data\" / \"e2e\" / \"launcher_real\" / \"scratch_packages\", :174); Git ignores data/ (.gitignore:51)"
     },
     {
       "module": "scripts/lakehouse/run_lock_e2e.py",
@@ -495,8 +495,8 @@
     "scripts/lakehouse/run_duckdb_spill_cases.py": 1,
     "scripts/lakehouse/run_gold_e2e.py": 2,
     "scripts/lakehouse/run_gold_publish_cases.py": 5,
-    "scripts/lakehouse/run_launcher_e2e.py": 22,
-    "scripts/lakehouse/run_launcher_real_fixture.py": 1,
+    "scripts/lakehouse/run_launcher_e2e.py": 19,
+    "scripts/lakehouse/run_launcher_real_fixture.py": 2,
     "scripts/lakehouse/run_lock_e2e.py": 2,
     "scripts/lakehouse/run_pins_e2e.py": 1,
     "scripts/lakehouse/run_silver_e2e.py": 4,

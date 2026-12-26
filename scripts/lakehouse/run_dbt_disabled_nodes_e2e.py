@@ -15,7 +15,6 @@ from __future__ import annotations
 import importlib
 import json
 import re
-import shutil
 import sys
 import tempfile
 from datetime import UTC, datetime
@@ -23,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from scripts.lakehouse import dbt_disabled_nodes as nodes
-from scripts.lakehouse import deferred_models
+from scripts.lakehouse import dbt_package_archive, deferred_models
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCES = "dbt/models/silver/staging/_bronze__sources.yml"
@@ -34,7 +33,7 @@ GLOBAL_TESTS = ("test.hai.assert_staging_rows_match_files", "test.hai.assert_sta
 def scratch(folder: Path, *, defer: bool) -> Path:
     """A scratch copy of the dbt project with one more bronze source table that copy_tables lists and no staging view exists for (the state of a table whose
     staging model is deferred), with or without a deferral record naming the model."""
-    shutil.copytree(ROOT / "dbt", folder / "dbt", ignore=shutil.ignore_patterns("target", "logs", "dbt_packages"))
+    dbt_package_archive.copy_project(ROOT / "dbt", folder / "dbt")
     sources = folder / SOURCES
     text = sources.read_text()
     anchor = "      - name: file_metadata\n"
@@ -62,7 +61,7 @@ def cases() -> dict[str, bool]:
     results: dict[str, bool] = {}
     with tempfile.TemporaryDirectory(prefix="dbt_disabled_") as folder:
         base = Path(folder)
-        shutil.copytree(ROOT / "dbt", base / "committed" / "dbt", ignore=shutil.ignore_patterns("target", "logs", "dbt_packages"))
+        dbt_package_archive.copy_project(ROOT / "dbt", base / "committed" / "dbt")
         results["the_committed_project_disables_no_node"] = disabled_of(base / "committed" / "dbt", base / "committed" / "target") == []
         project = importlib.import_module("yaml").safe_load((ROOT / "dbt/dbt_project.yml").read_text())
         compiled = (base / "committed" / "target" / "compiled" / "hai" / "tests" / "assert_staging_rows_match_files.sql").read_text()

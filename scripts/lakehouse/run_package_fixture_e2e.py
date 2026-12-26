@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from orchestration import launcher
-from scripts.lakehouse import launcher_cleanup
+from scripts.lakehouse import dbt_package_archive, launcher_cleanup
 from scripts.process import CompletedProcess, run_command
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -269,11 +269,15 @@ def scenarios() -> int:
     checks: dict[str, bool] = {}
     evidence: dict[str, Any] = {}
 
-    # 888: prepare in a fresh linked worktree that has no data/ at all (no secrets, no packages, no builds).
+    # 888: prepare in a fresh linked worktree whose data/ holds only the pinned package archive (no secrets, no package set, no builds).
     worktree = folder / "worktree"
     run_command("git", ["worktree", "add", "--detach", "-q", str(worktree), "HEAD"], cwd=ROOT, check=True)
-    for name in ("scripts/lakehouse", "orchestration", "services/hai"):
-        shutil.copytree(ROOT / name, worktree / name, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))  # the kit under test may be uncommitted
+    ignored = shutil.ignore_patterns("__pycache__", *dbt_package_archive.GENERATED)
+    for name in ("scripts/lakehouse", "orchestration", "services/hai", "dbt"):
+        shutil.copytree(ROOT / name, worktree / name, dirs_exist_ok=True, ignore=ignored)  # the kit under test may be uncommitted
+    archive = dbt_package_archive.verify(ROOT)
+    (worktree / archive.relative_to(ROOT)).parent.mkdir(parents=True)
+    shutil.copy2(archive, worktree / archive.relative_to(ROOT))
     for name in ("docker-compose.yaml",):
         shutil.copy2(ROOT / name, worktree / name)
     prepared = kit("prepare", cwd=worktree)

@@ -29,6 +29,7 @@ from typing import Any, NamedTuple
 
 from jinja2 import Environment, TemplateSyntaxError, nodes, select_autoescape
 
+from scripts.lakehouse import dbt_package_archive
 from scripts.process import TimeoutExpired, run_command
 
 yaml: Any = importlib.import_module("yaml")
@@ -919,9 +920,10 @@ def compiled_lineage(
         request = scratch / "request.json"
         request.write_text(json.dumps(payload))
         env = {**os.environ, "DBT_SEND_ANONYMOUS_USAGE_STATS": "false", "DBT_LOG_PATH": str(scratch / "logs"), "DBT_TARGET_PATH": str(scratch / "target")}
-        packages = (root / ".tools").resolve().parent / "data" / "analytics" / "dbt" / "dbt_packages"
-        if packages.is_dir():
-            env["DBT_PACKAGES_INSTALL_PATH"] = str(packages)
+        try:
+            env.update(dbt_package_archive.dbt_setting(root / "dbt"))
+        except dbt_package_archive.ArchiveError as error:
+            raise CannotRun(str(dbt_package_archive.SETS), 1, str(error), "do what the message says and retry this check") from error
         try:
             result = run_command(
                 str(runtime),

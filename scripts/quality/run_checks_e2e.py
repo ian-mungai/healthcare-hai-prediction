@@ -5973,9 +5973,14 @@ def scratch_repo(root: Path, case: Case) -> Path:
     (repo / ALLOWLIST).write_text(ALLOWLIST_SOURCE)
     for tool in (".venv", ".tools"):
         (repo / tool).symlink_to(ROOT / tool)
-    (repo / ".git" / "info" / "exclude").write_text(".venv\n.tools\n__pycache__/\n" + ("scripts/\n" if case.hook == "env-example" else ""))
+    (repo / ".git" / "info" / "exclude").write_text(".venv\n.tools\n__pycache__/\n" + {"env-example": "scripts/\n", "sqlfluff": "data/\n"}.get(case.hook, ""))
     write(repo, ENV_BASELINE if case.hook == "env-example" else {})
     write(repo, case.committed)
+    if case.hook == "sqlfluff":
+        # SQLFluff starts dbt, which gets the packages that the project of the scratch repository pins. The module imports this one, so it is imported here.
+        from scripts.quality.run_worktree_checks_e2e import synthetic_archive
+
+        synthetic_archive(repo)
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "chore: scratch setup")
     return repo
