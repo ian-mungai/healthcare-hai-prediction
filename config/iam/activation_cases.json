@@ -306,7 +306,7 @@
       "extends": "every_flag",
       "set": {
         "bronze_qualification_collection": "california_cdph/infection_prevention",
-        "data_key_services": [],
+        "data_key_services": ["host_root"],
         "job_endpoints_enabled": false,
         "source_raw_root_enabled": false
       }
