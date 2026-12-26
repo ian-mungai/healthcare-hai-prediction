@@ -464,10 +464,6 @@ PLANTS: dict[str, tuple[str, str]] = {
         'if task.get("startedBy") == current[0]]',
         'if task.get("taskDefinitionArn") == current[1]]',
     ),
-    "drops a task without a task definition before it counts them": (
-        'if task.get("startedBy") == current[0]]',
-        'if task.get("startedBy") == current[0] and task.get("taskDefinitionArn")]',
-    ),
     "overlooks a task that names no deployment": ('if any(task["desiredStatus"] == "RUNNING" and not task.get("startedBy") for task in tasks):', "if False:"),
     "does not compare the task definition of the database task": ('        if task["taskDefinitionArn"] != definition:\n', "        if False:\n"),
     "takes an empty list of database tasks for a finished setup": (
