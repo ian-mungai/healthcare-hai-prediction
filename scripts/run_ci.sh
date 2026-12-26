@@ -37,6 +37,16 @@ set -euo pipefail
 # In local runs (skipped when GITHUB_ACTIONS=true), when a Terraform-initializing group is selected and TF_PLUGIN_CACHE_DIR is set, any missing or h1-mismatched
 # provider platform folder is removed and refilled once serially before any worker is admitted (bounded by CI_WORKER_LIMIT_SECONDS or worktree_setup.TERRAFORM_DEADLINE),
 # so parallel workers never write to the shared provider cache at once.
+# Records and CI_RESUME (local runs only, scripts/quality/ci_run_records.py): the run folder (QUALITY_ARTIFACT_DIR or data/e2e/quality/<UTC>_<pid>, printed after the gates) belongs to one
+# run: a folder that is not empty is refused. It gets workers/<worker>.json when a worker or a launcher shard has ended (a run of one LAUNCHER_SHARD writes no such record), and run.json at the end. CI_RESUME=<run folder> takes over each worker
+# that passed in an earlier run. A resumed run takes over a pass only when the commit, a clean checkout and the content of every listed input are the same at the start of the earlier run, at
+# the start of the resumed run and at its end. Like every ordinary run, it does not see an input that is changed and put back while a run works, so leave the checkout, .venv and .tools alone
+# while a run works. A clean checkout has no new, changed or staged file. The listed inputs (PARTS in the module) are the files of the checkout, the ignored files, the files behind
+# links, the interpreters and packages (those of PYTHON_BIN and of .venv), the tools, the settings and the Git configuration. Any difference fails the resumed run with the reason.
+# One ordinary command reads the inputs before the gates. Nothing runs beside it, so no stop has to find it: it ends by itself within its limit (COMMAND_SECONDS in the module). A run whose inputs
+# cannot be read within that limit says that no later run can resume it and goes on. Every other end of that command ends the run before any gate or worker starts: a signal ended it, a
+# program of it is not confirmed stopped (status 70) or it met an error of its own.
+# The gates, the hook partitions and the combining steps always run again, and a damaged, failed or missing record runs its worker again. CI_CORE_BUDGET may differ, because it only orders the workers.
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
 bash -n scripts/run_ci.sh scripts/infrastructure/*.sh scripts/ci/groups/*.sh
@@ -66,6 +76,18 @@ case "$scope" in
   full | staged | range) ;;
   *) printf 'CI_SCOPE must be full, staged or range, not %s\n' "$scope" >&2; exit 2 ;;
 esac
+# The option is for this run alone: a gate or a worker that starts another dispatcher must not pass it on.
+resume_folder="${CI_RESUME:-}"
+unset CI_RESUME
+if [[ -n "$resume_folder" ]]; then
+  if [[ "${GITHUB_ACTIONS:-false}" == "true" ]]; then
+    printf 'CI_RESUME is for local runs: hosted CI runs every worker.\n' >&2
+    exit 2
+  elif [[ ! -d "$resume_folder/workers" ]]; then
+    printf 'CI_RESUME must name the run folder of an earlier local run (it holds the folder workers), not %s\n' "$resume_folder" >&2
+    exit 2
+  fi
+fi
 summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/hai_ci.XXXXXX")"
 # Every command's row goes to its own file (the main shell and each parallel unit), so rows never interleave; the exit trap writes them all
@@ -96,13 +118,19 @@ release_docker() {
 # inside a bash subshell, so that bash reads the functions and the variables a worker uses from a private state file (write_worker_state). The step stays as the session's leader
 # and watchdog. When the bash ends, the step stops every other member of its session (SIGSTOP, then KILL) and confirms that none is left before it exits with
 # the bash's status (70, with a message, when a member survives or the session cannot be listed; its fallback never signals the leader's own group), so a descendant that the worker left has no unwatched moment. When its parent
-# (this script) has died, even by KILL, it does the same (its arguments: the repository and the grace seconds) within 0.2 s plus the grace period plus the 5 s confirmation.
+# (this script) has died, even by KILL, it does the same (its arguments: the repository, the grace seconds and the process number of this script) within 0.2 s plus the grace period plus the 5 s
+# confirmation. The step compares its parent with that number before it starts the bash and while the bash runs, so a step that starts after this script has died starts no bash.
+# A KILL of this script between that comparison and the start of the bash is seen at the next comparison, which stops the bash: no check can close that moment.
 # The live workers are listed in worker_pids; each pid is also the worker's session id.
 worker_pids=()
 # The exit status of a run with a stop that is not confirmed (UNCONFIRMED_EXIT_STATUS of scripts/process.py). ci_unconfirmed is set when the stop helper fails, when a
 # worker's leader exits with this status (its session, or a launch inside it, is not confirmed stopped) and when a worker session still has members after its stop.
 unconfirmed_status=70
 ci_unconfirmed=0
+# The exit status of a record command that failed by itself (FAILED_STATUS of scripts/quality/ci_run_records.py).
+records_failed_status=69
+# The exit status of a record command that ran past its limit: the system ends it by its alarm (128 plus the 14 of SIGALRM).
+records_limit_status=142
 worker_state="$scratch/worker_state.sh"
 # shellcheck disable=SC2016
 worker_session_step='import os, signal, sys, time
@@ -112,12 +140,13 @@ signal.signal(signal.SIGQUIT, signal.SIG_DFL)
 os.environ["PROCESS_LAUNCH_SESSION"] = "1"
 os.environ.pop("BASH_ENV", None)
 os.environ.pop("ENV", None)
-dispatcher = os.getppid()
-worker = os.fork()
-if worker == 0:
-    os.execv(sys.argv[3], sys.argv[3:])
-status = None
+dispatcher = int(sys.argv[3])
+worker = status = None
 while os.getppid() == dispatcher:
+    if worker is None:
+        worker = os.fork()
+        if worker == 0:
+            os.execv(sys.argv[4], sys.argv[4:])
     done, raw = os.waitpid(worker, os.WNOHANG)
     if done:
         code = os.waitstatus_to_exitcode(raw)
@@ -159,7 +188,8 @@ if [[ ! "$core_budget" =~ ^[1-9][0-9]*$ ]]; then
 fi
 # stop_sessions <grace seconds> <session>...: stop every member of the worker sessions with scripts/process.py stop_sessions (every member is frozen with SIGSTOP, then
 # KILLed, with no grace period; the grace seconds only size the alarm below; then a confirmation of at most 5 s). Fails with status 70 (UNCONFIRMED_EXIT_STATUS of scripts/process.py) when a member survives KILL or when the sessions cannot be listed; the
-# leaders' groups are still stopped then. An alarm ends the step
+# leaders' groups are still stopped then, but a member in another process group (a program that a worker started through scripts/process.py) can be left alive, which is why the
+# message says that the stop is not confirmed and the run ends with status 70. An alarm ends the step
 # after the grace period plus 25 s (the listing and the confirmation of both phases and of the fallback), so the exit trap cannot wait on it forever: the alarm raises an error
 # in the step, which unwinds through the listing (the stalled lister and the process that holds its pipes are killed), prints the failure and exits 70.
 # shellcheck disable=SC2016
@@ -202,11 +232,84 @@ stop_workers() {
     return 1
   fi
 }
+# Every variable that run_group passes to a group is set before the first group runs, in every part and scope (the hosted launcher job exports neither folder).
+run_stamp="$(date -u +%Y%m%dT%H%M%SZ)_$$"
+e2e_output="${E2E_ARTIFACT_DIR:-$repo_root/data/e2e/configuration/$run_stamp}"
+quality_output="${QUALITY_ARTIFACT_DIR:-$repo_root/data/e2e/quality/$run_stamp}"
+# CI_LOCAL_RUN names this run to every worker and combining step (ci_context in scripts/quality/case_shards.py), so a combining step refuses the shards of another
+# local run. A caller's value is replaced: it can be the name of an earlier or an enclosing run. A resumed run keeps the name of the run in CI_RESUME, because it
+# combines the shards that it takes over from that run with its own. Hosted CI uses GitHub's run id instead.
+CI_LOCAL_RUN="$run_stamp"
+if [[ -n "$resume_folder" ]] && ! CI_LOCAL_RUN="$("$python_bin" -m scripts.quality.ci_run_records name --folder "$resume_folder")"; then
+  printf 'Local CI cannot resume the run in CI_RESUME, so it stops here.\n' >&2
+  rm -rf "$scratch"
+  exit 1
+fi
+export CI_LOCAL_RUN
+# The records of a local run that starts workers. The folder must be empty, because a combining step takes every file of a shard folder as a result of this run, and mkdir makes this run
+# its only owner. run_identity stays empty in a run without records. record_pids are the record steps
+# that still run beside the workers, and record_wait is the most seconds that the end of the run waits for them.
+run_identity=""
+owns_folder=0
+record_pids=()
+record_wait=60
+if [[ "${GITHUB_ACTIONS:-false}" != "true" && "${CI_ADMISSION_ONLY:-0}" != "1" && "${CI_LIST_ONLY:-0}" != "1" && "$part" != "gates" ]]; then
+  if ! mkdir -p "$quality_output" || [[ -n "$(ls -A "$quality_output")" ]] || ! mkdir "$quality_output/workers"; then
+    printf 'The run folder %s is not empty, or it cannot be written: set QUALITY_ARTIFACT_DIR to a new folder, or unset it.\n' "$quality_output" >&2
+    rm -rf "$scratch"
+    exit 2
+  fi
+  owns_folder=1
+  # A worker that starts another local run must not send it to this folder.
+  unset QUALITY_ARTIFACT_DIR
+fi
+# is_running_child <pid>: true while the background job <pid> of this shell runs. Bash reaps a job as soon as it ends, and the system can then give its number to another program, so a
+# stored number (kill -0) proves nothing: only the job list of this shell does.
+is_running_child() {
+  local pid
+  for pid in $(jobs -pr); do
+    if [[ "$pid" == "$1" ]]; then return 0; fi
+  done
+  return 1
+}
+# descendants <pid>: the pids of all processes below <pid>, deepest first.
+descendants() {
+  local child
+  for child in $(pgrep -P "$1" 2>/dev/null || true); do
+    descendants "$child"
+    printf '%s\n' "$child"
+  done
+}
+# settle_records: wait for the record steps that still run. A step that needs longer than record_wait is stopped, which only costs a later run the reuse of its worker.
+settle_records() {
+  local pid end=$((SECONDS + record_wait))
+  for pid in ${record_pids[@]+"${record_pids[@]}"}; do
+    while is_running_child "$pid"; do
+      if ((SECONDS > end)); then
+        printf 'Local CI: a worker record was not written within %s s.\n' "$record_wait" >&2
+        kill -KILL "$pid" 2>/dev/null || true
+        break
+      fi
+      sleep 0.1
+    done
+    wait "$pid" 2>/dev/null || true
+  done
+}
 finish() {
   # A stop that is not confirmed fails the run, also when everything else passed.
   stop_workers || ci_finished=0
   if [[ -s "$scratch/main.timing" ]]; then
     timing_table "${timing_files[@]}" >>"$summary"
+  fi
+  settle_records
+  if [[ -n "$run_identity" ]]; then
+    local result=failed
+    if [[ "${ci_finished:-0}" == 1 ]]; then result=passed; fi
+    "$python_bin" -m scripts.quality.ci_run_records finish --folder "$quality_output" --run "$run_identity" --result "$result" \
+      || printf 'Local CI: the final record of the run was not written.\n' >&2
+  elif ((owns_folder)); then
+    # A run without an identity has no record, so it gives the folder back.
+    rmdir "$quality_output/workers" 2>/dev/null || true
   fi
   rm -rf "$scratch"
   release_docker
@@ -215,10 +318,11 @@ finish() {
 # variable ends the script, so the trap fails every other exit itself. A stop that is not confirmed keeps its own status (70) through every exit.
 end_unconfirmed() { if ((ci_unconfirmed)); then exit "$unconfirmed_status"; fi; }
 trap 'finish; end_unconfirmed; [[ "${ci_finished:-0}" == 1 ]] || exit 1' EXIT
-# Workers are in their own sessions, so a signal to this script's group does not reach them: these traps end the script, and the exit trap stops them.
-trap 'exit 130' INT
-trap 'exit 143' TERM
-trap 'exit 129' HUP
+# Workers are in their own sessions, so a signal to this script's group does not reach them: these traps end the script, and the exit trap stops them. An outer stop follows its TERM with
+# KILL after 5 s, so the record steps get 1 s.
+trap 'record_wait=1; exit 130' INT
+trap 'record_wait=1; exit 143' TERM
+trap 'record_wait=1; exit 129' HUP
 
 plan_args=(--scope "$scope" --part "$part" --format shell)
 if [[ "$scope" == "range" ]]; then
@@ -284,6 +388,17 @@ markdown_lint() {
     | xargs -0 "$repo_root/.tools/markdownlint-cli2/node_modules/.bin/markdownlint-cli2" --config .markdownlint-cli2.jsonc
 }
 
+# The state of the checkout at the start of the run: an ordinary command like each gate, which no stop has to find. It ends by itself within its limit, also after a KILL of this script.
+# The run goes on after a pass and after the failure of the step itself (the state cannot be read, or the step ran past its limit: a slow machine loses no run). Every other status ends the run here.
+if ((owns_folder)); then
+  state_status=0
+  "$python_bin" -m scripts.quality.ci_run_records start --folder "$quality_output" --bash "$BASH" >"$scratch/run_identity" </dev/null || state_status=$?
+  if ((state_status == unconfirmed_status)); then ci_unconfirmed=1; fi
+  if ((state_status != 0 && state_status != records_failed_status && state_status != records_limit_status)); then
+    printf 'Local CI: the step that reads the state of the checkout ended with status %s, so nothing else starts.\n' "$state_status" >&2
+    exit "$state_status"
+  fi
+fi
 started=$SECONDS
 timed "gates: secret scan" "$python_bin" -m scripts.quality.scan_secrets
 # The local dataset folders moved into data/datasets/; an old folder that appears again would split the data (failure mode 227).
@@ -305,23 +420,54 @@ if [[ "$part" == "gates" ]]; then
   exit 0
 fi
 
-# Every variable that run_group passes to a group is set here, before the first group runs, in every part and scope (the hosted launcher job exports neither folder).
-# CI_LOCAL_RUN names this run to every worker and combining step (ci_context in scripts/quality/case_shards.py), so a combining step refuses the shards of another
-# local run. A caller's value is replaced: it can be the name of an earlier or an enclosing run. Hosted CI uses GitHub's run id instead.
-CI_LOCAL_RUN="$(date -u +%Y%m%dT%H%M%SZ)_$$"
-export CI_LOCAL_RUN
-e2e_output="${E2E_ARTIFACT_DIR:-$repo_root/data/e2e/configuration/$CI_LOCAL_RUN}"
-quality_output="${QUALITY_ARTIFACT_DIR:-$repo_root/data/e2e/quality/$CI_LOCAL_RUN}"
+# The workers that an earlier run passed (CI_RESUME above). reused holds their names between spaces.
+reused=" "
+if ((owns_folder)); then
+  # The step prints the identity in one piece after it has written the whole state. The identity counts only when the step passed.
+  if ((state_status == 0)); then read -r run_identity not_clean <"$scratch/run_identity" || true; fi
+  if [[ -z "$run_identity" ]]; then
+    printf 'Local CI: no later run can resume this run: the state of its checkout cannot be read.\n' >&2
+  elif [[ -n "$not_clean" ]]; then
+    printf 'Local CI run folder: %s (no later run can reuse it: %s)\n' "$quality_output" "$not_clean"
+  else
+    printf 'Local CI run folder: a later run of the same commit reuses what passed with CI_RESUME=%s\n' "$quality_output"
+  fi
+  if [[ -n "$resume_folder" && ( -z "$run_identity" || -n "$not_clean" ) ]]; then
+    printf 'Local CI cannot resume a run: %s.\n' "${not_clean:-the state of this checkout cannot be read}" >&2
+    exit 1
+  fi
+fi
+is_reused() { [[ "$reused" == *" $1 "* ]]; }
+# reuse_passed <worker>...: take over the workers that passed in the run of CI_RESUME, with their records and their evidence, and add them to reused. The run fails when the
+# checkout or an input changed between the starts of the two runs.
+reuse_passed() {
+  if [[ -z "$resume_folder" ]]; then return 0; fi
+  local names
+  if ! names="$("$python_bin" -m scripts.quality.ci_run_records reuse --folder "$quality_output" --run "$run_identity" --from "$resume_folder" "$@")"; then
+    printf 'Local CI cannot resume the run in CI_RESUME, so it stops here.\n' >&2
+    exit 1
+  fi
+  reused+="$names "
+}
+# confirm_resumed: the last step of a run that would pass. A resumed run fails when the checkout or an input is not the one of its start, and when the check does not finish.
+confirm_resumed() {
+  if [[ -z "$resume_folder" ]]; then return 0; fi
+  if ! "$python_bin" -m scripts.quality.ci_run_records check --folder "$quality_output" --run "$run_identity" --bash "$BASH"; then
+    printf '\nLocal CI failed: the checkout or an input changed during the resumed run, or the check of them did not finish.\n' >&2
+    exit 1
+  fi
+}
+# keep_record <worker> <passed or failed> <seconds>: write the record of a worker that has ended, in the background: the step reads the evidence of the worker, and the deadline of another worker
+# must not wait for it. item_evidence_<worker> names the folder below the run folder that the worker's combining step reads. A record that is not written only costs a later run the reuse.
+keep_record() {
+  if [[ -z "$run_identity" ]]; then return 0; fi
+  local evidence="item_evidence_$1"
+  "$python_bin" -m scripts.quality.ci_run_records end --folder "$quality_output" --run "$run_identity" --worker "$1" --result "$2" --seconds "$3" \
+    --evidence "${!evidence:-}" </dev/null &
+  record_pids+=("$!")
+}
 
 failed=()
-# descendants <pid>: the pids of all processes below <pid>, deepest first.
-descendants() {
-  local child
-  for child in $(pgrep -P "$1" 2>/dev/null || true); do
-    descendants "$child"
-    printf '%s\n' "$child"
-  done
-}
 # stop_tree <pid>: TERM <pid> and everything below it, KILL what is left after 5 s.
 stop_tree() {
   local members
@@ -334,12 +480,22 @@ stop_tree() {
 }
 # run_launcher_shards: the launcher E2E as the hosted jobs run it, launcher_shards shards at once (launcher_shards in config/quality/ci_groups.json, the matrix of
 # .github/workflows/ci.yml). Each shard has its own log and timing file; the logs print in shard order after all shards end. One deadline of launcher_shard_seconds
-# (CI_LAUNCHER_LIMIT_SECONDS replaces it) covers the wait: past it every shard still running is stopped with its processes and the run fails with the shard names.
+# (CI_LAUNCHER_LIMIT_SECONDS replaces it) covers the wait, counted from the start of the shards and not from the takeover before it: past it every shard still running is stopped with its processes and the run fails with the shard names.
 run_launcher_shards() {
-  local index count="$1" limit="$2" begun=$SECONDS pending="$1" pid status label bad=()
+  local index count="$1" limit="$2" begun pending="$1" pid status label bad=() names=()
   local pids=() ended=() logs=() next_beat=60
+  for ((index = 1; index <= count; index++)); do names+=("launcher_shard_$index"); done
+  reuse_passed "${names[@]}"
+  begun=$SECONDS
   for ((index = 1; index <= count; index++)); do
     logs+=("$scratch/launcher_shard_$index.log")
+    if is_reused "launcher_shard_$index"; then
+      printf 'Reused: this shard passed in an earlier run.\n' >"$scratch/launcher_shard_$index.log"
+      pids+=("")
+      ended+=(1)
+      pending=$((pending - 1))
+      continue
+    fi
     timing_files+=("$scratch/launcher_shard_$index.timing")
     CI_TIMING_FILE="$scratch/launcher_shard_$index.timing" LAUNCHER_SHARD="$index/$count" \
       timed "launcher E2E shard $index/$count" run_group launcher launcher_e2e >"${logs[$((index - 1))]}" 2>&1 &
@@ -354,13 +510,19 @@ run_launcher_shards() {
       if ! kill -0 "$pid" 2>/dev/null; then
         status=0
         wait "$pid" || status=$?
-        if ((status != 0)); then bad+=("$label"); fi
+        if ((status == 0)); then
+          keep_record "launcher_shard_$((index + 1))" passed "$((SECONDS - begun))"
+        else
+          keep_record "launcher_shard_$((index + 1))" failed "$((SECONDS - begun))"
+          bad+=("$label")
+        fi
         ended[index]=1
         pending=$((pending - 1))
       elif ((SECONDS - begun > limit)); then
         printf 'Local CI: %s ran past its deadline of %s s: stopping it.\n' "$label" "$limit" >&2
         stop_tree "$pid"
         wait "$pid" 2>/dev/null || true
+        keep_record "launcher_shard_$((index + 1))" failed "$((SECONDS - begun))"
         bad+=("$label (deadline $limit s)")
         ended[index]=1
         pending=$((pending - 1))
@@ -397,6 +559,7 @@ if [[ "$part" != "core" && "${CI_ADMISSION_ONLY:-0}" != "1" ]] && is_selected la
   fi
 fi
 if [[ "$part" == "launcher" ]]; then
+  confirm_resumed
   printf '\nThe launcher part passed.\n'
   ci_finished=1
   exit 0
@@ -538,6 +701,7 @@ for group in ${run_groups[@]+"${run_groups[@]}"}; do
         printf -v "item_group_$item" '%s' "$group"
         printf -v "item_entry_$item" '%s' "lakehouse_features_$suite"
         printf -v "item_argument_$item" '%s' "$index/$count"
+        printf -v "item_evidence_$item" '%s' "feature_shards/$suite/shard_$index"
         shared+=("$item")
       done
     done
@@ -563,6 +727,7 @@ for group in ${run_groups[@]+"${run_groups[@]}"}; do
 done
 if [[ "$part" == "all" ]] && is_selected acquisition; then
   shared+=(acquisition_shard_1 acquisition_shard_2 acquisition_shard_3 acquisition_shard_4 acquisition_shard_5 acquisition_shard_6)
+  for ((index = 1; index <= acquisition_shards; index++)); do printf -v "item_evidence_acquisition_shard_$index" '%s' "acquisition_shards/shard_$index"; done
 fi
 
 if [[ "$part" == "all" ]] && is_selected repository_hooks; then
@@ -571,6 +736,7 @@ if [[ "$part" == "all" ]] && is_selected repository_hooks; then
   for ((hook_index = 1; hook_index <= hook_sample_shards; hook_index++)); do
     shared+=("hook_samples_$hook_index")
     hook_shard_items+=("hook_samples_$hook_index")
+    printf -v "item_evidence_hook_samples_$hook_index" '%s' "hooks/samples/shard_$hook_index"
   done
   shared+=(hook_lock hook_samples_combine)
   # The combining step runs only after every shard has passed.
@@ -585,6 +751,7 @@ if is_selected configuration_policy_checks; then
     policy_shard_items=()
     for ((policy_index = 1; policy_index <= policy_script_defect_shards; policy_index++)); do
       policy_shard_items+=("policy_script_defects_$policy_index")
+      printf -v "item_evidence_policy_script_defects_$policy_index" '%s' "policy_shards/script_defects/shard_$policy_index"
     done
     combine_item=policy_script_defects_combine
     shared+=("${policy_shard_items[@]}" "$combine_item")
@@ -595,9 +762,11 @@ if is_selected configuration_policy_checks; then
     policy_shard_items=()
     for ((policy_index = 1; policy_index <= policy_role_boundary_check_shards; policy_index++)); do
       policy_shard_items+=("policy_role_boundary_checks_$policy_index")
+      printf -v "item_evidence_policy_role_boundary_checks_$policy_index" '%s' "policy_shards/role_boundary_checks/shard_$policy_index"
     done
     for ((policy_index = 1; policy_index <= policy_role_boundary_defect_shards; policy_index++)); do
       policy_shard_items+=("policy_role_boundary_defects_$policy_index")
+      printf -v "item_evidence_policy_role_boundary_defects_$policy_index" '%s' "policy_shards/role_boundary_defects/shard_$policy_index"
     done
     combine_item=policy_role_boundaries_combine
     shared+=("${policy_shard_items[@]}" "$combine_item")
@@ -660,10 +829,11 @@ write_worker_state() {
 # worker starves. A worker that must follow others (queue_after_<item>, only those in this call) is passed over while they run, and is not started when one of them did not pass.
 # A stop that is not confirmed (a deadline stop, a member left in the session of an ended worker, or the status 70 of a worker's leader) halts the queue at once: the worker keeps its capacity and its
 # place in the live list (the exit trap stops it again), every other running worker is stopped and confirmed, every waiting worker is reported as not started and the run exits with status 70.
-# An ordinary failure of a worker (a failing check) only releases its capacity.
+# An ordinary failure of a worker (a failing check) only releases its capacity. A reused worker counts as passed from the start. The record of a worker is written when it has ended;
+# a worker that the run stopped leaves none.
 run_items() {
   local item index slot candidate dependency after_variable settled pid status items=("$@") count=$# mode=buffer stop_unconfirmed=0 halt=0 running_cores=0 finished=0 best waiting
-  local pids=() starts=() limits=() cores=() weights=() states=() order=() taken=() worker_limit worker_cores worker_weight
+  local result late ran pids=() starts=() limits=() cores=() weights=() states=() order=() taken=() worker_limit worker_cores worker_weight
   # states: 0 waiting, 1 running, 2 passed, 3 failed, 4 not started
   if ((count == 1)); then mode=stream; fi
   write_worker_state
@@ -672,7 +842,12 @@ run_items() {
     limits+=("$worker_limit")
     cores+=("$worker_cores")
     weights+=("$worker_weight")
-    states+=(0)
+    if is_reused "${items[$index]}"; then
+      states+=(2)
+      finished=$((finished + 1))
+    else
+      states+=(0)
+    fi
     pids+=("")
     starts+=(0)
     taken+=(0)
@@ -706,8 +881,16 @@ run_items() {
           halt=1
         fi
         states[index]=2
+        # The stop of one worker takes a moment, so the end of another can be seen late. The seconds that the worker itself wrote decide whether it kept its deadline.
+        late=""
+        ran="$(cat "$scratch/${items[$index]}.seconds" 2>/dev/null || printf 0)"
+        if ((status == 0 && ran > limits[index])); then
+          late=" (deadline ${limits[$index]} s)"
+          printf 'Local CI worker %s ended after its deadline of %s s.\n' "${items[$index]}" "${limits[$index]}" >&2
+          status=1
+        fi
         if ((status != 0)); then
-          failed+=("${items[$index]}")
+          failed+=("${items[$index]}$late")
           states[index]=3
         fi
       elif worker_overdue "${starts[$index]}" "${limits[$index]}"; then
@@ -734,6 +917,9 @@ run_items() {
       # A worker whose stop is not confirmed keeps its capacity: its members may still run.
       if ((halt == 0)); then running_cores=$((running_cores - cores[index])); fi
       finished=$((finished + 1))
+      result=failed
+      if ((states[index] == 2)); then result=passed; fi
+      keep_record "${items[$index]}" "$result" "$((SECONDS - starts[index]))"
       printf 'Local CI: %s ended (%s of %s cores in use).\n' "${items[$index]}" "$running_cores" "$core_budget"
     done
     # A stop that is not confirmed halts the queue: the other running workers are stopped and confirmed, the waiting ones never start.
@@ -805,7 +991,7 @@ run_items() {
       running_cores=$((running_cores + cores[candidate]))
       printf 'Local CI: admitted %s (%s cores; %s of %s cores in use).\n' "$item" "${cores[$candidate]}" "$running_cores" "$core_budget"
       if [[ "$mode" == stream ]]; then printf '\n== %s ==\n' "$item"; fi
-      "$python_bin" -I -c "$worker_session_step" "$repo_root" "$worker_grace" "$BASH" --noprofile --norc -c "$worker_body" ci_worker "$worker_state" "$item" "$mode" </dev/null &
+      "$python_bin" -I -c "$worker_session_step" "$repo_root" "$worker_grace" "$$" "$BASH" --noprofile --norc -c "$worker_body" ci_worker "$worker_state" "$item" "$mode" </dev/null &
       pids[candidate]="$!"
       worker_pids+=("$!")
       timing_files+=("$scratch/$item.timing")
@@ -826,6 +1012,11 @@ run_items() {
     item="${items[$index]}"
     if ((states[index] == 4)); then
       record "$item" "not started"
+      continue
+    fi
+    if is_reused "$item"; then
+      printf '\n== %s ==\nReused: it passed in an earlier run.\n' "$item"
+      printf '| %s | reused |\n' "$item" >>"$summary"
       continue
     fi
     if ((count != 1)); then
@@ -852,6 +1043,7 @@ if [[ "${CI_ADMISSION_ONLY:-0}" == "1" ]]; then
   ci_finished=1
   exit 0
 fi
+if [[ -n "${alone[*]-}${shared[*]-}" ]]; then reuse_passed ${alone[@]+"${alone[@]}"} ${shared[@]+"${shared[@]}"}; fi
 needs_terraform_provider_cache() {
   if [[ "${GITHUB_ACTIONS:-false}" == "true" ]]; then return 1; fi
   if [[ -z "${TF_PLUGIN_CACHE_DIR:-}" ]]; then return 1; fi
@@ -919,5 +1111,6 @@ if [[ "$part" == "all" ]] && is_selected acquisition; then
   fi
 fi
 
+confirm_resumed
 printf '\nAll local CI checks passed without AWS credentials.\n'
 ci_finished=1

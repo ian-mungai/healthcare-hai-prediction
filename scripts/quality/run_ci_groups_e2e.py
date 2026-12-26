@@ -3783,8 +3783,9 @@ def dispatcher_output_cases(base: Path, scratch: Path) -> list[dict[str, Any]]:
         dispatcher = tree / "scripts/run_ci.sh"
         dispatcher.write_text(
             dispatcher.read_text().replace(
-                '  rm -rf "$scratch"',
-                '  mkdir -p "$quality_output/saved_item_logs"\n  cp "$scratch"/*.log "$quality_output/saved_item_logs/"\n  rm -rf "$scratch"',
+                '  rm -rf "$scratch"\n  release_docker\n',
+                '  mkdir -p "$quality_output/saved_item_logs"\n  cp "$scratch"/*.log "$quality_output/saved_item_logs/"\n'
+                '  rm -rf "$scratch"\n  release_docker\n',
                 1,
             )
         )
@@ -8408,6 +8409,7 @@ EXPECTED_CONTROLS = (
     "CI_WORKER_LIMIT_SECONDS",
     "CI_WORKER_GRACE_SECONDS",
     "CI_CORE_BUDGET",
+    "CI_RESUME",
     "RANGE_START",
     "RANGE_END",
     "LAUNCHER_SHARD",
