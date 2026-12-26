@@ -17,6 +17,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
+from scripts.infrastructure import monitoring_files
 from scripts.process import find_program, run_command
 
 yaml = importlib.import_module("yaml")
@@ -43,18 +44,16 @@ SAMPLE_VALUES = {
     "kind": "row_counts",
     "source": "disk",
     "task": "catalog_setup",
+    "outcome": "succeeded",
+    "instance": "127.0.0.1:9100",
+    "probe": "airflow_scheduler",
+    "volume": "data",
 }
 SAMPLE_OVERRIDES = {"drift_triggered": {"job": "drift", "phase": "check"}, "spark_tasks_failed": {"job": "bronze", "phase": "load"}}
-LABELS_NOT_SHOWN = {"le", "outcome"}
-# A job that runs once carries no model set and no HAI type, so its alerts carry no such label (the email of the silver job shows job and phase only).
+# A job that runs once carries no model set and no HAI type, so its alerts carry no such label (the email of the silver job shows job and phase only). The
+# scheduled drift check carries its model.
 INSTANCE_LABELS = {"model_set", "job_type"}
-WITH_INSTANCE_LABELS = {"drift_triggered"}
-EXTRA_LABELS = {
-    "service_tasks_missing": ["service"],
-    "service_health_down": ["service"],
-    "host_state_source_down": ["source"],
-    "bootstrap_task_failed": ["task"],
-}
+SAMPLE_INSTANCE = {"drift_triggered": {"model_set"}}
 LINE_LIMIT_BEFORE_NEXT_STEP = 16
 SUBJECT_LIMIT = 90
 ALERT_BLOCK_LIMIT = 10
@@ -137,32 +136,41 @@ Severity: warning
 Alert rule: JobFailed"""
 
 
+def query_of(rule: dict[str, Any]) -> str:
+    return str(next(step["model"]["expr"] for step in rule["data"] if step["refId"] == "A"))
+
+
 def rules_of(root: Path) -> dict[str, dict[str, Any]]:
-    """Every alert rule of the committed rule files by its uid."""
+    """Every alert rule of the committed rule files by its uid, each with sample values for the labels that a live alert of its query carries."""
+    known = json.loads((root / monitoring_files.KNOWN).read_text(encoding="utf-8"))
+    mapped = monitoring_files.mapping_metrics(yaml.safe_load((root / monitoring_files.MAPPING).read_text(encoding="utf-8")), [])
+    metrics = monitoring_files.with_recorded({**monitoring_files.known_metrics(known, []), **mapped})
+    scraped = {name: source for source, entry in known.items() if isinstance(entry, dict) for name in entry["metrics"]} | dict.fromkeys(
+        mapped, "statsd_exporter"
+    )
     found: dict[str, dict[str, Any]] = {}
     for path in sorted((root / ALERTING).glob("rules_*.yml")):
         for group in yaml.safe_load(path.read_text(encoding="utf-8"))["groups"]:
             for rule in group["rules"]:
-                found[str(rule["uid"])] = rule
+                names = monitoring_files.alert_labels(query_of(rule), metrics, monitoring_files.pushed_metrics(known))
+                found[str(rule["uid"])] = {**rule, "sample_labels": sample_labels(rule, names, scraped)}
     return found
 
 
-def label_names(rule: dict[str, Any]) -> list[str]:
-    """The labels an alert of the rule can carry beside its name and severity: the grouping labels of its query, and the extra labels of a metric."""
-    query = next(step["model"]["expr"] for step in rule["data"] if step["refId"] == "A")
-    names = {name.strip() for group in re.findall(r"\bby\s*\(([^)]*)\)", query) for name in group.split(",") if name.strip()}
-    hidden = LABELS_NOT_SHOWN | (set() if rule["uid"] in WITH_INSTANCE_LABELS else INSTANCE_LABELS)
-    return sorted((names | set(EXTRA_LABELS.get(str(rule["uid"]), []))) - hidden)
-
-
-def sample_labels(rule: dict[str, Any]) -> dict[str, str]:
-    """Sample values for the labels an alert of the rule carries."""
-    return {name: SAMPLE_OVERRIDES.get(str(rule["uid"]), {}).get(name, SAMPLE_VALUES[name]) for name in label_names(rule)}
+def sample_labels(rule: dict[str, Any], names: frozenset[str], scraped: dict[str, str]) -> dict[str, str]:
+    """Sample values for the labels of an alert. The label job of a scraped metric is the scrape job: the one the query names, or the source of the metric."""
+    uid, query = str(rule["uid"]), query_of(rule)
+    values = {**SAMPLE_VALUES, **SAMPLE_OVERRIDES.get(uid, {})}
+    pinned = re.search(r'\bjob="([^"]+)"', query)
+    source = next((scraped[word] for word in re.findall(r"\w+", query) if word in scraped), "")
+    if pinned or source != "pushgateway":
+        values["job"] = pinned.group(1) if pinned else source
+    return {name: values[name] for name in sorted(names - (INSTANCE_LABELS - SAMPLE_INSTANCE.get(uid, set())))}
 
 
 def alert(status: str, rule: dict[str, Any], labels: dict[str, str] | None = None, starts: str = STARTS, ends: str = ENDS) -> dict[str, Any]:
     """One alert of a rule in a notification, with the labels of its query."""
-    shown = sample_labels(rule) if labels is None else labels
+    shown = rule["sample_labels"] if labels is None else labels
     return {
         "status": status,
         "labels": {"alertname": rule["title"], "grafana_folder": "HAI", "severity": rule["labels"]["severity"], **shown},
@@ -371,12 +379,18 @@ def subject_stays_under_the_limit(root: Path) -> dict[str, bool]:
         alert("firing", rules["airflow_task_failed"], {"dag_id": long, "task_id": long}),
         alert("resolved", rules["job_failed"], {"job": long, "phase": long}),
         alert("firing", longest, {}),
-        alert("firing", rules["drift_triggered"], {"job": long, "phase": long, "model_set": "m4", "job_type": "HAI_4"}),
+        alert("firing", rules["drift_triggered"], {"job": long, "phase": long, "model_set": "m4", "hai_type": "HAI_4"}),
+        alert("firing", rules["drift_triggered"], {"job": long, "phase": long, "model_set": "m4", "job_type": "HAI_4", "hai_type": "HAI_4"}),
     ]
     notices = render(root, [notification([item]) for item in worst] + [notification([worst[0]] * 5 + [worst[1]] * 5)])
+    real = [alert("resolved", rules[uid], labels) for uid, sets in real_label_sets(root).items() for labels in sets]
+    longest_real = max((subject for subject, _ in render(root, [notification([item]) for item in real])), key=len)
     return {
-        f"the subject of the worst case {index} holds {len(subject)} characters": 0 < len(subject) <= SUBJECT_LIMIT
-        for index, (subject, _) in enumerate(notices)
+        f"the longest subject of {len(real)} real label sets holds {len(longest_real)} characters: {longest_real}": len(longest_real) <= SUBJECT_LIMIT,
+        **{
+            f"the subject of the worst case {index} holds {len(subject)} characters": 0 < len(subject) <= SUBJECT_LIMIT
+            for index, (subject, _) in enumerate(notices)
+        },
     }
 
 
@@ -385,7 +399,7 @@ def names_stand_beside_every_key(root: Path) -> dict[str, bool]:
 
     rules = rules_of(root)
     alerts = [
-        alert("firing", rules["drift_triggered"], {"job": "drift", "phase": "check", "model_set": key, "job_type": hai})
+        alert("firing", rules["drift_triggered"], {**rules["drift_triggered"]["sample_labels"], "model_set": key, "hai_type": hai})
         for key, hai in zip(training_contract.MODELS, training_contract.HAI_TYPES, strict=True)
     ]
     notices = render(root, [notification([item]) for item in alerts])
@@ -395,7 +409,11 @@ def names_stand_beside_every_key(root: Path) -> dict[str, bool]:
         named(
             checks,
             f"{key} and {hai} stand beside their names",
-            f"model {model}, infection type {infection}." in message and f"Model: {model}" in message and f"Infection type: {infection}" in message,
+            f"model {model}, infection type {infection}." in message
+            and f"Model: {model}" in message
+            and message.count(f"Infection type: {infection}") == 1
+            and f"({key})" in subject
+            and f"({hai})" in subject,
         )
         named(checks, f"{key} and {hai} are never bare", not BARE_KEY.search(subject + message))
     promotion = alert("firing", rules["promotion_rolled_back"], {"hai_type": "HAI_5"})
@@ -452,12 +470,13 @@ def subject_is_valid_for_every_rule_state_and_text(root: Path) -> dict[str, bool
     }
 
 
-INSTANCE_OF_JOB = {"features": "model_set", "train": "model_set", "promote": "job_type", "serve": "job_type"}
+INSTANCE_OF_JOB = {"features": "model_set", "train": "model_set", "drift": "model_set", "promote": "job_type", "serve": "job_type"}
 JOB_RULES = ("job_failed", "job_vanished", "job_peak_memory_near_cap", "dbt_tests_failed", "quality_checks_failed", "spark_tasks_failed")
 
 
 def real_label_sets(root: Path) -> dict[str, list[dict[str, str]]]:
-    """The label sets that the real DAG ids, the tasks of the shipped DAGs, job names, phases, models and infection types give each rule."""
+    """The label sets that the real DAG ids, the tasks of the shipped DAGs, job names, phases, models and infection types give each rule. A drift job runs per
+    model, and an on-demand live check runs per model and infection type."""
     from orchestration import training_contract
     from scripts import metrics_push
 
@@ -468,7 +487,10 @@ def real_label_sets(root: Path) -> dict[str, list[dict[str, str]]]:
         "api_version_not_production": [{"hai_type": key} for key in training_contract.HAI_TYPES],
         "online_reload_failed": [{"feature_set": key} for key in training_contract.MODELS],
         "drift_triggered": [
-            {"job": "drift", "phase": "check", "model_set": model, "job_type": key} for model in training_contract.MODELS for key in training_contract.HAI_TYPES
+            {"job": "drift", "phase": "check", "model_set": model, "hai_type": key, **live}
+            for model in training_contract.MODELS
+            for key in training_contract.HAI_TYPES
+            for live in ({}, {"job_type": key})
         ],
     }
     jobs: list[dict[str, str]] = []
@@ -477,6 +499,12 @@ def real_label_sets(root: Path) -> dict[str, list[dict[str, str]]]:
             kind = INSTANCE_OF_JOB.get(job)
             values = training_contract.MODELS if kind == "model_set" else training_contract.HAI_TYPES if kind == "job_type" else (None,)
             jobs += [{"job": job, "phase": phase, **({kind: value} if kind and value else {})} for value in values]
+            if job == "drift":
+                jobs += [
+                    {"job": job, "phase": phase, "model_set": model, "job_type": key}
+                    for model in training_contract.MODELS
+                    for key in training_contract.HAI_TYPES
+                ]
     for uid in JOB_RULES:
         sets[uid] = jobs
     return sets
@@ -506,7 +534,7 @@ def task_failed_labels_are_the_tasks_of_every_dag(root: Path) -> dict[str, bool]
     """The label pairs of the task-failed rule against the task IDs that Airflow loads from the DAG files (the inventory that the image checks compare)."""
     pairs = [(labels["dag_id"], labels["task_id"]) for labels in real_label_sets(root)["airflow_task_failed"]]
     inventory = json.loads((root / TASK_INVENTORY).read_text(encoding="utf-8"))["dags"]
-    grouped = label_names(rules_of(root)["airflow_task_failed"])
+    grouped = sorted(rules_of(root)["airflow_task_failed"]["sample_labels"])
     checks = {f"the rule groups its alerts by a DAG and a task ({grouped})": sorted(grouped) == ["dag_id", "task_id"]}
     for name in sorted({*inventory, *dag_ids(root)}):
         found, wanted = sorted(task for dag, task in pairs if dag == name), sorted(inventory.get(name, []))
@@ -646,20 +674,11 @@ GAP_WORDS = re.compile("|".join(GAP_PHRASES), re.I)
 CLAIMS = ("again", "passes its", "runs all its tasks", "on time", "is ready")
 
 
-def panels_of(panels: list[dict[str, Any]]) -> set[str]:
-    """The titles of the panels, rows included, at every depth."""
-    titles: set[str] = set()
-    for panel in panels:
-        titles.add(str(panel.get("title")))
-        titles |= panels_of(panel.get("panels", []))
-    return titles
-
-
 def panel_titles(root: Path) -> dict[str, set[str]]:
     found: dict[str, set[str]] = {}
     for path in sorted((root / "monitoring/grafana/dashboards").glob("*.json")):
         document = json.loads(path.read_text(encoding="utf-8"))
-        found[str(document["title"])] = panels_of(document["panels"])
+        found[str(document["title"])] = {str(panel.get("title")) for _, panel in monitoring_files.panels_of(document)}
     return found
 
 
@@ -706,6 +725,60 @@ def labels_name_the_failed_source_and_task(root: Path) -> dict[str, bool]:
         not subject_problems(s3) and [line for line in m3.splitlines() if line in BLOCKS].count("What happened:") == 1,
     )
     return checks
+
+
+# What the subject says after the headline when the alert carries its live labels. A rule on the whole host or on one service names nothing more.
+SUBJECT_TARGETS = {
+    "host_state_source_down": " (source disk)",
+    "service_tasks_missing": " (service airflow)",
+    "service_health_down": " (service airflow)",
+    "service_tasks_restarting": " (service airflow)",
+    "bootstrap_task_failed": " (setup task catalog_setup)",
+    "drift_triggered": " (drift, Elastic (m2), CLABSI (HAI_1))",
+    "pushgateway_down": " (job push..eway)",
+    "counter_events_not_recorded": " (job stat..rter)",
+    **dict.fromkeys(
+        (
+            "airflow_dag_import_errors",
+            "host_job_room_low",
+            "openmetadata_unhealthy",
+            "redis_down",
+            "postgres_down",
+            "host_oom_kill",
+            "scratch_disk_low",
+            "data_disk_low",
+            "root_disk_low",
+            "opensearch_cluster_red",
+            "opensearch_cluster_yellow",
+        ),
+        "",
+    ),
+}
+
+
+def live_labels_name_what_failed(root: Path) -> dict[str, bool]:
+    """Each rule rendered with the labels that its query leaves on a live alert: the subject names the failed source, service or setup task, never the exporter
+    that Prometheus scraped for it."""
+    rules = rules_of(root)
+    checks: dict[str, bool] = {}
+    present = [uid for uid in SUBJECT_TARGETS if uid in rules]
+    named(checks, f"every rule of the list exists: {sorted(set(SUBJECT_TARGETS) - set(present))}", len(present) == len(SUBJECT_TARGETS))
+    for uid, (subject, _) in zip(present, render(root, [notification([alert("firing", rules[uid])]) for uid in present]), strict=True):
+        named(checks, f"{uid}: {subject!r}", subject == f"FIRING: {rules[uid]['annotations']['headline']}{SUBJECT_TARGETS[uid]}")
+    return checks
+
+
+def live_drift_subjects_name_the_phase(root: Path) -> dict[str, bool]:
+    """A live check carries its model and its infection type, and its four phases are separate jobs."""
+    from scripts import metrics_push
+
+    rule = rules_of(root)["job_failed"]
+    phases = metrics_push.JOB_PHASES["drift"]
+    live = [alert("firing", rule, {"job": "drift", "phase": phase, "model_set": "m2", "job_type": "HAI_1"}) for phase in phases]
+    return {
+        f"{phase}: {subject!r}": subject == f"FIRING: Host job failed (drift {phase}, Elastic (m2), CLABSI (HAI_1))"
+        for phase, (subject, _) in zip(phases, render(root, [notification([item]) for item in live]), strict=True)
+    }
 
 
 def declared_task_ids(root: Path, name: str) -> list[str]:
@@ -776,4 +849,6 @@ CASES: dict[str, Callable[[Path], dict[str, bool]]] = {
     "alert_email_texts_match_the_rules_they_describe": texts_match_the_rules_they_describe,
     "alert_email_cleared_text_is_true_for_every_way_to_clear": cleared_text_is_true_for_every_way_to_clear,
     "alert_email_labels_name_the_failed_source_and_task": labels_name_the_failed_source_and_task,
+    "alert_email_live_labels_name_what_failed": live_labels_name_what_failed,
+    "alert_email_live_drift_subjects_name_the_phase": live_drift_subjects_name_the_phase,
 }

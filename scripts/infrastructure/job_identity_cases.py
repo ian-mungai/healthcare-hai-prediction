@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -33,8 +33,7 @@ def expressions(root: Path) -> list[tuple[str, str]]:
                     if isinstance(expr, str):
                         found.append((f"{path.name} {rule.get('title')}", expr))
     for path in sorted((root / DASHBOARDS).glob("*.json")):
-        document = json.loads(path.read_text(encoding="utf-8"))
-        for panel in document.get("panels", []):
+        for _, panel in monitoring_files.panels_of(json.loads(path.read_text(encoding="utf-8"))):
             for target in panel.get("targets", []):
                 if isinstance(target.get("expr"), str):
                     found.append((f"{path.name} {panel.get('title')}", target["expr"]))
@@ -94,9 +93,17 @@ NEWEST = {
 }
 
 
-def reads_every_run(expr: str) -> bool:
+# The results that the alert rules read by the finish time. The dashboards read them in their own forms (``newest_group``).
+RULE_NEWEST = {
+    "hai_publisher_files_missing": "hai_job_finish_timestamp_seconds",
+    "hai_bronze_stage_skipped_tables": "hai_job_finish_timestamp_seconds",
+    "hai_promotion_notice": "hai_job_finish_timestamp_seconds",
+}
+
+
+def reads_every_run(expr: str, results: Mapping[str, str] = NEWEST) -> bool:
     """True when the expression reads a result of a finished run (not the running group) without selecting the newest run by its timestamp."""
-    for metric, stamp in NEWEST.items():
+    for metric, stamp in results.items():
         if re.search(rf"\b{metric}\b", expr) and 'outcome="running"' not in expr and not re.search(rf"max by \([^)]*\) \({stamp}", expr):
             return True
     return False
@@ -109,9 +116,12 @@ def failure_and_latest_run_expressions_read_only_the_newest_run(root: Path) -> d
     found = expressions(root)
     broken = [where for where, expr in found if reads_every_run(expr)]
     reads = [where for where, expr in found if any(metric in expr for metric in NEWEST)]
+    rules = [(where, expr) for where, expr in found if where.startswith("rules_") and any(metric in expr for metric in RULE_NEWEST)]
     return {
         "the rules and panels that read these results were found": len(reads) >= 12,
         "every one of them selects the newest run": broken == [],
+        "the rules on missing files, skipped tables and rollbacks select it too": len(rules) == len(RULE_NEWEST)
+        and not any(reads_every_run(expr, RULE_NEWEST) for _, expr in rules),
         "an expression with no selection is found by the check": reads_every_run('max(hai_spark_tasks_failed{outcome!="running"})'),
         "an expression with the selection is not": not reads_every_run(
             "x and on (job) (hai_spark_poll_timestamp_seconds == on (job) group_left () max by (job) (hai_spark_poll_timestamp_seconds)) or "
@@ -120,8 +130,22 @@ def failure_and_latest_run_expressions_read_only_the_newest_run(root: Path) -> d
     }
 
 
+def the_drift_panels_name_the_model(root: Path) -> dict[str, bool]:
+    """Each model has its own drift group, so a panel that groups by HAI type alone shows the maximum of the six models under one name."""
+    found = {title: value for (file, title, _), value in dashboard_targets(root).items() if file == "hai_drift.json"}
+    return {
+        "the drift dashboard has its panels": len(found) >= 7,
+        **{
+            f"{title}: groups by the model, names it and reads the scheduled checks only": "max by (model_set" in expr
+            and "{{model_set}}" in legend
+            and 'job_type=""' in expr
+            for title, (expr, legend) in found.items()
+        },
+    }
+
+
 FIXTURE = "monitoring/promtool/dashboard_newest_run_test.yml"
-# The metrics that the dashboards read from the newest group of a job. The alert rules that read some of them are not checked here: they have their own cards.
+# The metrics that the dashboards read from the newest group of a job. The alert rules that read some of them are in ``RULE_NEWEST``.
 PUSHED_RESULTS = (
     "hai_feature_set_online_mode",
     "hai_feature_release_result",
@@ -166,7 +190,7 @@ def dashboard_targets(root: Path) -> dict[tuple[str, str, str], tuple[str, str]]
     """Every dashboard target as (file, panel title, ref ID) to (expression, legend)."""
     found = {}
     for path in sorted((root / DASHBOARDS).glob("*.json")):
-        for panel in json.loads(path.read_text(encoding="utf-8")).get("panels", []):
+        for _, panel in monitoring_files.panels_of(json.loads(path.read_text(encoding="utf-8"))):
             for target in panel.get("targets", []):
                 found[(path.name, str(panel.get("title")), str(target.get("refId")))] = (str(target.get("expr")), str(target.get("legendFormat")))
     return found
@@ -236,5 +260,6 @@ CASES: dict[str, Callable[[Path], dict[str, bool]]] = {
     "jobs_dashboard_result_panels_keep_the_newest_reporting_group": dashboard_result_panels_keep_the_newest_reporting_group,
     "jobs_each_promtool_test_evaluates_its_own_dashboard_targets": each_promtool_test_evaluates_its_own_dashboard_targets,
     "jobs_every_job_and_phase_grouping_keeps_the_model_set": every_job_and_phase_grouping_keeps_the_model_set,
+    "jobs_the_drift_panels_name_the_model": the_drift_panels_name_the_model,
     "jobs_the_old_expressions_are_found_by_the_check": the_old_expressions_are_found_by_the_check,
 }

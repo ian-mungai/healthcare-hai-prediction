@@ -1,0 +1,2310 @@
+# promtool fixtures of the alert queries in rule_alerts.yml. Native promtool is the authority for what each query returns; run them as a heavy run:
+#   promtool test rules monitoring/promtool/rule_alerts_test.yml
+# in the pinned prom/prometheus image (infra/services/images.json) with the folder monitoring/ mounted read only. Each test feeds input series every 30 seconds.
+# Every 15 seconds promtool writes the records of ../prometheus/counter_events.yml and then evaluates the alerts, as the interval of that file says.
+# An evaluation with exp_alerts must raise exactly those alerts, one without must raise none. Missing samples are '_' and stale markers 'stale'. The labels of
+# exp_alerts are the ones that the email reads. None may be the scrape job of an exporter, except for CounterEventsNotRecorded, which is about that job.
+rule_files:
+- ../prometheus/counter_events.yml
+- rule_alerts.yml
+evaluation_interval: 15s
+group_eval_order: [hai_counter_events, hai_rule_alerts]
+tests:
+- name: first_failure
+  interval: 30s
+  input_series:
+  - series: airflow_task_instance_finished_total{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",task_id="extract",state="failed"}
+    values: _x170 1+0x230
+  - series: airflow_dagrun_duration_seconds_count{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",state="failed"}
+    values: _x170 1+0x230
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 0+0x400
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x400
+  alert_rule_test:
+  - eval_time: 84m
+    alertname: AirflowTaskFailed
+  - eval_time: 84m
+    alertname: AirflowDagRunFailed
+  - eval_time: 86m
+    alertname: AirflowTaskFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+        task_id: extract
+  - eval_time: 86m
+    alertname: AirflowDagRunFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+  - eval_time: 144m
+    alertname: AirflowTaskFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+        task_id: extract
+  - eval_time: 144m
+    alertname: AirflowDagRunFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+  - eval_time: 151m
+    alertname: AirflowTaskFailed
+  - eval_time: 151m
+    alertname: AirflowDagRunFailed
+- name: lineage_first_failure
+  interval: 30s
+  input_series:
+  - series: hai_lineage_events_total{job="statsd_exporter",instance="127.0.0.1:9102",result="failed"}
+    values: _x170 1+0x230
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 0+0x400
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x400
+  alert_rule_test:
+  - eval_time: 84m
+    alertname: LineageDeliveryFailing
+  - eval_time: 86m
+    alertname: LineageDeliveryFailing
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 99m
+    alertname: LineageDeliveryFailing
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 106m
+    alertname: LineageDeliveryFailing
+- name: second_failure
+  interval: 30s
+  input_series:
+  - series: airflow_task_instance_finished_total{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",task_id="extract",state="failed"}
+    values: 1+0x169 2+0x230
+  - series: airflow_dagrun_duration_seconds_count{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",state="failed"}
+    values: 1+0x169 2+0x230
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 0+0x400
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x400
+  alert_rule_test:
+  - eval_time: 84m
+    alertname: AirflowTaskFailed
+  - eval_time: 84m
+    alertname: AirflowDagRunFailed
+  - eval_time: 86m
+    alertname: AirflowTaskFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+        task_id: extract
+  - eval_time: 86m
+    alertname: AirflowDagRunFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+  - eval_time: 144m
+    alertname: AirflowTaskFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+        task_id: extract
+  - eval_time: 144m
+    alertname: AirflowDagRunFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+  - eval_time: 151m
+    alertname: AirflowTaskFailed
+  - eval_time: 151m
+    alertname: AirflowDagRunFailed
+- name: lineage_second_failure
+  interval: 30s
+  input_series:
+  - series: hai_lineage_events_total{job="statsd_exporter",instance="127.0.0.1:9102",result="failed"}
+    values: 1+0x169 2+0x230
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 0+0x400
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x400
+  alert_rule_test:
+  - eval_time: 84m
+    alertname: LineageDeliveryFailing
+  - eval_time: 86m
+    alertname: LineageDeliveryFailing
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 99m
+    alertname: LineageDeliveryFailing
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 106m
+    alertname: LineageDeliveryFailing
+- name: first_failure_and_a_restart_within_a_minute
+  interval: 30s
+  input_series:
+  - series: airflow_task_instance_finished_total{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",task_id="extract",state="failed"}
+    values: _x170 1 stale
+  - series: airflow_dagrun_duration_seconds_count{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",state="failed"}
+    values: _x170 1 stale
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 0+0x170 5120+0x230
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x401
+  alert_rule_test:
+  - eval_time: 86m
+    alertname: AirflowTaskFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+        task_id: extract
+  - eval_time: 86m
+    alertname: AirflowDagRunFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+  - eval_time: 144m
+    alertname: AirflowTaskFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+        task_id: extract
+  - eval_time: 144m
+    alertname: AirflowDagRunFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+  - eval_time: 151m
+    alertname: AirflowTaskFailed
+  - eval_time: 151m
+    alertname: AirflowDagRunFailed
+- name: lineage_first_failure_and_a_restart_within_a_minute
+  interval: 30s
+  input_series:
+  - series: hai_lineage_events_total{job="statsd_exporter",instance="127.0.0.1:9102",result="failed"}
+    values: _x170 1 stale
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 0+0x170 5120+0x230
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x401
+  alert_rule_test:
+  - eval_time: 86m
+    alertname: LineageDeliveryFailing
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 99m
+    alertname: LineageDeliveryFailing
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 106m
+    alertname: LineageDeliveryFailing
+- name: old_failure_and_a_restart
+  interval: 30s
+  input_series:
+  - series: airflow_task_instance_finished_total{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",task_id="extract",state="failed"}
+    values: _x10 1+0x159 stale
+  - series: airflow_dagrun_duration_seconds_count{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",state="failed"}
+    values: _x10 1+0x159 stale
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 0+0x169 5090+0x230
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x400
+  alert_rule_test:
+  - eval_time: 84m
+    alertname: AirflowTaskFailed
+  - eval_time: 84m
+    alertname: AirflowDagRunFailed
+  - eval_time: 86m
+    alertname: AirflowTaskFailed
+  - eval_time: 86m
+    alertname: AirflowDagRunFailed
+  - eval_time: 120m
+    alertname: AirflowTaskFailed
+  - eval_time: 120m
+    alertname: AirflowDagRunFailed
+  - eval_time: 151m
+    alertname: AirflowTaskFailed
+  - eval_time: 151m
+    alertname: AirflowDagRunFailed
+- name: lineage_old_failure_and_a_restart
+  interval: 30s
+  input_series:
+  - series: hai_lineage_events_total{job="statsd_exporter",instance="127.0.0.1:9102",result="failed"}
+    values: _x10 1+0x159 stale
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 0+0x169 5090+0x230
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x400
+  alert_rule_test:
+  - eval_time: 84m
+    alertname: LineageDeliveryFailing
+  - eval_time: 86m
+    alertname: LineageDeliveryFailing
+  - eval_time: 99m
+    alertname: LineageDeliveryFailing
+  - eval_time: 106m
+    alertname: LineageDeliveryFailing
+- name: restart_and_a_new_failure_at_the_same_count
+  interval: 30s
+  input_series:
+  - series: airflow_task_instance_finished_total{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",task_id="extract",state="failed"}
+    values: 1+0x150 stale _x4 1+0x240
+  - series: airflow_dagrun_duration_seconds_count{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",state="failed"}
+    values: 1+0x150 stale _x4 1+0x240
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 0+0x150 4520+0x250
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x401
+  alert_rule_test:
+  - eval_time: 77m
+    alertname: AirflowTaskFailed
+  - eval_time: 77m
+    alertname: AirflowDagRunFailed
+  - eval_time: 79m
+    alertname: AirflowTaskFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+        task_id: extract
+  - eval_time: 79m
+    alertname: AirflowDagRunFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+  - eval_time: 137m
+    alertname: AirflowTaskFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+        task_id: extract
+  - eval_time: 137m
+    alertname: AirflowDagRunFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+  - eval_time: 145m
+    alertname: AirflowTaskFailed
+  - eval_time: 145m
+    alertname: AirflowDagRunFailed
+- name: lineage_restart_and_a_new_failure_at_the_same_count
+  interval: 30s
+  input_series:
+  - series: hai_lineage_events_total{job="statsd_exporter",instance="127.0.0.1:9102",result="failed"}
+    values: 1+0x150 stale _x4 1+0x240
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 0+0x150 4520+0x250
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x401
+  alert_rule_test:
+  - eval_time: 77m
+    alertname: LineageDeliveryFailing
+  - eval_time: 79m
+    alertname: LineageDeliveryFailing
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 92m
+    alertname: LineageDeliveryFailing
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 99m
+    alertname: LineageDeliveryFailing
+- name: first_failure_long_after_a_restart_with_a_lower_count
+  interval: 30s
+  input_series:
+  - series: airflow_task_instance_finished_total{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",task_id="extract",state="failed"}
+    values: 5+0x20 stale _x199 1+0x200
+  - series: airflow_dagrun_duration_seconds_count{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",state="failed"}
+    values: 5+0x20 stale _x199 1+0x200
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 0+0x20 620+0x400
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x421
+  alert_rule_test:
+  - eval_time: 110m
+    alertname: AirflowTaskFailed
+  - eval_time: 110m
+    alertname: AirflowDagRunFailed
+  - eval_time: 112m
+    alertname: AirflowTaskFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+        task_id: extract
+  - eval_time: 112m
+    alertname: AirflowDagRunFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+  - eval_time: 178m
+    alertname: AirflowTaskFailed
+  - eval_time: 178m
+    alertname: AirflowDagRunFailed
+- name: lineage_first_failure_long_after_a_restart_with_a_lower_count
+  interval: 30s
+  input_series:
+  - series: hai_lineage_events_total{job="statsd_exporter",instance="127.0.0.1:9102",result="failed"}
+    values: 5+0x20 stale _x199 1+0x200
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 0+0x20 620+0x400
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x421
+  alert_rule_test:
+  - eval_time: 110m
+    alertname: LineageDeliveryFailing
+  - eval_time: 112m
+    alertname: LineageDeliveryFailing
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 132m
+    alertname: LineageDeliveryFailing
+- name: old_failure_and_a_gap_of_ten_minutes
+  interval: 30s
+  input_series:
+  - series: airflow_task_instance_finished_total{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",task_id="extract",state="failed"}
+    values: _x10 1+0x159 _x20 1+0x250
+  - series: airflow_dagrun_duration_seconds_count{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",state="failed"}
+    values: _x10 1+0x159 _x20 1+0x250
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 0+0x169 _x20 0+0x250
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x169 _x20 1+0x250
+  alert_rule_test:
+  - eval_time: 84m
+    alertname: AirflowTaskFailed
+  - eval_time: 84m
+    alertname: AirflowDagRunFailed
+  - eval_time: 96m
+    alertname: AirflowTaskFailed
+  - eval_time: 96m
+    alertname: AirflowDagRunFailed
+  - eval_time: 120m
+    alertname: AirflowTaskFailed
+  - eval_time: 120m
+    alertname: AirflowDagRunFailed
+  - eval_time: 150m
+    alertname: AirflowTaskFailed
+  - eval_time: 150m
+    alertname: AirflowDagRunFailed
+  - eval_time: 161m
+    alertname: AirflowTaskFailed
+  - eval_time: 161m
+    alertname: AirflowDagRunFailed
+- name: lineage_old_failure_and_a_gap_of_ten_minutes
+  interval: 30s
+  input_series:
+  - series: hai_lineage_events_total{job="statsd_exporter",instance="127.0.0.1:9102",result="failed"}
+    values: _x10 1+0x159 _x20 1+0x250
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 0+0x169 _x20 0+0x250
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x169 _x20 1+0x250
+  alert_rule_test:
+  - eval_time: 84m
+    alertname: LineageDeliveryFailing
+  - eval_time: 96m
+    alertname: LineageDeliveryFailing
+  - eval_time: 104m
+    alertname: LineageDeliveryFailing
+  - eval_time: 112m
+    alertname: LineageDeliveryFailing
+- name: old_failure_and_a_gap_of_three_hours
+  interval: 30s
+  input_series:
+  - series: airflow_task_instance_finished_total{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",task_id="extract",state="failed"}
+    values: _x10 1+0x159 _x360 1+0x250
+  - series: airflow_dagrun_duration_seconds_count{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",state="failed"}
+    values: _x10 1+0x159 _x360 1+0x250
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 0+0x169 _x360 0+0x250
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x169 _x360 1+0x250
+  alert_rule_test:
+  - eval_time: 84m
+    alertname: AirflowTaskFailed
+  - eval_time: 84m
+    alertname: AirflowDagRunFailed
+  - eval_time: 266m
+    alertname: AirflowTaskFailed
+  - eval_time: 266m
+    alertname: AirflowDagRunFailed
+  - eval_time: 300m
+    alertname: AirflowTaskFailed
+  - eval_time: 300m
+    alertname: AirflowDagRunFailed
+  - eval_time: 326m
+    alertname: AirflowTaskFailed
+  - eval_time: 326m
+    alertname: AirflowDagRunFailed
+  - eval_time: 340m
+    alertname: AirflowTaskFailed
+  - eval_time: 340m
+    alertname: AirflowDagRunFailed
+- name: lineage_old_failure_and_a_gap_of_three_hours
+  interval: 30s
+  input_series:
+  - series: hai_lineage_events_total{job="statsd_exporter",instance="127.0.0.1:9102",result="failed"}
+    values: _x10 1+0x159 _x360 1+0x250
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 0+0x169 _x360 0+0x250
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x169 _x360 1+0x250
+  alert_rule_test:
+  - eval_time: 84m
+    alertname: LineageDeliveryFailing
+  - eval_time: 266m
+    alertname: LineageDeliveryFailing
+  - eval_time: 275m
+    alertname: LineageDeliveryFailing
+  - eval_time: 281m
+    alertname: LineageDeliveryFailing
+  - eval_time: 290m
+    alertname: LineageDeliveryFailing
+- name: failure_during_a_gap_of_three_hours
+  interval: 30s
+  input_series:
+  - series: airflow_task_instance_finished_total{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",task_id="extract",state="failed"}
+    values: 1+0x169 _x360 2+0x250
+  - series: airflow_dagrun_duration_seconds_count{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",state="failed"}
+    values: 1+0x169 _x360 2+0x250
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 0+0x169 _x360 0+0x250
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x169 _x360 1+0x250
+  alert_rule_test:
+  - eval_time: 84m
+    alertname: AirflowTaskFailed
+  - eval_time: 84m
+    alertname: AirflowDagRunFailed
+  - eval_time: 266m
+    alertname: AirflowTaskFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+        task_id: extract
+  - eval_time: 266m
+    alertname: AirflowDagRunFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+  - eval_time: 323m
+    alertname: AirflowTaskFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+        task_id: extract
+  - eval_time: 323m
+    alertname: AirflowDagRunFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+  - eval_time: 331m
+    alertname: AirflowTaskFailed
+  - eval_time: 331m
+    alertname: AirflowDagRunFailed
+- name: lineage_failure_during_a_gap_of_three_hours
+  interval: 30s
+  input_series:
+  - series: hai_lineage_events_total{job="statsd_exporter",instance="127.0.0.1:9102",result="failed"}
+    values: 1+0x169 _x360 2+0x250
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 0+0x169 _x360 0+0x250
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x169 _x360 1+0x250
+  alert_rule_test:
+  - eval_time: 84m
+    alertname: LineageDeliveryFailing
+  - eval_time: 266m
+    alertname: LineageDeliveryFailing
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 278m
+    alertname: LineageDeliveryFailing
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 286m
+    alertname: LineageDeliveryFailing
+- name: failure_during_a_missed_scrape
+  interval: 30s
+  input_series:
+  - series: airflow_task_instance_finished_total{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",task_id="extract",state="failed"}
+    values: 1+0x169 stale 2+0x230
+  - series: airflow_dagrun_duration_seconds_count{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",state="failed"}
+    values: 1+0x169 stale 2+0x230
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 0+0x169 stale 0+0x230
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x169 0 1+0x230
+  alert_rule_test:
+  - eval_time: 85m
+    alertname: AirflowTaskFailed
+  - eval_time: 85m
+    alertname: AirflowDagRunFailed
+  - eval_time: 86m
+    alertname: AirflowTaskFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+        task_id: extract
+  - eval_time: 86m
+    alertname: AirflowDagRunFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+  - eval_time: 151m
+    alertname: AirflowTaskFailed
+  - eval_time: 151m
+    alertname: AirflowDagRunFailed
+- name: lineage_failure_during_a_missed_scrape
+  interval: 30s
+  input_series:
+  - series: hai_lineage_events_total{job="statsd_exporter",instance="127.0.0.1:9102",result="failed"}
+    values: 1+0x169 stale 2+0x230
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 0+0x169 stale 0+0x230
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x169 0 1+0x230
+  alert_rule_test:
+  - eval_time: 85m
+    alertname: LineageDeliveryFailing
+  - eval_time: 86m
+    alertname: LineageDeliveryFailing
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 106m
+    alertname: LineageDeliveryFailing
+- name: first_failure_during_a_missed_scrape
+  interval: 30s
+  input_series:
+  - series: airflow_task_instance_finished_total{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",task_id="extract",state="failed"}
+    values: _x171 1+0x230
+  - series: airflow_dagrun_duration_seconds_count{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",state="failed"}
+    values: _x171 1+0x230
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 0+0x169 stale 0+0x230
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x169 0 1+0x230
+  alert_rule_test:
+  - eval_time: 85m
+    alertname: AirflowTaskFailed
+  - eval_time: 85m
+    alertname: AirflowDagRunFailed
+  - eval_time: 86m
+    alertname: AirflowTaskFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+        task_id: extract
+  - eval_time: 86m
+    alertname: AirflowDagRunFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+  - eval_time: 151m
+    alertname: AirflowTaskFailed
+  - eval_time: 151m
+    alertname: AirflowDagRunFailed
+- name: lineage_first_failure_during_a_missed_scrape
+  interval: 30s
+  input_series:
+  - series: hai_lineage_events_total{job="statsd_exporter",instance="127.0.0.1:9102",result="failed"}
+    values: _x171 1+0x230
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 0+0x169 stale 0+0x230
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x169 0 1+0x230
+  alert_rule_test:
+  - eval_time: 85m
+    alertname: LineageDeliveryFailing
+  - eval_time: 86m
+    alertname: LineageDeliveryFailing
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 106m
+    alertname: LineageDeliveryFailing
+- name: missed_scrapes_at_the_start_of_the_window
+  interval: 30s
+  input_series:
+  - series: airflow_task_instance_finished_total{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",task_id="extract",state="failed"}
+    values: 1+0x58 stale _x3 1+0x138
+  - series: airflow_dagrun_duration_seconds_count{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",state="failed"}
+    values: 1+0x58 stale _x3 1+0x138
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 0+0x58 stale _x3 0+0x138
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x58 0+0x3 1+0x138
+  alert_rule_test:
+  - eval_time: 90m
+    alertname: AirflowTaskFailed
+  - eval_time: 90m
+    alertname: AirflowDagRunFailed
+- name: lineage_missed_scrapes_at_the_start_of_the_window
+  interval: 30s
+  input_series:
+  - series: hai_lineage_events_total{job="statsd_exporter",instance="127.0.0.1:9102",result="failed"}
+    values: 1+0x58 stale _x3 1+0x138
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 0+0x58 stale _x3 0+0x138
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x58 0+0x3 1+0x138
+  alert_rule_test:
+  - eval_time: 45m
+    alertname: LineageDeliveryFailing
+  - eval_time: 50m
+    alertname: LineageDeliveryFailing
+- name: old_failure_and_a_restart_of_exporter_and_prometheus
+  interval: 30s
+  input_series:
+  - series: airflow_task_instance_finished_total{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",task_id="extract",state="failed"}
+    values: _x10 1+0x159
+  - series: airflow_dagrun_duration_seconds_count{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",state="failed"}
+    values: _x10 1+0x159
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 0+0x169 _x2 5150+0x230
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x169 _x2 1+0x230
+  alert_rule_test:
+  - eval_time: 87m
+    alertname: AirflowTaskFailed
+  - eval_time: 87m
+    alertname: AirflowDagRunFailed
+  - eval_time: 89m
+    alertname: AirflowTaskFailed
+  - eval_time: 89m
+    alertname: AirflowDagRunFailed
+  - eval_time: 120m
+    alertname: AirflowTaskFailed
+  - eval_time: 120m
+    alertname: AirflowDagRunFailed
+- name: lineage_old_failure_and_a_restart_of_exporter_and_prometheus
+  interval: 30s
+  input_series:
+  - series: hai_lineage_events_total{job="statsd_exporter",instance="127.0.0.1:9102",result="failed"}
+    values: _x10 1+0x159
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 0+0x169 _x2 5150+0x230
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x169 _x2 1+0x230
+  alert_rule_test:
+  - eval_time: 87m
+    alertname: LineageDeliveryFailing
+  - eval_time: 89m
+    alertname: LineageDeliveryFailing
+  - eval_time: 95m
+    alertname: LineageDeliveryFailing
+- name: no_failure_ever
+  interval: 30s
+  input_series:
+  - series: airflow_task_instance_finished_total{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",task_id="extract",state="success"}
+    values: 1+1x400
+  - series: airflow_dagrun_duration_seconds_count{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",state="success"}
+    values: 1+1x400
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 0+0x400
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x400
+  alert_rule_test:
+  - eval_time: 10m
+    alertname: AirflowTaskFailed
+  - eval_time: 10m
+    alertname: AirflowDagRunFailed
+  - eval_time: 90m
+    alertname: AirflowTaskFailed
+  - eval_time: 90m
+    alertname: AirflowDagRunFailed
+- name: lineage_no_failure_ever
+  interval: 30s
+  input_series:
+  - series: hai_lineage_events_total{job="statsd_exporter",instance="127.0.0.1:9102",result="sent"}
+    values: 1+1x400
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 0+0x400
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x400
+  alert_rule_test:
+  - eval_time: 10m
+    alertname: LineageDeliveryFailing
+  - eval_time: 90m
+    alertname: LineageDeliveryFailing
+- name: failure_seen_once_before_a_gap_of_an_hour
+  interval: 30s
+  input_series:
+  - series: airflow_task_instance_finished_total{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",task_id="extract",state="failed"}
+    values: _x2 1 stale _x136 1+0x40
+  - series: airflow_dagrun_duration_seconds_count{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",state="failed"}
+    values: _x2 1 stale _x136 1+0x40
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 0+0x2 stale _x136 0+0x40
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x2 0 _x136 1+0x40
+  alert_rule_test:
+  - eval_time: 1m
+    alertname: AirflowTaskFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+        task_id: extract
+  - eval_time: 1m
+    alertname: AirflowDagRunFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+  - eval_time: 59m
+    alertname: AirflowTaskFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+        task_id: extract
+  - eval_time: 59m
+    alertname: AirflowDagRunFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+  - eval_time: 71m
+    alertname: AirflowTaskFailed
+  - eval_time: 71m
+    alertname: AirflowDagRunFailed
+  - eval_time: 85m
+    alertname: AirflowTaskFailed
+  - eval_time: 85m
+    alertname: AirflowDagRunFailed
+- name: lineage_failure_seen_once_before_a_gap_of_an_hour
+  interval: 30s
+  input_series:
+  - series: hai_lineage_events_total{job="statsd_exporter",instance="127.0.0.1:9102",result="failed"}
+    values: _x2 1 stale _x136 1+0x40
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 0+0x2 stale _x136 0+0x40
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x2 0 _x136 1+0x40
+  alert_rule_test:
+  - eval_time: 1m
+    alertname: LineageDeliveryFailing
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 14m
+    alertname: LineageDeliveryFailing
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 71m
+    alertname: LineageDeliveryFailing
+  - eval_time: 85m
+    alertname: LineageDeliveryFailing
+- name: failure_seen_once_before_a_gap_of_four_hours
+  interval: 30s
+  input_series:
+  - series: airflow_task_instance_finished_total{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",task_id="extract",state="failed"}
+    values: _x2 1 stale _x496 1+0x20
+  - series: airflow_dagrun_duration_seconds_count{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",state="failed"}
+    values: _x2 1 stale _x496 1+0x20
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 0+0x2 stale _x496 0+0x20
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x2 0 _x496 1+0x20
+  alert_rule_test:
+  - eval_time: 1m
+    alertname: AirflowTaskFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+        task_id: extract
+  - eval_time: 1m
+    alertname: AirflowDagRunFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+  - eval_time: 251m
+    alertname: AirflowTaskFailed
+  - eval_time: 251m
+    alertname: AirflowDagRunFailed
+  - eval_time: 259m
+    alertname: AirflowTaskFailed
+  - eval_time: 259m
+    alertname: AirflowDagRunFailed
+- name: lineage_failure_seen_once_before_a_gap_of_four_hours
+  interval: 30s
+  input_series:
+  - series: hai_lineage_events_total{job="statsd_exporter",instance="127.0.0.1:9102",result="failed"}
+    values: _x2 1 stale _x496 1+0x20
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 0+0x2 stale _x496 0+0x20
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x2 0 _x496 1+0x20
+  alert_rule_test:
+  - eval_time: 1m
+    alertname: LineageDeliveryFailing
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 251m
+    alertname: LineageDeliveryFailing
+  - eval_time: 259m
+    alertname: LineageDeliveryFailing
+- name: failure_right_after_a_restart_before_a_gap_of_an_hour
+  interval: 30s
+  input_series:
+  - series: airflow_task_instance_finished_total{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",task_id="extract",state="failed"}
+    values: 1+0x21 stale _x1 1 stale _x155 1+0x20
+  - series: airflow_dagrun_duration_seconds_count{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",state="failed"}
+    values: 1+0x21 stale _x1 1 stale _x155 1+0x20
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 0+0x21 660+0x2 stale _x155 660+0x20
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x24 0 _x155 1+0x20
+  alert_rule_test:
+  - eval_time: 13m
+    alertname: AirflowTaskFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+        task_id: extract
+  - eval_time: 13m
+    alertname: AirflowDagRunFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+  - eval_time: 91m
+    alertname: AirflowTaskFailed
+  - eval_time: 91m
+    alertname: AirflowDagRunFailed
+  - eval_time: 99m
+    alertname: AirflowTaskFailed
+  - eval_time: 99m
+    alertname: AirflowDagRunFailed
+- name: lineage_failure_right_after_a_restart_before_a_gap_of_an_hour
+  interval: 30s
+  input_series:
+  - series: hai_lineage_events_total{job="statsd_exporter",instance="127.0.0.1:9102",result="failed"}
+    values: 1+0x21 stale _x1 1 stale _x155 1+0x20
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 0+0x21 660+0x2 stale _x155 660+0x20
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x24 0 _x155 1+0x20
+  alert_rule_test:
+  - eval_time: 13m
+    alertname: LineageDeliveryFailing
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 91m
+    alertname: LineageDeliveryFailing
+  - eval_time: 99m
+    alertname: LineageDeliveryFailing
+- name: failure_during_a_gap_of_four_hours_right_after_a_restart
+  interval: 30s
+  input_series:
+  - series: airflow_task_instance_finished_total{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",task_id="extract",state="failed"}
+    values: 3+0x21 stale _x477 1+0x20
+  - series: airflow_dagrun_duration_seconds_count{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",state="failed"}
+    values: 3+0x21 stale _x477 1+0x20
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 0+0x21 660+0x2 stale _x474 660+0x20
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x24 0 _x474 1+0x20
+  alert_rule_test:
+  - eval_time: 241m
+    alertname: AirflowTaskFailed
+  - eval_time: 241m
+    alertname: AirflowDagRunFailed
+  - eval_time: 251m
+    alertname: AirflowTaskFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+        task_id: extract
+  - eval_time: 251m
+    alertname: AirflowDagRunFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+  - eval_time: 259m
+    alertname: AirflowTaskFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+        task_id: extract
+  - eval_time: 259m
+    alertname: AirflowDagRunFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+- name: lineage_failure_during_a_gap_of_four_hours_right_after_a_restart
+  interval: 30s
+  input_series:
+  - series: hai_lineage_events_total{job="statsd_exporter",instance="127.0.0.1:9102",result="failed"}
+    values: 3+0x21 stale _x477 1+0x20
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 0+0x21 660+0x2 stale _x474 660+0x20
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x24 0 _x474 1+0x20
+  alert_rule_test:
+  - eval_time: 241m
+    alertname: LineageDeliveryFailing
+  - eval_time: 251m
+    alertname: LineageDeliveryFailing
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 259m
+    alertname: LineageDeliveryFailing
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+- name: failure_seen_between_two_minutes_before_a_gap_of_four_hours
+  interval: 30s
+  input_series:
+  - series: airflow_task_instance_finished_total{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",task_id="extract",state="failed"}
+    values: _x5 1 stale _x496 1+0x20
+  - series: airflow_dagrun_duration_seconds_count{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",state="failed"}
+    values: _x5 1 stale _x496 1+0x20
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 0+0x5 stale _x496 0+0x20
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x5 0 _x496 1+0x20
+  alert_rule_test:
+  - eval_time: 2m
+    alertname: AirflowTaskFailed
+  - eval_time: 2m
+    alertname: AirflowDagRunFailed
+  - eval_time: 3m
+    alertname: AirflowTaskFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+        task_id: extract
+  - eval_time: 3m
+    alertname: AirflowDagRunFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+  - eval_time: 59m
+    alertname: AirflowTaskFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+        task_id: extract
+  - eval_time: 59m
+    alertname: AirflowDagRunFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+  - eval_time: 253m
+    alertname: AirflowTaskFailed
+  - eval_time: 253m
+    alertname: AirflowDagRunFailed
+  - eval_time: 260m
+    alertname: AirflowTaskFailed
+  - eval_time: 260m
+    alertname: AirflowDagRunFailed
+- name: lineage_failure_seen_between_two_minutes_before_a_gap_of_four_hours
+  interval: 30s
+  input_series:
+  - series: hai_lineage_events_total{job="statsd_exporter",instance="127.0.0.1:9102",result="failed"}
+    values: _x5 1 stale _x496 1+0x20
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 0+0x5 stale _x496 0+0x20
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x5 0 _x496 1+0x20
+  alert_rule_test:
+  - eval_time: 2m
+    alertname: LineageDeliveryFailing
+  - eval_time: 3m
+    alertname: LineageDeliveryFailing
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 14m
+    alertname: LineageDeliveryFailing
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 253m
+    alertname: LineageDeliveryFailing
+  - eval_time: 260m
+    alertname: LineageDeliveryFailing
+- name: failure_between_two_restarts_at_the_same_count
+  interval: 30s
+  input_series:
+  - series: airflow_task_instance_finished_total{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",task_id="extract",state="failed"}
+    values: 1+0x100 stale _x5 1+0x40 stale
+  - series: airflow_dagrun_duration_seconds_count{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",state="failed"}
+    values: 1+0x100 stale _x5 1+0x40 stale
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: -90000+0x100 3030+0x46 4440+0x200
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x348
+  alert_rule_test:
+  - eval_time: 52m
+    alertname: AirflowTaskFailed
+  - eval_time: 52m
+    alertname: AirflowDagRunFailed
+  - eval_time: 55m
+    alertname: AirflowTaskFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+        task_id: extract
+  - eval_time: 55m
+    alertname: AirflowDagRunFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+  - eval_time: 73m
+    alertname: AirflowTaskFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+        task_id: extract
+  - eval_time: 73m
+    alertname: AirflowDagRunFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+  - eval_time: 80m
+    alertname: AirflowTaskFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+        task_id: extract
+  - eval_time: 80m
+    alertname: AirflowDagRunFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+  - eval_time: 112m
+    alertname: AirflowTaskFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+        task_id: extract
+  - eval_time: 112m
+    alertname: AirflowDagRunFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+  - eval_time: 116m
+    alertname: AirflowTaskFailed
+  - eval_time: 116m
+    alertname: AirflowDagRunFailed
+  - eval_time: 130m
+    alertname: AirflowTaskFailed
+  - eval_time: 130m
+    alertname: AirflowDagRunFailed
+- name: lineage_failure_between_two_restarts_at_the_same_count
+  interval: 30s
+  input_series:
+  - series: hai_lineage_events_total{job="statsd_exporter",instance="127.0.0.1:9102",result="failed"}
+    values: 1+0x100 stale _x5 1+0x40 stale
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: -90000+0x100 3030+0x46 4440+0x200
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x348
+  alert_rule_test:
+  - eval_time: 52m
+    alertname: LineageDeliveryFailing
+  - eval_time: 55m
+    alertname: LineageDeliveryFailing
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 67m
+    alertname: LineageDeliveryFailing
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 70m
+    alertname: LineageDeliveryFailing
+  - eval_time: 80m
+    alertname: LineageDeliveryFailing
+- name: first_failure_and_a_restart_in_the_first_hour_of_prometheus
+  interval: 30s
+  input_series:
+  - series: airflow_task_instance_finished_total{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",task_id="extract",state="failed"}
+    values: _x20 1+0x30 stale
+  - series: airflow_dagrun_duration_seconds_count{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",state="failed"}
+    values: _x20 1+0x30 stale
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 0+0x50 1530+0x200
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x251
+  alert_rule_test:
+  - eval_time: 9m
+    alertname: AirflowTaskFailed
+  - eval_time: 9m
+    alertname: AirflowDagRunFailed
+  - eval_time: 11m
+    alertname: AirflowTaskFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+        task_id: extract
+  - eval_time: 11m
+    alertname: AirflowDagRunFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+  - eval_time: 30m
+    alertname: AirflowTaskFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+        task_id: extract
+  - eval_time: 30m
+    alertname: AirflowDagRunFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+  - eval_time: 59m
+    alertname: AirflowTaskFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+        task_id: extract
+  - eval_time: 59m
+    alertname: AirflowDagRunFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+  - eval_time: 69m
+    alertname: AirflowTaskFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+        task_id: extract
+  - eval_time: 69m
+    alertname: AirflowDagRunFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+  - eval_time: 71m
+    alertname: AirflowTaskFailed
+  - eval_time: 71m
+    alertname: AirflowDagRunFailed
+  - eval_time: 90m
+    alertname: AirflowTaskFailed
+  - eval_time: 90m
+    alertname: AirflowDagRunFailed
+- name: lineage_first_failure_and_a_restart_in_the_first_hour_of_prometheus
+  interval: 30s
+  input_series:
+  - series: hai_lineage_events_total{job="statsd_exporter",instance="127.0.0.1:9102",result="failed"}
+    values: _x20 1+0x30 stale
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 0+0x50 1530+0x200
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x251
+  alert_rule_test:
+  - eval_time: 9m
+    alertname: LineageDeliveryFailing
+  - eval_time: 11m
+    alertname: LineageDeliveryFailing
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 24m
+    alertname: LineageDeliveryFailing
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 27m
+    alertname: LineageDeliveryFailing
+  - eval_time: 61m
+    alertname: LineageDeliveryFailing
+- name: failed_scrapes_after_a_restart_and_a_failure_at_the_same_count
+  interval: 30s
+  input_series:
+  - series: airflow_task_instance_finished_total{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",task_id="extract",state="failed"}
+    values: 1+0x100 stale _x5 1+0x20 stale _x3 1+0x200
+  - series: airflow_dagrun_duration_seconds_count{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",state="failed"}
+    values: 1+0x100 stale _x5 1+0x20 stale _x3 1+0x200
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: -90000+0x100 3030+0x26 stale _x3 3030+0x200
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x127 0+0x3 1+0x200
+  alert_rule_test:
+  - eval_time: 52m
+    alertname: AirflowTaskFailed
+  - eval_time: 52m
+    alertname: AirflowDagRunFailed
+  - eval_time: 55m
+    alertname: AirflowTaskFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+        task_id: extract
+  - eval_time: 55m
+    alertname: AirflowDagRunFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+  - eval_time: 65m
+    alertname: AirflowTaskFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+        task_id: extract
+  - eval_time: 65m
+    alertname: AirflowDagRunFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+  - eval_time: 70m
+    alertname: AirflowTaskFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+        task_id: extract
+  - eval_time: 70m
+    alertname: AirflowDagRunFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+  - eval_time: 112m
+    alertname: AirflowTaskFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+        task_id: extract
+  - eval_time: 112m
+    alertname: AirflowDagRunFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+  - eval_time: 116m
+    alertname: AirflowTaskFailed
+  - eval_time: 116m
+    alertname: AirflowDagRunFailed
+- name: lineage_failed_scrapes_after_a_restart_and_a_failure_at_the_same_count
+  interval: 30s
+  input_series:
+  - series: hai_lineage_events_total{job="statsd_exporter",instance="127.0.0.1:9102",result="failed"}
+    values: 1+0x100 stale _x5 1+0x20 stale _x3 1+0x200
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: -90000+0x100 3030+0x26 stale _x3 3030+0x200
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x127 0+0x3 1+0x200
+  alert_rule_test:
+  - eval_time: 52m
+    alertname: LineageDeliveryFailing
+  - eval_time: 55m
+    alertname: LineageDeliveryFailing
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 65m
+    alertname: LineageDeliveryFailing
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 67m
+    alertname: LineageDeliveryFailing
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 70m
+    alertname: LineageDeliveryFailing
+- name: restart_and_a_failure_at_the_same_count_in_a_gap_of_four_hours
+  interval: 30s
+  input_series:
+  - series: airflow_task_instance_finished_total{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",task_id="extract",state="failed"}
+    values: 1+0x20 _x480 1+0x20
+  - series: airflow_dagrun_duration_seconds_count{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",state="failed"}
+    values: 1+0x20 _x480 1+0x20
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: -90000+0x20 _x480 7200+0x20
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x20 _x480 1+0x20
+  alert_rule_test:
+  - eval_time: 9m
+    alertname: AirflowTaskFailed
+  - eval_time: 9m
+    alertname: AirflowDagRunFailed
+  - eval_time: 252m
+    alertname: AirflowTaskFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+        task_id: extract
+  - eval_time: 252m
+    alertname: AirflowDagRunFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+  - eval_time: 260m
+    alertname: AirflowTaskFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+        task_id: extract
+  - eval_time: 260m
+    alertname: AirflowDagRunFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+- name: lineage_restart_and_a_failure_at_the_same_count_in_a_gap_of_four_hours
+  interval: 30s
+  input_series:
+  - series: hai_lineage_events_total{job="statsd_exporter",instance="127.0.0.1:9102",result="failed"}
+    values: 1+0x20 _x480 1+0x20
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: -90000+0x20 _x480 7200+0x20
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x20 _x480 1+0x20
+  alert_rule_test:
+  - eval_time: 9m
+    alertname: LineageDeliveryFailing
+  - eval_time: 252m
+    alertname: LineageDeliveryFailing
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 260m
+    alertname: LineageDeliveryFailing
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+- name: failed_scrape_after_a_restart_at_the_same_count
+  interval: 30s
+  input_series:
+  - series: airflow_task_instance_finished_total{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",task_id="extract",state="failed"}
+    values: 1+0x121 stale 1+0x130
+  - series: airflow_dagrun_duration_seconds_count{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",state="failed"}
+    values: 1+0x121 stale 1+0x130
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: -90000+0x120 3610 stale 3610+0x130
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x121 0 1+0x130
+  alert_rule_test:
+  - eval_time: 60m
+    alertname: AirflowTaskFailed
+  - eval_time: 60m
+    alertname: AirflowDagRunFailed
+  - eval_time: 61m
+    alertname: AirflowTaskFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+        task_id: extract
+  - eval_time: 61m
+    alertname: AirflowDagRunFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+  - eval_time: 61m30s
+    alertname: AirflowTaskFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+        task_id: extract
+  - eval_time: 61m30s
+    alertname: AirflowDagRunFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+  - eval_time: 62m
+    alertname: AirflowTaskFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+        task_id: extract
+  - eval_time: 62m
+    alertname: AirflowDagRunFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+  - eval_time: 120m
+    alertname: AirflowTaskFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+        task_id: extract
+  - eval_time: 120m
+    alertname: AirflowDagRunFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+  - eval_time: 121m
+    alertname: AirflowTaskFailed
+  - eval_time: 121m
+    alertname: AirflowDagRunFailed
+- name: lineage_failed_scrape_after_a_restart_at_the_same_count
+  interval: 30s
+  input_series:
+  - series: hai_lineage_events_total{job="statsd_exporter",instance="127.0.0.1:9102",result="failed"}
+    values: 1+0x121 stale 1+0x130
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: -90000+0x120 3610 stale 3610+0x130
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x121 0 1+0x130
+  alert_rule_test:
+  - eval_time: 60m
+    alertname: LineageDeliveryFailing
+  - eval_time: 61m
+    alertname: LineageDeliveryFailing
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 61m30s
+    alertname: LineageDeliveryFailing
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 62m
+    alertname: LineageDeliveryFailing
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 75m
+    alertname: LineageDeliveryFailing
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 76m
+    alertname: LineageDeliveryFailing
+- name: second_restart_without_the_counter_after_a_failed_scrape
+  interval: 30s
+  input_series:
+  - series: airflow_task_instance_finished_total{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",task_id="extract",state="failed"}
+    values: 1+0x121 stale
+  - series: airflow_dagrun_duration_seconds_count{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",state="failed"}
+    values: 1+0x121 stale
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: -90000+0x120 3610 stale 3670+0x130
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x121 0 1+0x130
+  alert_rule_test:
+  - eval_time: 60m
+    alertname: AirflowTaskFailed
+  - eval_time: 60m
+    alertname: AirflowDagRunFailed
+  - eval_time: 61m
+    alertname: AirflowTaskFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+        task_id: extract
+  - eval_time: 61m
+    alertname: AirflowDagRunFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+  - eval_time: 61m30s
+    alertname: AirflowTaskFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+        task_id: extract
+  - eval_time: 61m30s
+    alertname: AirflowDagRunFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+  - eval_time: 62m
+    alertname: AirflowTaskFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+        task_id: extract
+  - eval_time: 62m
+    alertname: AirflowDagRunFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+  - eval_time: 90m
+    alertname: AirflowTaskFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+        task_id: extract
+  - eval_time: 90m
+    alertname: AirflowDagRunFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+  - eval_time: 121m
+    alertname: AirflowTaskFailed
+  - eval_time: 121m
+    alertname: AirflowDagRunFailed
+- name: lineage_second_restart_without_the_counter_after_a_failed_scrape
+  interval: 30s
+  input_series:
+  - series: hai_lineage_events_total{job="statsd_exporter",instance="127.0.0.1:9102",result="failed"}
+    values: 1+0x121 stale
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: -90000+0x120 3610 stale 3670+0x130
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x121 0 1+0x130
+  alert_rule_test:
+  - eval_time: 60m
+    alertname: LineageDeliveryFailing
+  - eval_time: 61m
+    alertname: LineageDeliveryFailing
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 61m30s
+    alertname: LineageDeliveryFailing
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 62m
+    alertname: LineageDeliveryFailing
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 75m
+    alertname: LineageDeliveryFailing
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 76m
+    alertname: LineageDeliveryFailing
+- name: failure_of_one_task_beside_an_old_one
+  interval: 30s
+  input_series:
+  - series: airflow_task_instance_finished_total{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",task_id="extract",state="failed"}
+    values: 1+0x200
+  - series: airflow_task_instance_finished_total{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",task_id="load",state="failed"}
+    values: _x170 1+0x30
+  - series: airflow_dagrun_duration_seconds_count{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="raw_dag",state="failed"}
+    values: 1+0x200
+  - series: airflow_dagrun_duration_seconds_count{job="statsd_exporter",instance="127.0.0.1:9102",dag_id="train_dag",state="failed"}
+    values: _x170 1+0x30
+  - series: process_start_time_seconds{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 0+0x200
+  - series: up{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 1+0x200
+  alert_rule_test:
+  - eval_time: 90m
+    alertname: AirflowTaskFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: raw_dag
+        task_id: load
+  - eval_time: 90m
+    alertname: AirflowDagRunFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: train_dag
+- name: every_counter_of_an_answering_target_is_recorded
+  interval: 30s
+  input_series:
+  - series: up{job="statsd_exporter",instance="a"}
+    values: 1+0x60
+  - series: up{job="hai_api",instance="a"}
+    values: 1+0x60
+  - series: up{job="grafana",instance="a"}
+    values: 1+0x60
+  - series: up{job="mlflow",instance="a"}
+    values: 1+0x60
+  - series: up{job="polaris",instance="a"}
+    values: 1+0x20 0+0x20 1+0x20
+  alert_rule_test:
+  - eval_time: 0m
+    alertname: CounterEventsNotRecorded
+  - eval_time: 15m
+    alertname: CounterEventsNotRecorded
+  - eval_time: 25m
+    alertname: CounterEventsNotRecorded
+- name: alert_labels_name_what_failed
+  interval: 30s
+  input_series:
+  - series: airflow_dag_processing_import_errors{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 2+0x30
+  - series: host_state_exporter_source_up{job="host_state_exporter",instance="127.0.0.1:9103",source="ecs"}
+    values: 0+0x30
+  - series: host_state_exporter_source_up{job="host_state_exporter",instance="127.0.0.1:9103",source="disk"}
+    values: 1+0x30
+  - series: hai_openmetadata_healthy{job="host_state_exporter",instance="127.0.0.1:9103"}
+    values: 0+0x30
+  - series: redis_up{job="redis_exporter",instance="127.0.0.1:9121"}
+    values: 0+0x30
+  - series: pg_up{job="postgres_exporter",instance="127.0.0.1:9187"}
+    values: 0+0x30
+  - series: node_vmstat_oom_kill{job="node_exporter",instance="127.0.0.1:9100"}
+    values: 3+0x20 4+0x10
+  - series: hai_service_tasks_desired{job="host_state_exporter",instance="127.0.0.1:9103",service="mlflow"}
+    values: 1+0x30
+  - series: hai_service_tasks_running{job="host_state_exporter",instance="127.0.0.1:9103",service="mlflow"}
+    values: 0+0x30
+  - series: hai_service_tasks_desired{job="host_state_exporter",instance="127.0.0.1:9103",service="redis"}
+    values: 1+0x30
+  - series: hai_service_tasks_running{job="host_state_exporter",instance="127.0.0.1:9103",service="redis"}
+    values: 1+0x30
+  - series: hai_service_tasks_desired{job="host_state_exporter",instance="127.0.0.1:9103",service="polaris"}
+    values: 0+0x30
+  - series: hai_service_tasks_running{job="host_state_exporter",instance="127.0.0.1:9103",service="polaris"}
+    values: 0+0x30
+  - series: hai_service_probe_up{job="host_state_exporter",instance="127.0.0.1:9103",probe="mlflow",service="mlflow"}
+    values: 0+0x30
+  - series: hai_service_probe_up{job="host_state_exporter",instance="127.0.0.1:9103",probe="redis",service="redis"}
+    values: 1+0x30
+  - series: hai_service_probe_up{job="host_state_exporter",instance="127.0.0.1:9103",probe="polaris",service="polaris"}
+    values: 0+0x30
+  - series: hai_host_disk_free_bytes{job="host_state_exporter",instance="127.0.0.1:9103",volume="scratch"}
+    values: 14+0x30
+  - series: hai_host_disk_total_bytes{job="host_state_exporter",instance="127.0.0.1:9103",volume="scratch"}
+    values: 100+0x30
+  - series: hai_host_disk_free_bytes{job="host_state_exporter",instance="127.0.0.1:9103",volume="data"}
+    values: 9+0x30
+  - series: hai_host_disk_total_bytes{job="host_state_exporter",instance="127.0.0.1:9103",volume="data"}
+    values: 100+0x30
+  - series: hai_host_disk_free_bytes{job="host_state_exporter",instance="127.0.0.1:9103",volume="root"}
+    values: 14+0x30
+  - series: hai_host_disk_total_bytes{job="host_state_exporter",instance="127.0.0.1:9103",volume="root"}
+    values: 100+0x30
+  - series: hai_opensearch_cluster_status{job="host_state_exporter",instance="127.0.0.1:9103"}
+    values: 2+0x30
+  - series: hai_bootstrap_task_last_exit_code{job="host_state_exporter",instance="127.0.0.1:9103",task="polaris_bootstrap"}
+    values: 1+0x30
+  - series: hai_bootstrap_task_last_exit_code{job="host_state_exporter",instance="127.0.0.1:9103",task="airflow_init"}
+    values: 0+0x30
+  alert_rule_test:
+  - eval_time: 15m
+    alertname: AirflowDagImportErrors
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 15m
+    alertname: HostStateSourceDown
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        source: ecs
+  - eval_time: 15m
+    alertname: OpenMetadataUnhealthy
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 15m
+    alertname: RedisDown
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+  - eval_time: 15m
+    alertname: PostgresDown
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+  - eval_time: 15m
+    alertname: HostOomKill
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+  - eval_time: 15m
+    alertname: ServiceTasksMissing
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        service: mlflow
+  - eval_time: 15m
+    alertname: ServiceHealthDown
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        service: mlflow
+  - eval_time: 15m
+    alertname: ScratchDiskLow
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 15m
+    alertname: DataDiskLow
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+  - eval_time: 15m
+    alertname: RootDiskLow
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+  - eval_time: 15m
+    alertname: OpenSearchClusterRed
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+  - eval_time: 15m
+    alertname: BootstrapTaskFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        task: polaris_bootstrap
+  - eval_time: 15m
+    alertname: OpenSearchClusterYellow
+- name: healthy_host_stays_silent
+  interval: 30s
+  input_series:
+  - series: airflow_dag_processing_import_errors{job="statsd_exporter",instance="127.0.0.1:9102"}
+    values: 0+0x30
+  - series: host_state_exporter_source_up{job="host_state_exporter",instance="127.0.0.1:9103",source="ecs"}
+    values: 1+0x30
+  - series: host_state_exporter_source_up{job="host_state_exporter",instance="127.0.0.1:9103",source="disk"}
+    values: 1+0x30
+  - series: hai_openmetadata_healthy{job="host_state_exporter",instance="127.0.0.1:9103"}
+    values: 1+0x30
+  - series: redis_up{job="redis_exporter",instance="127.0.0.1:9121"}
+    values: 1+0x30
+  - series: pg_up{job="postgres_exporter",instance="127.0.0.1:9187"}
+    values: 1+0x30
+  - series: node_vmstat_oom_kill{job="node_exporter",instance="127.0.0.1:9100"}
+    values: 3+0x30
+  - series: hai_service_tasks_desired{job="host_state_exporter",instance="127.0.0.1:9103",service="mlflow"}
+    values: 1+0x30
+  - series: hai_service_tasks_running{job="host_state_exporter",instance="127.0.0.1:9103",service="mlflow"}
+    values: 1+0x30
+  - series: hai_service_tasks_desired{job="host_state_exporter",instance="127.0.0.1:9103",service="redis"}
+    values: 1+0x30
+  - series: hai_service_tasks_running{job="host_state_exporter",instance="127.0.0.1:9103",service="redis"}
+    values: 1+0x30
+  - series: hai_service_tasks_desired{job="host_state_exporter",instance="127.0.0.1:9103",service="polaris"}
+    values: 0+0x30
+  - series: hai_service_tasks_running{job="host_state_exporter",instance="127.0.0.1:9103",service="polaris"}
+    values: 0+0x30
+  - series: hai_service_probe_up{job="host_state_exporter",instance="127.0.0.1:9103",probe="mlflow",service="mlflow"}
+    values: 1+0x30
+  - series: hai_service_probe_up{job="host_state_exporter",instance="127.0.0.1:9103",probe="redis",service="redis"}
+    values: 1+0x30
+  - series: hai_service_probe_up{job="host_state_exporter",instance="127.0.0.1:9103",probe="polaris",service="polaris"}
+    values: 0+0x30
+  - series: hai_host_disk_free_bytes{job="host_state_exporter",instance="127.0.0.1:9103",volume="scratch"}
+    values: 50+0x30
+  - series: hai_host_disk_total_bytes{job="host_state_exporter",instance="127.0.0.1:9103",volume="scratch"}
+    values: 100+0x30
+  - series: hai_host_disk_free_bytes{job="host_state_exporter",instance="127.0.0.1:9103",volume="data"}
+    values: 50+0x30
+  - series: hai_host_disk_total_bytes{job="host_state_exporter",instance="127.0.0.1:9103",volume="data"}
+    values: 100+0x30
+  - series: hai_host_disk_free_bytes{job="host_state_exporter",instance="127.0.0.1:9103",volume="root"}
+    values: 50+0x30
+  - series: hai_host_disk_total_bytes{job="host_state_exporter",instance="127.0.0.1:9103",volume="root"}
+    values: 100+0x30
+  - series: hai_opensearch_cluster_status{job="host_state_exporter",instance="127.0.0.1:9103"}
+    values: 0+0x30
+  - series: hai_bootstrap_task_last_exit_code{job="host_state_exporter",instance="127.0.0.1:9103",task="polaris_bootstrap"}
+    values: 0+0x30
+  - series: hai_bootstrap_task_last_exit_code{job="host_state_exporter",instance="127.0.0.1:9103",task="airflow_init"}
+    values: 0+0x30
+  alert_rule_test:
+  - eval_time: 15m
+    alertname: AirflowDagImportErrors
+  - eval_time: 15m
+    alertname: HostStateSourceDown
+  - eval_time: 15m
+    alertname: OpenMetadataUnhealthy
+  - eval_time: 15m
+    alertname: RedisDown
+  - eval_time: 15m
+    alertname: PostgresDown
+  - eval_time: 15m
+    alertname: HostOomKill
+  - eval_time: 15m
+    alertname: ServiceTasksMissing
+  - eval_time: 15m
+    alertname: ServiceHealthDown
+  - eval_time: 15m
+    alertname: ScratchDiskLow
+  - eval_time: 15m
+    alertname: DataDiskLow
+  - eval_time: 15m
+    alertname: RootDiskLow
+  - eval_time: 15m
+    alertname: OpenSearchClusterRed
+  - eval_time: 15m
+    alertname: BootstrapTaskFailed
+- name: one_exporter_of_two_reports_the_failure
+  interval: 30s
+  input_series:
+  - series: hai_service_tasks_running{job="host_state_exporter",instance="127.0.0.1:9103",service="mlflow"}
+    values: 0+0x30
+  - series: hai_service_tasks_running{job="host_state_exporter",instance="127.0.0.2:9103",service="mlflow"}
+    values: 1+0x30
+  - series: hai_service_tasks_desired{job="host_state_exporter",instance="127.0.0.1:9103",service="mlflow"}
+    values: 1+0x30
+  - series: hai_service_tasks_desired{job="host_state_exporter",instance="127.0.0.2:9103",service="mlflow"}
+    values: 1+0x30
+  - series: hai_service_probe_up{job="host_state_exporter",instance="127.0.0.1:9103",probe="mlflow",service="mlflow"}
+    values: 0+0x30
+  - series: hai_service_probe_up{job="host_state_exporter",instance="127.0.0.2:9103",probe="mlflow",service="mlflow"}
+    values: 1+0x30
+  - series: hai_host_disk_free_bytes{job="host_state_exporter",instance="127.0.0.1:9103",volume="scratch"}
+    values: 5+0x30
+  - series: hai_host_disk_free_bytes{job="host_state_exporter",instance="127.0.0.2:9103",volume="scratch"}
+    values: 30+0x30
+  - series: hai_host_disk_total_bytes{job="host_state_exporter",instance="127.0.0.1:9103",volume="scratch"}
+    values: 100+0x30
+  - series: hai_host_disk_total_bytes{job="host_state_exporter",instance="127.0.0.2:9103",volume="scratch"}
+    values: 100+0x30
+  - series: hai_host_disk_free_bytes{job="host_state_exporter",instance="127.0.0.1:9103",volume="data"}
+    values: 5+0x30
+  - series: hai_host_disk_free_bytes{job="host_state_exporter",instance="127.0.0.2:9103",volume="data"}
+    values: 30+0x30
+  - series: hai_host_disk_total_bytes{job="host_state_exporter",instance="127.0.0.1:9103",volume="data"}
+    values: 100+0x30
+  - series: hai_host_disk_total_bytes{job="host_state_exporter",instance="127.0.0.2:9103",volume="data"}
+    values: 100+0x30
+  - series: hai_host_disk_free_bytes{job="host_state_exporter",instance="127.0.0.1:9103",volume="root"}
+    values: 5+0x30
+  - series: hai_host_disk_free_bytes{job="host_state_exporter",instance="127.0.0.2:9103",volume="root"}
+    values: 30+0x30
+  - series: hai_host_disk_total_bytes{job="host_state_exporter",instance="127.0.0.1:9103",volume="root"}
+    values: 100+0x30
+  - series: hai_host_disk_total_bytes{job="host_state_exporter",instance="127.0.0.2:9103",volume="root"}
+    values: 100+0x30
+  - series: hai_opensearch_cluster_status{job="host_state_exporter",instance="127.0.0.1:9103"}
+    values: 1+0x30
+  - series: hai_opensearch_cluster_status{job="host_state_exporter",instance="127.0.0.2:9103"}
+    values: 2+0x30
+  - series: hai_bootstrap_task_last_exit_code{job="host_state_exporter",instance="127.0.0.1:9103",task="polaris_bootstrap"}
+    values: -1+0x30
+  - series: hai_bootstrap_task_last_exit_code{job="host_state_exporter",instance="127.0.0.2:9103",task="polaris_bootstrap"}
+    values: 0+0x30
+  - series: host_state_exporter_source_up{job="host_state_exporter",instance="127.0.0.1:9103",source="ecs"}
+    values: 0+0x30
+  - series: host_state_exporter_source_up{job="host_state_exporter",instance="127.0.0.2:9103",source="ecs"}
+    values: 1+0x30
+  alert_rule_test:
+  - eval_time: 15m
+    alertname: ServiceTasksMissing
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        service: mlflow
+  - eval_time: 15m
+    alertname: ServiceHealthDown
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        service: mlflow
+  - eval_time: 15m
+    alertname: ScratchDiskLow
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 15m
+    alertname: DataDiskLow
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+  - eval_time: 15m
+    alertname: RootDiskLow
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+  - eval_time: 15m
+    alertname: OpenSearchClusterRed
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+  - eval_time: 15m
+    alertname: OpenSearchClusterYellow
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 15m
+    alertname: BootstrapTaskFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        task: polaris_bootstrap
+  - eval_time: 15m
+    alertname: HostStateSourceDown
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        source: ecs
+- name: setup_task_that_never_ran
+  interval: 30s
+  input_series:
+  - series: hai_bootstrap_task_last_exit_code{job="host_state_exporter",instance="127.0.0.1:9103",task="polaris_bootstrap"}
+    values: -1+0x30
+  alert_rule_test:
+  - eval_time: 15m
+    alertname: BootstrapTaskFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        task: polaris_bootstrap
+- name: one_model_api_of_two_fails
+  interval: 30s
+  input_series:
+  - series: hai_api_requests_total{job="hai_api",instance="127.0.0.1:8000",status="200"}
+    values: 0+1x30
+  - series: hai_api_requests_total{job="hai_api",instance="127.0.0.1:8000",status="500"}
+    values: 0+9x30
+  - series: hai_api_request_duration_seconds_bucket{job="hai_api",instance="127.0.0.1:8000",le="1"}
+    values: 0+0x30
+  - series: hai_api_request_duration_seconds_bucket{job="hai_api",instance="127.0.0.1:8000",le="5"}
+    values: 0+10x30
+  - series: hai_api_request_duration_seconds_bucket{job="hai_api",instance="127.0.0.1:8000",le="+Inf"}
+    values: 0+10x30
+  - series: hai_api_marker_state{job="hai_api",instance="127.0.0.1:8000",feature_set="m1",state="ready"}
+    values: 0+0x30
+  - series: hai_api_requests_total{job="hai_api",instance="127.0.0.2:8000",status="200"}
+    values: 0+1000x30
+  - series: hai_api_requests_total{job="hai_api",instance="127.0.0.2:8000",status="500"}
+    values: 0+0x30
+  - series: hai_api_request_duration_seconds_bucket{job="hai_api",instance="127.0.0.2:8000",le="1"}
+    values: 0+1000x30
+  - series: hai_api_request_duration_seconds_bucket{job="hai_api",instance="127.0.0.2:8000",le="5"}
+    values: 0+1000x30
+  - series: hai_api_request_duration_seconds_bucket{job="hai_api",instance="127.0.0.2:8000",le="+Inf"}
+    values: 0+1000x30
+  - series: hai_api_marker_state{job="hai_api",instance="127.0.0.2:8000",feature_set="m1",state="ready"}
+    values: 1+0x30
+  - series: up{job="hai_api",instance="127.0.0.1:8000"}
+    values: 1+0x30
+  - series: up{job="hai_api",instance="127.0.0.2:8000"}
+    values: 1+0x30
+  alert_rule_test:
+  - eval_time: 15m
+    alertname: ApiErrorRateHigh
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 15m
+    alertname: ApiLatencyHigh
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 15m
+    alertname: ApiOnlineStoreNotReady
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+        feature_set: m1
+- name: first_server_error_of_the_model_api
+  interval: 30s
+  input_series:
+  - series: hai_api_requests_total{job="hai_api",instance="127.0.0.1:8000",route="/v1/predict",method="POST",status="500"}
+    values: 1+0x20
+  - series: hai_api_requests_total{job="hai_api",instance="127.0.0.1:8000",route="/v1/predict",method="POST",status="503"}
+    values: _x8 1+0x12
+  - series: hai_api_requests_total{job="hai_api",instance="127.0.0.1:8000",route="/v1/predict",method="POST",status="200"}
+    values: 1+1x20
+  - series: process_start_time_seconds{job="hai_api",instance="127.0.0.1:8000"}
+    values: -90000+0x20
+  - series: up{job="hai_api",instance="127.0.0.1:8000"}
+    values: 1+0x20
+  alert_rule_test:
+  - eval_time: 3m
+    alertname: ApiErrorRateHigh
+  - eval_time: 5m
+    alertname: ApiErrorRateHigh
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 8m
+    alertname: ApiErrorRateHigh
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 10m
+    alertname: ApiErrorRateHigh
+- name: one_server_error_of_the_model_api_in_a_hundred_requests
+  interval: 30s
+  input_series:
+  - series: hai_api_requests_total{job="hai_api",instance="127.0.0.1:8000",route="/v1/predict",method="POST",status="503"}
+    values: _x8 1+0x12
+  - series: hai_api_requests_total{job="hai_api",instance="127.0.0.1:8000",route="/v1/predict",method="POST",status="200"}
+    values: 1+10x20
+  - series: process_start_time_seconds{job="hai_api",instance="127.0.0.1:8000"}
+    values: -90000+0x20
+  - series: up{job="hai_api",instance="127.0.0.1:8000"}
+    values: 1+0x20
+  alert_rule_test:
+  - eval_time: 5m
+    alertname: ApiErrorRateHigh
+- name: old_server_errors_and_a_restart_of_the_model_api
+  interval: 30s
+  input_series:
+  - series: hai_api_requests_total{job="hai_api",instance="127.0.0.1:8000",route="/v1/predict",method="POST",status="500"}
+    values: 7+0x30 stale
+  - series: hai_api_requests_total{job="hai_api",instance="127.0.0.1:8000",route="/v1/predict",method="POST",status="200"}
+    values: 9+1x30 stale 1+1x20
+  - series: process_start_time_seconds{job="hai_api",instance="127.0.0.1:8000"}
+    values: -90000+0x30 stale 925+0x20
+  - series: up{job="hai_api",instance="127.0.0.1:8000"}
+    values: 1+0x30 0 1+0x20
+  alert_rule_test:
+  - eval_time: 15m
+    alertname: ApiErrorRateHigh
+  - eval_time: 17m
+    alertname: ApiErrorRateHigh
+  - eval_time: 20m
+    alertname: ApiErrorRateHigh
+- name: healthy_model_apis_stay_silent
+  interval: 30s
+  input_series:
+  - series: hai_api_requests_total{job="hai_api",instance="127.0.0.2:8000",status="200"}
+    values: 0+1000x30
+  - series: hai_api_requests_total{job="hai_api",instance="127.0.0.2:8000",status="500"}
+    values: 0+0x30
+  - series: hai_api_request_duration_seconds_bucket{job="hai_api",instance="127.0.0.2:8000",le="1"}
+    values: 0+1000x30
+  - series: hai_api_request_duration_seconds_bucket{job="hai_api",instance="127.0.0.2:8000",le="5"}
+    values: 0+1000x30
+  - series: hai_api_request_duration_seconds_bucket{job="hai_api",instance="127.0.0.2:8000",le="+Inf"}
+    values: 0+1000x30
+  - series: hai_api_marker_state{job="hai_api",instance="127.0.0.2:8000",feature_set="m1",state="ready"}
+    values: 1+0x30
+  - series: up{job="hai_api",instance="127.0.0.2:8000"}
+    values: 1+0x30
+  alert_rule_test:
+  - eval_time: 15m
+    alertname: ApiErrorRateHigh
+  - eval_time: 15m
+    alertname: ApiLatencyHigh
+  - eval_time: 15m
+    alertname: ApiOnlineStoreNotReady
+- name: yellow_search_cluster
+  interval: 30s
+  input_series:
+  - series: hai_opensearch_cluster_status{job="host_state_exporter",instance="127.0.0.1:9103"}
+    values: 1+0x30
+  alert_rule_test:
+  - eval_time: 15m
+    alertname: OpenSearchClusterYellow
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 15m
+    alertname: OpenSearchClusterRed
+- name: problem_of_the_newest_run
+  interval: 30s
+  input_series:
+  - series: hai_publisher_files_missing{job="publisher",phase="run",outcome="failed",run_kind="retry"}
+    values: 3+0x30
+  - series: hai_job_finish_timestamp_seconds{job="publisher",phase="run",outcome="failed"}
+    values: 200+0x30
+  - series: hai_publisher_files_missing{job="publisher",phase="run",outcome="succeeded",run_kind="retry"}
+    values: 0+0x30
+  - series: hai_job_finish_timestamp_seconds{job="publisher",phase="run",outcome="succeeded"}
+    values: 100+0x30
+  - series: hai_bronze_stage_skipped_tables{job="bronze",phase="stage",outcome="failed"}
+    values: 2+0x30
+  - series: hai_job_finish_timestamp_seconds{job="bronze",phase="stage",outcome="failed"}
+    values: 200+0x30
+  - series: hai_bronze_stage_skipped_tables{job="bronze",phase="stage",outcome="succeeded"}
+    values: 0+0x30
+  - series: hai_job_finish_timestamp_seconds{job="bronze",phase="stage",outcome="succeeded"}
+    values: 100+0x30
+  - series: hai_promotion_notice{job="promote",phase="notify",model_set="m2",outcome="failed",hai_type="HAI_1",verdict="rolled_back"}
+    values: 1+0x30
+  - series: hai_job_finish_timestamp_seconds{job="promote",phase="notify",model_set="m2",outcome="failed"}
+    values: 200+0x30
+  - series: hai_job_finish_timestamp_seconds{job="promote",phase="notify",model_set="m2",outcome="succeeded"}
+    values: 100+0x30
+  alert_rule_test:
+  - eval_time: 15m
+    alertname: PublisherFilesMissingAfterRetry
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 15m
+    alertname: BronzeStageSkippedTables
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 15m
+    alertname: PromotionRolledBack
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        hai_type: HAI_1
+- name: problem_of_an_older_run_stays_silent
+  interval: 30s
+  input_series:
+  - series: hai_publisher_files_missing{job="publisher",phase="run",outcome="failed",run_kind="retry"}
+    values: 3+0x30
+  - series: hai_job_finish_timestamp_seconds{job="publisher",phase="run",outcome="failed"}
+    values: 100+0x30
+  - series: hai_publisher_files_missing{job="publisher",phase="run",outcome="succeeded",run_kind="retry"}
+    values: 0+0x30
+  - series: hai_job_finish_timestamp_seconds{job="publisher",phase="run",outcome="succeeded"}
+    values: 200+0x30
+  - series: hai_bronze_stage_skipped_tables{job="bronze",phase="stage",outcome="failed"}
+    values: 2+0x30
+  - series: hai_job_finish_timestamp_seconds{job="bronze",phase="stage",outcome="failed"}
+    values: 100+0x30
+  - series: hai_bronze_stage_skipped_tables{job="bronze",phase="stage",outcome="succeeded"}
+    values: 0+0x30
+  - series: hai_job_finish_timestamp_seconds{job="bronze",phase="stage",outcome="succeeded"}
+    values: 200+0x30
+  - series: hai_promotion_notice{job="promote",phase="notify",model_set="m2",outcome="failed",hai_type="HAI_1",verdict="rolled_back"}
+    values: 1+0x30
+  - series: hai_job_finish_timestamp_seconds{job="promote",phase="notify",model_set="m2",outcome="failed"}
+    values: 100+0x30
+  - series: hai_job_finish_timestamp_seconds{job="promote",phase="notify",model_set="m2",outcome="succeeded"}
+    values: 200+0x30
+  alert_rule_test:
+  - eval_time: 15m
+    alertname: PublisherFilesMissingAfterRetry
+  - eval_time: 15m
+    alertname: BronzeStageSkippedTables
+  - eval_time: 15m
+    alertname: PromotionRolledBack
+- name: drift_of_two_models_names_each_model
+  interval: 30s
+  input_series:
+  - series: hai_drift_triggered{job="drift",phase="check",model_set="m1",outcome="succeeded",hai_type="HAI_1"}
+    values: 1+0x30
+  - series: hai_job_finish_timestamp_seconds{job="drift",phase="check",model_set="m1",outcome="succeeded"}
+    values: 100+0x30
+  - series: hai_drift_triggered{job="drift",phase="check",model_set="m2",outcome="succeeded",hai_type="HAI_1"}
+    values: 1+0x30
+  - series: hai_job_finish_timestamp_seconds{job="drift",phase="check",model_set="m2",outcome="succeeded"}
+    values: 200+0x30
+  alert_rule_test:
+  - eval_time: 15m
+    alertname: DriftTriggered
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        job: drift
+        phase: check
+        model_set: m1
+        outcome: succeeded
+        hai_type: HAI_1
+    - exp_labels:
+        severity: warning
+        job: drift
+        phase: check
+        model_set: m2
+        outcome: succeeded
+        hai_type: HAI_1
+- name: drift_of_one_model_outlives_the_check_of_the_next
+  interval: 30s
+  input_series:
+  - series: hai_drift_triggered{job="drift",phase="check",model_set="m1",outcome="succeeded",hai_type="HAI_1"}
+    values: 1+0x30
+  - series: hai_job_finish_timestamp_seconds{job="drift",phase="check",model_set="m1",outcome="succeeded"}
+    values: 100+0x30
+  - series: hai_drift_triggered{job="drift",phase="check",model_set="m2",outcome="succeeded",hai_type="HAI_1"}
+    values: 0+0x30
+  - series: hai_job_finish_timestamp_seconds{job="drift",phase="check",model_set="m2",outcome="succeeded"}
+    values: 200+0x30
+  alert_rule_test:
+  - eval_time: 15m
+    alertname: DriftTriggered
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        job: drift
+        phase: check
+        model_set: m1
+        outcome: succeeded
+        hai_type: HAI_1
+- name: no_drift
+  interval: 30s
+  input_series:
+  - series: hai_drift_triggered{job="drift",phase="check",model_set="m1",outcome="succeeded",hai_type="HAI_1"}
+    values: 0+0x30
+  - series: hai_job_finish_timestamp_seconds{job="drift",phase="check",model_set="m1",outcome="succeeded"}
+    values: 100+0x30
+  - series: hai_drift_triggered{job="drift",phase="check",model_set="m2",outcome="succeeded",hai_type="HAI_1"}
+    values: 0+0x30
+  - series: hai_job_finish_timestamp_seconds{job="drift",phase="check",model_set="m2",outcome="succeeded"}
+    values: 200+0x30
+  alert_rule_test:
+  - eval_time: 15m
+    alertname: DriftTriggered

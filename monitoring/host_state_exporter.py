@@ -15,7 +15,7 @@ and a sample outside it is dropped.
 Environment: ``ECS_CLUSTER``, ``AWS_REGION``, ``HAI_LAUNCH_HOST_JOB_CAP_MIB`` (the value the launch preflight reads) and ``OM_HEALTH_URL``.
 Optional: ``EVIDENTLY_UI_ENABLED`` (true or false, default false: the Evidently UI probe on 8600 is reported disabled while false),
 ``OPENSEARCH_HEALTH_URL`` (the OpenSearch cluster status source exists only when set) and ``BOOTSTRAP_TASKS`` (comma-separated names of the one-shot
-tasks whose last exit code and stop time are read from ECS).
+tasks whose last exit code and stop time are read from ECS). ``HOST_ROOT_PATH`` names a folder on the root volume of the host, whose size is then read too.
 """
 
 from __future__ import annotations
@@ -57,7 +57,7 @@ LABEL_VALUES: dict[str, Callable[[str], bool]] = {
     "service": lambda value: NAME.fullmatch(value) is not None,
     "probe": lambda value: NAME.fullmatch(value) is not None,
     "stop_code": lambda value: value in (*STOP_CODES, "other"),
-    "volume": lambda value: value in ("data", "scratch"),
+    "volume": lambda value: value in ("data", "scratch", "root"),
     "task": lambda value: value in BOOTSTRAP_TASK_NAMES,
 }
 STOPPED_WINDOW = timedelta(hours=1)
@@ -146,6 +146,7 @@ class Settings:
     service_names: ServiceNames = ServiceNames()
     data_path: str = ""
     scratch_path: str = ""
+    root_path: str = ""
     evidently_ui: bool = False
     opensearch_url: str = ""
     bootstrap_tasks: tuple[str, ...] = ()
@@ -169,11 +170,12 @@ def settings(environ: Mapping[str, str]) -> Settings:
         if not re.fullmatch(r"[A-Za-z0-9_-]{0,100}", value):
             raise ValueError(f"{name} may hold letters, digits, dashes and underscores only")
     names = ServiceNames(ends["ECS_SERVICE_PREFIX"], ends["ECS_SERVICE_SUFFIX"])
-    paths = {name: environ.get(name, "") for name in ("HOST_DATA_PATH", "HOST_SCRATCH_PATH")}
+    paths = {name: environ.get(name, "") for name in ("HOST_DATA_PATH", "HOST_SCRATCH_PATH", "HOST_ROOT_PATH")}
     for name, value in paths.items():
         if value and (not PATH.fullmatch(value) or ".." in value.split("/")):
             raise ValueError(f"{name} must be an absolute path without a parent step")
-    return Settings(cluster, region, int(cap) if cap else None, url, names, paths["HOST_DATA_PATH"], paths["HOST_SCRATCH_PATH"], *gap_settings(environ))
+    data, scratch, root = paths["HOST_DATA_PATH"], paths["HOST_SCRATCH_PATH"], paths["HOST_ROOT_PATH"]
+    return Settings(cluster, region, int(cap) if cap else None, url, names, data, scratch, root, *gap_settings(environ))
 
 
 def gap_settings(environ: Mapping[str, str]) -> tuple[bool, str, tuple[str, ...]]:
@@ -470,7 +472,7 @@ def device_of(path: str) -> int:
 
 
 def disk_samples(paths: Mapping[str, str], usage: Callable[[str], tuple[int, int, int]] = disk_usage, device: Callable[[str], int] = device_of) -> list[Sample]:
-    """Free and total bytes of the data volume and of the job scratch folder, and whether the scratch folder has a volume of its own."""
+    """Free and total bytes of the volume of each named folder, and whether the scratch folder has a volume of its own."""
     samples: list[Sample] = []
     try:
         for volume, path in paths.items():
@@ -525,7 +527,7 @@ def mlflow_relay(url: str, login_phrase: str, timeout: float = PROBE_TIMEOUT_SEC
 
 
 def collectors(configured: Settings, ecs: Any) -> dict[str, Callable[[], list[Sample]]]:
-    """The sources of one exporter: the disk source exists only when both folders are named."""
+    """The sources of one exporter: the disk source exists only when the data and scratch folders are named, and reads the root volume when its folder is."""
     found: dict[str, Callable[[], list[Sample]]] = {
         "host": lambda: host_samples(ecs, configured.cluster, configured.job_cap_mib),
         "services": lambda: service_samples(ecs, configured.cluster, configured.service_names),
@@ -538,7 +540,8 @@ def collectors(configured: Settings, ecs: Any) -> dict[str, Callable[[], list[Sa
         memory = BootstrapMemory()
         found["bootstrap"] = lambda: bootstrap_samples(ecs, configured.cluster, configured.service_names, configured.bootstrap_tasks, memory)
     if configured.data_path and configured.scratch_path:
-        found["disk"] = lambda: disk_samples({"data": configured.data_path, "scratch": configured.scratch_path})
+        volumes = {"data": configured.data_path, "scratch": configured.scratch_path, **({"root": configured.root_path} if configured.root_path else {})}
+        found["disk"] = lambda: disk_samples(volumes)
     return found
 
 

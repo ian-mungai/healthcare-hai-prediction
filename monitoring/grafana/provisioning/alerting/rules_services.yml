@@ -17,7 +17,7 @@ groups:
             datasourceUid: hai_prometheus
             model:
               refId: A
-              expr: 'hai_service_tasks_running < bool hai_service_tasks_desired'
+              expr: 'max by (service) (hai_service_tasks_running < bool hai_service_tasks_desired)'
               instant: true
               intervalMs: 1000
               maxDataPoints: 43200
@@ -61,7 +61,7 @@ groups:
             datasourceUid: hai_prometheus
             model:
               refId: A
-              expr: '(hai_service_probe_up == bool 0) * on (service) group_left () (hai_service_tasks_desired > bool 0)'
+              expr: 'max by (service) ((hai_service_probe_up == bool 0) * on (instance, service) group_left () (hai_service_tasks_desired > bool 0))'
               instant: true
               intervalMs: 1000
               maxDataPoints: 43200
@@ -105,7 +105,7 @@ groups:
             datasourceUid: hai_prometheus
             model:
               refId: A
-              expr: 'sum by (service) (hai_service_tasks_stopped_recent{stop_code!="UserInitiated"}) > bool 2'
+              expr: 'max by (service) (sum by (instance, service) (hai_service_tasks_stopped_recent{stop_code!="UserInitiated"}) > bool 2)'
               instant: true
               intervalMs: 1000
               maxDataPoints: 43200
@@ -148,7 +148,7 @@ groups:
             datasourceUid: hai_prometheus
             model:
               refId: A
-              expr: '(hai_host_disk_free_bytes{volume="scratch"} / hai_host_disk_total_bytes{volume="scratch"}) < bool 0.15'
+              expr: 'max(hai_host_disk_free_bytes{volume="scratch"} / hai_host_disk_total_bytes{volume="scratch"} < bool 0.15)'
               instant: true
               intervalMs: 1000
               maxDataPoints: 43200
@@ -192,7 +192,7 @@ groups:
             datasourceUid: hai_prometheus
             model:
               refId: A
-              expr: '(hai_host_disk_free_bytes{volume="data"} / hai_host_disk_total_bytes{volume="data"}) < bool 0.10'
+              expr: 'max(hai_host_disk_free_bytes{volume="data"} / hai_host_disk_total_bytes{volume="data"} < bool 0.10)'
               instant: true
               intervalMs: 1000
               maxDataPoints: 43200
@@ -227,6 +227,50 @@ groups:
           next_step: 'Free space on the data volume or grow it now.'
           dashboard: 'HAI services and disk'
 
+      - uid: root_disk_low
+        title: RootDiskLow
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 900, to: 0}
+            datasourceUid: hai_prometheus
+            model:
+              refId: A
+              expr: 'max(hai_host_disk_free_bytes{volume="root"} / hai_host_disk_total_bytes{volume="root"} < bool 0.15)'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings: {mode: dropNN}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: gt, params: [0]}
+        noDataState: OK
+        execErrState: Error
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: The root volume of the host has less than 15 percent free. It holds the container images.
+          headline: 'Root disk is low'
+          recovered: 'The root volume reports at least 15 percent free or reports nothing.'
+          resolved_affects: 'A task that had to pull an image while the volume was low may have failed to start.'
+          resolved_next: 'Open the HAI services and disk dashboard and check that every service runs. Then check the recent job runs in Airflow.'
+          affects: 'An image pull may fail for lack of space, so a service or a job may not start.'
+          next_step: 'Remove unused container images on the host now.'
+          dashboard: 'HAI services and disk'
+
       - uid: opensearch_cluster_red
         title: OpenSearchClusterRed
         condition: C
@@ -236,7 +280,7 @@ groups:
             datasourceUid: hai_prometheus
             model:
               refId: A
-              expr: 'hai_opensearch_cluster_status == bool 2'
+              expr: 'max(hai_opensearch_cluster_status == bool 2)'
               instant: true
               intervalMs: 1000
               maxDataPoints: 43200
@@ -280,7 +324,7 @@ groups:
             datasourceUid: hai_prometheus
             model:
               refId: A
-              expr: 'hai_opensearch_cluster_status == bool 1'
+              expr: 'max(hai_opensearch_cluster_status == bool 1)'
               instant: true
               intervalMs: 1000
               maxDataPoints: 43200
@@ -324,7 +368,7 @@ groups:
             datasourceUid: hai_prometheus
             model:
               refId: A
-              expr: 'hai_bootstrap_task_last_exit_code != bool 0'
+              expr: 'max by (task) (hai_bootstrap_task_last_exit_code != bool 0)'
               instant: true
               intervalMs: 1000
               maxDataPoints: 43200

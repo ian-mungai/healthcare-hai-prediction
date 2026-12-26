@@ -193,7 +193,7 @@ groups:
             datasourceUid: hai_prometheus
             model:
               refId: A
-              expr: 'redis_up == bool 0'
+              expr: 'max(redis_up == bool 0)'
               instant: true
               intervalMs: 1000
               maxDataPoints: 43200
@@ -281,7 +281,7 @@ groups:
             datasourceUid: hai_prometheus
             model:
               refId: A
-              expr: 'pg_up == bool 0'
+              expr: 'max(pg_up == bool 0)'
               instant: true
               intervalMs: 1000
               maxDataPoints: 43200
@@ -369,7 +369,7 @@ groups:
             datasourceUid: hai_prometheus
             model:
               refId: A
-              expr: 'increase(node_vmstat_oom_kill[1h]) > bool 0'
+              expr: 'max(increase(node_vmstat_oom_kill[1h]) > bool 0)'
               instant: true
               intervalMs: 1000
               maxDataPoints: 43200

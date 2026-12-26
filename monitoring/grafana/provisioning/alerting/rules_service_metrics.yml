@@ -20,7 +20,7 @@ groups:
             datasourceUid: hai_prometheus
             model:
               refId: A
-              expr: 'sum(increase(http_server_requests_seconds_count{job="polaris",status=~"5.."}[10m])) > bool 3'
+              expr: 'max(sum by (instance) (sum_over_time(hai:counter:fold{counter="http_server_requests_seconds_count",fold="events",status=~"5.."}[10m])) > bool 3)'
               instant: true
               intervalMs: 1000
               maxDataPoints: 43200
@@ -64,7 +64,7 @@ groups:
             datasourceUid: hai_prometheus
             model:
               refId: A
-              expr: 'sum(jvm_memory_used_bytes{job="polaris",area="heap"}) / sum(jvm_memory_max_bytes{job="polaris",area="heap"} > 0) > bool 0.9'
+              expr: 'max(sum by (instance) (jvm_memory_used_bytes{job="polaris",area="heap"} and jvm_memory_max_bytes{job="polaris",area="heap"} > 0) / sum by (instance) (jvm_memory_max_bytes{job="polaris",area="heap"} > 0) > bool 0.9)'
               instant: true
               intervalMs: 1000
               maxDataPoints: 43200
@@ -108,7 +108,7 @@ groups:
             datasourceUid: hai_prometheus
             model:
               refId: A
-              expr: 'sum(increase(mlflow_http_request_total{job="mlflow",status=~"5.."}[10m])) > bool 3'
+              expr: 'max(sum by (instance) (sum_over_time(hai:counter:fold{counter="mlflow_http_request_total",fold="events",status=~"5.."}[10m])) > bool 3)'
               instant: true
               intervalMs: 1000
               maxDataPoints: 43200
@@ -152,7 +152,7 @@ groups:
             datasourceUid: hai_prometheus
             model:
               refId: A
-              expr: 'histogram_quantile(0.95, sum by (le) (rate(mlflow_http_request_duration_seconds_bucket{job="mlflow"}[10m]))) > bool 5'
+              expr: 'max(histogram_quantile(0.95, sum by (instance, le) (rate(mlflow_http_request_duration_seconds_bucket{job="mlflow"}[10m]))) > bool 5)'
               instant: true
               intervalMs: 1000
               maxDataPoints: 43200
@@ -196,7 +196,7 @@ groups:
             datasourceUid: hai_prometheus
             model:
               refId: A
-              expr: 'sum(increase(grafana_alerting_rule_evaluation_failures_total{job="grafana"}[10m])) > bool 0'
+              expr: 'max(sum by (instance) (sum_over_time(hai:counter:fold{counter="grafana_alerting_rule_evaluation_failures_total",fold="events"}[10m])) > bool 0)'
               instant: true
               intervalMs: 1000
               maxDataPoints: 43200
@@ -240,7 +240,7 @@ groups:
             datasourceUid: hai_prometheus
             model:
               refId: A
-              expr: '((sum(increase(grafana_alerting_notifications_failed_total{job="grafana"}[15m])) > bool 0) or vector(0)) + ((sum(grafana_alerting_notifications_failed_total{job="grafana"} unless grafana_alerting_notifications_failed_total{job="grafana"} offset 15m) > bool 0) or vector(0)) + ((sum((grafana_alerting_notifications_failed_total{job="grafana"} > 0) and on (instance) (time() - process_start_time_seconds{job="grafana"} < 900)) > bool 0) or vector(0))'
+              expr: 'max(sum by (instance) (sum_over_time(hai:counter:fold{counter="grafana_alerting_notifications_failed_total",fold="events"}[15m])) > bool 0)'
               instant: true
               intervalMs: 1000
               maxDataPoints: 43200
@@ -328,7 +328,7 @@ groups:
             datasourceUid: hai_prometheus
             model:
               refId: A
-              expr: 'max by (hai_type) (hai_api_served_version{role="stable"}) != bool on (hai_type) max by (hai_type) (hai_promotion_version and on (job, phase, model_set, job_type, outcome) (((push_time_seconds{outcome!="running"} and on (job, phase, model_set, job_type, outcome) hai_promotion_version) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) ((push_time_seconds{outcome!="running"} and on (job, phase, model_set, job_type, outcome) hai_promotion_version))) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) ((push_time_seconds{outcome!="running"} and on (job, phase, model_set, job_type, outcome) hai_promotion_version) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) ((push_time_seconds{outcome!="running"} and on (job, phase, model_set, job_type, outcome) hai_promotion_version))) == 1)))'
+              expr: 'max by (hai_type) (hai_api_served_version{role="stable"} != bool on (hai_type) group_left () max by (hai_type) (hai_promotion_version and on (job, phase, model_set, job_type, outcome) (((push_time_seconds{outcome!="running"} and on (job, phase, model_set, job_type, outcome) hai_promotion_version) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) ((push_time_seconds{outcome!="running"} and on (job, phase, model_set, job_type, outcome) hai_promotion_version))) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) ((push_time_seconds{outcome!="running"} and on (job, phase, model_set, job_type, outcome) hai_promotion_version) == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) ((push_time_seconds{outcome!="running"} and on (job, phase, model_set, job_type, outcome) hai_promotion_version))) == 1))))'
               instant: true
               intervalMs: 1000
               maxDataPoints: 43200

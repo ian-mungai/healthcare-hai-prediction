@@ -607,6 +607,29 @@ def disk_free_is_reported_for_the_data_and_the_scratch_volume(root: Path) -> dic
     }
 
 
+def the_root_volume_is_reported_when_its_folder_is_named(root: Path) -> dict[str, bool]:
+    base = {"ECS_CLUSTER": CLUSTER, "AWS_REGION": "us-west-2", "HOST_DATA_PATH": str(root), "HOST_SCRATCH_PATH": str(root)}
+    configured = host_state_exporter.settings({**base, "HOST_ROOT_PATH": str(root)})
+    exporter = host_state_exporter.Exporter({"disk": host_state_exporter.collectors(configured, FakeEcs([]))["disk"]})
+    found = collected(exporter)
+    without = values(host_state_exporter.collectors(host_state_exporter.settings(base), FakeEcs([]))["disk"]())
+    try:
+        host_state_exporter.settings({**base, "HOST_ROOT_PATH": "host/../root"})
+        refused = False
+    except ValueError as error:
+        refused = "HOST_ROOT_PATH" in str(error)
+    volume = (("volume", "root"),)
+    return {
+        "free and total bytes of the root volume are served": 0
+        < found.get(("hai_host_disk_free_bytes", volume), 0)
+        <= found.get(("hai_host_disk_total_bytes", volume), 0),
+        "the data and scratch volumes stay": ("hai_host_disk_free_bytes", (("volume", "data"),)) in found
+        and ("hai_host_disk_free_bytes", (("volume", "scratch"),)) in found,
+        "without the folder no root series is invented": ("hai_host_disk_free_bytes", volume) not in without,
+        "a relative or climbing path is refused by name": refused,
+    }
+
+
 def a_scratch_folder_on_the_data_volume_is_flagged(root: Path) -> dict[str, bool]:
     found = values(host_state_exporter.disk_samples({"data": "/d", "scratch": "/d/s"}, lambda _path: (10, 5, 5), lambda _path: 7))
     return {"the same device means the scratch folder shares the data volume": found[("hai_host_scratch_separate_volume", ())] == 0}
@@ -847,6 +870,7 @@ CASES: dict[str, Callable[[Path], dict[str, bool]]] = {
     "exporter_a_probe_that_cannot_connect_or_is_slow_is_down_and_never_raises": a_probe_that_cannot_connect_or_is_slow_is_down_and_never_raises,
     "exporter_the_default_probes_are_the_health_checks_the_services_already_use": the_default_probes_are_the_health_checks_the_services_already_use,
     "exporter_disk_free_is_reported_for_the_data_and_the_scratch_volume": disk_free_is_reported_for_the_data_and_the_scratch_volume,
+    "exporter_the_root_volume_is_reported_when_its_folder_is_named": the_root_volume_is_reported_when_its_folder_is_named,
     "exporter_a_scratch_folder_on_the_data_volume_is_flagged": a_scratch_folder_on_the_data_volume_is_flagged,
     "exporter_a_missing_disk_path_is_a_source_error": a_missing_disk_path_is_a_source_error,
     "exporter_the_real_disk_reader_reads_a_real_folder": the_real_disk_reader_reads_a_real_folder,

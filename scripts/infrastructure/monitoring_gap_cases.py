@@ -26,6 +26,7 @@ import yaml
 
 from monitoring import host_state_exporter as exporter
 from scripts import metrics_push
+from scripts.infrastructure import monitoring_files
 from scripts.infrastructure.host_state_exporter_cases import CLUSTER, SERVICE_NAMES, OpenMetadataStandIn, ProbeStandIn, address, values
 from scripts.infrastructure.metrics_push_cases import quiet, valid_exposition
 
@@ -811,7 +812,7 @@ def the_loaded_record_carries_the_rows_of_a_fresh_load(root: Path) -> dict[str, 
 def files(root: Path) -> tuple[dict[str, list[dict[str, Any]]], dict[str, dict[str, Any]]]:
     panels: dict[str, list[dict[str, Any]]] = {}
     for path in (root / "monitoring/grafana/dashboards").glob("*.json"):
-        panels[path.name] = json.loads(path.read_text(encoding="utf-8"))["panels"]
+        panels[path.name] = [panel for _, panel in monitoring_files.panels_of(json.loads(path.read_text(encoding="utf-8")))]
     rules: dict[str, dict[str, Any]] = {}
     for path in (root / "monitoring/grafana/provisioning/alerting").glob("rules_*.yml"):
         for group in yaml.safe_load(path.read_text(encoding="utf-8"))["groups"]:
@@ -827,21 +828,17 @@ def expressions(item: dict[str, Any]) -> str:
 
 
 def every_gap_has_a_panel_and_an_alert_rule(root: Path) -> dict[str, bool]:
+    """The graphs and the alert rules of the gaps. ``monitoring/grafana/number_panel_queries.yml`` holds the whole query of each panel that shows one number,
+    and ``monitoring_files`` compares it with the panel: the probes, the OpenSearch status, the last exit code, and the result and skip reason of a reload."""
     panels, rules = files(root)
     services = " ".join(expressions(panel) for panel in panels["hai_services.json"])
     store = " ".join(expressions(panel) for panel in panels["hai_feature_store.json"])
     alerts = " ".join(expressions(rule) for rule in rules.values())
     health = expressions(rules["service_health_down"])
     return {
-        "a panel shows Streamlit and the Evidently UI with the disabled state": "hai_service_probe_disabled" in services
-        and "evidently_ui" in services
-        and "streamlit" in services,
-        "a panel shows the OpenSearch cluster status": "hai_opensearch_cluster_status" in services,
-        "a panel shows the last exit code of the bootstrap tasks": "hai_bootstrap_task_last_exit_code" in services,
         "a panel shows the time since the last bootstrap run": "hai_bootstrap_task_last_run_timestamp_seconds" in services,
-        "the feature store dashboard shows the reload result, rows, duration and reason": all(
-            name in store
-            for name in ("hai_online_reload_result", "hai_online_reload_rows", "hai_online_reload_duration_seconds", "hai_online_reload_skip_reason")
+        "the feature store dashboard shows the rows and the duration of a reload": all(
+            name in store for name in ("hai_online_reload_rows", "hai_online_reload_duration_seconds")
         ),
         "the health alert reads every probe, so both UIs are covered": "hai_service_probe_up" in health
         and "probe=" not in health

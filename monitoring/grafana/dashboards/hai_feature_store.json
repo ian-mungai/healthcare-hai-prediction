@@ -295,7 +295,7 @@
       "id": 12,
       "type": "timeseries",
       "title": "Features refusals in the last hour, by reason",
-      "description": "Requests the API refused because the online store could not answer, by one closed reason.",
+      "description": "Requests the API refused because the online store could not answer, by one closed reason. A zero is blank while the scrape fails.",
       "datasource": {
         "type": "prometheus",
         "uid": "hai_prometheus"
@@ -313,7 +313,7 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "sum by (reason) (increase(hai_api_feature_refusals_total[1h]))",
+          "expr": "sum by (reason) (sum_over_time(hai:counter:fold{counter=\"hai_api_feature_refusals_total\",fold=\"events\"}[1h])) > 0 or sum by (reason) (sum_over_time(hai:counter:fold{counter=\"hai_api_feature_refusals_total\",fold=\"events\"}[1h])) and on () (time() - hai:counter:fold{counter=\"hai_api_feature_refusals_total\",fold=\"at\"} <= 70)",
           "legendFormat": "{{reason}}"
         }
       ],
@@ -341,7 +341,7 @@
       "id": 14,
       "type": "stat",
       "title": "Result of the reload at host start, by feature set",
-      "description": "loaded, already_loaded, skipped or failed, pushed per set by the reload task at host start.",
+      "description": "loaded, already_loaded, skipped or failed, pushed per set by the reload task at host start. The number is blank while the scrape fails. Nothing proves that the source of this number still runs: the reload task ends after its push, and the Pushgateway keeps the result until the next reload replaces it.",
       "datasource": {
         "type": "prometheus",
         "uid": "hai_prometheus"
@@ -359,7 +359,9 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "max by (feature_set, result) (hai_online_reload_result)",
+          "expr": "max by (feature_set, result) (hai_online_reload_result) and on () (time() - (timestamp(up{job=\"pushgateway\"}) and up{job=\"pushgateway\"} == 1) <= 70)",
+          "instant": true,
+          "range": false,
           "legendFormat": "{{feature_set}} {{result}}"
         }
       ],
@@ -374,7 +376,7 @@
       "id": 15,
       "type": "stat",
       "title": "Reason a reload was skipped, by feature set",
-      "description": "no_load_evidence: the set was never loaded online. held_not_released: its newest run is held and not released.",
+      "description": "no_load_evidence: the set was never loaded online. held_not_released: its newest run is held and not released. The number is blank while the scrape fails. Nothing proves that the source of this number still runs: the reload task ends after its push, and the Pushgateway keeps the result until the next reload replaces it.",
       "datasource": {
         "type": "prometheus",
         "uid": "hai_prometheus"
@@ -392,7 +394,9 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "max by (feature_set, reason) (hai_online_reload_skip_reason)",
+          "expr": "max by (feature_set, reason) (hai_online_reload_skip_reason) and on () (time() - (timestamp(up{job=\"pushgateway\"}) and up{job=\"pushgateway\"} == 1) <= 70)",
+          "instant": true,
+          "range": false,
           "legendFormat": "{{feature_set}} {{reason}}"
         }
       ],

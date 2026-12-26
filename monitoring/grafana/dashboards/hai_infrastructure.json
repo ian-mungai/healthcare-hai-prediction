@@ -434,7 +434,7 @@
       "id": 15,
       "type": "timeseries",
       "title": "Kernel OOM kills in the last hour",
-      "description": "Processes the kernel killed for memory.",
+      "description": "Processes the kernel killed for memory. A zero is blank while the scrape fails.",
       "datasource": {
         "type": "prometheus",
         "uid": "hai_prometheus"
@@ -452,7 +452,7 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "increase(node_vmstat_oom_kill[1h])",
+          "expr": "increase(node_vmstat_oom_kill[1h]) > 0 or increase(node_vmstat_oom_kill[1h]) and on () (time() - (timestamp(up{job=\"node_exporter\"}) and up{job=\"node_exporter\"} == 1) <= 70)",
           "legendFormat": "oom kills"
         }
       ],

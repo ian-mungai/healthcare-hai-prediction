@@ -61,7 +61,7 @@ groups:
             datasourceUid: hai_prometheus
             model:
               refId: A
-              expr: 'sum(rate(hai_api_requests_total{status=~"5.."}[5m])) / sum(rate(hai_api_requests_total[5m])) > bool 0.05'
+              expr: 'max(sum by (instance) (sum_over_time(hai:counter:fold{counter="hai_api_requests_total",fold="events",status=~"5.."}[5m])) / sum by (instance) (sum_over_time(hai:counter:fold{counter="hai_api_requests_total",fold="events"}[5m])) > bool 0.05)'
               instant: true
               intervalMs: 1000
               maxDataPoints: 43200
@@ -105,7 +105,7 @@ groups:
             datasourceUid: hai_prometheus
             model:
               refId: A
-              expr: 'histogram_quantile(0.95, sum by (le) (rate(hai_api_request_duration_seconds_bucket[5m]))) > bool 1'
+              expr: 'max(histogram_quantile(0.95, sum by (instance, le) (rate(hai_api_request_duration_seconds_bucket[5m]))) > bool 1)'
               instant: true
               intervalMs: 1000
               maxDataPoints: 43200
@@ -149,7 +149,7 @@ groups:
             datasourceUid: hai_prometheus
             model:
               refId: A
-              expr: 'max by (feature_set) (hai_api_marker_state{state="ready"}) == bool 0'
+              expr: 'max by (feature_set) (hai_api_marker_state{state="ready"} == bool 0)'
               instant: true
               intervalMs: 1000
               maxDataPoints: 43200

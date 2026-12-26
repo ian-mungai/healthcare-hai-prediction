@@ -38,7 +38,7 @@
       "id": 2,
       "type": "stat",
       "title": "DAG run success rate, last 24 hours",
-      "description": "Share of finished DAG runs that succeeded. Empty until a DAG run finishes after metrics are on.",
+      "description": "Share of finished DAG runs that succeeded. Blank when no DAG run finished in that time. Also blank while the scrape fails, when the records have stopped or when the scheduler has sent no heartbeat for two minutes.",
       "datasource": {
         "type": "prometheus",
         "uid": "hai_prometheus"
@@ -56,7 +56,9 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "sum(increase(airflow_dagrun_duration_seconds_count{state=\"success\"}[24h])) / sum(increase(airflow_dagrun_duration_seconds_count[24h]))",
+          "expr": "(sum(sum_over_time(hai:counter:fold{counter=\"airflow_dagrun_duration_seconds_count\",fold=\"events\",state=\"success\"}[24h])) or on () vector(0)) / (sum(sum_over_time(hai:counter:fold{counter=\"airflow_dagrun_duration_seconds_count\",fold=\"events\"}[24h])) > 0) and on () (time() - hai:counter:fold{counter=\"airflow_dagrun_duration_seconds_count\",fold=\"at\"} <= 70) and on () (changes(airflow_scheduler_heartbeat_total[120s]) > 0)",
+          "instant": true,
+          "range": false,
           "legendFormat": ""
         }
       ],
@@ -98,7 +100,7 @@
       "id": 3,
       "type": "timeseries",
       "title": "DAG runs finished per hour, by DAG and state",
-      "description": "Counts of finished runs. A failed state is a failed DAG run.",
+      "description": "Counts of finished runs. A failed state is a failed DAG run. A success and a zero are blank while the scrape fails.",
       "datasource": {
         "type": "prometheus",
         "uid": "hai_prometheus"
@@ -116,7 +118,7 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "sum by (dag_id, state) (increase(airflow_dagrun_duration_seconds_count[1h]))",
+          "expr": "sum by (dag_id, state) (sum_over_time(hai:counter:fold{counter=\"airflow_dagrun_duration_seconds_count\",fold=\"events\",state!=\"success\"}[1h])) > 0 or sum by (dag_id, state) (sum_over_time(hai:counter:fold{counter=\"airflow_dagrun_duration_seconds_count\",fold=\"events\"}[1h])) and on () (time() - hai:counter:fold{counter=\"airflow_dagrun_duration_seconds_count\",fold=\"at\"} <= 70)",
           "legendFormat": "{{dag_id}} {{state}}"
         }
       ],
@@ -131,7 +133,7 @@
       "id": 4,
       "type": "timeseries",
       "title": "DAG run duration, 95th percentile",
-      "description": "Time from start to finish of successful runs, by DAG.",
+      "description": "Time from start to finish of successful runs, by DAG. The query reads six hours, so an old value can show for up to six hours after the scrape fails.",
       "datasource": {
         "type": "prometheus",
         "uid": "hai_prometheus"
@@ -197,7 +199,7 @@
       "id": 6,
       "type": "stat",
       "title": "DAG files that fail to import",
-      "description": "Should stay at zero.",
+      "description": "Should stay at zero. The number is blank while the scrape fails, when the scheduler has sent no heartbeat for two minutes and when ECS counts no running task of the DAG processor in a read of the exporter of the last 280 seconds. ECS counts a task and not its work: a processor that hangs counts as running until its container check has failed, 500 seconds at most and 590 for one that hangs while it starts, and a processor that ECS starts again inside its task counts as running all the time. After a new start the number is the last one of the old processor until the new one reports.",
       "datasource": {
         "type": "prometheus",
         "uid": "hai_prometheus"
@@ -215,7 +217,9 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "sum(airflow_dag_processing_import_errors)",
+          "expr": "sum(airflow_dag_processing_import_errors) and on () (time() - (timestamp(up{job=\"statsd_exporter\"}) and up{job=\"statsd_exporter\"} == 1) <= 70) and on () (changes(airflow_scheduler_heartbeat_total[120s]) > 0) and on () (hai_service_tasks_running{service=\"airflow_dag_processor\"} > 0) and on () (time() - (timestamp(up{job=\"host_state_exporter\"}) and up{job=\"host_state_exporter\"} == 1) <= 70) and on () (time() - host_state_exporter_source_last_success_timestamp_seconds{source=\"services\"} <= 280)",
+          "instant": true,
+          "range": false,
           "legendFormat": ""
         }
       ],
@@ -317,7 +321,7 @@
       "id": 9,
       "type": "timeseries",
       "title": "Job duration by task, 95th percentile",
-      "description": "Time a task takes in Airflow. The Spark, training and promotion jobs run behind these tasks, so this is the duration the DAG waits for each job.",
+      "description": "Time a task takes in Airflow. The Spark, training and promotion jobs run behind these tasks, so this is the duration the DAG waits for each job. The query reads six hours, so an old value can show for up to six hours after the scrape fails.",
       "datasource": {
         "type": "prometheus",
         "uid": "hai_prometheus"
@@ -350,7 +354,7 @@
       "id": 10,
       "type": "timeseries",
       "title": "Tasks finished per hour, by state",
-      "description": "Counts of finished tasks by final state.",
+      "description": "Counts of finished tasks by final state. A success and a zero are blank while the scrape fails.",
       "datasource": {
         "type": "prometheus",
         "uid": "hai_prometheus"
@@ -368,7 +372,7 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "sum by (state) (increase(airflow_task_instance_finished_total[1h]))",
+          "expr": "sum by (state) (sum_over_time(hai:counter:fold{counter=\"airflow_task_instance_finished_total\",fold=\"events\",state!~\"success|skipped\"}[1h])) > 0 or sum by (state) (sum_over_time(hai:counter:fold{counter=\"airflow_task_instance_finished_total\",fold=\"events\"}[1h])) and on () (time() - hai:counter:fold{counter=\"airflow_task_instance_finished_total\",fold=\"at\"} <= 70)",
           "legendFormat": "{{state}}"
         }
       ],
@@ -429,7 +433,7 @@
       "id": 13,
       "type": "timeseries",
       "title": "API server error share",
-      "description": "Share of requests with a 5xx status.",
+      "description": "Share of requests with a 5xx status. Blank without a request. A zero is also blank while the scrape fails.",
       "datasource": {
         "type": "prometheus",
         "uid": "hai_prometheus"
@@ -447,7 +451,7 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "sum(rate(hai_api_requests_total{status=~\"5..\"}[5m])) / sum(rate(hai_api_requests_total[5m]))",
+          "expr": "(sum(sum_over_time(hai:counter:fold{counter=\"hai_api_requests_total\",fold=\"events\",status=~\"5..\"}[5m])) or on () vector(0)) / (sum(sum_over_time(hai:counter:fold{counter=\"hai_api_requests_total\",fold=\"events\"}[5m])) > 0) > 0 or (sum(sum_over_time(hai:counter:fold{counter=\"hai_api_requests_total\",fold=\"events\",status=~\"5..\"}[5m])) or on () vector(0)) / (sum(sum_over_time(hai:counter:fold{counter=\"hai_api_requests_total\",fold=\"events\"}[5m])) > 0) and on () (time() - hai:counter:fold{counter=\"hai_api_requests_total\",fold=\"at\"} <= 70)",
           "legendFormat": ""
         }
       ],
@@ -508,7 +512,7 @@
       "id": 16,
       "type": "stat",
       "title": "Scrape targets up",
-      "description": "One per job. A zero means Prometheus cannot reach that target.",
+      "description": "One per job. A zero means Prometheus cannot reach that target. Nothing proves that the source of this number still runs: Prometheus writes it itself at every scrape, and no query answers when Prometheus has stopped.",
       "datasource": {
         "type": "prometheus",
         "uid": "hai_prometheus"
@@ -527,6 +531,8 @@
             "uid": "hai_prometheus"
           },
           "expr": "up",
+          "instant": true,
+          "range": false,
           "legendFormat": "{{job}}"
         }
       ],

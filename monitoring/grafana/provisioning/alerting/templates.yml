@@ -84,11 +84,16 @@ templates:
       {{ if eq . "HAI_1" }}CLABSI (HAI_1){{ else if eq . "HAI_2" }}CAUTI (HAI_2){{ else if eq . "HAI_3" }}SSI colon (HAI_3){{ else if eq . "HAI_4" }}SSI hyst (HAI_4){{ else if eq . "HAI_5" }}MRSA (HAI_5){{ else if eq . "HAI_6" }}C. diff (HAI_6){{ else }}{{ template "hai.safe17" . }}{{ end }}
       {{- end }}
 
+      {{ define "hai.job_phase" -}}
+      {{ if gt (len .) 14 }}{{ template "hai.mid10" . }}{{ else }}{{ template "hai.mid14" . }}{{ end }}
+      {{- end }}
+
       {{ define "hai.subject_target" -}}
       {{ $instance := or .Labels.model_set .Labels.job_type -}}
-      {{ $both := and .Labels.model_set .Labels.job_type -}}
+      {{ $type := or .Labels.job_type .Labels.hai_type -}}
+      {{ $both := and .Labels.model_set $type -}}
       {{ if .Labels.dag_id }} ({{ template "hai.dag" .Labels.dag_id }}{{ with .Labels.task_id }}, task {{ template "hai.mid14" . }}{{ end }})
-      {{- else if and .Labels.job $instance }} ({{ template "hai.mid10" .Labels.job }}{{ if not $both }}{{ with .Labels.phase }}, {{ template "hai.mid10" . }}{{ end }}{{ end }}{{ with .Labels.model_set }}, {{ template "hai.model_short" . }}{{ end }}{{ with .Labels.job_type }}, {{ template "hai.hai_short" . }}{{ end }})
+      {{- else if and .Labels.job $instance }} ({{ if and .Labels.model_set .Labels.job_type }}{{ template "hai.job_phase" (printf "%s %s" .Labels.job .Labels.phase) }}{{ else }}{{ template "hai.mid10" .Labels.job }}{{ if not $both }}{{ with .Labels.phase }}, {{ template "hai.mid10" . }}{{ end }}{{ end }}{{ end }}{{ with .Labels.model_set }}, {{ template "hai.model_short" . }}{{ end }}{{ with $type }}, {{ template "hai.hai_short" . }}{{ end }})
       {{- else if .Labels.job }} (job {{ template "hai.mid10" .Labels.job }}{{ with .Labels.phase }}, phase {{ template "hai.mid10" . }}{{ end }})
       {{- else if .Labels.hai_type }} ({{ template "hai.hai_name" .Labels.hai_type }})
       {{- else if .Labels.feature_set }} (set {{ template "hai.model_name" .Labels.feature_set }})
@@ -99,7 +104,7 @@ templates:
       {{- end }}
 
       {{ define "hai.which" -}}
-      {{ if .Labels.job }}Job {{ template "hai.line" .Labels.job }}{{ with .Labels.phase }}, phase {{ template "hai.line" . }}{{ end }}{{ with .Labels.model_set }}, model {{ template "hai.model_name" . }}{{ end }}{{ with .Labels.job_type }}, infection type {{ template "hai.hai_name" . }}{{ end }}.
+      {{ if .Labels.job }}Job {{ template "hai.line" .Labels.job }}{{ with .Labels.phase }}, phase {{ template "hai.line" . }}{{ end }}{{ with .Labels.model_set }}, model {{ template "hai.model_name" . }}{{ end }}{{ with or .Labels.job_type .Labels.hai_type }}, infection type {{ template "hai.hai_name" . }}{{ end }}.
       {{- else if .Labels.dag_id }}DAG {{ template "hai.line" .Labels.dag_id }}{{ with .Labels.task_id }}, task {{ template "hai.line" . }}{{ end }}.
       {{- else if .Labels.hai_type }}Infection type {{ template "hai.hai_name" .Labels.hai_type }}.
       {{- else if .Labels.feature_set }}Feature set {{ template "hai.model_name" .Labels.feature_set }}.
@@ -181,10 +186,7 @@ templates:
       {{- with .Labels.model_set }}
       Model: {{ template "hai.model_name" . }}
       {{- end }}
-      {{- with .Labels.job_type }}
-      Infection type: {{ template "hai.hai_name" . }}
-      {{- end }}
-      {{- with .Labels.hai_type }}
+      {{- with or .Labels.job_type .Labels.hai_type }}
       Infection type: {{ template "hai.hai_name" . }}
       {{- end }}
       {{- with .Labels.feature_set }}

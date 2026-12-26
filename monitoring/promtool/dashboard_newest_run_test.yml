@@ -273,8 +273,10 @@ tests:
     values: 1+0x10
   - series: hai_online_reload_result{job="features",phase="reload",outcome="failed",feature_set="m2",result="failed"}
     values: 1+0x10
+  - series: up{job="pushgateway",instance="a"}
+    values: 1+0x10
   promql_expr_test:
-  - expr: max by (feature_set, result) (hai_online_reload_result)
+  - expr: max by (feature_set, result) (hai_online_reload_result) and on () (time() - (timestamp(up{job="pushgateway"}) and up{job="pushgateway"} == 1) <= 70)
     eval_time: 2m
     exp_samples:
     - labels: '{feature_set="m1", result="skipped"}'

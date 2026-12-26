@@ -698,12 +698,13 @@ run "state_and_configuration_mounts" {
       code_monitoring_statsd               = "/mnt/example-data/repo/monitoring/statsd"
       grafana_data                         = "/mnt/example-data/grafana"
       host_data                            = "/mnt/example-data"
+      host_root                            = "/usr/share"
       node_data                            = "/mnt/example-data"
       node_scratch                         = "/mnt/example-data/job_scratch"
       prometheus_data                      = "/mnt/example-data/prometheus"
       pushgateway_data                     = "/mnt/example-data/pushgateway"
     }
-    error_message = "Configuration comes from the repository checkout below the data mount and the three state folders lie on the data volume."
+    error_message = "Configuration comes from the repository checkout below the data mount and the three state folders lie on the data volume. The folder host_root stands for the root volume."
   }
 
   assert {
@@ -891,13 +892,19 @@ run "the_host_state_exporter_sees_the_data_and_scratch_volumes_read_only_and_kno
       && contains(jsondecode(aws_ecs_task_definition.service["monitoring"].container_definitions)[5].environment, { name = "ECS_SERVICE_SUFFIX", value = "_dev" })
       && contains(jsondecode(aws_ecs_task_definition.service["monitoring"].container_definitions)[5].environment, { name = "HOST_DATA_PATH", value = "/host/data" })
       && contains(jsondecode(aws_ecs_task_definition.service["monitoring"].container_definitions)[5].environment, { name = "HOST_SCRATCH_PATH", value = "/host/data/job_scratch" })
+      && contains(jsondecode(aws_ecs_task_definition.service["monitoring"].container_definitions)[5].environment, { name = "HOST_ROOT_PATH", value = "/host/root" })
     )
-    error_message = "The host state exporter gets the prefix and the suffix of the ECS service names and the two folders whose volumes it measures."
+    error_message = "The host state exporter gets the prefix and the suffix of the ECS service names and the three folders whose volumes it measures."
   }
 
   assert {
     condition     = contains(jsondecode(aws_ecs_task_definition.service["monitoring"].container_definitions)[5].mountPoints, { sourceVolume = "host_data", containerPath = "/host/data", readOnly = true })
     error_message = "The data mount is read-only in the exporter: it reads the size of the volumes below it (the scratch volume is mounted inside it) and writes nothing."
+  }
+
+  assert {
+    condition     = contains(jsondecode(aws_ecs_task_definition.service["monitoring"].container_definitions)[5].mountPoints, { sourceVolume = "host_root", containerPath = "/host/root", readOnly = true })
+    error_message = "The folder of the root volume is read-only in the exporter: it reads the size of the volume and writes nothing."
   }
 
   assert {

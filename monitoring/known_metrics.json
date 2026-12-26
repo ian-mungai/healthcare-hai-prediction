@@ -5,8 +5,8 @@
     "metrics": ["prometheus_tsdb_storage_blocks_bytes", "prometheus_tsdb_retention_limit_bytes", "up"]
   },
   "statsd_exporter": {
-    "emitted_by": "the StatsD exporter itself, scraped as the statsd_exporter job",
-    "metrics": ["statsd_exporter_events_actions_total"]
+    "emitted_by": "the StatsD exporter itself (v0.31.0), scraped as the statsd_exporter job. The start time comes from the default registry of its Go client library.",
+    "metrics": ["statsd_exporter_events_actions_total", "process_start_time_seconds"]
   },
   "hai_api": {
     "emitted_by": "the model API, scraped as the hai_api job on 127.0.0.1:8000. It must expose these names and labels, or the contract here changes.",
@@ -19,7 +19,8 @@
       "hai_api_marker_read_timestamp_seconds": {"type": "gauge", "labels": ["feature_set"]},
       "hai_api_feature_refusals_total": {"type": "counter", "labels": ["reason"]},
       "hai_api_served_version": {"type": "gauge", "labels": ["hai_type", "role"]},
-      "hai_api_deployment_refresh_failures_total": {"type": "counter", "labels": ["hai_type"]}
+      "hai_api_deployment_refresh_failures_total": {"type": "counter", "labels": ["hai_type"]},
+      "process_start_time_seconds": {"type": "gauge", "labels": []}
     }
   },
   "pushgateway": {
@@ -142,7 +143,7 @@
     "metrics": ["node_vmstat_oom_kill", "node_filesystem_avail_bytes", "node_filesystem_size_bytes", "node_memory_MemAvailable_bytes", "node_load1"]
   },
   "polaris": {
-    "emitted_by": "Polaris 1.8.0 (Quarkus 3.39.3, Micrometer 1.17.1 with the Prometheus simpleclient registry) on its management port, scraped as the polaris job. Names and labels read from the pinned sources: the HTTP server timer http.server.requests (the quarkus-micrometer HTTP server binder: the timer carries method, uri, outcome and status only, and the active requests gauge carries server.port and url.scheme), the active requests gauge, the JVM memory binder (JvmMemoryMetrics, tags area and id) and the common tag application from polaris.metrics.tags in the runtime defaults. Polaris publishes the timer buckets only when polaris.metrics.http-server-requests.histogram-slos is set (MetricsConfiguration, MeterFilterProducer), so the task sets POLARIS_METRICS_HTTP_SERVER_REQUESTS_HISTOGRAM_SLOS to 10ms,50ms,100ms,500ms,1s,5s (Quarkus DurationConverter reads the ms and s units) and the series has the le values 0.01, 0.05, 0.1, 0.5, 1.0, 5.0 and +Inf. Non-application paths such as /q are not counted, and Quarkus allows 100 uri values at most.",
+    "emitted_by": "Polaris 1.8.0 (Quarkus 3.39.3, Micrometer 1.17.1 with the Prometheus simpleclient registry) on its management port, scraped as the polaris job. Names and labels read from the pinned sources: the HTTP server timer http.server.requests (the quarkus-micrometer HTTP server binder: the timer carries method, uri, outcome and status only, and the active requests gauge carries server.port and url.scheme), the active requests gauge, the JVM memory binder (JvmMemoryMetrics, tags area and id) and the common tag application from polaris.metrics.tags in the runtime defaults. Polaris publishes the timer buckets only when polaris.metrics.http-server-requests.histogram-slos is set (MetricsConfiguration, MeterFilterProducer), so the task sets POLARIS_METRICS_HTTP_SERVER_REQUESTS_HISTOGRAM_SLOS to 10ms,50ms,100ms,500ms,1s,5s (Quarkus DurationConverter reads the ms and s units) and the series has the le values 0.01, 0.05, 0.1, 0.5, 1.0, 5.0 and +Inf. Non-application paths such as /q are not counted, and Quarkus allows 100 uri values at most. The start time comes from the Micrometer binder UptimeMetrics (process.start.time in seconds), which Quarkus binds while quarkus.micrometer.binder.system is on, its default; Polaris does not turn it off.",
     "metrics": {
       "http_server_requests_seconds_count": {"type": "counter", "labels": ["method", "uri", "outcome", "status", "application"]},
       "http_server_requests_seconds_sum": {"type": "counter", "labels": ["method", "uri", "outcome", "status", "application"]},
@@ -151,11 +152,12 @@
       "http_server_active_requests": {"type": "gauge", "labels": ["server_port", "url_scheme", "application"]},
       "jvm_memory_used_bytes": {"type": "gauge", "labels": ["area", "id", "application"]},
       "jvm_memory_committed_bytes": {"type": "gauge", "labels": ["area", "id", "application"]},
-      "jvm_memory_max_bytes": {"type": "gauge", "labels": ["area", "id", "application"]}
+      "jvm_memory_max_bytes": {"type": "gauge", "labels": ["area", "id", "application"]},
+      "process_start_time_seconds": {"type": "gauge", "labels": ["application"]}
     }
   },
   "mlflow": {
-    "emitted_by": "MLflow 3.18.0 with prometheus-flask-exporter 0.23.2 and prometheus-client 0.26.0, started with --expose-prometheus and read through the relay of the host state exporter, scraped as the mlflow job. Names and labels read from the pinned sources: mlflow/server/prometheus_exporter.py sets the prefix mlflow, excludes /health and /version and groups the latency by a function named mlflow_version, so the latency has the labels method, mlflow_version and status and no route or endpoint label. The latency uses the prometheus-client default buckets. The metrics endpoint is not counted. Only the Flask routes (the tracking and registry REST calls) are counted.",
+    "emitted_by": "MLflow 3.18.0 with prometheus-flask-exporter 0.23.2 and prometheus-client 0.26.0, started with --expose-prometheus and read through the relay of the host state exporter, scraped as the mlflow job. Names and labels read from the pinned sources: mlflow/server/prometheus_exporter.py sets the prefix mlflow, excludes /health and /version and groups the latency by a function named mlflow_version, so the latency has the labels method, mlflow_version and status and no route or endpoint label. The latency uses the prometheus-client default buckets. The metrics endpoint is not counted. Only the Flask routes (the tracking and registry REST calls) are counted. There is no process_start_time_seconds: with PROMETHEUS_MULTIPROC_DIR the endpoint answers from a registry that holds the MultiProcessCollector only.",
     "metrics": {
       "mlflow_http_request_total": {"type": "counter", "labels": ["method", "status"]},
       "mlflow_http_request_exceptions_total": {"type": "counter", "labels": ["method", "status"]},
@@ -163,7 +165,7 @@
     }
   },
   "grafana": {
-    "emitted_by": "Grafana 13.2.5 on its HTTP port, scraped as the grafana job. Names and labels read from the v13.2.5 source: pkg/services/ngalert/metrics (scheduler.go, multi_org_alertmanager.go) for the alerting series and pkg/infra/httpclient/httpclientprovider/datasource_metrics_middleware.go for the data source series. The notification counters skip zero values (WithSkipZeroValueMetrics), so a series is absent until its first notification and its first sample is already one: increase and rate cannot see that first step, and the entries say starts_at_first_event. process_start_time_seconds comes from the client_golang process collector, which Grafana's /metrics handler serves through prometheus.DefaultGatherer (pkg/infra/metrics/service.go, pkg/api/http_server.go); it is the Unix time of the process start, so it changes at a restart.",
+    "emitted_by": "Grafana 13.2.5 on its HTTP port, scraped as the grafana job. Names and labels read from the v13.2.5 source: pkg/services/ngalert/metrics (scheduler.go, multi_org_alertmanager.go) for the alerting series and pkg/infra/httpclient/httpclientprovider/datasource_metrics_middleware.go for the data source series. process_start_time_seconds comes from the client_golang process collector, which Grafana's /metrics handler serves through prometheus.DefaultGatherer (pkg/infra/metrics/service.go, pkg/api/http_server.go); it is the Unix time of the process start, so it changes at a restart.",
     "metrics": {
       "grafana_alerting_rule_evaluations_total": {"type": "counter", "labels": ["org"]},
       "grafana_alerting_rule_evaluation_failures_total": {"type": "counter", "labels": ["org"]},
@@ -173,8 +175,8 @@
       "grafana_alerting_rule_groups": {"type": "gauge", "labels": ["org"]},
       "grafana_alerting_schedule_rule_evaluations_missed_total": {"type": "counter", "labels": ["org", "name", "reason"]},
       "grafana_alerting_alertmanager_alerts": {"type": "gauge", "labels": ["org", "state"]},
-      "grafana_alerting_notifications_total": {"type": "counter", "labels": ["org", "integration"], "starts_at_first_event": true},
-      "grafana_alerting_notifications_failed_total": {"type": "counter", "labels": ["org", "integration"], "starts_at_first_event": true},
+      "grafana_alerting_notifications_total": {"type": "counter", "labels": ["org", "integration"]},
+      "grafana_alerting_notifications_failed_total": {"type": "counter", "labels": ["org", "integration"]},
       "grafana_alerting_notification_latency_seconds": {"type": "histogram", "labels": []},
       "grafana_datasource_request_total": {"type": "counter", "labels": ["datasource", "datasource_type", "code", "method", "secure_socks_ds_proxy_enabled"]},
       "grafana_datasource_request_duration_seconds": {"type": "histogram", "labels": ["datasource", "datasource_type", "code", "method", "secure_socks_ds_proxy_enabled"]},

@@ -5968,6 +5968,8 @@ def case_metrics(c: Checker) -> None:
             "the text holds no key, key hash or hospital",
             KEY_A not in text and keys.hash_key(KEY_A) not in text and "AAA001" not in text and "ZZZ999" not in text,
         )
+        began = [value for sample, labels, value in samples if sample == "process_start_time_seconds" and not labels]
+        c.check("one start time of the process, in seconds of the present clock", len(began) == 1 and 0 <= time.time() - began[0] < 60)
         c.check("two renders of one state are equal and end with a newline", text == w.api.metrics.render() and text.endswith("\n"))
     with world(rate=1, burst=1) as w:
         ask(w)

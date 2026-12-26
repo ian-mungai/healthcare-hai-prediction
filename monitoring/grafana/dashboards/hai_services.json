@@ -304,7 +304,7 @@
       "id": 11,
       "type": "stat",
       "title": "Scratch folder on its own volume",
-      "description": "1 when the job scratch folder has a volume of its own, 0 when it shares the data volume.",
+      "description": "1 when the job scratch folder has a volume of its own, 0 when it shares the data volume. The number is blank while the scrape fails, after a read of the exporter that failed until the next read succeeds, and when the last read that succeeded is older than 280 seconds.",
       "datasource": {
         "type": "prometheus",
         "uid": "hai_prometheus"
@@ -322,7 +322,9 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "hai_host_scratch_separate_volume",
+          "expr": "hai_host_scratch_separate_volume and on () (time() - (timestamp(up{job=\"host_state_exporter\"}) and up{job=\"host_state_exporter\"} == 1) <= 70) and on () (time() - host_state_exporter_source_last_success_timestamp_seconds{source=\"disk\"} <= 280)",
+          "instant": true,
+          "range": false,
           "legendFormat": ""
         }
       ],
@@ -350,7 +352,7 @@
       "id": 13,
       "type": "stat",
       "title": "Streamlit and Evidently UI",
-      "description": "Health endpoint of each UI: 1 up, 0 down. The Evidently UI shows 2 (disabled) while its switch is off, which is not down.",
+      "description": "Health endpoint of each UI: 1 up, 0 down. The Evidently UI shows 2 (disabled) while its switch is off, which is not down. The number is blank while the scrape fails, after a read of the exporter that failed until the next read succeeds, and when the last read that succeeded is older than 280 seconds.",
       "datasource": {
         "type": "prometheus",
         "uid": "hai_prometheus"
@@ -368,7 +370,9 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "hai_service_probe_up{probe=~\"streamlit|evidently_ui\"} or hai_service_probe_disabled{probe=\"evidently_ui\"} * 2",
+          "expr": "(hai_service_probe_up{probe=~\"streamlit|evidently_ui\"} or hai_service_probe_disabled{probe=\"evidently_ui\"} * 2) and on () (time() - (timestamp(up{job=\"host_state_exporter\"}) and up{job=\"host_state_exporter\"} == 1) <= 70) and on () (time() - host_state_exporter_source_last_success_timestamp_seconds{source=\"probes\"} <= 280)",
+          "instant": true,
+          "range": false,
           "legendFormat": "{{probe}}"
         }
       ],
@@ -412,7 +416,7 @@
       "id": 14,
       "type": "stat",
       "title": "OpenSearch cluster status",
-      "description": "Status of the OpenSearch cluster: 0 green, 1 yellow, 2 red.",
+      "description": "Status of the OpenSearch cluster: 0 green, 1 yellow, 2 red. The number is blank while the scrape fails, after a read of the exporter that failed until the next read succeeds, and when the last read that succeeded is older than 280 seconds.",
       "datasource": {
         "type": "prometheus",
         "uid": "hai_prometheus"
@@ -430,7 +434,9 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "hai_opensearch_cluster_status",
+          "expr": "hai_opensearch_cluster_status and on () (time() - (timestamp(up{job=\"host_state_exporter\"}) and up{job=\"host_state_exporter\"} == 1) <= 70) and on () (time() - host_state_exporter_source_last_success_timestamp_seconds{source=\"opensearch\"} <= 280)",
+          "instant": true,
+          "range": false,
           "legendFormat": ""
         }
       ],
@@ -487,7 +493,7 @@
       "id": 16,
       "type": "stat",
       "title": "Last exit code, by one-shot task",
-      "description": "Exit code of the latest run of each one-shot task (code fetch, Polaris bootstrap, OpenMetadata bootstrap). 0 is success, -1 means no exit code was recorded.",
+      "description": "Exit code of the latest run of each one-shot task (code fetch, Polaris bootstrap, OpenMetadata bootstrap). 0 is success, -1 means no exit code was recorded. Blank when the exporter has read no run since it started. The number is blank while the scrape fails, after a read of the exporter that failed until the next read succeeds, and when the last read that succeeded is older than 280 seconds.",
       "datasource": {
         "type": "prometheus",
         "uid": "hai_prometheus"
@@ -505,7 +511,9 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "hai_bootstrap_task_last_exit_code",
+          "expr": "hai_bootstrap_task_last_exit_code and on () (time() - (timestamp(up{job=\"host_state_exporter\"}) and up{job=\"host_state_exporter\"} == 1) <= 70) and on () (time() - host_state_exporter_source_last_success_timestamp_seconds{source=\"bootstrap\"} <= 280)",
+          "instant": true,
+          "range": false,
           "legendFormat": "{{task}}"
         }
       ],

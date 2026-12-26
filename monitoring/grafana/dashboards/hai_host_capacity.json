@@ -210,7 +210,7 @@
       "id": 7,
       "type": "stat",
       "title": "Active container instances",
-      "description": "Zero while the host is stopped.",
+      "description": "Zero when ECS reports no active instance. The number is blank while the scrape fails, after a read of the exporter that failed until the next read succeeds, and when the last read that succeeded is older than 280 seconds.",
       "datasource": {
         "type": "prometheus",
         "uid": "hai_prometheus"
@@ -228,7 +228,9 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "hai_host_instances",
+          "expr": "hai_host_instances and on () (time() - (timestamp(up{job=\"host_state_exporter\"}) and up{job=\"host_state_exporter\"} == 1) <= 70) and on () (time() - host_state_exporter_source_last_success_timestamp_seconds{source=\"host\"} <= 280)",
+          "instant": true,
+          "range": false,
           "legendFormat": ""
         }
       ],

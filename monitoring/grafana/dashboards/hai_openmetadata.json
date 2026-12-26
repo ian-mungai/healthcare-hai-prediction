@@ -38,7 +38,7 @@
       "id": 2,
       "type": "stat",
       "title": "OpenMetadata healthy",
-      "description": "1 when every health check is healthy.",
+      "description": "1 when every health check is healthy. The number is blank while the scrape fails, after a read of the exporter that failed until the next read succeeds, and when the last read that succeeded is older than 280 seconds.",
       "datasource": {
         "type": "prometheus",
         "uid": "hai_prometheus"
@@ -56,7 +56,9 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "hai_openmetadata_healthy",
+          "expr": "hai_openmetadata_healthy and on () (time() - (timestamp(up{job=\"host_state_exporter\"}) and up{job=\"host_state_exporter\"} == 1) <= 70) and on () (time() - host_state_exporter_source_last_success_timestamp_seconds{source=\"openmetadata\"} <= 280)",
+          "instant": true,
+          "range": false,
           "legendFormat": ""
         }
       ],
@@ -229,7 +231,7 @@
       "id": 9,
       "type": "timeseries",
       "title": "Lineage events in the last hour, by result",
-      "description": "Sent, refused (an error answer), timed out or failed, counted by the scheduler's transport.",
+      "description": "Sent, refused (an error answer), timed out or failed, counted by the scheduler's transport. A sent event and a zero are blank while the scrape fails.",
       "datasource": {
         "type": "prometheus",
         "uid": "hai_prometheus"
@@ -247,7 +249,7 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "sum by (result) (increase(hai_lineage_events_total[1h]))",
+          "expr": "sum by (result) (sum_over_time(hai:counter:fold{counter=\"hai_lineage_events_total\",fold=\"events\",result!=\"sent\"}[1h])) > 0 or sum by (result) (sum_over_time(hai:counter:fold{counter=\"hai_lineage_events_total\",fold=\"events\"}[1h])) and on () (time() - hai:counter:fold{counter=\"hai_lineage_events_total\",fold=\"at\"} <= 70)",
           "legendFormat": "{{result}}"
         }
       ],
@@ -262,7 +264,7 @@
       "id": 10,
       "type": "timeseries",
       "title": "Lineage events not delivered in the last 15 minutes",
-      "description": "Refused, timed out and failed events together.",
+      "description": "Refused, timed out and failed events together. A zero is blank while the scrape fails.",
       "datasource": {
         "type": "prometheus",
         "uid": "hai_prometheus"
@@ -280,7 +282,7 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "sum(increase(hai_lineage_events_total{result!=\"sent\"}[15m]))",
+          "expr": "sum(sum_over_time(hai:counter:fold{counter=\"hai_lineage_events_total\",fold=\"events\",result!=\"sent\"}[15m])) > 0 or sum(sum_over_time(hai:counter:fold{counter=\"hai_lineage_events_total\",fold=\"events\",result!=\"sent\"}[15m])) and on () (time() - hai:counter:fold{counter=\"hai_lineage_events_total\",fold=\"at\"} <= 70)",
           "legendFormat": "not delivered"
         }
       ],

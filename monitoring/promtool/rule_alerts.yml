@@ -1,0 +1,106 @@
+# Queries of other rule files in ../grafana/provisioning/alerting/ as Prometheus alerting rules, for promtool: the rules whose labels name what failed and the
+# rules that read an event counter or the newest run. The form is the one of service_alerts.yml, and scripts/infrastructure/monitoring_files.py ties each query
+# to its Grafana rule. There is no for: clause; the fixtures judge the query at one instant.
+groups:
+- name: hai_rule_alerts
+  rules:
+  - alert: AirflowTaskFailed
+    expr: (max by (dag_id, task_id) (sum_over_time(hai:counter:fold{counter="airflow_task_instance_finished_total",fold="events",state="failed"}[1h]) > bool 0)) > 0
+    labels:
+      severity: warning
+  - alert: AirflowDagRunFailed
+    expr: (max by (dag_id) (sum_over_time(hai:counter:fold{counter="airflow_dagrun_duration_seconds_count",fold="events",state="failed"}[1h]) > bool 0)) > 0
+    labels:
+      severity: warning
+  - alert: LineageDeliveryFailing
+    expr: (max(sum by (instance) (sum_over_time(hai:counter:fold{counter="hai_lineage_events_total",fold="events",result!="sent"}[15m])) > bool 0)) > 0
+    labels:
+      severity: warning
+  - alert: CounterEventsNotRecorded
+    expr: (max by (job) ((up{job="statsd_exporter"} == 1) * 5 > bool on (job, instance) (count by (job, instance) (time() - hai:counter:fold{job="statsd_exporter",fold="at"} <= 70) or up{job="statsd_exporter"} * 0) or (up{job="hai_api"} == 1) * 2 > bool on (job, instance) (count by (job, instance) (time() - hai:counter:fold{job="hai_api",fold="at"} <= 70) or up{job="hai_api"} * 0) or (up{job="grafana"} == 1) * 5 > bool on (job, instance) (count by (job, instance) (time() - hai:counter:fold{job="grafana",fold="at"} <= 70) or up{job="grafana"} * 0) or (up{job="mlflow"} == 1) * 2 > bool on (job, instance) (count by (job, instance) (time() - hai:counter:fold{job="mlflow",fold="at"} <= 70) or up{job="mlflow"} * 0) or (up{job="polaris"} == 1) * 1 > bool on (job, instance) (count by (job, instance) (time() - hai:counter:fold{job="polaris",fold="at"} <= 70) or up{job="polaris"} * 0))) > 0
+    labels:
+      severity: warning
+  - alert: AirflowDagImportErrors
+    expr: (max(airflow_dag_processing_import_errors > bool 0)) > 0
+    labels:
+      severity: warning
+  - alert: HostStateSourceDown
+    expr: (max by (source) (host_state_exporter_source_up == bool 0)) > 0
+    labels:
+      severity: warning
+  - alert: OpenMetadataUnhealthy
+    expr: (max(hai_openmetadata_healthy == bool 0)) > 0
+    labels:
+      severity: warning
+  - alert: RedisDown
+    expr: (max(redis_up == bool 0)) > 0
+    labels:
+      severity: critical
+  - alert: PostgresDown
+    expr: (max(pg_up == bool 0)) > 0
+    labels:
+      severity: critical
+  - alert: HostOomKill
+    expr: (max(increase(node_vmstat_oom_kill[1h]) > bool 0)) > 0
+    labels:
+      severity: critical
+  - alert: ServiceTasksMissing
+    expr: (max by (service) (hai_service_tasks_running < bool hai_service_tasks_desired)) > 0
+    labels:
+      severity: warning
+  - alert: ServiceHealthDown
+    expr: (max by (service) ((hai_service_probe_up == bool 0) * on (instance, service) group_left () (hai_service_tasks_desired > bool 0))) > 0
+    labels:
+      severity: warning
+  - alert: ScratchDiskLow
+    expr: (max(hai_host_disk_free_bytes{volume="scratch"} / hai_host_disk_total_bytes{volume="scratch"} < bool 0.15)) > 0
+    labels:
+      severity: warning
+  - alert: DataDiskLow
+    expr: (max(hai_host_disk_free_bytes{volume="data"} / hai_host_disk_total_bytes{volume="data"} < bool 0.10)) > 0
+    labels:
+      severity: critical
+  - alert: RootDiskLow
+    expr: (max(hai_host_disk_free_bytes{volume="root"} / hai_host_disk_total_bytes{volume="root"} < bool 0.15)) > 0
+    labels:
+      severity: critical
+  - alert: OpenSearchClusterRed
+    expr: (max(hai_opensearch_cluster_status == bool 2)) > 0
+    labels:
+      severity: critical
+  - alert: OpenSearchClusterYellow
+    expr: (max(hai_opensearch_cluster_status == bool 1)) > 0
+    labels:
+      severity: warning
+  - alert: BootstrapTaskFailed
+    expr: (max by (task) (hai_bootstrap_task_last_exit_code != bool 0)) > 0
+    labels:
+      severity: warning
+  - alert: ApiErrorRateHigh
+    expr: (max(sum by (instance) (sum_over_time(hai:counter:fold{counter="hai_api_requests_total",fold="events",status=~"5.."}[5m])) / sum by (instance) (sum_over_time(hai:counter:fold{counter="hai_api_requests_total",fold="events"}[5m])) > bool 0.05)) > 0
+    labels:
+      severity: warning
+  - alert: ApiLatencyHigh
+    expr: (max(histogram_quantile(0.95, sum by (instance, le) (rate(hai_api_request_duration_seconds_bucket[5m]))) > bool 1)) > 0
+    labels:
+      severity: warning
+  - alert: ApiOnlineStoreNotReady
+    expr: (max by (feature_set) (hai_api_marker_state{state="ready"} == bool 0)) > 0
+    labels:
+      severity: critical
+  - alert: PublisherFilesMissingAfterRetry
+    expr: (max(hai_publisher_files_missing{job="publisher", run_kind="retry"} and on (job, phase, model_set, job_type, outcome) (hai_job_finish_timestamp_seconds == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (hai_job_finish_timestamp_seconds))) > bool 0) > 0
+    labels:
+      severity: warning
+  - alert: BronzeStageSkippedTables
+    expr: (max(hai_bronze_stage_skipped_tables{job="bronze", phase="stage"} and on (job, phase, model_set, job_type, outcome) (hai_job_finish_timestamp_seconds == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (hai_job_finish_timestamp_seconds))) > bool 0) > 0
+    labels:
+      severity: warning
+  - alert: PromotionRolledBack
+    expr: (max by (hai_type) (hai_promotion_notice{verdict="rolled_back"} and on (job, phase, model_set, job_type, outcome) (hai_job_finish_timestamp_seconds == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (hai_job_finish_timestamp_seconds))) > bool 0) > 0
+    labels:
+      severity: warning
+  - alert: DriftTriggered
+    expr: ((hai_drift_triggered == bool 1) and on (job, phase, model_set, job_type, outcome) (hai_job_finish_timestamp_seconds == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (hai_job_finish_timestamp_seconds))) > 0
+    labels:
+      severity: warning

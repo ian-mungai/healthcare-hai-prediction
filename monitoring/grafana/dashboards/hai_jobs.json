@@ -104,7 +104,7 @@
       "id": 4,
       "type": "timeseries",
       "title": "Runs finished in the last 24 hours, by job and outcome",
-      "description": "Counts the changes of the finish time, so it is one more than the runs when the first one falls at the window edge.",
+      "description": "Counts the finish times, the first one of a job included. A success and a zero are blank while the scrape fails.",
       "datasource": {
         "type": "prometheus",
         "uid": "hai_prometheus"
@@ -122,7 +122,7 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "sum by (job, outcome) (changes(hai_job_finish_timestamp_seconds[24h]))",
+          "expr": "sum by (job, outcome) (changes(hai_job_finish_timestamp_seconds{outcome!=\"succeeded\"}[24h]) + (min_over_time(hai_job_finish_timestamp_seconds{outcome!=\"succeeded\"}[24h]) > bool (time() - 24h))) > 0 or sum by (job, outcome) (changes(hai_job_finish_timestamp_seconds[24h]) + (min_over_time(hai_job_finish_timestamp_seconds[24h]) > bool (time() - 24h))) and on () (time() - (timestamp(up{job=\"pushgateway\"}) and up{job=\"pushgateway\"} == 1) <= 70)",
           "legendFormat": "{{job}} {{outcome}}"
         }
       ],
@@ -546,7 +546,7 @@
       "id": 19,
       "type": "timeseries",
       "title": "Launches ended in the last 24 hours, by family and outcome",
-      "description": "Counted by the launcher when it records the end of a launch: succeeded, failed, timeout, cancelled or failed_closed.",
+      "description": "Counted by the launcher when it records the end of a launch: succeeded, failed, timeout, cancelled or failed_closed. A success and a zero are blank while the scrape fails.",
       "datasource": {
         "type": "prometheus",
         "uid": "hai_prometheus"
@@ -564,7 +564,7 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "sum by (family, outcome) (increase(hai_launch_outcomes_total[24h]))",
+          "expr": "sum by (family, outcome) (sum_over_time(hai:counter:fold{counter=\"hai_launch_outcomes_total\",fold=\"events\",outcome!=\"succeeded\"}[24h])) > 0 or sum by (family, outcome) (sum_over_time(hai:counter:fold{counter=\"hai_launch_outcomes_total\",fold=\"events\"}[24h])) and on () (time() - hai:counter:fold{counter=\"hai_launch_outcomes_total\",fold=\"at\"} <= 70)",
           "legendFormat": "{{family}} {{outcome}}"
         }
       ],
@@ -579,7 +579,7 @@
       "id": 20,
       "type": "timeseries",
       "title": "Launch calls refused in the last 24 hours, by family and kind",
-      "description": "Counted when a launch call raises: refused, family_busy, unavailable, record_store_unavailable, stop_failed or error.",
+      "description": "Counted when a launch call raises: refused, family_busy, unavailable, record_store_unavailable, stop_failed or error. A zero is blank while the scrape fails.",
       "datasource": {
         "type": "prometheus",
         "uid": "hai_prometheus"
@@ -597,7 +597,7 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "sum by (family, refusal) (increase(hai_launch_refusals_total[24h]))",
+          "expr": "sum by (family, refusal) (sum_over_time(hai:counter:fold{counter=\"hai_launch_refusals_total\",fold=\"events\"}[24h])) > 0 or sum by (family, refusal) (sum_over_time(hai:counter:fold{counter=\"hai_launch_refusals_total\",fold=\"events\"}[24h])) and on () (time() - hai:counter:fold{counter=\"hai_launch_refusals_total\",fold=\"at\"} <= 70)",
           "legendFormat": "{{family}} {{refusal}}"
         }
       ],
@@ -612,7 +612,7 @@
       "id": 21,
       "type": "timeseries",
       "title": "Launches that did not succeed in the last 24 hours",
-      "description": "Failed, timeout, cancelled and failed_closed launches together.",
+      "description": "Failed, timeout, cancelled and failed_closed launches together. A zero is blank while the scrape fails.",
       "datasource": {
         "type": "prometheus",
         "uid": "hai_prometheus"
@@ -630,7 +630,7 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "sum by (family) (increase(hai_launch_outcomes_total{outcome!=\"succeeded\"}[24h]))",
+          "expr": "sum by (family) (sum_over_time(hai:counter:fold{counter=\"hai_launch_outcomes_total\",fold=\"events\",outcome!=\"succeeded\"}[24h])) > 0 or sum by (family) (sum_over_time(hai:counter:fold{counter=\"hai_launch_outcomes_total\",fold=\"events\",outcome!=\"succeeded\"}[24h])) and on () (time() - hai:counter:fold{counter=\"hai_launch_outcomes_total\",fold=\"at\"} <= 70)",
           "legendFormat": "{{family}}"
         }
       ],

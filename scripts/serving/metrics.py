@@ -2,15 +2,17 @@
 
 The families are the contract with the monitoring stack (``data_contracts/serving/metrics.json``): a request counter with the labels ``route``, ``method``
 and ``status``, a duration histogram with the label ``route``, the state of the online feature store's marker as the API last read it (per feature set), a
-counter of features refusals by one closed reason, the model versions that would answer each HAI type at the scrape and a counter of the failed deployment
-refreshes. Every label value comes from a closed set, so the number of series stays bounded however many paths a scanner tries. No key, hospital, request id
-or load ID ever becomes a label. The state is a few small tables behind one lock.
+counter of features refusals by one closed reason, the model versions that would answer each HAI type at the scrape, a counter of the failed deployment
+refreshes and the start time of the process, which shows a restart that brings a counter back to its old value. Every label value comes from a closed set, so
+the number of series stays bounded however many paths a scanner tries. No key, hospital, request id or load ID ever becomes a label. The state is a few small
+tables behind one lock.
 """
 
 from __future__ import annotations
 
 import re
 import threading
+import time
 from collections.abc import Callable, Mapping
 
 ROUTES = ("/v1/predict", "/v1/health", "/v1/live", "/metrics")
@@ -48,6 +50,7 @@ SERVED_VERSION = "hai_api_served_version"
 REFRESH_FAILURES = "hai_api_deployment_refresh_failures_total"
 REQUESTS = "hai_api_requests_total"
 DURATION = "hai_api_request_duration_seconds"
+STARTED = "process_start_time_seconds"
 
 
 def route_label(path: str) -> str:
@@ -84,6 +87,7 @@ class Metrics:
         self.served_versions: Callable[[], Mapping[str, Mapping[str, int]]] = dict
         self._refresh_failures: dict[str, int] = {}
         self._lock = threading.Lock()
+        self._started = time.time()
 
     def observe(self, route: str, method: str, status: str, seconds: float) -> None:
         """Count one answered request and file its duration. The arguments are label values from the closed sets above."""
@@ -159,4 +163,5 @@ class Metrics:
             lines += [f'{SERVED_VERSION}{{hai_type="{name}",role="{role}"}} {version}' for role, version in sorted(roles.items())]
         lines += [f"# HELP {REFRESH_FAILURES} Refreshes that could not take over the deployment record of the HAI type.", f"# TYPE {REFRESH_FAILURES} counter"]
         lines += [f'{REFRESH_FAILURES}{{hai_type="{name}"}} {value}' for name, value in sorted(refresh_failures.items())]
+        lines += [f"# HELP {STARTED} Unix time of the start of the process.", f"# TYPE {STARTED} gauge", f"{STARTED} {self._started!r}"]
         return "\n".join(lines) + "\n"

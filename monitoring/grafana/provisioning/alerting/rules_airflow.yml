@@ -1,5 +1,7 @@
 # Airflow alerts. Each rule queries the provisioned Prometheus data source and fires when its expression is 1; the expression is written with bool so it returns 1 or 0.
 # The notification policy (policies.yml) sends every alert to the one contact point (contact_points.yml), so no rule names a receiver.
+# The two failure rules add up the events that Prometheus records once each (monitoring/prometheus/counter_events.yml). scripts/infrastructure/counter_events.py
+# builds their queries and says what they cannot see.
 apiVersion: 1
 
 groups:
@@ -61,7 +63,7 @@ groups:
             datasourceUid: hai_prometheus
             model:
               refId: A
-              expr: 'sum by (dag_id) (increase(airflow_dagrun_duration_seconds_count{state="failed"}[1h])) > bool 0'
+              expr: 'max by (dag_id) (sum_over_time(hai:counter:fold{counter="airflow_dagrun_duration_seconds_count",fold="events",state="failed"}[1h]) > bool 0)'
               instant: true
               intervalMs: 1000
               maxDataPoints: 43200
@@ -104,7 +106,7 @@ groups:
             datasourceUid: hai_prometheus
             model:
               refId: A
-              expr: 'sum by (dag_id, task_id) (increase(airflow_task_instance_finished_total{state="failed"}[1h])) > bool 0'
+              expr: 'max by (dag_id, task_id) (sum_over_time(hai:counter:fold{counter="airflow_task_instance_finished_total",fold="events",state="failed"}[1h]) > bool 0)'
               instant: true
               intervalMs: 1000
               maxDataPoints: 43200
@@ -147,7 +149,7 @@ groups:
             datasourceUid: hai_prometheus
             model:
               refId: A
-              expr: 'airflow_dag_processing_import_errors > bool 0'
+              expr: 'max(airflow_dag_processing_import_errors > bool 0)'
               instant: true
               intervalMs: 1000
               maxDataPoints: 43200

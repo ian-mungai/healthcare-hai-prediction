@@ -17,7 +17,7 @@ groups:
             datasourceUid: hai_prometheus
             model:
               refId: A
-              expr: 'max(hai_publisher_files_missing{job="publisher", run_kind="retry"}) > bool 0'
+              expr: 'max(hai_publisher_files_missing{job="publisher", run_kind="retry"} and on (job, phase, model_set, job_type, outcome) (hai_job_finish_timestamp_seconds == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (hai_job_finish_timestamp_seconds))) > bool 0'
               instant: true
               intervalMs: 1000
               maxDataPoints: 43200
@@ -59,7 +59,7 @@ groups:
             datasourceUid: hai_prometheus
             model:
               refId: A
-              expr: 'max(hai_bronze_stage_skipped_tables{job="bronze", phase="stage"}) > bool 0'
+              expr: 'max(hai_bronze_stage_skipped_tables{job="bronze", phase="stage"} and on (job, phase, model_set, job_type, outcome) (hai_job_finish_timestamp_seconds == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (hai_job_finish_timestamp_seconds))) > bool 0'
               instant: true
               intervalMs: 1000
               maxDataPoints: 43200

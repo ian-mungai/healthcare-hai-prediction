@@ -11,6 +11,7 @@
     "hai_api_marker_read_timestamp_seconds": {"type": "gauge", "labels": ["feature_set"]},
     "hai_api_feature_refusals_total": {"type": "counter", "labels": ["reason"]},
     "hai_api_served_version": {"type": "gauge", "labels": ["hai_type", "role"]},
-    "hai_api_deployment_refresh_failures_total": {"type": "counter", "labels": ["hai_type"]}
+    "hai_api_deployment_refresh_failures_total": {"type": "counter", "labels": ["hai_type"]},
+    "process_start_time_seconds": {"type": "gauge", "labels": []}
   }
 }

@@ -61,7 +61,7 @@ groups:
             datasourceUid: hai_prometheus
             model:
               refId: A
-              expr: 'host_state_exporter_source_up == bool 0'
+              expr: 'max by (source) (host_state_exporter_source_up == bool 0)'
               instant: true
               intervalMs: 1000
               maxDataPoints: 43200

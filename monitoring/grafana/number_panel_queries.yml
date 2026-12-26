@@ -1,0 +1,124 @@
+# The whole query of each dashboard panel that shows one number, by dashboard file and panel title. A person writes this list by hand, and no command builds
+# or renews it. scripts/infrastructure/monitoring_files.py compares the query of each such panel with its entry here, character by character.
+# To change a query, change it in scripts/infrastructure/counter_events.py and in the dashboard, read the new query, and then write it here by hand.
+# A query may run over several lines: each line break stands for one space. Grafana does not read this file.
+hai_grafana.json:
+  Rule evaluations per second: >-
+    sum(rate(grafana_alerting_rule_evaluations_total{job="grafana"}[$__rate_interval]))
+    and on () (time() - (timestamp(up{job="grafana"}) and up{job="grafana"} == 1) <= 70)
+  Rule evaluation failures per second: >-
+    sum(sum_over_time(hai:counter:fold{counter="grafana_alerting_rule_evaluation_failures_total",fold="events"}[$__rate_interval])) / $__rate_interval > 0
+    or (sum(sum_over_time(hai:counter:fold{counter="grafana_alerting_rule_evaluation_failures_total",fold="events"}[$__rate_interval]))
+    / $__rate_interval or on () vector(0))
+    and on () (time() - hai:counter:fold{counter="grafana_alerting_rule_evaluation_failures_total",fold="at"} <= 70)
+    and on () last_over_time(hai:counter:fold{counter="grafana_alerting_rule_evaluation_failures_total",fold="at"}[1d] offset $__rate_interval)
+  Alert rules scheduled: >-
+    grafana_alerting_schedule_alert_rules{job="grafana"}
+    and on () (time() - (timestamp(up{job="grafana"}) and up{job="grafana"} == 1) <= 70)
+  Scheduler behind by: >-
+    grafana_alerting_scheduler_behind_seconds{job="grafana"}
+    and on () (time() - (timestamp(up{job="grafana"}) and up{job="grafana"} == 1) <= 70)
+  Data source requests in flight: >-
+    sum(grafana_datasource_request_in_flight{job="grafana"})
+    and on () (time() - (timestamp(up{job="grafana"}) and up{job="grafana"} == 1) <= 70)
+hai_mlflow.json:
+  Request rate: >-
+    sum(rate(mlflow_http_request_total{job="mlflow"}[$__rate_interval]))
+    and on () (time() - (timestamp(up{job="mlflow"}) and up{job="mlflow"} == 1) <= 70)
+  Server error ratio (5xx): >-
+    (sum(sum_over_time(hai:counter:fold{counter="mlflow_http_request_total",fold="events",status=~"5.."}[$__rate_interval])) or on () vector(0))
+    / (sum(sum_over_time(hai:counter:fold{counter="mlflow_http_request_total",fold="events"}[$__rate_interval])) > 0) > 0
+    or (sum(sum_over_time(hai:counter:fold{counter="mlflow_http_request_total",fold="events",status=~"5.."}[$__rate_interval])) or on () vector(0))
+    / (sum(sum_over_time(hai:counter:fold{counter="mlflow_http_request_total",fold="events"}[$__rate_interval])) > 0)
+    and on () (time() - hai:counter:fold{counter="mlflow_http_request_total",fold="at"} <= 70)
+  Unhandled exceptions per second: >-
+    sum(sum_over_time(hai:counter:fold{counter="mlflow_http_request_exceptions_total",fold="events"}[$__rate_interval])) / $__rate_interval > 0
+    or (sum(sum_over_time(hai:counter:fold{counter="mlflow_http_request_exceptions_total",fold="events"}[$__rate_interval]))
+    / $__rate_interval or on () vector(0))
+    and on () (time() - hai:counter:fold{counter="mlflow_http_request_exceptions_total",fold="at"} <= 70)
+    and on () last_over_time(hai:counter:fold{counter="mlflow_http_request_exceptions_total",fold="at"}[1d] offset $__rate_interval)
+  Unauthorized requests (401) per second: >-
+    sum(sum_over_time(hai:counter:fold{counter="mlflow_http_request_total",fold="events",status="401"}[$__rate_interval])) / $__rate_interval > 0
+    or (sum(sum_over_time(hai:counter:fold{counter="mlflow_http_request_total",fold="events",status="401"}[$__rate_interval]))
+    / $__rate_interval or on () vector(0))
+    and on () (time() - hai:counter:fold{counter="mlflow_http_request_total",fold="at"} <= 70)
+    and on () last_over_time(hai:counter:fold{counter="mlflow_http_request_total",fold="at"}[1d] offset $__rate_interval)
+  Latency, 95th percentile: >-
+    histogram_quantile(0.95, sum by (le) (rate(mlflow_http_request_duration_seconds_bucket{job="mlflow"}[$__rate_interval])))
+    and on () (time() - (timestamp(up{job="mlflow"}) and up{job="mlflow"} == 1) <= 70)
+hai_polaris.json:
+  Request rate: >-
+    sum(rate(http_server_requests_seconds_count{job="polaris"}[$__rate_interval]))
+    and on () (time() - (timestamp(up{job="polaris"}) and up{job="polaris"} == 1) <= 70)
+  Server error ratio (5xx): >-
+    (sum(sum_over_time(hai:counter:fold{counter="http_server_requests_seconds_count",fold="events",status=~"5.."}[$__rate_interval])) or on () vector(0))
+    / (sum(sum_over_time(hai:counter:fold{counter="http_server_requests_seconds_count",fold="events"}[$__rate_interval])) > 0) > 0
+    or (sum(sum_over_time(hai:counter:fold{counter="http_server_requests_seconds_count",fold="events",status=~"5.."}[$__rate_interval])) or on () vector(0))
+    / (sum(sum_over_time(hai:counter:fold{counter="http_server_requests_seconds_count",fold="events"}[$__rate_interval])) > 0)
+    and on () (time() - hai:counter:fold{counter="http_server_requests_seconds_count",fold="at"} <= 70)
+  Requests in flight: >-
+    sum(http_server_active_requests{job="polaris"})
+    and on () (time() - (timestamp(up{job="polaris"}) and up{job="polaris"} == 1) <= 70)
+  Mean latency: >-
+    sum(rate(http_server_requests_seconds_sum{job="polaris"}[$__rate_interval]))
+    / sum(rate(http_server_requests_seconds_count{job="polaris"}[$__rate_interval]))
+    and on () (time() - (timestamp(up{job="polaris"}) and up{job="polaris"} == 1) <= 70)
+  Latency, 95th percentile: >-
+    histogram_quantile(0.95, sum by (le) (rate(http_server_requests_seconds_bucket{job="polaris"}[$__rate_interval])))
+    and on () (time() - (timestamp(up{job="polaris"}) and up{job="polaris"} == 1) <= 70)
+  Heap used: >-
+    sum(jvm_memory_used_bytes{job="polaris",area="heap"})
+    and on () (time() - (timestamp(up{job="polaris"}) and up{job="polaris"} == 1) <= 70)
+  Heap used share of the maximum: >-
+    sum(jvm_memory_used_bytes{job="polaris",area="heap"} and jvm_memory_max_bytes{job="polaris",area="heap"} > 0)
+    / sum(jvm_memory_max_bytes{job="polaris",area="heap"} > 0)
+    and on () (time() - (timestamp(up{job="polaris"}) and up{job="polaris"} == 1) <= 70)
+hai_overview.json:
+  DAG run success rate, last 24 hours: >-
+    (sum(sum_over_time(hai:counter:fold{counter="airflow_dagrun_duration_seconds_count",fold="events",state="success"}[24h])) or on () vector(0))
+    / (sum(sum_over_time(hai:counter:fold{counter="airflow_dagrun_duration_seconds_count",fold="events"}[24h])) > 0)
+    and on () (time() - hai:counter:fold{counter="airflow_dagrun_duration_seconds_count",fold="at"} <= 70)
+    and on () (changes(airflow_scheduler_heartbeat_total[120s]) > 0)
+  DAG files that fail to import: >-
+    sum(airflow_dag_processing_import_errors)
+    and on () (time() - (timestamp(up{job="statsd_exporter"}) and up{job="statsd_exporter"} == 1) <= 70)
+    and on () (changes(airflow_scheduler_heartbeat_total[120s]) > 0)
+    and on () (hai_service_tasks_running{service="airflow_dag_processor"} > 0)
+    and on () (time() - (timestamp(up{job="host_state_exporter"}) and up{job="host_state_exporter"} == 1) <= 70)
+    and on () (time() - host_state_exporter_source_last_success_timestamp_seconds{source="services"} <= 280)
+  Scrape targets up: >-
+    up
+hai_feature_store.json:
+  Result of the reload at host start, by feature set: >-
+    max by (feature_set, result) (hai_online_reload_result)
+    and on () (time() - (timestamp(up{job="pushgateway"}) and up{job="pushgateway"} == 1) <= 70)
+  Reason a reload was skipped, by feature set: >-
+    max by (feature_set, reason) (hai_online_reload_skip_reason)
+    and on () (time() - (timestamp(up{job="pushgateway"}) and up{job="pushgateway"} == 1) <= 70)
+hai_host_capacity.json:
+  Active container instances: >-
+    hai_host_instances
+    and on () (time() - (timestamp(up{job="host_state_exporter"}) and up{job="host_state_exporter"} == 1) <= 70)
+    and on () (time() - host_state_exporter_source_last_success_timestamp_seconds{source="host"} <= 280)
+hai_openmetadata.json:
+  OpenMetadata healthy: >-
+    hai_openmetadata_healthy
+    and on () (time() - (timestamp(up{job="host_state_exporter"}) and up{job="host_state_exporter"} == 1) <= 70)
+    and on () (time() - host_state_exporter_source_last_success_timestamp_seconds{source="openmetadata"} <= 280)
+hai_services.json:
+  Scratch folder on its own volume: >-
+    hai_host_scratch_separate_volume
+    and on () (time() - (timestamp(up{job="host_state_exporter"}) and up{job="host_state_exporter"} == 1) <= 70)
+    and on () (time() - host_state_exporter_source_last_success_timestamp_seconds{source="disk"} <= 280)
+  Streamlit and Evidently UI: >-
+    (hai_service_probe_up{probe=~"streamlit|evidently_ui"} or hai_service_probe_disabled{probe="evidently_ui"} * 2)
+    and on () (time() - (timestamp(up{job="host_state_exporter"}) and up{job="host_state_exporter"} == 1) <= 70)
+    and on () (time() - host_state_exporter_source_last_success_timestamp_seconds{source="probes"} <= 280)
+  OpenSearch cluster status: >-
+    hai_opensearch_cluster_status
+    and on () (time() - (timestamp(up{job="host_state_exporter"}) and up{job="host_state_exporter"} == 1) <= 70)
+    and on () (time() - host_state_exporter_source_last_success_timestamp_seconds{source="opensearch"} <= 280)
+  Last exit code, by one-shot task: >-
+    hai_bootstrap_task_last_exit_code
+    and on () (time() - (timestamp(up{job="host_state_exporter"}) and up{job="host_state_exporter"} == 1) <= 70)
+    and on () (time() - host_state_exporter_source_last_success_timestamp_seconds{source="bootstrap"} <= 280)

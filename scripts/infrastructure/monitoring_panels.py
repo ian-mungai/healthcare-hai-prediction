@@ -28,6 +28,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlparse
 
+from scripts.infrastructure import monitoring_files
+
 ROOT = Path(__file__).resolve().parents[2]
 DASHBOARDS = "monitoring/grafana/dashboards"
 ALLOWED = "monitoring/panel_data_allowed_empty.json"
@@ -54,18 +56,6 @@ class DeadlinePassed(Exception):
     """The deadline ended a request."""
 
 
-def panel_list(panels: list[Any], dashboard: str, found: list[Target]) -> None:
-    for panel in panels:
-        if not isinstance(panel, dict):
-            continue
-        nested = panel.get("panels")
-        if isinstance(nested, list):
-            panel_list(nested, dashboard, found)
-        for target in panel.get("targets") or []:
-            if isinstance(target, dict) and isinstance(target.get("expr"), str) and target["expr"].strip() and not target.get("hide"):
-                found.append(Target(dashboard, str(panel.get("title", "")), str(target.get("refId", "")), target["expr"]))
-
-
 def targets(root: Path, problems: list[str]) -> list[Target]:
     """Every visible target with an expression in the committed dashboards, in file and panel order."""
     found: list[Target] = []
@@ -75,8 +65,10 @@ def targets(root: Path, problems: list[str]) -> list[Target]:
         except (OSError, ValueError) as error:
             problems.append(f"{DASHBOARDS}/{path.name} cannot be read as JSON ({type(error).__name__})")
             continue
-        if isinstance(document, dict) and isinstance(document.get("panels"), list):
-            panel_list(document["panels"], path.name, found)
+        for _, panel in monitoring_files.panels_of(document):
+            for target in panel.get("targets") or [] if isinstance(panel, dict) else []:
+                if isinstance(target, dict) and isinstance(target.get("expr"), str) and target["expr"].strip() and not target.get("hide"):
+                    found.append(Target(path.name, str(panel.get("title", "")), str(target.get("refId", "")), target["expr"]))
     return found
 
 

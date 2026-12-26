@@ -1,7 +1,7 @@
 {
   "uid": "hai_drift",
   "title": "HAI drift",
-  "description": "The latest drift check of each HAI type, pushed by the drift check phase.",
+  "description": "The latest scheduled drift check of each model and HAI type, pushed by the drift check phase. The results of on-demand live checks are in the Evidently UI.",
   "tags": [
     "hai"
   ],
@@ -37,7 +37,7 @@
     {
       "id": 2,
       "type": "timeseries",
-      "title": "Share of drifted features, by HAI type",
+      "title": "Share of drifted features, by model and HAI type",
       "description": "The share that decides the trigger.",
       "datasource": {
         "type": "prometheus",
@@ -56,8 +56,8 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "max by (hai_type) (hai_drift_share and on (job, phase, model_set, job_type, outcome) (hai_job_finish_timestamp_seconds == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (hai_job_finish_timestamp_seconds)))",
-          "legendFormat": "{{hai_type}}"
+          "expr": "max by (model_set, hai_type) (hai_drift_share{job_type=\"\"} and on (job, phase, model_set, job_type, outcome) (hai_job_finish_timestamp_seconds == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (hai_job_finish_timestamp_seconds)))",
+          "legendFormat": "{{model_set}} {{hai_type}}"
         }
       ],
       "fieldConfig": {
@@ -70,7 +70,7 @@
     {
       "id": 3,
       "type": "timeseries",
-      "title": "Features that drifted, by HAI type",
+      "title": "Features that drifted, by model and HAI type",
       "description": "Count in the latest check.",
       "datasource": {
         "type": "prometheus",
@@ -89,8 +89,8 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "max by (hai_type) (hai_drift_features_drifted and on (job, phase, model_set, job_type, outcome) (hai_job_finish_timestamp_seconds == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (hai_job_finish_timestamp_seconds)))",
-          "legendFormat": "{{hai_type}}"
+          "expr": "max by (model_set, hai_type) (hai_drift_features_drifted{job_type=\"\"} and on (job, phase, model_set, job_type, outcome) (hai_job_finish_timestamp_seconds == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (hai_job_finish_timestamp_seconds)))",
+          "legendFormat": "{{model_set}} {{hai_type}}"
         }
       ],
       "fieldConfig": {
@@ -103,7 +103,7 @@
     {
       "id": 4,
       "type": "timeseries",
-      "title": "Trigger flag, by HAI type",
+      "title": "Trigger flag, by model and HAI type",
       "description": "1 when the check reached its trigger share.",
       "datasource": {
         "type": "prometheus",
@@ -122,8 +122,8 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "max by (hai_type) (hai_drift_triggered and on (job, phase, model_set, job_type, outcome) (hai_job_finish_timestamp_seconds == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (hai_job_finish_timestamp_seconds)))",
-          "legendFormat": "{{hai_type}}"
+          "expr": "max by (model_set, hai_type) (hai_drift_triggered{job_type=\"\"} and on (job, phase, model_set, job_type, outcome) (hai_job_finish_timestamp_seconds == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (hai_job_finish_timestamp_seconds)))",
+          "legendFormat": "{{model_set}} {{hai_type}}"
         }
       ],
       "fieldConfig": {
@@ -136,7 +136,7 @@
     {
       "id": 5,
       "type": "timeseries",
-      "title": "Current rows, by HAI type",
+      "title": "Current rows, by model and HAI type",
       "description": "Rows in the current window.",
       "datasource": {
         "type": "prometheus",
@@ -155,8 +155,8 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "max by (hai_type) (hai_drift_current_rows and on (job, phase, model_set, job_type, outcome) (hai_job_finish_timestamp_seconds == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (hai_job_finish_timestamp_seconds)))",
-          "legendFormat": "{{hai_type}}"
+          "expr": "max by (model_set, hai_type) (hai_drift_current_rows{job_type=\"\"} and on (job, phase, model_set, job_type, outcome) (hai_job_finish_timestamp_seconds == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (hai_job_finish_timestamp_seconds)))",
+          "legendFormat": "{{model_set}} {{hai_type}}"
         }
       ],
       "fieldConfig": {
@@ -169,7 +169,7 @@
     {
       "id": 6,
       "type": "timeseries",
-      "title": "Status of the latest check, by HAI type",
+      "title": "Status of the latest check, by model and HAI type",
       "description": "Checked or skipped, with the skip reason in the drift record.",
       "datasource": {
         "type": "prometheus",
@@ -188,8 +188,8 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "max by (hai_type, status) (hai_drift_status and on (job, phase, model_set, job_type, outcome) (hai_job_finish_timestamp_seconds == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (hai_job_finish_timestamp_seconds)))",
-          "legendFormat": "{{hai_type}} {{status}}"
+          "expr": "max by (model_set, hai_type, status) (hai_drift_status{job_type=\"\"} and on (job, phase, model_set, job_type, outcome) (hai_job_finish_timestamp_seconds == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (hai_job_finish_timestamp_seconds)))",
+          "legendFormat": "{{model_set}} {{hai_type}} {{status}}"
         }
       ],
       "fieldConfig": {
@@ -202,7 +202,7 @@
     {
       "id": 7,
       "type": "timeseries",
-      "title": "Seconds since the last drift check",
+      "title": "Seconds since the last drift check, by model",
       "description": "From the finish time of the check phase.",
       "datasource": {
         "type": "prometheus",
@@ -221,8 +221,8 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "time() - max(hai_job_finish_timestamp_seconds{job=\"drift\", phase=\"check\", outcome=\"succeeded\"})",
-          "legendFormat": "check"
+          "expr": "time() - max by (model_set) (hai_job_finish_timestamp_seconds{job=\"drift\", phase=\"check\", outcome=\"succeeded\", job_type=\"\"})",
+          "legendFormat": "{{model_set}}"
         }
       ],
       "fieldConfig": {
@@ -267,8 +267,8 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "max by (hai_type) (hai_drift_unmonitored and on (job, phase, model_set, job_type, outcome) (hai_job_finish_timestamp_seconds == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (hai_job_finish_timestamp_seconds)))",
-          "legendFormat": "{{hai_type}}"
+          "expr": "max by (model_set, hai_type) (hai_drift_unmonitored{job_type=\"\"} and on (job, phase, model_set, job_type, outcome) (hai_job_finish_timestamp_seconds == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (hai_job_finish_timestamp_seconds)))",
+          "legendFormat": "{{model_set}} {{hai_type}}"
         }
       ],
       "fieldConfig": {

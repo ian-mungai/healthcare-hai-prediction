@@ -5,6 +5,10 @@ global:
   scrape_timeout: 10s
   evaluation_interval: 30s
 
+# The records of the events of each counter (scripts/infrastructure/counter_events.py). They need the scrape times above. Grafana evaluates every alert rule.
+rule_files:
+  - /etc/prometheus/counter_events.yml
+
 scrape_configs:
   - job_name: prometheus
     static_configs:

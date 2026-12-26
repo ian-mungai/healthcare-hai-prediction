@@ -434,6 +434,39 @@ def a_task_names_its_model_or_its_type_as_a_grouping_key(root: Path) -> dict[str
     }
 
 
+def each_model_keeps_its_own_drift_group(root: Path) -> dict[str, bool]:
+    """The drift checks of the six models share the drift family, and their run IDs name the model. Without the model as a grouping key a later check of
+    another model replaces the group: a failure clears, a trigger resolves and a killed task leaves no running group."""
+    from orchestration import training_contract
+
+    def made(url: str, run: str, **environment: str) -> metrics_push.Pusher:
+        built = metrics_push.Pusher.create({"PUSHGATEWAY_URL": url, "HAI_JOB": "drift", "RUN_ID": run, **environment}, ["x", "check"])
+        if built is None:
+            raise AssertionError("the drift pusher was not built")
+        return built
+
+    runs = {model: f"drift_{name}_0a1b2c3d" for model, name in training_contract.MODEL_NAMES.items()}
+    with StandIn() as stand_in:
+        killed = made(stand_in.url, runs["m3"])
+        quiet(lambda: killed.start(memory_current=1, memory_peak=1, scratch_peak=1))
+        finish_ok(made(stand_in.url, runs["m1"]), "failed")
+        finish_ok(made(stand_in.url, runs["m2"]))
+        keys = set(stand_in.groups)
+    unused = "http://127.0.0.1:9091"
+    live = made(unused, runs["m1"], LIVE_HAI_TYPE="HAI_4")
+    return {
+        "the failure of one model stays beside the success of another, and a killed task keeps its running group": keys
+        == {("drift", "check", "failed", "m1"), ("drift", "check", "succeeded", "m2"), ("drift", "check", "running", "m3")},
+        "every model of the contract is read from the run ID": {model: made(unused, run).instance for model, run in runs.items()}
+        == {model: {"model_set": model} for model in training_contract.MODELS},
+        "a later attempt of the check keeps the group of its model": made(unused, f"{runs['m2']}_3").instance == {"model_set": "m2"},
+        "an on-demand live check has a group of its own": live.instance == {"model_set": "m1", "job_type": "HAI_4"},
+        "a run ID that names no model, or none at all, adds no key and never raises": all(
+            made(unused, run).instance == {} for run in ("", "features_0a1b2c3d", "drift_other_0a1b2c3d", "../x")
+        ),
+    }
+
+
 def unreachable_is_reported_not_raised(root: Path) -> dict[str, bool]:
     with StandIn() as stand_in:
         url = stand_in.url
@@ -1033,6 +1066,7 @@ CASES: dict[str, Callable[[Path], dict[str, bool]]] = {
     "push_a_slow_answer_that_never_pauses_still_ends_at_the_deadline": a_slow_answer_that_never_pauses_still_ends_at_the_deadline,
     "push_a_slow_answer_bounds_a_sample_push_a_heartbeat_and_a_delete": a_slow_answer_bounds_a_sample_push_a_heartbeat_and_a_delete,
     "push_each_model_set_keeps_its_own_group": each_model_set_keeps_its_own_group,
+    "push_each_model_keeps_its_own_drift_group": each_model_keeps_its_own_drift_group,
     "push_a_task_names_its_model_or_its_type_as_a_grouping_key": a_task_names_its_model_or_its_type_as_a_grouping_key,
     "push_unreachable_is_reported_not_raised": unreachable_is_reported_not_raised,
     "push_dropped_connection_is_reported_not_raised": dropped_connection_is_reported_not_raised,

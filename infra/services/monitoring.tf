@@ -1,6 +1,7 @@
 locals {
   # Configuration comes from the repository checkout the Airflow task already mounts (dag_code_path), as read-only folders. State lives on the data volume. A new
   # dashboard or alert is a change in the checkout and a restart of the monitoring service.
+  # The folder host_root only stands for the root volume, whose free space the host state exporter reads: it holds public system files and is always there.
   monitoring_volumes = {
     code_monitoring_grafana_dashboards   = "${local.code_path}/monitoring/grafana/dashboards"
     code_monitoring_grafana_provisioning = "${local.code_path}/monitoring/grafana/provisioning"
@@ -9,6 +10,7 @@ locals {
     code_monitoring_package              = "${local.code_path}/monitoring"
     grafana_data                         = "${var.data_mount_path}/grafana"
     host_data                            = var.data_mount_path
+    host_root                            = "/usr/share"
     node_data                            = var.data_mount_path
     node_scratch                         = "${var.data_mount_path}/${var.host_scratch_folder}"
     prometheus_data                      = "${var.data_mount_path}/prometheus"
@@ -207,6 +209,7 @@ locals {
         { name = "ECS_SERVICE_SUFFIX", value = "_${var.environment}" },
         { name = "HOST_DATA_PATH", value = "/host/data" },
         { name = "HOST_SCRATCH_PATH", value = "/host/data/${var.host_scratch_folder}" },
+        { name = "HOST_ROOT_PATH", value = "/host/root" },
         { name = "MLFLOW_METRICS_URL", value = "http://127.0.0.1:${local.mlflow_port}/metrics" },
         { name = "PYTHONDONTWRITEBYTECODE", value = "1" },
         { name = "HOME", value = "/tmp" },
@@ -217,6 +220,7 @@ locals {
       mountPoints = [
         { sourceVolume = "code_monitoring_package", containerPath = "/opt/hai/monitoring", readOnly = true },
         { sourceVolume = "host_data", containerPath = "/host/data", readOnly = true },
+        { sourceVolume = "host_root", containerPath = "/host/root", readOnly = true },
       ]
       portMappings = [{ containerPort = 9103, hostPort = 9103, protocol = "tcp" }]
       linuxParameters = {

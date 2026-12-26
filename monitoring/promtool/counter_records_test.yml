@@ -1,0 +1,808 @@
+# promtool fixtures of the time when the records of ../prometheus/counter_events.yml stop. promtool cannot stop a rule file, so this file does not load it and its
+# input series hold the records. Every alert rule on the records reads no data as healthy, so CounterEventsNotRecorded must fire. A panel may show the failures
+# that are recorded in its window, and no zero, healthy event or success rate.
+#   promtool test rules monitoring/promtool/counter_records_test.yml
+# in the pinned prom/prometheus image (infra/services/images.json) with the folder monitoring/ mounted read only. rule_alerts_test.yml holds the time lines with
+# the rule file loaded.
+# The last recorded scrape may be 70 seconds old: the scrape interval of 30 seconds, its timeout of 10 and two evaluations of 15, of which one is late. So a
+# zero and a healthy event are blank 71 seconds after the last recorded scrape. The query of the warning is true from then on. The warning reaches the owner
+# within 7 minutes and 40 seconds: 70 seconds, the rule interval of one minute, its five minutes and the group wait of 30 seconds.
+rule_files:
+- rule_alerts.yml
+evaluation_interval: 15s
+fuzzy_compare: true
+tests:
+- name: the_records_of_one_counter_stop
+  interval: 30s
+  input_series:
+  - series: up{job="statsd_exporter",instance="a"}
+    values: 1+0x60
+  - series: up{job="hai_api",instance="a"}
+    values: 1+0x60
+  - series: up{job="grafana",instance="a"}
+    values: 1+0x60
+  - series: up{job="mlflow",instance="a"}
+    values: 1+0x60
+  - series: up{job="polaris",instance="a"}
+    values: 1+0x60
+  - series: hai:counter:fold{counter="airflow_dagrun_duration_seconds_count",job="statsd_exporter",instance="a",fold="at"}
+    values: 0+30x60
+  - series: hai:counter:fold{counter="airflow_task_instance_finished_total",job="statsd_exporter",instance="a",fold="at"}
+    values: 0+30x60
+  - series: hai:counter:fold{counter="hai_lineage_events_total",job="statsd_exporter",instance="a",fold="at"}
+    values: 0+30x60
+  - series: hai:counter:fold{counter="hai_launch_outcomes_total",job="statsd_exporter",instance="a",fold="at"}
+    values: 0+30x60
+  - series: hai:counter:fold{counter="hai_launch_refusals_total",job="statsd_exporter",instance="a",fold="at"}
+    values: 0+30x60
+  - series: hai:counter:fold{counter="hai_api_requests_total",job="hai_api",instance="a",fold="at"}
+    values: 0+30x60
+  - series: hai:counter:fold{counter="hai_api_feature_refusals_total",job="hai_api",instance="a",fold="at"}
+    values: 0+30x20
+  - series: hai:counter:fold{counter="grafana_alerting_rule_evaluation_failures_total",job="grafana",instance="a",fold="at"}
+    values: 0+30x60
+  - series: hai:counter:fold{counter="grafana_alerting_schedule_rule_evaluations_missed_total",job="grafana",instance="a",fold="at"}
+    values: 0+30x60
+  - series: hai:counter:fold{counter="grafana_alerting_notifications_total",job="grafana",instance="a",fold="at"}
+    values: 0+30x60
+  - series: hai:counter:fold{counter="grafana_alerting_notifications_failed_total",job="grafana",instance="a",fold="at"}
+    values: 0+30x20 stale
+  - series: hai:counter:fold{counter="grafana_datasource_request_total",job="grafana",instance="a",fold="at"}
+    values: 0+30x60
+  - series: hai:counter:fold{counter="mlflow_http_request_total",job="mlflow",instance="a",fold="at"}
+    values: 0+30x60
+  - series: hai:counter:fold{counter="http_server_requests_seconds_count",job="polaris",instance="a",fold="at"}
+    values: 0+30x60
+  - series: hai:counter:fold{counter="mlflow_http_request_exceptions_total",job="mlflow",instance="a",fold="at"}
+    values: 0+30x60
+  alert_rule_test:
+  - eval_time: 10m
+    alertname: CounterEventsNotRecorded
+  - eval_time: 11m
+    alertname: CounterEventsNotRecorded
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        job: grafana
+  - eval_time: 11m15s
+    alertname: CounterEventsNotRecorded
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        job: grafana
+    - exp_labels:
+        severity: warning
+        job: hai_api
+- name: every_record_stops
+  interval: 30s
+  input_series:
+  - series: up{job="statsd_exporter",instance="a"}
+    values: 1+0x60
+  - series: airflow_scheduler_heartbeat_total{job="statsd_exporter",instance="a"}
+    values: 0+1x60
+  - series: up{job="hai_api",instance="a"}
+    values: 1+0x60
+  - series: up{job="grafana",instance="a"}
+    values: 1+0x60
+  - series: up{job="mlflow",instance="a"}
+    values: 1+0x60
+  - series: up{job="polaris",instance="a"}
+    values: 1+0x60
+  - series: hai:counter:fold{counter="airflow_dagrun_duration_seconds_count",job="statsd_exporter",instance="a",fold="at"}
+    values: 0+30x20
+  - series: hai:counter:fold{counter="airflow_task_instance_finished_total",job="statsd_exporter",instance="a",fold="at"}
+    values: 0+30x20
+  - series: hai:counter:fold{counter="hai_lineage_events_total",job="statsd_exporter",instance="a",fold="at"}
+    values: 0+30x20
+  - series: hai:counter:fold{counter="hai_launch_outcomes_total",job="statsd_exporter",instance="a",fold="at"}
+    values: 0+30x20
+  - series: hai:counter:fold{counter="hai_launch_refusals_total",job="statsd_exporter",instance="a",fold="at"}
+    values: 0+30x20
+  - series: hai:counter:fold{counter="hai_api_requests_total",job="hai_api",instance="a",fold="at"}
+    values: 0+30x20
+  - series: hai:counter:fold{counter="hai_api_feature_refusals_total",job="hai_api",instance="a",fold="at"}
+    values: 0+30x20
+  - series: hai:counter:fold{counter="grafana_alerting_rule_evaluation_failures_total",job="grafana",instance="a",fold="at"}
+    values: 0+30x20
+  - series: hai:counter:fold{counter="grafana_alerting_schedule_rule_evaluations_missed_total",job="grafana",instance="a",fold="at"}
+    values: 0+30x20
+  - series: hai:counter:fold{counter="grafana_alerting_notifications_total",job="grafana",instance="a",fold="at"}
+    values: 0+30x20
+  - series: hai:counter:fold{counter="grafana_alerting_notifications_failed_total",job="grafana",instance="a",fold="at"}
+    values: 0+30x20
+  - series: hai:counter:fold{counter="grafana_datasource_request_total",job="grafana",instance="a",fold="at"}
+    values: 0+30x20
+  - series: hai:counter:fold{counter="mlflow_http_request_total",job="mlflow",instance="a",fold="at"}
+    values: 0+30x20
+  - series: hai:counter:fold{counter="http_server_requests_seconds_count",job="polaris",instance="a",fold="at"}
+    values: 0+30x20
+  - series: hai:counter:fold{counter="mlflow_http_request_exceptions_total",job="mlflow",instance="a",fold="at"}
+    values: 0+30x20
+  - series: hai:counter:fold{counter="airflow_dagrun_duration_seconds_count",job="statsd_exporter",instance="a",fold="events",dag_id="x",state="failed"}
+    values: 0+0x20
+  - series: hai:counter:fold{counter="airflow_dagrun_duration_seconds_count",job="statsd_exporter",instance="a",fold="events",dag_id="x",state="success"}
+    values: 1+0x20
+  - series: hai:counter:fold{counter="airflow_task_instance_finished_total",job="statsd_exporter",instance="a",fold="events",dag_id="x",task_id="t",state="failed"}
+    values: 0+0x20
+  - series: hai:counter:fold{counter="airflow_task_instance_finished_total",job="statsd_exporter",instance="a",fold="events",dag_id="x",task_id="t",state="success"}
+    values: 1+0x20
+  - series: hai:counter:fold{counter="airflow_task_instance_finished_total",job="statsd_exporter",instance="a",fold="events",dag_id="x",task_id="t",state="skipped"}
+    values: 1+0x20
+  - series: hai:counter:fold{counter="hai_lineage_events_total",job="statsd_exporter",instance="a",fold="events",result="failed"}
+    values: 0+0x20
+  - series: hai:counter:fold{counter="hai_lineage_events_total",job="statsd_exporter",instance="a",fold="events",result="sent"}
+    values: 1+0x20
+  - series: hai:counter:fold{counter="hai_launch_outcomes_total",job="statsd_exporter",instance="a",fold="events",family="x",outcome="failed"}
+    values: 0+0x20
+  - series: hai:counter:fold{counter="hai_launch_outcomes_total",job="statsd_exporter",instance="a",fold="events",family="x",outcome="succeeded"}
+    values: 1+0x20
+  - series: hai:counter:fold{counter="hai_launch_refusals_total",job="statsd_exporter",instance="a",fold="events",family="x",refusal="error"}
+    values: 0+0x20
+  - series: hai:counter:fold{counter="hai_api_requests_total",job="hai_api",instance="a",fold="events",status="500"}
+    values: 0+0x20
+  - series: hai:counter:fold{counter="hai_api_feature_refusals_total",job="hai_api",instance="a",fold="events",reason="x"}
+    values: 0+0x20
+  - series: hai:counter:fold{counter="grafana_alerting_rule_evaluation_failures_total",job="grafana",instance="a",fold="events",org="1"}
+    values: 0+0x20
+  - series: hai:counter:fold{counter="grafana_alerting_schedule_rule_evaluations_missed_total",job="grafana",instance="a",fold="events",reason="late"}
+    values: 0+0x20
+  - series: hai:counter:fold{counter="grafana_alerting_notifications_total",job="grafana",instance="a",fold="events",integration="sns"}
+    values: 0+0x20
+  - series: hai:counter:fold{counter="grafana_alerting_notifications_failed_total",job="grafana",instance="a",fold="events",integration="sns"}
+    values: 0+0x20
+  - series: hai:counter:fold{counter="grafana_datasource_request_total",job="grafana",instance="a",fold="events",code="500"}
+    values: 0+0x20
+  - series: hai:counter:fold{counter="grafana_datasource_request_total",job="grafana",instance="a",fold="events",code="200"}
+    values: 1+0x20
+  - series: hai:counter:fold{counter="mlflow_http_request_total",job="mlflow",instance="a",fold="events",status="500"}
+    values: 0+0x20
+  - series: hai:counter:fold{counter="mlflow_http_request_total",job="mlflow",instance="a",fold="events",status="404"}
+    values: 0+0x20
+  - series: hai:counter:fold{counter="mlflow_http_request_total",job="mlflow",instance="a",fold="events",status="401"}
+    values: 0+0x20
+  - series: hai:counter:fold{counter="http_server_requests_seconds_count",job="polaris",instance="a",fold="events",status="500"}
+    values: 0+0x20
+  - series: hai:counter:fold{counter="http_server_requests_seconds_count",job="polaris",instance="a",fold="events",status="404"}
+    values: 0+0x20
+  - series: hai:counter:fold{counter="mlflow_http_request_exceptions_total",job="mlflow",instance="a",fold="events",status="500"}
+    values: 0+0x20
+  - series: hai:counter:fold{counter="hai_api_requests_total",job="hai_api",instance="a",fold="events",status="200"}
+    values: 1+0x20
+  - series: hai:counter:fold{counter="mlflow_http_request_total",job="mlflow",instance="a",fold="events",status="200"}
+    values: 1+0x20
+  - series: hai:counter:fold{counter="http_server_requests_seconds_count",job="polaris",instance="a",fold="events",status="200"}
+    values: 1+0x20
+  alert_rule_test:
+  - eval_time: 11m
+    alertname: CounterEventsNotRecorded
+  - eval_time: 11m15s
+    alertname: CounterEventsNotRecorded
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        job: statsd_exporter
+    - exp_labels:
+        severity: warning
+        job: hai_api
+    - exp_labels:
+        severity: warning
+        job: grafana
+    - exp_labels:
+        severity: warning
+        job: mlflow
+    - exp_labels:
+        severity: warning
+        job: polaris
+  promql_expr_test:
+  - expr: &records_missing 'max by (job) ((up{job="statsd_exporter"} == 1) * 5 > bool on (job, instance) (count by (job, instance) (time() - hai:counter:fold{job="statsd_exporter",fold="at"} <= 70) or up{job="statsd_exporter"} * 0) or (up{job="hai_api"} == 1) * 2 > bool on (job, instance) (count by (job, instance) (time() - hai:counter:fold{job="hai_api",fold="at"} <= 70) or up{job="hai_api"} * 0) or (up{job="grafana"} == 1) * 5 > bool on (job, instance) (count by (job, instance) (time() - hai:counter:fold{job="grafana",fold="at"} <= 70) or up{job="grafana"} * 0) or (up{job="mlflow"} == 1) * 2 > bool on (job, instance) (count by (job, instance) (time() - hai:counter:fold{job="mlflow",fold="at"} <= 70) or up{job="mlflow"} * 0) or (up{job="polaris"} == 1) * 1 > bool on (job, instance) (count by (job, instance) (time() - hai:counter:fold{job="polaris",fold="at"} <= 70) or up{job="polaris"} * 0))'
+    eval_time: 11m10s
+    exp_samples:
+    - labels: '{job="statsd_exporter"}'
+      value: 0
+    - labels: '{job="hai_api"}'
+      value: 0
+    - labels: '{job="grafana"}'
+      value: 0
+    - labels: '{job="mlflow"}'
+      value: 0
+    - labels: '{job="polaris"}'
+      value: 0
+  - expr: *records_missing
+    eval_time: 11m11s
+    exp_samples:
+    - labels: '{job="statsd_exporter"}'
+      value: 1
+    - labels: '{job="hai_api"}'
+      value: 1
+    - labels: '{job="grafana"}'
+      value: 1
+    - labels: '{job="mlflow"}'
+      value: 1
+    - labels: '{job="polaris"}'
+      value: 1
+  - expr: &rule_evaluation_failures 'sum(sum_over_time(hai:counter:fold{counter="grafana_alerting_rule_evaluation_failures_total",fold="events"}[2m])) / 2m > 0 or (sum(sum_over_time(hai:counter:fold{counter="grafana_alerting_rule_evaluation_failures_total",fold="events"}[2m])) / 2m or on () vector(0)) and on () (time() - hai:counter:fold{counter="grafana_alerting_rule_evaluation_failures_total",fold="at"} <= 70) and on () last_over_time(hai:counter:fold{counter="grafana_alerting_rule_evaluation_failures_total",fold="at"}[1d] offset 2m)'
+    eval_time: 11m10s
+    exp_samples:
+    - labels: '{}'
+      value: 0.0
+  - expr: &missed_evaluations 'sum by (reason) (sum_over_time(hai:counter:fold{counter="grafana_alerting_schedule_rule_evaluations_missed_total",fold="events"}[2m])) / 2m > 0 or (sum by (reason) (sum_over_time(hai:counter:fold{counter="grafana_alerting_schedule_rule_evaluations_missed_total",fold="events"}[2m])) / 2m or on () vector(0)) and on () (time() - hai:counter:fold{counter="grafana_alerting_schedule_rule_evaluations_missed_total",fold="at"} <= 70) and on () last_over_time(hai:counter:fold{counter="grafana_alerting_schedule_rule_evaluations_missed_total",fold="at"}[1d] offset 2m)'
+    eval_time: 11m10s
+    exp_samples:
+    - labels: '{reason="late"}'
+      value: 0.0
+  - expr: &notifications 'sum by (integration) (sum_over_time(hai:counter:fold{counter="grafana_alerting_notifications_total",fold="events"}[2m])) / 2m > 0 or (sum by (integration) (sum_over_time(hai:counter:fold{counter="grafana_alerting_notifications_total",fold="events"}[2m])) / 2m or on () vector(0)) and on () (time() - hai:counter:fold{counter="grafana_alerting_notifications_total",fold="at"} <= 70) and on () last_over_time(hai:counter:fold{counter="grafana_alerting_notifications_total",fold="at"}[1d] offset 2m)'
+    eval_time: 11m10s
+    exp_samples:
+    - labels: '{integration="sns"}'
+      value: 0.0
+  - expr: &failed_notifications 'sum by (integration) (sum_over_time(hai:counter:fold{counter="grafana_alerting_notifications_failed_total",fold="events"}[2m])) / 2m > 0 or (sum by (integration) (sum_over_time(hai:counter:fold{counter="grafana_alerting_notifications_failed_total",fold="events"}[2m])) / 2m or on () vector(0)) and on () (time() - hai:counter:fold{counter="grafana_alerting_notifications_failed_total",fold="at"} <= 70) and on () last_over_time(hai:counter:fold{counter="grafana_alerting_notifications_failed_total",fold="at"}[1d] offset 2m)'
+    eval_time: 11m10s
+    exp_samples:
+    - labels: '{integration="sns"}'
+      value: 0.0
+  - expr: &data_source_requests 'sum by (code) (sum_over_time(hai:counter:fold{counter="grafana_datasource_request_total",fold="events",code!~"[123].."}[2m])) / 2m > 0 or sum by (code) (sum_over_time(hai:counter:fold{counter="grafana_datasource_request_total",fold="events"}[2m])) / 2m and on () (time() - hai:counter:fold{counter="grafana_datasource_request_total",fold="at"} <= 70)'
+    eval_time: 11m10s
+    exp_samples:
+    - labels: '{code="200"}'
+      value: 0.016666666666666666
+    - labels: '{code="500"}'
+      value: 0.0
+  - expr: &mlflow_server_error_ratio '(sum(sum_over_time(hai:counter:fold{counter="mlflow_http_request_total",fold="events",status=~"5.."}[2m])) or on () vector(0)) / (sum(sum_over_time(hai:counter:fold{counter="mlflow_http_request_total",fold="events"}[2m])) > 0) > 0 or (sum(sum_over_time(hai:counter:fold{counter="mlflow_http_request_total",fold="events",status=~"5.."}[2m])) or on () vector(0)) / (sum(sum_over_time(hai:counter:fold{counter="mlflow_http_request_total",fold="events"}[2m])) > 0) and on () (time() - hai:counter:fold{counter="mlflow_http_request_total",fold="at"} <= 70)'
+    eval_time: 11m10s
+    exp_samples:
+    - labels: '{}'
+      value: 0.0
+  - expr: &mlflow_client_errors 'sum(sum_over_time(hai:counter:fold{counter="mlflow_http_request_total",fold="events",status=~"4.."}[2m])) / 2m > 0 or (sum(sum_over_time(hai:counter:fold{counter="mlflow_http_request_total",fold="events",status=~"4.."}[2m])) / 2m or on () vector(0)) and on () (time() - hai:counter:fold{counter="mlflow_http_request_total",fold="at"} <= 70) and on () last_over_time(hai:counter:fold{counter="mlflow_http_request_total",fold="at"}[1d] offset 2m)'
+    eval_time: 11m10s
+    exp_samples:
+    - labels: '{}'
+      value: 0.0
+  - expr: &mlflow_server_errors 'sum(sum_over_time(hai:counter:fold{counter="mlflow_http_request_total",fold="events",status=~"5.."}[2m])) / 2m > 0 or (sum(sum_over_time(hai:counter:fold{counter="mlflow_http_request_total",fold="events",status=~"5.."}[2m])) / 2m or on () vector(0)) and on () (time() - hai:counter:fold{counter="mlflow_http_request_total",fold="at"} <= 70) and on () last_over_time(hai:counter:fold{counter="mlflow_http_request_total",fold="at"}[1d] offset 2m)'
+    eval_time: 11m10s
+    exp_samples:
+    - labels: '{}'
+      value: 0.0
+  - expr: &mlflow_requests_by_status 'sum by (status) (sum_over_time(hai:counter:fold{counter="mlflow_http_request_total",fold="events",status!~"[123].."}[2m])) / 2m > 0 or sum by (status) (sum_over_time(hai:counter:fold{counter="mlflow_http_request_total",fold="events"}[2m])) / 2m and on () (time() - hai:counter:fold{counter="mlflow_http_request_total",fold="at"} <= 70)'
+    eval_time: 11m10s
+    exp_samples:
+    - labels: '{status="200"}'
+      value: 0.016666666666666666
+    - labels: '{status="500"}'
+      value: 0.0
+    - labels: '{status="404"}'
+      value: 0.0
+    - labels: '{status="401"}'
+      value: 0.0
+  - expr: &polaris_server_error_ratio '(sum(sum_over_time(hai:counter:fold{counter="http_server_requests_seconds_count",fold="events",status=~"5.."}[2m])) or on () vector(0)) / (sum(sum_over_time(hai:counter:fold{counter="http_server_requests_seconds_count",fold="events"}[2m])) > 0) > 0 or (sum(sum_over_time(hai:counter:fold{counter="http_server_requests_seconds_count",fold="events",status=~"5.."}[2m])) or on () vector(0)) / (sum(sum_over_time(hai:counter:fold{counter="http_server_requests_seconds_count",fold="events"}[2m])) > 0) and on () (time() - hai:counter:fold{counter="http_server_requests_seconds_count",fold="at"} <= 70)'
+    eval_time: 11m10s
+    exp_samples:
+    - labels: '{}'
+      value: 0.0
+  - expr: &polaris_client_errors 'sum(sum_over_time(hai:counter:fold{counter="http_server_requests_seconds_count",fold="events",status=~"4.."}[2m])) / 2m > 0 or (sum(sum_over_time(hai:counter:fold{counter="http_server_requests_seconds_count",fold="events",status=~"4.."}[2m])) / 2m or on () vector(0)) and on () (time() - hai:counter:fold{counter="http_server_requests_seconds_count",fold="at"} <= 70) and on () last_over_time(hai:counter:fold{counter="http_server_requests_seconds_count",fold="at"}[1d] offset 2m)'
+    eval_time: 11m10s
+    exp_samples:
+    - labels: '{}'
+      value: 0.0
+  - expr: &polaris_server_errors 'sum(sum_over_time(hai:counter:fold{counter="http_server_requests_seconds_count",fold="events",status=~"5.."}[2m])) / 2m > 0 or (sum(sum_over_time(hai:counter:fold{counter="http_server_requests_seconds_count",fold="events",status=~"5.."}[2m])) / 2m or on () vector(0)) and on () (time() - hai:counter:fold{counter="http_server_requests_seconds_count",fold="at"} <= 70) and on () last_over_time(hai:counter:fold{counter="http_server_requests_seconds_count",fold="at"}[1d] offset 2m)'
+    eval_time: 11m10s
+    exp_samples:
+    - labels: '{}'
+      value: 0.0
+  - expr: &polaris_requests_by_status 'sum by (status) (sum_over_time(hai:counter:fold{counter="http_server_requests_seconds_count",fold="events",status!~"[123].."}[2m])) / 2m > 0 or sum by (status) (sum_over_time(hai:counter:fold{counter="http_server_requests_seconds_count",fold="events"}[2m])) / 2m and on () (time() - hai:counter:fold{counter="http_server_requests_seconds_count",fold="at"} <= 70)'
+    eval_time: 11m10s
+    exp_samples:
+    - labels: '{status="200"}'
+      value: 0.016666666666666666
+    - labels: '{status="500"}'
+      value: 0.0
+    - labels: '{status="404"}'
+      value: 0.0
+  - expr: &mlflow_exceptions 'sum(sum_over_time(hai:counter:fold{counter="mlflow_http_request_exceptions_total",fold="events"}[2m])) / 2m > 0 or (sum(sum_over_time(hai:counter:fold{counter="mlflow_http_request_exceptions_total",fold="events"}[2m])) / 2m or on () vector(0)) and on () (time() - hai:counter:fold{counter="mlflow_http_request_exceptions_total",fold="at"} <= 70) and on () last_over_time(hai:counter:fold{counter="mlflow_http_request_exceptions_total",fold="at"}[1d] offset 2m)'
+    eval_time: 11m10s
+    exp_samples:
+    - labels: '{}'
+      value: 0.0
+  - expr: &mlflow_unauthorized 'sum(sum_over_time(hai:counter:fold{counter="mlflow_http_request_total",fold="events",status="401"}[2m])) / 2m > 0 or (sum(sum_over_time(hai:counter:fold{counter="mlflow_http_request_total",fold="events",status="401"}[2m])) / 2m or on () vector(0)) and on () (time() - hai:counter:fold{counter="mlflow_http_request_total",fold="at"} <= 70) and on () last_over_time(hai:counter:fold{counter="mlflow_http_request_total",fold="at"}[1d] offset 2m)'
+    eval_time: 11m10s
+    exp_samples:
+    - labels: '{}'
+      value: 0.0
+  - expr: &api_server_error_share '(sum(sum_over_time(hai:counter:fold{counter="hai_api_requests_total",fold="events",status=~"5.."}[5m])) or on () vector(0)) / (sum(sum_over_time(hai:counter:fold{counter="hai_api_requests_total",fold="events"}[5m])) > 0) > 0 or (sum(sum_over_time(hai:counter:fold{counter="hai_api_requests_total",fold="events",status=~"5.."}[5m])) or on () vector(0)) / (sum(sum_over_time(hai:counter:fold{counter="hai_api_requests_total",fold="events"}[5m])) > 0) and on () (time() - hai:counter:fold{counter="hai_api_requests_total",fold="at"} <= 70)'
+    eval_time: 11m10s
+    exp_samples:
+    - labels: '{}'
+      value: 0.0
+  - expr: &features_refusals 'sum by (reason) (sum_over_time(hai:counter:fold{counter="hai_api_feature_refusals_total",fold="events"}[1h])) > 0 or sum by (reason) (sum_over_time(hai:counter:fold{counter="hai_api_feature_refusals_total",fold="events"}[1h])) and on () (time() - hai:counter:fold{counter="hai_api_feature_refusals_total",fold="at"} <= 70)'
+    eval_time: 11m10s
+    exp_samples:
+    - labels: '{reason="x"}'
+      value: 0.0
+  - expr: &dag_runs 'sum by (dag_id, state) (sum_over_time(hai:counter:fold{counter="airflow_dagrun_duration_seconds_count",fold="events",state!="success"}[1h])) > 0 or sum by (dag_id, state) (sum_over_time(hai:counter:fold{counter="airflow_dagrun_duration_seconds_count",fold="events"}[1h])) and on () (time() - hai:counter:fold{counter="airflow_dagrun_duration_seconds_count",fold="at"} <= 70)'
+    eval_time: 11m10s
+    exp_samples:
+    - labels: '{dag_id="x", state="success"}'
+      value: 21.0
+    - labels: '{dag_id="x", state="failed"}'
+      value: 0.0
+  - expr: &tasks 'sum by (state) (sum_over_time(hai:counter:fold{counter="airflow_task_instance_finished_total",fold="events",state!~"success|skipped"}[1h])) > 0 or sum by (state) (sum_over_time(hai:counter:fold{counter="airflow_task_instance_finished_total",fold="events"}[1h])) and on () (time() - hai:counter:fold{counter="airflow_task_instance_finished_total",fold="at"} <= 70)'
+    eval_time: 11m10s
+    exp_samples:
+    - labels: '{state="success"}'
+      value: 21.0
+    - labels: '{state="skipped"}'
+      value: 21.0
+    - labels: '{state="failed"}'
+      value: 0.0
+  - expr: &lineage_events 'sum by (result) (sum_over_time(hai:counter:fold{counter="hai_lineage_events_total",fold="events",result!="sent"}[1h])) > 0 or sum by (result) (sum_over_time(hai:counter:fold{counter="hai_lineage_events_total",fold="events"}[1h])) and on () (time() - hai:counter:fold{counter="hai_lineage_events_total",fold="at"} <= 70)'
+    eval_time: 11m10s
+    exp_samples:
+    - labels: '{result="sent"}'
+      value: 21.0
+    - labels: '{result="failed"}'
+      value: 0.0
+  - expr: &lineage_not_delivered 'sum(sum_over_time(hai:counter:fold{counter="hai_lineage_events_total",fold="events",result!="sent"}[15m])) > 0 or sum(sum_over_time(hai:counter:fold{counter="hai_lineage_events_total",fold="events",result!="sent"}[15m])) and on () (time() - hai:counter:fold{counter="hai_lineage_events_total",fold="at"} <= 70)'
+    eval_time: 11m10s
+    exp_samples:
+    - labels: '{}'
+      value: 0.0
+  - expr: &launches_ended 'sum by (family, outcome) (sum_over_time(hai:counter:fold{counter="hai_launch_outcomes_total",fold="events",outcome!="succeeded"}[24h])) > 0 or sum by (family, outcome) (sum_over_time(hai:counter:fold{counter="hai_launch_outcomes_total",fold="events"}[24h])) and on () (time() - hai:counter:fold{counter="hai_launch_outcomes_total",fold="at"} <= 70)'
+    eval_time: 11m10s
+    exp_samples:
+    - labels: '{family="x", outcome="succeeded"}'
+      value: 21.0
+    - labels: '{family="x", outcome="failed"}'
+      value: 0.0
+  - expr: &launches_refused 'sum by (family, refusal) (sum_over_time(hai:counter:fold{counter="hai_launch_refusals_total",fold="events"}[24h])) > 0 or sum by (family, refusal) (sum_over_time(hai:counter:fold{counter="hai_launch_refusals_total",fold="events"}[24h])) and on () (time() - hai:counter:fold{counter="hai_launch_refusals_total",fold="at"} <= 70)'
+    eval_time: 11m10s
+    exp_samples:
+    - labels: '{family="x", refusal="error"}'
+      value: 0.0
+  - expr: &launches_without_success 'sum by (family) (sum_over_time(hai:counter:fold{counter="hai_launch_outcomes_total",fold="events",outcome!="succeeded"}[24h])) > 0 or sum by (family) (sum_over_time(hai:counter:fold{counter="hai_launch_outcomes_total",fold="events",outcome!="succeeded"}[24h])) and on () (time() - hai:counter:fold{counter="hai_launch_outcomes_total",fold="at"} <= 70)'
+    eval_time: 11m10s
+    exp_samples:
+    - labels: '{family="x"}'
+      value: 0.0
+  - expr: &dag_success_rate '(sum(sum_over_time(hai:counter:fold{counter="airflow_dagrun_duration_seconds_count",fold="events",state="success"}[24h])) or on () vector(0)) / (sum(sum_over_time(hai:counter:fold{counter="airflow_dagrun_duration_seconds_count",fold="events"}[24h])) > 0) and on () (time() - hai:counter:fold{counter="airflow_dagrun_duration_seconds_count",fold="at"} <= 70) and on () (changes(airflow_scheduler_heartbeat_total[120s]) > 0)'
+    eval_time: 11m10s
+    exp_samples:
+    - labels: '{}'
+      value: 1.0
+  - expr: *rule_evaluation_failures
+    eval_time: 11m11s
+  - expr: *missed_evaluations
+    eval_time: 11m11s
+  - expr: *notifications
+    eval_time: 11m11s
+  - expr: *failed_notifications
+    eval_time: 11m11s
+  - expr: *data_source_requests
+    eval_time: 11m11s
+  - expr: *mlflow_server_error_ratio
+    eval_time: 11m11s
+  - expr: *mlflow_client_errors
+    eval_time: 11m11s
+  - expr: *mlflow_server_errors
+    eval_time: 11m11s
+  - expr: *mlflow_requests_by_status
+    eval_time: 11m11s
+  - expr: *polaris_server_error_ratio
+    eval_time: 11m11s
+  - expr: *polaris_client_errors
+    eval_time: 11m11s
+  - expr: *polaris_server_errors
+    eval_time: 11m11s
+  - expr: *polaris_requests_by_status
+    eval_time: 11m11s
+  - expr: *mlflow_exceptions
+    eval_time: 11m11s
+  - expr: *mlflow_unauthorized
+    eval_time: 11m11s
+  - expr: *api_server_error_share
+    eval_time: 11m11s
+  - expr: *features_refusals
+    eval_time: 11m11s
+  - expr: *dag_runs
+    eval_time: 11m11s
+  - expr: *tasks
+    eval_time: 11m11s
+  - expr: *lineage_events
+    eval_time: 11m11s
+  - expr: *lineage_not_delivered
+    eval_time: 11m11s
+  - expr: *launches_ended
+    eval_time: 11m11s
+  - expr: *launches_refused
+    eval_time: 11m11s
+  - expr: *launches_without_success
+    eval_time: 11m11s
+  - expr: *dag_success_rate
+    eval_time: 11m11s
+- name: recorded_failures_show_after_every_record_stops
+  interval: 30s
+  input_series:
+  - series: up{job="statsd_exporter",instance="a"}
+    values: 1+0x60
+  - series: airflow_scheduler_heartbeat_total{job="statsd_exporter",instance="a"}
+    values: 0+1x60
+  - series: up{job="hai_api",instance="a"}
+    values: 1+0x60
+  - series: up{job="grafana",instance="a"}
+    values: 1+0x60
+  - series: up{job="mlflow",instance="a"}
+    values: 1+0x60
+  - series: up{job="polaris",instance="a"}
+    values: 1+0x60
+  - series: hai:counter:fold{counter="airflow_dagrun_duration_seconds_count",job="statsd_exporter",instance="a",fold="at"}
+    values: 0+30x20
+  - series: hai:counter:fold{counter="airflow_task_instance_finished_total",job="statsd_exporter",instance="a",fold="at"}
+    values: 0+30x20
+  - series: hai:counter:fold{counter="hai_lineage_events_total",job="statsd_exporter",instance="a",fold="at"}
+    values: 0+30x20
+  - series: hai:counter:fold{counter="hai_launch_outcomes_total",job="statsd_exporter",instance="a",fold="at"}
+    values: 0+30x20
+  - series: hai:counter:fold{counter="hai_launch_refusals_total",job="statsd_exporter",instance="a",fold="at"}
+    values: 0+30x20
+  - series: hai:counter:fold{counter="hai_api_requests_total",job="hai_api",instance="a",fold="at"}
+    values: 0+30x20
+  - series: hai:counter:fold{counter="hai_api_feature_refusals_total",job="hai_api",instance="a",fold="at"}
+    values: 0+30x20
+  - series: hai:counter:fold{counter="grafana_alerting_rule_evaluation_failures_total",job="grafana",instance="a",fold="at"}
+    values: 0+30x20
+  - series: hai:counter:fold{counter="grafana_alerting_schedule_rule_evaluations_missed_total",job="grafana",instance="a",fold="at"}
+    values: 0+30x20
+  - series: hai:counter:fold{counter="grafana_alerting_notifications_total",job="grafana",instance="a",fold="at"}
+    values: 0+30x20
+  - series: hai:counter:fold{counter="grafana_alerting_notifications_failed_total",job="grafana",instance="a",fold="at"}
+    values: 0+30x20
+  - series: hai:counter:fold{counter="grafana_datasource_request_total",job="grafana",instance="a",fold="at"}
+    values: 0+30x20
+  - series: hai:counter:fold{counter="mlflow_http_request_total",job="mlflow",instance="a",fold="at"}
+    values: 0+30x20
+  - series: hai:counter:fold{counter="http_server_requests_seconds_count",job="polaris",instance="a",fold="at"}
+    values: 0+30x20
+  - series: hai:counter:fold{counter="mlflow_http_request_exceptions_total",job="mlflow",instance="a",fold="at"}
+    values: 0+30x20
+  - series: hai:counter:fold{counter="airflow_dagrun_duration_seconds_count",job="statsd_exporter",instance="a",fold="events",dag_id="x",state="failed"}
+    values: 0+0x19 1
+  - series: hai:counter:fold{counter="airflow_task_instance_finished_total",job="statsd_exporter",instance="a",fold="events",dag_id="x",task_id="t",state="failed"}
+    values: 0+0x19 1
+  - series: hai:counter:fold{counter="airflow_task_instance_finished_total",job="statsd_exporter",instance="a",fold="events",dag_id="x",task_id="t",state="success"}
+    values: 0+0x19 1
+  - series: hai:counter:fold{counter="hai_lineage_events_total",job="statsd_exporter",instance="a",fold="events",result="failed"}
+    values: 0+0x19 1
+  - series: hai:counter:fold{counter="hai_lineage_events_total",job="statsd_exporter",instance="a",fold="events",result="sent"}
+    values: 0+0x19 1
+  - series: hai:counter:fold{counter="hai_launch_outcomes_total",job="statsd_exporter",instance="a",fold="events",family="x",outcome="failed"}
+    values: 0+0x19 1
+  - series: hai:counter:fold{counter="hai_launch_outcomes_total",job="statsd_exporter",instance="a",fold="events",family="x",outcome="succeeded"}
+    values: 0+0x19 1
+  - series: hai:counter:fold{counter="hai_launch_refusals_total",job="statsd_exporter",instance="a",fold="events",family="x",refusal="error"}
+    values: 0+0x19 1
+  - series: hai:counter:fold{counter="hai_api_requests_total",job="hai_api",instance="a",fold="events",status="500"}
+    values: 0+0x19 1
+  - series: hai:counter:fold{counter="hai_api_feature_refusals_total",job="hai_api",instance="a",fold="events",reason="x"}
+    values: 0+0x19 1
+  - series: hai:counter:fold{counter="grafana_alerting_rule_evaluation_failures_total",job="grafana",instance="a",fold="events",org="1"}
+    values: 0+0x19 1
+  - series: hai:counter:fold{counter="grafana_alerting_schedule_rule_evaluations_missed_total",job="grafana",instance="a",fold="events",reason="late"}
+    values: 0+0x19 1
+  - series: hai:counter:fold{counter="grafana_alerting_notifications_total",job="grafana",instance="a",fold="events",integration="sns"}
+    values: 0+0x19 1
+  - series: hai:counter:fold{counter="grafana_alerting_notifications_failed_total",job="grafana",instance="a",fold="events",integration="sns"}
+    values: 0+0x19 1
+  - series: hai:counter:fold{counter="grafana_datasource_request_total",job="grafana",instance="a",fold="events",code="500"}
+    values: 0+0x19 1
+  - series: hai:counter:fold{counter="grafana_datasource_request_total",job="grafana",instance="a",fold="events",code="200"}
+    values: 0+0x19 1
+  - series: hai:counter:fold{counter="mlflow_http_request_total",job="mlflow",instance="a",fold="events",status="500"}
+    values: 0+0x19 1
+  - series: hai:counter:fold{counter="mlflow_http_request_total",job="mlflow",instance="a",fold="events",status="404"}
+    values: 0+0x19 1
+  - series: hai:counter:fold{counter="mlflow_http_request_total",job="mlflow",instance="a",fold="events",status="401"}
+    values: 0+0x19 1
+  - series: hai:counter:fold{counter="http_server_requests_seconds_count",job="polaris",instance="a",fold="events",status="500"}
+    values: 0+0x19 1
+  - series: hai:counter:fold{counter="http_server_requests_seconds_count",job="polaris",instance="a",fold="events",status="404"}
+    values: 0+0x19 1
+  - series: hai:counter:fold{counter="mlflow_http_request_exceptions_total",job="mlflow",instance="a",fold="events",status="500"}
+    values: 0+0x19 1
+  - series: hai:counter:fold{counter="hai_api_requests_total",job="hai_api",instance="a",fold="events",status="200"}
+    values: 0+0x19 1
+  - series: hai:counter:fold{counter="mlflow_http_request_total",job="mlflow",instance="a",fold="events",status="200"}
+    values: 0+0x19 1
+  - series: hai:counter:fold{counter="http_server_requests_seconds_count",job="polaris",instance="a",fold="events",status="200"}
+    values: 0+0x19 1
+  promql_expr_test:
+  - expr: *rule_evaluation_failures
+    eval_time: 11m11s
+    exp_samples:
+    - labels: '{}'
+      value: 0.008333333333333333
+  - expr: *missed_evaluations
+    eval_time: 11m11s
+    exp_samples:
+    - labels: '{reason="late"}'
+      value: 0.008333333333333333
+  - expr: *notifications
+    eval_time: 11m11s
+    exp_samples:
+    - labels: '{integration="sns"}'
+      value: 0.008333333333333333
+  - expr: *failed_notifications
+    eval_time: 11m11s
+    exp_samples:
+    - labels: '{integration="sns"}'
+      value: 0.008333333333333333
+  - expr: *data_source_requests
+    eval_time: 11m11s
+    exp_samples:
+    - labels: '{code="500"}'
+      value: 0.008333333333333333
+  - expr: *mlflow_server_error_ratio
+    eval_time: 11m11s
+    exp_samples:
+    - labels: '{}'
+      value: 0.25
+  - expr: *mlflow_client_errors
+    eval_time: 11m11s
+    exp_samples:
+    - labels: '{}'
+      value: 0.016666666666666666
+  - expr: *mlflow_server_errors
+    eval_time: 11m11s
+    exp_samples:
+    - labels: '{}'
+      value: 0.008333333333333333
+  - expr: *mlflow_requests_by_status
+    eval_time: 11m11s
+    exp_samples:
+    - labels: '{status="500"}'
+      value: 0.008333333333333333
+    - labels: '{status="404"}'
+      value: 0.008333333333333333
+    - labels: '{status="401"}'
+      value: 0.008333333333333333
+  - expr: *polaris_server_error_ratio
+    eval_time: 11m11s
+    exp_samples:
+    - labels: '{}'
+      value: 0.3333333333333333
+  - expr: *polaris_client_errors
+    eval_time: 11m11s
+    exp_samples:
+    - labels: '{}'
+      value: 0.008333333333333333
+  - expr: *polaris_server_errors
+    eval_time: 11m11s
+    exp_samples:
+    - labels: '{}'
+      value: 0.008333333333333333
+  - expr: *polaris_requests_by_status
+    eval_time: 11m11s
+    exp_samples:
+    - labels: '{status="500"}'
+      value: 0.008333333333333333
+    - labels: '{status="404"}'
+      value: 0.008333333333333333
+  - expr: *mlflow_exceptions
+    eval_time: 11m11s
+    exp_samples:
+    - labels: '{}'
+      value: 0.008333333333333333
+  - expr: *mlflow_unauthorized
+    eval_time: 11m11s
+    exp_samples:
+    - labels: '{}'
+      value: 0.008333333333333333
+  - expr: *api_server_error_share
+    eval_time: 11m11s
+    exp_samples:
+    - labels: '{}'
+      value: 0.5
+  - expr: *features_refusals
+    eval_time: 11m11s
+    exp_samples:
+    - labels: '{reason="x"}'
+      value: 1.0
+  - expr: *dag_runs
+    eval_time: 11m11s
+    exp_samples:
+    - labels: '{dag_id="x", state="failed"}'
+      value: 1.0
+  - expr: *tasks
+    eval_time: 11m11s
+    exp_samples:
+    - labels: '{state="failed"}'
+      value: 1.0
+  - expr: *lineage_events
+    eval_time: 11m11s
+    exp_samples:
+    - labels: '{result="failed"}'
+      value: 1.0
+  - expr: *lineage_not_delivered
+    eval_time: 11m11s
+    exp_samples:
+    - labels: '{}'
+      value: 1.0
+  - expr: *launches_ended
+    eval_time: 11m11s
+    exp_samples:
+    - labels: '{family="x", outcome="failed"}'
+      value: 1.0
+  - expr: *launches_refused
+    eval_time: 11m11s
+    exp_samples:
+    - labels: '{family="x", refusal="error"}'
+      value: 1.0
+  - expr: *launches_without_success
+    eval_time: 11m11s
+    exp_samples:
+    - labels: '{family="x"}'
+      value: 1.0
+  # Every recorded run failed. The rate is blank, and the count of the failed runs shows.
+  - expr: *dag_success_rate
+    eval_time: 11m10s
+    exp_samples:
+    - labels: '{}'
+      value: 0.0
+  - expr: *dag_success_rate
+    eval_time: 11m11s
+  - expr: *rule_evaluation_failures
+    eval_time: 12m1s
+  - expr: *missed_evaluations
+    eval_time: 12m1s
+  - expr: *notifications
+    eval_time: 12m1s
+  - expr: *failed_notifications
+    eval_time: 12m1s
+  - expr: *data_source_requests
+    eval_time: 12m1s
+  - expr: *mlflow_server_error_ratio
+    eval_time: 12m1s
+  - expr: *mlflow_client_errors
+    eval_time: 12m1s
+  - expr: *mlflow_server_errors
+    eval_time: 12m1s
+  - expr: *mlflow_requests_by_status
+    eval_time: 12m1s
+  - expr: *polaris_server_error_ratio
+    eval_time: 12m1s
+  - expr: *polaris_client_errors
+    eval_time: 12m1s
+  - expr: *polaris_server_errors
+    eval_time: 12m1s
+  - expr: *polaris_requests_by_status
+    eval_time: 12m1s
+  - expr: *mlflow_exceptions
+    eval_time: 12m1s
+  - expr: *mlflow_unauthorized
+    eval_time: 12m1s
+- name: a_normal_start_and_one_late_evaluation_raise_no_warning
+  interval: 5s
+  input_series:
+  - series: up{job="polaris",instance="a"}
+    values: _x2 1 _x5 1 _x5 1 _x5 1 _x5 1 _x5 1 _x5 1 _x5 1 _x5 1
+  - series: hai:counter:fold{counter="http_server_requests_seconds_count",job="polaris",instance="a",fold="at"}
+    values: _x7 10 _x2 10 _x2 40 _x2 40 _x2 70 _x2 70 _x5 100 _x2 130
+  alert_rule_test:
+  - eval_time: 45s
+    alertname: CounterEventsNotRecorded
+  - eval_time: 2m15s
+    alertname: CounterEventsNotRecorded
+  - eval_time: 3m15s
+    alertname: CounterEventsNotRecorded
+  - eval_time: 3m30s
+    alertname: CounterEventsNotRecorded
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        job: polaris
+  promql_expr_test:
+  - expr: *records_missing
+    eval_time: 30s
+    exp_samples:
+    - labels: '{job="polaris"}'
+      value: 1
+  - expr: *records_missing
+    eval_time: 35s
+    exp_samples:
+    - labels: '{job="polaris"}'
+      value: 0
+  - expr: *records_missing
+    eval_time: 2m19s
+    exp_samples:
+    - labels: '{job="polaris"}'
+      value: 0
+  - expr: *records_missing
+    eval_time: 3m20s
+    exp_samples:
+    - labels: '{job="polaris"}'
+      value: 0
+  - expr: *records_missing
+    eval_time: 3m21s
+    exp_samples:
+    - labels: '{job="polaris"}'
+      value: 1
+- name: the_records_never_start
+  interval: 30s
+  input_series:
+  - series: up{job="statsd_exporter",instance="a"}
+    values: 1+0x60
+  - series: up{job="hai_api",instance="a"}
+    values: 1+0x60
+  - series: up{job="grafana",instance="a"}
+    values: 1+0x60
+  - series: up{job="mlflow",instance="a"}
+    values: 1+0x60
+  - series: up{job="polaris",instance="a"}
+    values: 1+0x60
+  alert_rule_test:
+  - eval_time: 1m
+    alertname: CounterEventsNotRecorded
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        job: statsd_exporter
+    - exp_labels:
+        severity: warning
+        job: hai_api
+    - exp_labels:
+        severity: warning
+        job: grafana
+    - exp_labels:
+        severity: warning
+        job: mlflow
+    - exp_labels:
+        severity: warning
+        job: polaris
+  promql_expr_test:
+  - expr: *rule_evaluation_failures
+    eval_time: 10m
+- name: the_records_stop_with_their_target
+  interval: 30s
+  input_series:
+  - series: up{job="statsd_exporter",instance="a"}
+    values: 1+0x20 0+0x20
+  - series: up{job="hai_api",instance="a"}
+    values: 1+0x20 0+0x20
+  - series: up{job="grafana",instance="a"}
+    values: 1+0x20 0+0x20
+  - series: up{job="mlflow",instance="a"}
+    values: 1+0x20 0+0x20
+  - series: up{job="polaris",instance="a"}
+    values: 1+0x20 0+0x20
+  - series: hai:counter:fold{counter="airflow_dagrun_duration_seconds_count",job="statsd_exporter",instance="a",fold="at"}
+    values: 0+30x20 stale
+  - series: hai:counter:fold{counter="airflow_task_instance_finished_total",job="statsd_exporter",instance="a",fold="at"}
+    values: 0+30x20 stale
+  - series: hai:counter:fold{counter="hai_lineage_events_total",job="statsd_exporter",instance="a",fold="at"}
+    values: 0+30x20 stale
+  - series: hai:counter:fold{counter="hai_launch_outcomes_total",job="statsd_exporter",instance="a",fold="at"}
+    values: 0+30x20 stale
+  - series: hai:counter:fold{counter="hai_launch_refusals_total",job="statsd_exporter",instance="a",fold="at"}
+    values: 0+30x20 stale
+  - series: hai:counter:fold{counter="hai_api_requests_total",job="hai_api",instance="a",fold="at"}
+    values: 0+30x20 stale
+  - series: hai:counter:fold{counter="hai_api_feature_refusals_total",job="hai_api",instance="a",fold="at"}
+    values: 0+30x20 stale
+  - series: hai:counter:fold{counter="grafana_alerting_rule_evaluation_failures_total",job="grafana",instance="a",fold="at"}
+    values: 0+30x20 stale
+  - series: hai:counter:fold{counter="grafana_alerting_schedule_rule_evaluations_missed_total",job="grafana",instance="a",fold="at"}
+    values: 0+30x20 stale
+  - series: hai:counter:fold{counter="grafana_alerting_notifications_total",job="grafana",instance="a",fold="at"}
+    values: 0+30x20 stale
+  - series: hai:counter:fold{counter="grafana_alerting_notifications_failed_total",job="grafana",instance="a",fold="at"}
+    values: 0+30x20 stale
+  - series: hai:counter:fold{counter="grafana_datasource_request_total",job="grafana",instance="a",fold="at"}
+    values: 0+30x20 stale
+  - series: hai:counter:fold{counter="mlflow_http_request_total",job="mlflow",instance="a",fold="at"}
+    values: 0+30x20 stale
+  - series: hai:counter:fold{counter="http_server_requests_seconds_count",job="polaris",instance="a",fold="at"}
+    values: 0+30x20 stale
+  - series: hai:counter:fold{counter="mlflow_http_request_exceptions_total",job="mlflow",instance="a",fold="at"}
+    values: 0+30x20 stale
+  alert_rule_test:
+  - eval_time: 11m
+    alertname: CounterEventsNotRecorded
+  - eval_time: 20m
+    alertname: CounterEventsNotRecorded

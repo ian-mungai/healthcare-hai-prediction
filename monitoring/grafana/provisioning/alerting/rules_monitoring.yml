@@ -51,3 +51,47 @@ groups:
           affects: 'Airflow metrics are unavailable, so the Airflow alerts may not fire.'
           next_step: 'Check that the StatsD exporter task runs on the host.'
           dashboard: 'HAI overview'
+
+      - uid: counter_events_not_recorded
+        title: CounterEventsNotRecorded
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 300, to: 0}
+            datasourceUid: hai_prometheus
+            model:
+              refId: A
+              expr: 'max by (job) ((up{job="statsd_exporter"} == 1) * 5 > bool on (job, instance) (count by (job, instance) (time() - hai:counter:fold{job="statsd_exporter",fold="at"} <= 70) or up{job="statsd_exporter"} * 0) or (up{job="hai_api"} == 1) * 2 > bool on (job, instance) (count by (job, instance) (time() - hai:counter:fold{job="hai_api",fold="at"} <= 70) or up{job="hai_api"} * 0) or (up{job="grafana"} == 1) * 5 > bool on (job, instance) (count by (job, instance) (time() - hai:counter:fold{job="grafana",fold="at"} <= 70) or up{job="grafana"} * 0) or (up{job="mlflow"} == 1) * 2 > bool on (job, instance) (count by (job, instance) (time() - hai:counter:fold{job="mlflow",fold="at"} <= 70) or up{job="mlflow"} * 0) or (up{job="polaris"} == 1) * 1 > bool on (job, instance) (count by (job, instance) (time() - hai:counter:fold{job="polaris",fold="at"} <= 70) or up{job="polaris"} * 0))'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings: {mode: dropNN}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: gt, params: [0]}
+        noDataState: OK
+        execErrState: Error
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Prometheus reads this service but does not record all of its new events. The counts of the service are incomplete or missing.
+          headline: 'Failure counts are incomplete'
+          recovered: 'The missing records are no longer reported. The target may also have stopped answering.'
+          resolved_affects: 'Failures in the gap may have raised no alert. A gap of more than a day is never counted.'
+          resolved_next: 'Read the log of this service for failures in the gap.'
+          affects: 'The counts of this service are incomplete or missing. Its failure alerts may stay silent.'
+          next_step: 'Read the Prometheus log on the host for an error of the rule file counter_events.yml. Restart the monitoring task when the file was not loaded.'
+          dashboard: 'HAI overview'

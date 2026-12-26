@@ -1,5 +1,6 @@
 # OpenMetadata alert, from its live health check.
 # The notification policy (policies.yml) sends every alert to the one contact point (contact_points.yml), so no rule names a receiver.
+# LineageDeliveryFailing adds up recorded events, as the failure rules in rules_airflow.yml do. Its window of 15 minutes is longer than its pending time of 10.
 apiVersion: 1
 
 groups:
@@ -17,7 +18,7 @@ groups:
             datasourceUid: hai_prometheus
             model:
               refId: A
-              expr: 'hai_openmetadata_healthy == bool 0'
+              expr: 'max(hai_openmetadata_healthy == bool 0)'
               instant: true
               intervalMs: 1000
               maxDataPoints: 43200
@@ -61,7 +62,7 @@ groups:
             datasourceUid: hai_prometheus
             model:
               refId: A
-              expr: 'sum(increase(hai_lineage_events_total{result!="sent"}[15m])) > bool 0'
+              expr: 'max(sum by (instance) (sum_over_time(hai:counter:fold{counter="hai_lineage_events_total",fold="events",result!="sent"}[15m])) > bool 0)'
               instant: true
               intervalMs: 1000
               maxDataPoints: 43200

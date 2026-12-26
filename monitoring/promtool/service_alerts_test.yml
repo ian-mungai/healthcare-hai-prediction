@@ -1,16 +1,21 @@
 # promtool fixtures of the service alert rules. Native promtool is the authority for what each query returns; run them as a heavy run:
 #   promtool test rules monitoring/promtool/service_alerts_test.yml
-# in the pinned prom/prometheus image (infra/services/images.json) with this folder mounted read only. Each test feeds input series every 30 seconds and judges the
-# alerts at 60 minutes: an evaluation with exp_alerts must raise exactly that alert, one without must raise none. Missing samples are '_' and stale markers 'stale'.
+# in the pinned prom/prometheus image (infra/services/images.json) with the folder monitoring/ mounted read only. Each test feeds input series every 30 seconds.
+# Every 15 seconds promtool writes the records of ../prometheus/counter_events.yml and then evaluates the alerts. An evaluation with exp_alerts must raise exactly
+# that alert, one without must raise none. Missing samples are '_' and stale markers 'stale'.
 rule_files:
+- ../prometheus/counter_events.yml
 - service_alerts.yml
-evaluation_interval: 30s
+evaluation_interval: 15s
+group_eval_order: [hai_counter_events, hai_service_metrics]
 tests:
 - name: six_observed_5xx
   interval: 30s
   input_series:
   - series: http_server_requests_seconds_count{job="polaris",method="GET",uri="/api/catalog/v1/config",outcome="SERVER_ERROR",application="Polaris",status="500"}
     values: 10+0x110 16+0x19
+  - series: up{job="polaris"}
+    values: 1+0x130
   alert_rule_test:
   - eval_time: 60m
     alertname: PolarisServerErrors
@@ -22,17 +27,18 @@ tests:
   input_series:
   - series: http_server_requests_seconds_count{job="polaris",method="GET",uri="/api/catalog/v1/config",outcome="SERVER_ERROR",application="Polaris",status="500"}
     values: 10+0x110 13+0x19
+  - series: up{job="polaris"}
+    values: 1+0x130
   alert_rule_test:
   - eval_time: 60m
     alertname: PolarisServerErrors
-    exp_alerts:
-    - exp_labels:
-        severity: warning
 - name: two_observed_5xx
   interval: 30s
   input_series:
   - series: http_server_requests_seconds_count{job="polaris",method="GET",uri="/api/catalog/v1/config",outcome="SERVER_ERROR",application="Polaris",status="500"}
     values: 10+0x110 12+0x19
+  - series: up{job="polaris"}
+    values: 1+0x130
   alert_rule_test:
   - eval_time: 60m
     alertname: PolarisServerErrors
@@ -41,6 +47,8 @@ tests:
   input_series:
   - series: http_server_requests_seconds_count{job="polaris",method="GET",uri="/api/catalog/v1/config",outcome="SERVER_ERROR",application="Polaris",status="404"}
     values: 10+0x110 110+0x19
+  - series: up{job="polaris"}
+    values: 1+0x130
   alert_rule_test:
   - eval_time: 60m
     alertname: PolarisServerErrors
@@ -49,6 +57,8 @@ tests:
   input_series:
   - series: http_server_requests_seconds_count{job="other",method="GET",uri="/api/catalog/v1/config",outcome="SERVER_ERROR",application="Polaris",status="500"}
     values: 10+0x110 40+0x19
+  - series: up{job="other"}
+    values: 1+0x130
   alert_rule_test:
   - eval_time: 60m
     alertname: PolarisServerErrors
@@ -65,6 +75,8 @@ tests:
   input_series:
   - series: mlflow_http_request_total{job="mlflow",method="POST",status="500"}
     values: 10+0x110 16+0x19
+  - series: up{job="mlflow"}
+    values: 1+0x130
   alert_rule_test:
   - eval_time: 60m
     alertname: MlflowServerErrors
@@ -76,6 +88,8 @@ tests:
   input_series:
   - series: mlflow_http_request_total{job="mlflow",method="POST",status="500"}
     values: 10+0x110 12+0x19
+  - series: up{job="mlflow"}
+    values: 1+0x130
   alert_rule_test:
   - eval_time: 60m
     alertname: MlflowServerErrors
@@ -84,6 +98,8 @@ tests:
   input_series:
   - series: mlflow_http_request_total{job="mlflow",method="POST",status="404"}
     values: 10+0x110 110+0x19
+  - series: up{job="mlflow"}
+    values: 1+0x130
   alert_rule_test:
   - eval_time: 60m
     alertname: MlflowServerErrors
@@ -95,6 +111,258 @@ tests:
   alert_rule_test:
   - eval_time: 60m
     alertname: MlflowServerErrors
+- name: first_four_5xx_at_once
+  interval: 30s
+  input_series:
+  - series: http_server_requests_seconds_count{job="polaris",instance="127.0.0.1:8182",method="GET",uri="/api/catalog/v1/config",outcome="SERVER_ERROR",application="Polaris",status="503"}
+    values: _x110 4+0x30
+  - series: up{job="polaris",instance="127.0.0.1:8182"}
+    values: 1+0x140
+  alert_rule_test:
+  - eval_time: 54m
+    alertname: PolarisServerErrors
+  - eval_time: 56m
+    alertname: PolarisServerErrors
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 64m
+    alertname: PolarisServerErrors
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 66m
+    alertname: PolarisServerErrors
+- name: first_three_5xx_at_once
+  interval: 30s
+  input_series:
+  - series: http_server_requests_seconds_count{job="polaris",instance="127.0.0.1:8182",method="GET",uri="/api/catalog/v1/config",outcome="SERVER_ERROR",application="Polaris",status="503"}
+    values: _x110 3+0x30
+  - series: up{job="polaris",instance="127.0.0.1:8182"}
+    values: 1+0x140
+  alert_rule_test:
+  - eval_time: 56m
+    alertname: PolarisServerErrors
+  - eval_time: 60m
+    alertname: PolarisServerErrors
+- name: old_5xx_and_a_restart
+  interval: 30s
+  input_series:
+  - series: http_server_requests_seconds_count{job="polaris",instance="127.0.0.1:8182",method="GET",uri="/api/catalog/v1/config",outcome="SERVER_ERROR",application="Polaris",status="500"}
+    values: 9+0x100 stale
+  - series: up{job="polaris",instance="127.0.0.1:8182"}
+    values: 1+0x100 0+0x3 1+0x35
+  alert_rule_test:
+  - eval_time: 50m
+    alertname: PolarisServerErrors
+  - eval_time: 54m
+    alertname: PolarisServerErrors
+  - eval_time: 60m
+    alertname: PolarisServerErrors
+  - eval_time: 65m
+    alertname: PolarisServerErrors
+- name: four_5xx_after_a_restart_at_the_same_count
+  interval: 30s
+  input_series:
+  - series: http_server_requests_seconds_count{job="polaris",instance="127.0.0.1:8182",method="GET",uri="/api/catalog/v1/config",outcome="SERVER_ERROR",application="Polaris",status="500"}
+    values: 4+0x100 stale _x9 4+0x30
+  - series: up{job="polaris",instance="127.0.0.1:8182"}
+    values: 1+0x100 0+0x3 1+0x35
+  alert_rule_test:
+  - eval_time: 50m
+    alertname: PolarisServerErrors
+  - eval_time: 54m
+    alertname: PolarisServerErrors
+  - eval_time: 56m
+    alertname: PolarisServerErrors
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 64m
+    alertname: PolarisServerErrors
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 66m
+    alertname: PolarisServerErrors
+- name: four_5xx_after_a_restart_between_two_scrapes
+  interval: 30s
+  input_series:
+  - series: http_server_requests_seconds_count{job="polaris",instance="127.0.0.1:8182",method="GET",uri="/api/catalog/v1/config",outcome="SERVER_ERROR",application="Polaris",status="500"}
+    values: 4+0x141
+  - series: process_start_time_seconds{job="polaris",instance="127.0.0.1:8182",application="Polaris"}
+    values: -90000+0x110 3310+0x30
+  - series: up{job="polaris",instance="127.0.0.1:8182"}
+    values: 1+0x141
+  alert_rule_test:
+  - eval_time: 55m
+    alertname: PolarisServerErrors
+  - eval_time: 56m
+    alertname: PolarisServerErrors
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 66m
+    alertname: PolarisServerErrors
+- name: four_5xx_at_the_first_scrape_of_a_young_process
+  interval: 30s
+  input_series:
+  - series: up{job="polaris",instance="127.0.0.1:8182"}
+    values: 1+0x30
+  - series: process_start_time_seconds{job="polaris",instance="127.0.0.1:8182",application="Polaris"}
+    values: -60+0x30
+  - series: http_server_requests_seconds_count{job="polaris",instance="127.0.0.1:8182",status="503",application="Polaris"}
+    values: 4+0x30
+  alert_rule_test:
+  - eval_time: 0m
+    alertname: PolarisServerErrors
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 10m
+    alertname: PolarisServerErrors
+- name: mlflow_first_four_5xx_at_once
+  interval: 30s
+  input_series:
+  - series: mlflow_http_request_total{job="mlflow",instance="127.0.0.1:9103",method="POST",status="503"}
+    values: _x110 4+0x30
+  - series: up{job="mlflow",instance="127.0.0.1:9103"}
+    values: 1+0x140
+  alert_rule_test:
+  - eval_time: 54m
+    alertname: MlflowServerErrors
+  - eval_time: 56m
+    alertname: MlflowServerErrors
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 64m
+    alertname: MlflowServerErrors
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 66m
+    alertname: MlflowServerErrors
+- name: mlflow_first_three_5xx_at_once
+  interval: 30s
+  input_series:
+  - series: mlflow_http_request_total{job="mlflow",instance="127.0.0.1:9103",method="POST",status="503"}
+    values: _x110 3+0x30
+  - series: up{job="mlflow",instance="127.0.0.1:9103"}
+    values: 1+0x140
+  alert_rule_test:
+  - eval_time: 56m
+    alertname: MlflowServerErrors
+  - eval_time: 60m
+    alertname: MlflowServerErrors
+- name: mlflow_old_5xx_and_a_restart
+  interval: 30s
+  input_series:
+  - series: mlflow_http_request_total{job="mlflow",instance="127.0.0.1:9103",method="POST",status="500"}
+    values: 9+0x100 stale
+  - series: up{job="mlflow",instance="127.0.0.1:9103"}
+    values: 1+0x100 0+0x3 1+0x35
+  alert_rule_test:
+  - eval_time: 50m
+    alertname: MlflowServerErrors
+  - eval_time: 54m
+    alertname: MlflowServerErrors
+  - eval_time: 60m
+    alertname: MlflowServerErrors
+  - eval_time: 65m
+    alertname: MlflowServerErrors
+- name: mlflow_four_5xx_after_a_restart_at_the_same_count
+  interval: 30s
+  input_series:
+  - series: mlflow_http_request_total{job="mlflow",instance="127.0.0.1:9103",method="POST",status="500"}
+    values: 4+0x100 stale _x9 4+0x30
+  - series: up{job="mlflow",instance="127.0.0.1:9103"}
+    values: 1+0x100 0+0x3 1+0x35
+  alert_rule_test:
+  - eval_time: 50m
+    alertname: MlflowServerErrors
+  - eval_time: 54m
+    alertname: MlflowServerErrors
+  - eval_time: 56m
+    alertname: MlflowServerErrors
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 64m
+    alertname: MlflowServerErrors
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 66m
+    alertname: MlflowServerErrors
+- name: lower_count_after_a_restart_at_the_start_of_the_window
+  interval: 30s
+  input_series:
+  - series: http_server_requests_seconds_count{job="polaris",instance="127.0.0.1:8182",method="GET",uri="/api/catalog/v1/config",outcome="SERVER_ERROR",application="Polaris",status="503"}
+    values: 10 10 4+0x30
+  - series: up{job="polaris",instance="127.0.0.1:8182"}
+    values: 1+0x32
+  alert_rule_test:
+  - eval_time: 30s
+    alertname: PolarisServerErrors
+  - eval_time: 1m
+    alertname: PolarisServerErrors
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 10m30s
+    alertname: PolarisServerErrors
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 11m30s
+    alertname: PolarisServerErrors
+- name: mlflow_lower_count_after_a_restart_at_the_start_of_the_window
+  interval: 30s
+  input_series:
+  - series: mlflow_http_request_total{job="mlflow",instance="127.0.0.1:9103",method="POST",status="503"}
+    values: 10 10 4+0x30
+  - series: up{job="mlflow",instance="127.0.0.1:9103"}
+    values: 1+0x32
+  alert_rule_test:
+  - eval_time: 30s
+    alertname: MlflowServerErrors
+  - eval_time: 1m
+    alertname: MlflowServerErrors
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 10m30s
+    alertname: MlflowServerErrors
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 11m30s
+    alertname: MlflowServerErrors
+- name: first_rule_evaluation_failure
+  interval: 30s
+  input_series:
+  - series: grafana_alerting_rule_evaluation_failures_total{job="grafana",instance="127.0.0.1:3001",org="1"}
+    values: _x110 1+0x30
+  - series: process_start_time_seconds{job="grafana",instance="127.0.0.1:3001"}
+    values: 0+0x140
+  - series: up{job="grafana",instance="127.0.0.1:3001"}
+    values: 1+0x140
+  alert_rule_test:
+  - eval_time: 54m
+    alertname: GrafanaRuleEvaluationFailing
+  - eval_time: 56m
+    alertname: GrafanaRuleEvaluationFailing
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 64m
+    alertname: GrafanaRuleEvaluationFailing
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 66m
+    alertname: GrafanaRuleEvaluationFailing
 - name: heap_at_95_percent
   interval: 30s
   input_series:
@@ -133,6 +401,28 @@ tests:
     exp_alerts:
     - exp_labels:
         severity: warning
+- name: a_heap_pool_without_a_maximum_is_in_neither_sum
+  interval: 30s
+  input_series:
+  - series: jvm_memory_used_bytes{job="polaris",application="Polaris",area="heap",id="G1 Old Gen"}
+    values: 800+0x130
+  - series: jvm_memory_max_bytes{job="polaris",application="Polaris",area="heap",id="G1 Old Gen"}
+    values: 1000+0x130
+  - series: jvm_memory_used_bytes{job="polaris",application="Polaris",area="heap",id="G1 Eden Space"}
+    values: 200+0x130
+  - series: jvm_memory_max_bytes{job="polaris",application="Polaris",area="heap",id="G1 Eden Space"}
+    values: -1+0x130
+  - series: up{job="polaris",instance="a"}
+    values: 1+0x130
+  alert_rule_test:
+  - eval_time: 60m
+    alertname: PolarisHeapHigh
+  promql_expr_test:
+  - expr: sum(jvm_memory_used_bytes{job="polaris",area="heap"} and jvm_memory_max_bytes{job="polaris",area="heap"} > 0) / sum(jvm_memory_max_bytes{job="polaris",area="heap"} > 0) and on () (time() - (timestamp(up{job="polaris"}) and up{job="polaris"} == 1) <= 70)
+    eval_time: 60m
+    exp_samples:
+    - labels: '{}'
+      value: 0.8
 - name: all_undefined_heap_maxima
   interval: 30s
   input_series:
@@ -289,6 +579,8 @@ tests:
   input_series:
   - series: grafana_alerting_rule_evaluation_failures_total{job="grafana",org="1"}
     values: 0+0x110 2+0x19
+  - series: up{job="grafana"}
+    values: 1+0x130
   alert_rule_test:
   - eval_time: 60m
     alertname: GrafanaRuleEvaluationFailing
@@ -300,6 +592,8 @@ tests:
   input_series:
   - series: grafana_alerting_rule_evaluation_failures_total{job="grafana",org="1"}
     values: 5+0x130
+  - series: up{job="grafana"}
+    values: 1+0x130
   alert_rule_test:
   - eval_time: 60m
     alertname: GrafanaRuleEvaluationFailing
@@ -346,6 +640,8 @@ tests:
     values: _x110 1+0x20
   - series: process_start_time_seconds{job="grafana",instance="127.0.0.1:3001"}
     values: 0+0x130
+  - series: up{job="grafana",instance="127.0.0.1:3001"}
+    values: 1+0x130
   alert_rule_test:
   - eval_time: 60m
     alertname: GrafanaNotificationsFailing
@@ -359,6 +655,8 @@ tests:
     values: 3+0x110 4+0x19
   - series: process_start_time_seconds{job="grafana",instance="127.0.0.1:3001"}
     values: 0+0x130
+  - series: up{job="grafana",instance="127.0.0.1:3001"}
+    values: 1+0x130
   alert_rule_test:
   - eval_time: 60m
     alertname: GrafanaNotificationsFailing
@@ -372,6 +670,8 @@ tests:
     values: 1+0x130
   - series: process_start_time_seconds{job="grafana",instance="127.0.0.1:3001"}
     values: 0+0x130
+  - series: up{job="grafana",instance="127.0.0.1:3001"}
+    values: 1+0x130
   alert_rule_test:
   - eval_time: 60m
     alertname: GrafanaNotificationsFailing
@@ -380,6 +680,8 @@ tests:
   input_series:
   - series: process_start_time_seconds{job="grafana",instance="127.0.0.1:3001"}
     values: 0+0x130
+  - series: up{job="grafana",instance="127.0.0.1:3001"}
+    values: 1+0x130
   alert_rule_test:
   - eval_time: 60m
     alertname: GrafanaNotificationsFailing
@@ -392,6 +694,8 @@ tests:
     values: _x110 1+0x20
   - series: process_start_time_seconds{job="grafana",instance="127.0.0.1:3001"}
     values: 0+0x130
+  - series: up{job="grafana",instance="127.0.0.1:3001"}
+    values: 1+0x130
   alert_rule_test:
   - eval_time: 60m
     alertname: GrafanaNotificationsFailing
@@ -405,6 +709,8 @@ tests:
     values: 5+0x59 stale _x50 1+0x19
   - series: process_start_time_seconds{job="grafana",instance="127.0.0.1:3001"}
     values: 0+0x59 stale _x49 3300+0x20
+  - series: up{job="grafana",instance="127.0.0.1:3001"}
+    values: 1+0x59 0 _x49 1+0x20
   alert_rule_test:
   - eval_time: 60m
     alertname: GrafanaNotificationsFailing
@@ -418,6 +724,8 @@ tests:
     values: 1+0x108 stale 1+0x20
   - series: process_start_time_seconds{job="grafana",instance="127.0.0.1:3001"}
     values: 0+0x108 stale 3270+0x20
+  - series: up{job="grafana",instance="127.0.0.1:3001"}
+    values: 1+0x108 0 1+0x20
   alert_rule_test:
   - eval_time: 60m
     alertname: GrafanaNotificationsFailing
@@ -431,6 +739,8 @@ tests:
     values: 1+0x108 stale _x21
   - series: process_start_time_seconds{job="grafana",instance="127.0.0.1:3001"}
     values: 0+0x108 stale 3270+0x20
+  - series: up{job="grafana",instance="127.0.0.1:3001"}
+    values: 1+0x108 0 1+0x20
   alert_rule_test:
   - eval_time: 60m
     alertname: GrafanaNotificationsFailing
@@ -441,6 +751,8 @@ tests:
     values: 1+0x88 stale _x20 1+0x20
   - series: process_start_time_seconds{job="grafana",instance="127.0.0.1:3001"}
     values: 0+0x130
+  - series: up{job="grafana",instance="127.0.0.1:3001"}
+    values: 1+0x130
   alert_rule_test:
   - eval_time: 60m
     alertname: GrafanaNotificationsFailing
@@ -490,6 +802,24 @@ tests:
     values: 5+0x130
   - series: hai_api_served_version{job="hai_api",instance="127.0.0.1:8000",hai_type="HAI_1",role="stable"}
     values: 0+0x130
+  alert_rule_test:
+  - eval_time: 60m
+    alertname: ApiVersionNotProduction
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        hai_type: HAI_1
+- name: one_api_copy_of_two_serves_an_older_version
+  interval: 30s
+  input_series:
+  - series: push_time_seconds{job="promote",phase="promote",job_type="HAI_1",outcome="succeeded"}
+    values: 100+0x130
+  - series: hai_promotion_version{job="promote",phase="promote",job_type="HAI_1",outcome="succeeded",hai_type="HAI_1"}
+    values: 5+0x130
+  - series: hai_api_served_version{job="hai_api",instance="127.0.0.1:8000",hai_type="HAI_1",role="stable"}
+    values: 5+0x130
+  - series: hai_api_served_version{job="hai_api",instance="127.0.0.2:8000",hai_type="HAI_1",role="stable"}
+    values: 4+0x130
   alert_rule_test:
   - eval_time: 60m
     alertname: ApiVersionNotProduction
@@ -557,3 +887,37 @@ tests:
   alert_rule_test:
   - eval_time: 60m
     alertname: ApiVersionNotProduction
+- name: one_instance_of_two_is_slow_or_full
+  interval: 30s
+  input_series:
+  - series: jvm_memory_used_bytes{job="polaris",instance="127.0.0.1:8182",area="heap",id="old"}
+    values: 95+0x30
+  - series: jvm_memory_max_bytes{job="polaris",instance="127.0.0.1:8182",area="heap",id="old"}
+    values: 100+0x30
+  - series: jvm_memory_used_bytes{job="polaris",instance="127.0.0.2:8182",area="heap",id="old"}
+    values: 5+0x30
+  - series: jvm_memory_max_bytes{job="polaris",instance="127.0.0.2:8182",area="heap",id="old"}
+    values: 100+0x30
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",instance="127.0.0.1:9103",le="1"}
+    values: 0+0x30
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",instance="127.0.0.1:9103",le="10"}
+    values: 0+10x30
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",instance="127.0.0.1:9103",le="+Inf"}
+    values: 0+10x30
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",instance="127.0.0.2:9103",le="1"}
+    values: 0+1000x30
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",instance="127.0.0.2:9103",le="10"}
+    values: 0+1000x30
+  - series: mlflow_http_request_duration_seconds_bucket{job="mlflow",instance="127.0.0.2:9103",le="+Inf"}
+    values: 0+1000x30
+  alert_rule_test:
+  - eval_time: 15m
+    alertname: PolarisHeapHigh
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+  - eval_time: 15m
+    alertname: MlflowSlowRequests
+    exp_alerts:
+    - exp_labels:
+        severity: warning

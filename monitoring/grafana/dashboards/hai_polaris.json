@@ -38,7 +38,7 @@
       "id": 2,
       "type": "stat",
       "title": "Request rate",
-      "description": "Requests per second to the catalog API, from every client.",
+      "description": "Requests per second to the catalog API, from every client. The number is blank while the scrape fails.",
       "datasource": {
         "type": "prometheus",
         "uid": "hai_prometheus"
@@ -56,7 +56,9 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "sum(rate(http_server_requests_seconds_count{job=\"polaris\"}[$__rate_interval]))",
+          "expr": "sum(rate(http_server_requests_seconds_count{job=\"polaris\"}[$__rate_interval])) and on () (time() - (timestamp(up{job=\"polaris\"}) and up{job=\"polaris\"} == 1) <= 70)",
+          "instant": true,
+          "range": false,
           "legendFormat": ""
         }
       ],
@@ -71,7 +73,7 @@
       "id": 3,
       "type": "stat",
       "title": "Server error ratio (5xx)",
-      "description": "The share of requests answered with a 5xx status.",
+      "description": "The share of requests answered with a 5xx status. Blank without a request. A zero is also blank while the scrape fails.",
       "datasource": {
         "type": "prometheus",
         "uid": "hai_prometheus"
@@ -89,7 +91,9 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "(sum(rate(http_server_requests_seconds_count{job=\"polaris\",status=~\"5..\"}[$__rate_interval])) or vector(0)) / sum(rate(http_server_requests_seconds_count{job=\"polaris\"}[$__rate_interval]))",
+          "expr": "(sum(sum_over_time(hai:counter:fold{counter=\"http_server_requests_seconds_count\",fold=\"events\",status=~\"5..\"}[$__rate_interval])) or on () vector(0)) / (sum(sum_over_time(hai:counter:fold{counter=\"http_server_requests_seconds_count\",fold=\"events\"}[$__rate_interval])) > 0) > 0 or (sum(sum_over_time(hai:counter:fold{counter=\"http_server_requests_seconds_count\",fold=\"events\",status=~\"5..\"}[$__rate_interval])) or on () vector(0)) / (sum(sum_over_time(hai:counter:fold{counter=\"http_server_requests_seconds_count\",fold=\"events\"}[$__rate_interval])) > 0) and on () (time() - hai:counter:fold{counter=\"http_server_requests_seconds_count\",fold=\"at\"} <= 70)",
+          "instant": true,
+          "range": false,
           "legendFormat": ""
         }
       ],
@@ -104,7 +108,7 @@
       "id": 4,
       "type": "stat",
       "title": "Requests in flight",
-      "description": "Requests that Polaris is handling now.",
+      "description": "Requests that Polaris is handling now. The number is blank while the scrape fails.",
       "datasource": {
         "type": "prometheus",
         "uid": "hai_prometheus"
@@ -122,7 +126,9 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "sum(http_server_active_requests{job=\"polaris\"})",
+          "expr": "sum(http_server_active_requests{job=\"polaris\"}) and on () (time() - (timestamp(up{job=\"polaris\"}) and up{job=\"polaris\"} == 1) <= 70)",
+          "instant": true,
+          "range": false,
           "legendFormat": ""
         }
       ],
@@ -137,7 +143,7 @@
       "id": 5,
       "type": "timeseries",
       "title": "Client errors (4xx) and server errors (5xx) per second",
-      "description": "A 4xx status is a refused or bad request; a 5xx status is a failure inside Polaris.",
+      "description": "A 4xx status is a refused or bad request; a 5xx status is a failure inside Polaris. A zero is blank while the scrape fails.",
       "datasource": {
         "type": "prometheus",
         "uid": "hai_prometheus"
@@ -155,7 +161,7 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "sum(rate(http_server_requests_seconds_count{job=\"polaris\",status=~\"4..\"}[$__rate_interval])) or vector(0)",
+          "expr": "sum(sum_over_time(hai:counter:fold{counter=\"http_server_requests_seconds_count\",fold=\"events\",status=~\"4..\"}[$__rate_interval])) / $__rate_interval > 0 or (sum(sum_over_time(hai:counter:fold{counter=\"http_server_requests_seconds_count\",fold=\"events\",status=~\"4..\"}[$__rate_interval])) / $__rate_interval or on () vector(0)) and on () (time() - hai:counter:fold{counter=\"http_server_requests_seconds_count\",fold=\"at\"} <= 70) and on () last_over_time(hai:counter:fold{counter=\"http_server_requests_seconds_count\",fold=\"at\"}[1d] offset $__rate_interval)",
           "legendFormat": "4xx"
         },
         {
@@ -164,7 +170,7 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "sum(rate(http_server_requests_seconds_count{job=\"polaris\",status=~\"5..\"}[$__rate_interval])) or vector(0)",
+          "expr": "sum(sum_over_time(hai:counter:fold{counter=\"http_server_requests_seconds_count\",fold=\"events\",status=~\"5..\"}[$__rate_interval])) / $__rate_interval > 0 or (sum(sum_over_time(hai:counter:fold{counter=\"http_server_requests_seconds_count\",fold=\"events\",status=~\"5..\"}[$__rate_interval])) / $__rate_interval or on () vector(0)) and on () (time() - hai:counter:fold{counter=\"http_server_requests_seconds_count\",fold=\"at\"} <= 70) and on () last_over_time(hai:counter:fold{counter=\"http_server_requests_seconds_count\",fold=\"at\"}[1d] offset $__rate_interval)",
           "legendFormat": "5xx"
         }
       ],
@@ -179,7 +185,7 @@
       "id": 6,
       "type": "timeseries",
       "title": "Requests per second by status",
-      "description": "One series per status code that Polaris answered.",
+      "description": "One series per status code that Polaris answered. A 2xx or 3xx status and a zero are blank while the scrape fails.",
       "datasource": {
         "type": "prometheus",
         "uid": "hai_prometheus"
@@ -197,7 +203,7 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "sum by (status) (rate(http_server_requests_seconds_count{job=\"polaris\"}[$__rate_interval]))",
+          "expr": "sum by (status) (sum_over_time(hai:counter:fold{counter=\"http_server_requests_seconds_count\",fold=\"events\",status!~\"[123]..\"}[$__rate_interval])) / $__rate_interval > 0 or sum by (status) (sum_over_time(hai:counter:fold{counter=\"http_server_requests_seconds_count\",fold=\"events\"}[$__rate_interval])) / $__rate_interval and on () (time() - hai:counter:fold{counter=\"http_server_requests_seconds_count\",fold=\"at\"} <= 70)",
           "legendFormat": "{{status}}"
         }
       ],
@@ -258,7 +264,7 @@
       "id": 9,
       "type": "stat",
       "title": "Mean latency",
-      "description": "Total request time divided by the request count.",
+      "description": "Total request time divided by the request count. The number is blank while the scrape fails.",
       "datasource": {
         "type": "prometheus",
         "uid": "hai_prometheus"
@@ -276,7 +282,9 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "sum(rate(http_server_requests_seconds_sum{job=\"polaris\"}[$__rate_interval])) / sum(rate(http_server_requests_seconds_count{job=\"polaris\"}[$__rate_interval]))",
+          "expr": "sum(rate(http_server_requests_seconds_sum{job=\"polaris\"}[$__rate_interval])) / sum(rate(http_server_requests_seconds_count{job=\"polaris\"}[$__rate_interval])) and on () (time() - (timestamp(up{job=\"polaris\"}) and up{job=\"polaris\"} == 1) <= 70)",
+          "instant": true,
+          "range": false,
           "legendFormat": ""
         }
       ],
@@ -291,7 +299,7 @@
       "id": 10,
       "type": "stat",
       "title": "Latency, 95th percentile",
-      "description": "95% of requests finished within this time, read from the buckets at 10 ms, 50 ms, 100 ms, 500 ms, 1 s and 5 s.",
+      "description": "95% of requests finished within this time, read from the buckets at 10 ms, 50 ms, 100 ms, 500 ms, 1 s and 5 s. The number is blank while the scrape fails.",
       "datasource": {
         "type": "prometheus",
         "uid": "hai_prometheus"
@@ -309,7 +317,9 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(http_server_requests_seconds_bucket{job=\"polaris\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(http_server_requests_seconds_bucket{job=\"polaris\"}[$__rate_interval]))) and on () (time() - (timestamp(up{job=\"polaris\"}) and up{job=\"polaris\"} == 1) <= 70)",
+          "instant": true,
+          "range": false,
           "legendFormat": ""
         }
       ],
@@ -436,7 +446,7 @@
       "id": 15,
       "type": "stat",
       "title": "Heap used",
-      "description": "Bytes of Java heap in use.",
+      "description": "Bytes of Java heap in use. The number is blank while the scrape fails.",
       "datasource": {
         "type": "prometheus",
         "uid": "hai_prometheus"
@@ -454,7 +464,9 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "sum(jvm_memory_used_bytes{job=\"polaris\",area=\"heap\"})",
+          "expr": "sum(jvm_memory_used_bytes{job=\"polaris\",area=\"heap\"}) and on () (time() - (timestamp(up{job=\"polaris\"}) and up{job=\"polaris\"} == 1) <= 70)",
+          "instant": true,
+          "range": false,
           "legendFormat": ""
         }
       ],
@@ -469,7 +481,7 @@
       "id": 16,
       "type": "stat",
       "title": "Heap used share of the maximum",
-      "description": "Used heap divided by the largest size the heap may grow to. A pool that reports no maximum (-1) is left out, and the panel is empty when no pool reports one.",
+      "description": "Used heap of the pools that report a maximum, divided by the sum of these maxima. A pool that reports no maximum (-1) is in neither sum, and the panel is empty when no pool reports one. The number is blank while the scrape fails.",
       "datasource": {
         "type": "prometheus",
         "uid": "hai_prometheus"
@@ -487,7 +499,9 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "sum(jvm_memory_used_bytes{job=\"polaris\",area=\"heap\"}) / sum(jvm_memory_max_bytes{job=\"polaris\",area=\"heap\"} > 0)",
+          "expr": "sum(jvm_memory_used_bytes{job=\"polaris\",area=\"heap\"} and jvm_memory_max_bytes{job=\"polaris\",area=\"heap\"} > 0) / sum(jvm_memory_max_bytes{job=\"polaris\",area=\"heap\"} > 0) and on () (time() - (timestamp(up{job=\"polaris\"}) and up{job=\"polaris\"} == 1) <= 70)",
+          "instant": true,
+          "range": false,
           "legendFormat": ""
         }
       ],

@@ -14,7 +14,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from scripts.infrastructure.monitoring_cases import KNOWN, edit, reported
+from scripts.infrastructure import counter_events, monitoring_files
+from scripts.infrastructure.monitoring_cases import KNOWN, NOT_BUILT, change_panel, edit, reported
 
 DASHBOARDS = "monitoring/grafana/dashboards"
 POLARIS = f"{DASHBOARDS}/hai_polaris.json"
@@ -25,7 +26,6 @@ POLARIS_TERRAFORM = "infra/services/polaris.tf"
 HISTOGRAM_SETTING = "POLARIS_METRICS_HTTP_SERVER_REQUESTS_HISTOGRAM_SLOS"
 BUCKET = "http_server_requests_seconds_bucket"
 PINNED = {"polaris": "1.8.0", "mlflow": "3.18.0", "grafana": "13.2.5"}
-NOTIFICATION_COUNTERS = ("grafana_alerting_notifications_total", "grafana_alerting_notifications_failed_total")
 WANTED_RULES = (
     "PolarisServerErrors",
     "PolarisHeapHigh",
@@ -47,8 +47,7 @@ def expressions(root: Path, relative: str) -> list[str]:
         document: Any = json.loads(path.read_text(encoding="utf-8"))
     except ValueError:
         return []
-    panels = document.get("panels", []) if isinstance(document, dict) else []
-    return [str(target.get("expr", "")) for panel in panels if isinstance(panel, dict) for target in panel.get("targets", [])]
+    return [str(target.get("expr", "")) for _, panel in monitoring_files.panels_of(document) if isinstance(panel, dict) for target in panel.get("targets", [])]
 
 
 def mentions(found: list[str], *needles: str) -> bool:
@@ -63,7 +62,9 @@ def polaris_panels_cover_the_request(root: Path) -> dict[str, bool]:
         "request rate": mentions(found, "rate(http_server_requests_seconds_count{", 'job="polaris"'),
         "4xx rate": mentions(found, "http_server_requests_seconds_count", 'status=~"4.."'),
         "5xx rate": mentions(found, "http_server_requests_seconds_count", 'status=~"5.."'),
-        "error ratio divides by all requests": mentions(found, 'status=~"5.."', "/ sum(rate(http_server_requests_seconds_count"),
+        "error ratio divides by all requests": mentions(
+            found, 'status=~"5.."', '/ (sum(sum_over_time(hai:counter:fold{counter="http_server_requests_seconds_count",fold="events"}['
+        ),
         "mean latency from the sum and the count": mentions(found, "http_server_requests_seconds_sum", "http_server_requests_seconds_count"),
         "latency by operation is limited by topk": mentions(found, "topk(", "http_server_requests_seconds_sum", "method, uri"),
         "slowest recent request by operation": mentions(found, "http_server_requests_seconds_max", "topk("),
@@ -184,10 +185,8 @@ def polaris_panel_groups_by_uri_without_topk(root: Path) -> dict[str, bool]:
 def mlflow_panel_asks_for_a_route_label(root: Path) -> dict[str, bool]:
     return reported(
         root,
-        lambda tree: edit(
-            tree, MLFLOW, 'mlflow_http_request_total{job=\\"mlflow\\",status=~\\"5..\\"}', 'mlflow_http_request_total{job=\\"mlflow\\",route=~\\"5..\\"}'
-        ),
-        "mlflow_http_request_total has no label route",
+        lambda tree: edit(tree, MLFLOW, 'request_total\\",fold=\\"events\\",status=~\\"5..\\"', 'request_total\\",fold=\\"events\\",route=~\\"5..\\"'),
+        "hai:counter:fold has no label route",
     )
 
 
@@ -210,7 +209,9 @@ def grafana_panel_metric_is_renamed(root: Path) -> dict[str, bool]:
 def grafana_panel_reads_an_unscraped_job(root: Path) -> dict[str, bool]:
     return reported(
         root,
-        lambda tree: edit(tree, GRAFANA, 'grafana_datasource_request_total{job=\\"grafana\\"', 'grafana_datasource_request_total{job=\\"grafana_server\\"'),
+        lambda tree: edit(
+            tree, GRAFANA, 'grafana_alerting_rule_evaluations_total{job=\\"grafana\\"', 'grafana_alerting_rule_evaluations_total{job=\\"grafana_server\\"'
+        ),
         "the job grafana_server is not a scrape job",
     )
 
@@ -227,11 +228,7 @@ def known_list_loses_a_polaris_metric(root: Path) -> dict[str, bool]:
 
 def plant_expression(tree: Path, relative: str, title: str, change: Callable[[str], str]) -> None:
     """Change the first query of the panel with this title in one dashboard of the scratch tree."""
-    path = tree / relative
-    document = json.loads(path.read_text(encoding="utf-8"))
-    panel = next(panel for panel in document["panels"] if panel.get("title") == title)
-    panel["targets"][0]["expr"] = change(panel["targets"][0]["expr"])
-    path.write_text(json.dumps(document), encoding="utf-8")
+    change_panel(tree, relative.rsplit("/", 1)[-1], title, lambda panel: panel["targets"][0].update(expr=change(panel["targets"][0]["expr"])))
 
 
 def polaris_timer_labels_follow_the_pinned_source(root: Path) -> dict[str, bool]:
@@ -294,18 +291,26 @@ def heap_panel_reads_a_maximum_that_may_be_undefined(root: Path) -> dict[str, bo
     )
 
 
-def notification_rule_ignores_the_first_failure(root: Path) -> dict[str, bool]:
-    selector = 'grafana_alerting_notifications_failed_total{job="grafana"}'
-    return reported(
-        root,
-        lambda tree: edit(tree, RULES, f" + ((sum({selector} unless {selector} offset 15m) > bool 0) or vector(0))", ""),
-        "has no series before its first event",
-    )
+HEAP_SHARE = "Heap used share of the maximum"
+WITH_A_MAXIMUM = ' and jvm_memory_max_bytes{job="polaris",area="heap"} > 0'
+EVERY_POOL = 'sum(jvm_memory_used_bytes{job="polaris",area="heap"}) / sum(jvm_memory_max_bytes{job="polaris",area="heap"} > 0)'
 
 
-def known_list_marks_the_counters_that_start_at_their_first_event(root: Path) -> dict[str, bool]:
-    listed = json.loads((root / KNOWN).read_text(encoding="utf-8"))["grafana"]["metrics"]
-    return {f"{name} is marked as a series that starts at its first event": listed[name].get("starts_at_first_event") is True for name in NOTIFICATION_COUNTERS}
+def heap_share_counts_a_pool_without_a_maximum(root: Path) -> dict[str, bool]:
+    """A pool without a maximum is in neither sum of the heap share. A panel or a rule that adds its used bytes to the share is reported, and one promtool
+    scenario evaluates the query of the panel and the rule with such a pool."""
+    panel = reported(root, lambda tree: plant_expression(tree, POLARIS, HEAP_SHARE, lambda query: EVERY_POOL), f"panel {HEAP_SHARE} {NOT_BUILT}")
+    rule = reported(root, lambda tree: edit(tree, RULES, WITH_A_MAXIMUM, ""), "PolarisHeapHigh: the query has none of the reviewed shapes")
+    tests = monitoring_files.yaml.safe_load((root / monitoring_files.PROMTOOL_TESTS).read_text(encoding="utf-8"))["tests"]
+    scenario = next(test for test in tests if test["name"] == "a_heap_pool_without_a_maximum_is_in_neither_sum")
+    step, alerts = scenario["promql_expr_test"][0], [alert for alert in scenario["alert_rule_test"] if alert["alertname"] == "PolarisHeapHigh"]
+    return {
+        **{f"the panel: {name}": ok for name, ok in panel.items()},
+        **{f"the rule: {name}": ok for name, ok in rule.items()},
+        "the scenario evaluates the query of the panel": step["expr"] == counter_events.levels()[("hai_polaris.json", HEAP_SHARE, "A")],
+        "the scenario wants the share of the pools with a maximum": [sample["value"] for sample in step["exp_samples"]] == [0.8],
+        "the scenario wants a silent rule": bool(alerts) and not any(alert.get("exp_alerts") for alert in alerts),
+    }
 
 
 CASES: dict[str, Callable[[Path], dict[str, bool]]] = {
@@ -332,6 +337,5 @@ CASES: dict[str, Callable[[Path], dict[str, bool]]] = {
     "service_polaris_unbounded_branch_beside_a_topk_is_reported": polaris_unbounded_branch_beside_a_topk_is_reported,
     "service_heap_rule_reads_a_maximum_that_may_be_undefined": heap_rule_reads_a_maximum_that_may_be_undefined,
     "service_heap_panel_reads_a_maximum_that_may_be_undefined": heap_panel_reads_a_maximum_that_may_be_undefined,
-    "service_notification_rule_ignores_the_first_failure": notification_rule_ignores_the_first_failure,
-    "service_known_list_marks_the_counters_that_start_at_their_first_event": known_list_marks_the_counters_that_start_at_their_first_event,
+    "service_heap_share_counts_a_pool_without_a_maximum": heap_share_counts_a_pool_without_a_maximum,
 }

@@ -7,7 +7,8 @@ deletes the running group. A job killed hard never reaches its exit push: its ru
 - The address is ``PUSHGATEWAY_URL`` (plain http, the host's private address) and the job family is ``HAI_JOB``. Without the address nothing is sent.
 - Tasks of one family that run more than once would replace each other's group, so the instance is a grouping key too: ``model_set`` (m1 to m6) for a features
   task of a set (``HAI_JOB_SET``) and a train task (the ``model`` of its ``TRAINING_PARAMETERS``), and ``job_type`` (a HAI type) for a promote task (its
-  ``TRAINING_PARAMETERS``) and a serve task (its ``SERVING_REQUEST``). A value outside its closed set adds no key.
+  ``TRAINING_PARAMETERS``) and a serve task (its ``SERVING_REQUEST``). A drift task takes ``model_set`` from the model name in its run ID (``RUN_ID``), and
+  an on-demand live check takes ``job_type`` too (``LIVE_HAI_TYPE``), so it never replaces a scheduled check. A value outside its closed set adds no key.
 - The grouping keys come from closed sets: ``job`` (``JOB_PHASES``), ``phase`` (the phase word of the command line) and ``outcome`` (``OUTCOMES``). A run ID,
   a hospital or a key is never a label: a sample whose metric or label is not in ``CATALOG`` is dropped and named on standard error.
 - Every request has one absolute deadline, enforced through the connect, the send and every read of the answer (an inactivity timeout alone lets a slow peer
@@ -40,6 +41,9 @@ INSTANCE_PARAMETERS = {
     "promote": ("TRAINING_PARAMETERS", "hai_type", "job_type"),
     "serve": ("SERVING_REQUEST", "hai_type", "job_type"),
 }
+# The model names in a drift run ID, as in MODEL_NAMES of orchestration/training_contract.py: that module is not in every container that runs this one.
+DRIFT_RUN_MODELS = {"ols": "m1", "elastic_net": "m2", "mixed_effects": "m3", "gradient_boosting": "m4", "spatial": "m5", "fixed_effects": "m6"}
+DRIFT_RUN_ID = re.compile(rf"drift_(?P<model>{'|'.join(DRIFT_RUN_MODELS)})_[a-f0-9]{{8}}(?:_[0-9]{{1,2}})?")
 INSTANCE_VALUES = {"model_set": MODEL_SETS, "job_type": JOB_TYPES}
 REQUEST_TIMEOUT = 3.0
 TOTAL_TIMEOUT = 5.0
@@ -258,15 +262,23 @@ def phase_of(job: str, argv: Sequence[str]) -> str | None:
     return first if first in phases else None
 
 
+def drift_instance(environ: Mapping[str, str]) -> dict[str, str]:
+    found = DRIFT_RUN_ID.fullmatch(environ.get("RUN_ID", ""))
+    live = environ.get("LIVE_HAI_TYPE", "")
+    return ({"model_set": DRIFT_RUN_MODELS[found["model"]]} if found else {}) | ({"job_type": live} if live in JOB_TYPES else {})
+
+
 def instance_of(job: str, environ: Mapping[str, str]) -> dict[str, str]:
     """The instance keys of this task: the set of a features task from ``HAI_JOB_SET`` (an explicit setting, so a bad value raises ValueError and the push is
-    skipped by name), and the model or HAI type that the task's own parameters name for the train, promote and serve families. Parameters that cannot be read,
-    or whose value is outside its closed set, add no key."""
+    skipped by name), the model and HAI type of a drift task, and the model or HAI type that the task's own parameters name for the train, promote and serve
+    families. Parameters that cannot be read, or whose value is outside its closed set, add no key."""
     explicit = environ.get(JOB_SET_VARIABLE)
     if explicit:
         if job != "features" or explicit not in MODEL_SETS:
             raise ValueError(f"{JOB_SET_VARIABLE} is allowed only for the features family and must be one of m1 to m6")
         return {"model_set": explicit}
+    if job == "drift":
+        return drift_instance(environ)
     source = INSTANCE_PARAMETERS.get(job)
     if source is None:
         return {}
