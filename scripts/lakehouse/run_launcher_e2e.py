@@ -7943,6 +7943,9 @@ def spark_mount_narrowed(env: Env) -> dict[str, bool]:
             ignored = {"infra/deployment.auto.tfvars.json"} if job != "bronze" else set()
             # pins.py names the runs folder at module level; the throwaway-catalog check imports it and writes under a temporary folder.
             ignored |= {"data/analytics/dbt/runs"} if job == "pins_e2e" else set()
+            # Only the host's declaration command (bronze_consumer_declare compile_project) reads the dbt packages; the Spark image has no dbt.
+            if module == "scripts.lakehouse.dbt_package_archive":
+                ignored |= {"dbt/package-lock.yml", "data/analytics/dbt/package_archive", "data/analytics/dbt/package_sets"}
             missing = [
                 item
                 for item in needed
@@ -9036,6 +9039,7 @@ def catalog_client(env: Env) -> dict[str, bool]:
     try:
         env.start()
         created_at_start = set(env.daemon.create_bodies)
+        os.environ["DATA_KEY_ARN"] = DATA_KEY_ARN  # every stored secret names the data key
 
         def create_denied() -> None:
             env.stand_in.denied.add("CreateParameter")
