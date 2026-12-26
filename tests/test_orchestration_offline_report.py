@@ -90,7 +90,7 @@ def _platform() -> dict[str, Any]:
         "airflow": {
             "labels": {"org.example.image": "synthetic-offline-image", "org.example.constraints": "synthetic-constraints"},
             "user": "50000:0",
-            "base_history_sha256": [hashlib.sha256(b"base layer").hexdigest()],
+            "base_history_sha256": {"arm64": [hashlib.sha256(b"base layer").hexdigest()]},
             "release_packages": {"synthetic-release-package": "1.0"},
         }
     }
@@ -143,7 +143,10 @@ class ImageJobTransport:
     def __init__(self, root: Path, platform: dict[str, Any]) -> None:
         self.root = root
         self.description: dict[str, Any] = {
-            "inspect": {"Config": {"Labels": copy.deepcopy(platform["airflow"]["labels"]), "User": platform["airflow"]["user"]}},
+            "inspect": {
+                "Architecture": "arm64",
+                "Config": {"Labels": copy.deepcopy(platform["airflow"]["labels"]), "User": platform["airflow"]["user"]},
+            },
             "history": [
                 {"CreatedBy": "LABEL " + " ".join(f"{name}={value}" for name, value in platform["airflow"]["labels"].items())},
                 {"CreatedBy": "COPY /subreaper_exec /opt/hai/subreaper_exec"},

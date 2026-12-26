@@ -399,10 +399,13 @@ def image_history_cases(platform: dict[str, Any]) -> dict[str, bool]:
     subreaper = "COPY --chmod=0755 /subreaper_exec /opt/hai/subreaper_exec # buildkit"
     own = ["CMD []", 'ENTRYPOINT ["/entrypoint"]', "LABEL org.example.base=1", "ENV BUILD_ID="]
     base = [*own, "RUN /bin/sh -c apt-get install -y libpq5 # buildkit", "add root layout"]
-    platform = {**platform, "airflow": {**platform["airflow"], "base_history_sha256": [hashlib.sha256(entry.encode()).hexdigest() for entry in own]}}
+    intel = [*own[:2], "LABEL org.example.base=2", *base[3:]]
+    recorded = {name: [hashlib.sha256(entry.encode()).hexdigest() for entry in entries[: len(own)]] for name, entries in (("arm64", base), ("amd64", intel))}
+    platform = {**platform, "airflow": {**platform["airflow"], "base_history_sha256": recorded}}
 
-    def problems(*added: str, below: list[str] = base) -> list[str]:
-        inspect = {"Config": {"Labels": dict(platform["airflow"]["labels"]), "User": platform["airflow"]["user"]}}
+    def problems(*added: str, below: list[str] = base, architecture: str = "arm64") -> list[str]:
+        config = {"Labels": dict(platform["airflow"]["labels"]), "User": platform["airflow"]["user"]}
+        inspect = {"Architecture": architecture, "Config": config}
         return image_problems({"inspect": inspect, "history": [{"CreatedBy": entry} for entry in (*added, *below)]}, platform)
 
     def unreviewed(entry: str) -> str:
@@ -415,6 +418,7 @@ def image_history_cases(platform: dict[str, Any]) -> dict[str, bool]:
     other = "COPY --chmod=0755 /deadline_run /opt/hai/subreaper_exec # buildkit"
     no_subreaper = "the image history has no copy to /opt/hai/subreaper_exec"
     foreign = "LABEL hai.deadline_entrypoint=1 hai.deadline_implementation=go other=1"
+    no_base = ["the image history does not hold the pinned base image's own history entries"]
     return {
         "image history of the hardened layout accepted": problems(labels, subreaper, deadline) == [],
         "image history with the labels below both copies accepted": problems(subreaper, deadline, labels) == [],
@@ -432,8 +436,15 @@ def image_history_cases(platform: dict[str, Any]) -> dict[str, bool]:
         "image history with an installer below the oldest expected copy refused": problems(labels, subreaper, deadline, installer) == [installs],
         "image history with another added layer below the oldest expected copy refused": problems(labels, subreaper, deadline, quiet) == [unreviewed(quiet)],
         "image history with an installer below an imitation of the base's entries refused": installs in problems(labels, subreaper, deadline, *own, installer),
-        "image history that does not hold the pinned base's entries refused": problems(labels, subreaper, deadline, below=base[1:])
-        == ["the image history does not hold the pinned base image's own history entries"],
+        "image history that does not hold the pinned base's entries refused": problems(labels, subreaper, deadline, below=base[1:]) == no_base,
+        "image history of the other architecture's base accepted for that architecture": problems(
+            labels, subreaper, deadline, below=intel, architecture="amd64"
+        )
+        == [],
+        "image history of another architecture's base refused": [problems(labels, subreaper, deadline, below=intel), problems(labels, architecture="amd64")]
+        == [no_base, no_base],
+        "image of an architecture without recorded base entries refused": problems(labels, subreaper, deadline, architecture="riscv64")
+        == ["config/orchestration/platform.json records no base image history for the architecture 'riscv64'"],
     }
 
 
@@ -799,10 +810,13 @@ def image_problems(description: dict[str, Any], platform: dict[str, Any]) -> lis
     if config.get("User") != airflow["user"]:
         problems.append(f"the image user is {config.get('User')!r}, not the official image's {airflow['user']!r}")
     history = [str(layer.get("CreatedBy", "")) for layer in description.get("history") or []]
-    base = airflow["base_history_sha256"]
+    architecture = description["inspect"].get("Architecture")
+    base = airflow["base_history_sha256"].get(architecture)
+    if not base:
+        return [*problems, f"config/orchestration/platform.json records no base image history for the architecture {architecture!r}"]
     digests = [hashlib.sha256(entry.encode()).hexdigest() for entry in history]
     starts = [index for index in range(len(history) - len(base) + 1) if digests[index : index + len(base)] == base]
-    if not base or not starts:
+    if not starts:
         return [*problems, "the image history does not hold the pinned base image's own history entries"]
     reviewed_labels = {f"{name}={value}" for name, value in airflow["labels"].items()}
     copied: set[str] = set()
