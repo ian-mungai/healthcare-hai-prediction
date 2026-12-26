@@ -2192,6 +2192,7 @@ def promotion_check_cases(cases: Any, folder: Path) -> None:
             "truncated_json": (raw(b'{"columns": ["process",'), "is not JSON: JSONDecodeError"),
             "invalid_encoding": (raw(b'{"columns": ["\xff\xfe"]}'), "is not JSON: UnicodeDecodeError"),
             "empty_file": (raw(b""), "is not JSON: JSONDecodeError"),
+            "wrong_run": (refusing_download(model_code.DataRuleError("wrong_run", marker)), "the run lookup answered with another run ID"),
             "missing_after_download": (gone_after_download, "was not fetched as one regular file"),
             "missing_artifact": (lambda fixture, stack: listed(fixture).unlink(), "could not be downloaded: FileNotFoundError"),
             "download_not_found": (refusing_download(FileNotFoundError(marker)), "could not be downloaded: FileNotFoundError"),

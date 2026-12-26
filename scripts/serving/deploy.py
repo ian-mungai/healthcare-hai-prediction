@@ -87,6 +87,8 @@ def run(
         found = [version for version in _versions(registry, name) if str(version.version) == candidate_version]
         if not found:
             raise DeployRefused(f"the registered model has no version {candidate_version}")
+        if found[0].name != name:
+            raise DeployRefused("the registry's answer for the candidate version holds another name than the one asked for")
         if not found[0].tags.get(contract["completion_tag"]):
             raise DeployRefused(f"version {candidate_version} has no completed bundle")
     try:
@@ -270,6 +272,8 @@ def _production(store: ReadOnlyRegistry, name: str) -> str:
     version = model_registry.champion(cast(model_registry.RegistryStore, store), name)
     if version is None:
         raise DeployRefused("the registered model has no production version")
+    if version.name != name:
+        raise DeployRefused("the registry's answer for the production version holds another name than the one asked for")
     return str(version.version)
 
 

@@ -113,6 +113,8 @@ def champion_file(version: Any, path: str, folder: str) -> str:
             raise JobFailure("champion_fetch_deadline", f"the champion's {label} was not fetched in time: {error}") from None
         if error.rule == "too_large":
             raise JobFailure(oversize, f"the champion's {label} is over its byte cap") from None
+        if error.rule == "wrong_run":
+            raise JobFailure(unreadable, f"the champion's {label} was not fetched: the run lookup answered with another run ID") from None
         raise JobFailure(unreadable, f"the champion's {label} was not fetched as one regular file") from None
     except Exception as error:
         raise JobFailure(unreadable, f"the champion's {label} could not be downloaded: {type(error).__name__}") from None

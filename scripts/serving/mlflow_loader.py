@@ -7,7 +7,8 @@ Every download goes through one ``fetch`` call, which streams one named file to 
 one load and is removed when the load ends, with or without a refusal. The fetch counts the bytes it writes against the file's cap and stops at the first
 byte over it. It never asks MLflow to download a path as a folder: a path that is a folder is refused before any byte of a file below it is fetched.
 
-The steps of one load: the registry's source must be ``runs:/<run_id>/model``; the version tags give the schema hash and the feature set; the feature list
+The steps of one load: the registry's answer must name the registered model and the version that were asked for, and its source must be
+``runs:/<run_id>/model``; the version tags give the schema hash and the feature set; the feature list
 (``bundle/feature_list.json``) and the provenance (``bundle/provenance.json``) are checked as data; the model is admitted only when its recorded closure digest
 equals the image's and the four library versions equal the installed ones; the saved prediction check (``bundle/self_check.json``) is checked as data;
 ``model/model.skops`` is loaded by skops under the trusted types of the image's own ``model_contract.json``, never a list that the artifact brings; and the
@@ -34,7 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from scripts import model_code
-from scripts.serving.service import LoadedModel
+from scripts.serving.service import LoadedModel, LoadRefused
 
 LOG = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[2]
@@ -62,8 +63,8 @@ ABS_TOL = 1e-12
 Fetch = model_code.Fetch
 
 
-class ArtifactRefused(ValueError):
-    """The registry's source, a file's size or a file's shape is not one the loader reads."""
+class ArtifactRefused(LoadRefused):
+    """The registry's answer names another model or version, or its source, a file's size or a file's shape is not one the loader reads."""
 
 
 class ModelCodeMissing(ValueError):
@@ -201,6 +202,9 @@ class MlflowLoader:
             lambda cancel: mlflow.MlflowClient().get_model_version(name, version),
             "the lookup of the model version",
         )
+        for field, asked, answered in (("name", name, info.name), ("version", version, str(info.version))):
+            if answered != asked:
+                raise ArtifactRefused(f"the registry's answer holds another {field} than the one asked for")
         if info.source != f"runs:/{info.run_id}/model":
             raise ArtifactRefused("the model version's source is not runs:/<run_id>/model of its own run")
         feature_set = str(info.tags.get("feature_set", ""))

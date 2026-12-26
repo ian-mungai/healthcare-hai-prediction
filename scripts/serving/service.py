@@ -65,6 +65,10 @@ FIELDS = frozenset(("hai_type", "ccn", "window_year"))
 Model = Callable[[Mapping[str, Any]], float]
 
 
+class LoadRefused(ValueError):
+    """The loader refused a model. The text is the loader's own and holds no value of an answer or a file, so the log shows it."""
+
+
 @dataclass(frozen=True)
 class LoadedModel:
     version: str
@@ -286,7 +290,8 @@ class ModelService:
         try:
             return Slot(version, Instance(self._loader.load(hai_type, version), self._failure_limit))
         except Exception as error:
-            LOG.warning("model version %s of %s did not load (%s)", version, hai_type, type(error).__name__)
+            detail = f": {error}" if isinstance(error, LoadRefused) else ""
+            LOG.warning("model version %s of %s did not load (%s%s)", version, hai_type, type(error).__name__, detail)
             return Slot(version, None, type(error).__name__)
 
     def _switch(self, hai_type: str, active: Active) -> tuple[Instance, ...]:

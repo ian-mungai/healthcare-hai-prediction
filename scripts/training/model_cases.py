@@ -398,8 +398,10 @@ def serve_with_the_real_loader(document: Any, folder: Path, tags: dict[str, str]
         Path(local_path).write_text(json.dumps(files[path]) + "\n")
         return local_path
 
-    version = SimpleNamespace(run_id="run1", tags={"feature_schema_sha256": "hash1", **(tags or {})}, source="runs:/run1/model")
-    library = SimpleNamespace(MlflowClient=lambda: SimpleNamespace(get_model_version=lambda name, number: version))
+    def model_version(name: str, number: str) -> SimpleNamespace:
+        return SimpleNamespace(name=name, version=number, run_id="run1", tags={"feature_schema_sha256": "hash1", **(tags or {})}, source="runs:/run1/model")
+
+    library = SimpleNamespace(MlflowClient=lambda: SimpleNamespace(get_model_version=model_version))
     skops = SimpleNamespace(load=lambda path, trusted=None: SimpleNamespace(predict=predict))
     modules = {"mlflow": library, "pandas": SimpleNamespace(DataFrame=list), "skops": skops, "skops.io": skops}
     with patch.dict(sys.modules, modules), patch.dict(os.environ), patch.object(mlflow_loader, "installed_version", lambda name: "1"):

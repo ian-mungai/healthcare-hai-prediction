@@ -32,7 +32,7 @@ from unittest import mock
 from scripts import model_code
 from scripts import model_data_matrix as data_rule_matrix
 from scripts.features.feast_harness import Checker
-from scripts.serving import mlflow_loader
+from scripts.serving import mlflow_loader, service
 
 ROOT = Path(__file__).resolve().parents[2]
 CONTRACT = "data_contracts/training/model_contract.json"
@@ -219,12 +219,14 @@ class Drip:
 
 class Server:
     """The artifact store of the tracking server, as MLflow 3.17.2 sees it: files by path, a body that is longer than the file it names (``long``), a listing
-    that shows the children of a folder and a streamed GET. It records each GET, the chunks pulled and the most bytes the watched folder held at a pull."""
+    that shows the children of a folder and a streamed GET. It records each listing and GET, the chunks pulled and the most bytes the watched folder held at
+    a pull."""
 
     def __init__(self, files: dict[str, bytes]) -> None:
         self.files = files
         self.long: dict[str, int] = {}
         self.reads: list[str] = []
+        self.listings: list[str] = []
         self.pulled: dict[str, int] = {}
         self.peak = 0
         self.watch: Path | None = None
@@ -255,6 +257,7 @@ class Server:
 
     def list_artifacts(self, path: str) -> list[Any]:
         """``ArtifactRepository.list_artifacts``: the entries directly below a folder, and an empty list for a file."""
+        self.listings.append(path)
         if path in self.list_gates:
             self.wait(self.list_gates[path])
         prefix = f"{path}/"
@@ -308,6 +311,8 @@ class Registry:
     def __init__(self, tags: dict[str, str], source: str, server: Server) -> None:
         self.tags = tags
         self.source = source
+        self.answer: dict[str, Any] = {}
+        self.run_answer: dict[str, Any] = {}
         self.server = server
         self.sklearn_loads = 0
         self.direct_reads = 0
@@ -318,14 +323,15 @@ class Registry:
         self.lookups = 0
         self.MlflowClient = lambda: SimpleNamespace(
             get_model_version=self.model_version,
-            get_run=lambda run_id: SimpleNamespace(info=SimpleNamespace(artifact_uri=ARTIFACT_URI)),
+            get_run=lambda run_id: SimpleNamespace(info=SimpleNamespace(**{"run_id": run_id, "artifact_uri": ARTIFACT_URI} | self.run_answer)),
         )
 
     def model_version(self, name: str, version: str) -> Any:
+        """The version that was asked for, as the server answers; ``answer`` replaces fields of it."""
         self.lookups += 1
         if self.lookup_gate is not None:
             self.server.wait(self.lookup_gate)
-        return SimpleNamespace(run_id=RUN, tags=dict(self.tags), source=self.source)
+        return SimpleNamespace(**{"name": name, "version": version, "run_id": RUN, "tags": dict(self.tags), "source": self.source} | self.answer)
 
     def load_model(self, uri: str) -> Any:
         self.sklearn_loads += 1
@@ -410,6 +416,7 @@ def world(
     installed: Mapping[str, str] | None = None,
     tags: dict[str, str] | None = None,
     source: str | None = None,
+    answer: Mapping[str, Any] | None = None,
     predictor: Callable[[list[dict[str, Any]]], Any] = default_predictor,
     model_bytes: bytes = b"SKOPS-STAND-IN",
     long: Mapping[str, int] | None = None,
@@ -436,6 +443,7 @@ def world(
         server.watch = tmp
         server.long = dict(long or {})
         registry = Registry({"feature_schema_sha256": "hash1"} if tags is None else tags, f"runs:/{RUN}/model" if source is None else source, server)
+        registry.answer = dict(answer or {})
         skops = Skops(predictor)
         versions = dict(LIBRARIES) if installed is None else dict(installed)
 
@@ -591,6 +599,21 @@ def case_loader_refuses_the_closure_and_the_libraries_by_name(c: Checker) -> Non
     with world(provenance=set_key("model_code_closure_sha256", "0" * 64)) as w:
         w.attempt()
         c.check("a closure refusal comes before the model download and the self-check", MODEL not in w.run.paths and SELF_CHECK not in w.run.paths)
+
+
+def case_loader_refuses_an_answer_for_another_model_or_version(c: Checker) -> None:
+    """The registry's answer must name the registered model and the version that were asked for, or nothing is downloaded and no model is returned."""
+    for key, value in (("version", "999"), ("version", 999), ("name", "hai_model_other")):
+        label = f"an answer whose {key} is {value!r}"
+        refused(c, label, "ArtifactRefused", answer={key: value})
+        with world(answer={key: value}) as w:
+            _, error = w.attempt()
+            c.check(f"{label}: the refusal names the field and not the value ({error})", f"another {key} " in str(error) and str(value) not in str(error))
+            c.check(f"{label}: it stops before any download", w.run.calls == [])
+            c.check(f"{label}: the service may log its text", isinstance(error, service.LoadRefused))
+    with world(answer={"version": int(VERSION)}) as w:
+        model, error = w.attempt()
+        c.check(f"the asked version as a number is the same version ({error!r})", model is not None and model.version == VERSION)
 
 
 def case_loader_refuses_wrong_source_size_and_bad_json_by_name(c: Checker) -> None:
@@ -853,6 +876,33 @@ def case_loader_default_fetch_refuses_a_folder_without_fetching_a_descendant(c: 
             )
             c.check(f"{path} as a folder: nothing below it was fetched ({w.server.reads})", not any(read.startswith(path + "/") for read in w.server.reads))
             c.check(f"{path} as a folder: no downloaded file or folder remains", w.leftover() == [])
+
+
+def case_loader_default_fetch_refuses_an_answer_for_another_run(c: Checker) -> None:
+    """The run lookup of the fetch must answer with the run that was asked for, or no file of a run is listed or fetched."""
+    other = "0123456789abcdef"
+    with world() as w:
+        w.registry.run_answer = {"run_id": other}
+        model, error = w.attempt(use_default_fetch=True)
+        c.check(
+            f"a load is refused as ArtifactRefused (got {type(error).__name__ if error else 'a loaded model'})",
+            model is None and type(error).__name__ == "ArtifactRefused",
+        )
+        c.check(
+            f"the refusal names the run ID field and no value ({error})", "another run ID " in str(error) and other not in str(error) and RUN not in str(error)
+        )
+        for path in FOUR:
+            local = w.tmp / "one_file"
+            rule = ""
+            try:
+                model_code.mlflow_fetch(RUN, path, str(local), MIB)
+            except model_code.DataRuleError as refusal:
+                rule = refusal.rule
+            c.check(f"{path}: the fetch every reader shares refuses it as wrong_run ({rule!r})", rule == "wrong_run")
+            c.check(f"{path}: no local file is left", not local.exists())
+            local.unlink(missing_ok=True)
+        c.check(f"nothing was listed or fetched ({w.server.listings}, {w.server.reads})", w.server.listings == [] and w.server.reads == [])
+        c.check("nothing remains after the refusals", w.leftover() == [])
 
 
 def case_loader_default_fetch_writes_four_fixed_names_into_one_folder(c: Checker) -> None:
@@ -1285,6 +1335,7 @@ CASES: dict[str, tuple[Callable[[Checker], None], str]] = {
     "loader_asks_for_exactly_the_four_paths_and_loads_data_only": (case_loader_asks_for_exactly_the_four_paths_and_loads_data_only, "mlflow loader"),
     "loader_downloads_into_one_temporary_folder_removed_every_time": (case_loader_downloads_into_one_temporary_folder_removed_every_time, "mlflow loader"),
     "loader_refuses_the_closure_and_the_libraries_by_name": (case_loader_refuses_the_closure_and_the_libraries_by_name, "mlflow loader"),
+    "loader_refuses_an_answer_for_another_model_or_version": (case_loader_refuses_an_answer_for_another_model_or_version, "mlflow loader"),
     "loader_refuses_wrong_source_size_and_bad_json_by_name": (case_loader_refuses_wrong_source_size_and_bad_json_by_name, "mlflow loader"),
     "loader_passes_the_image_trust_list_and_never_the_models": (case_loader_passes_the_image_trust_list_and_never_the_models, "mlflow loader"),
     "loader_self_check_is_missing_or_malformed_by_name": (case_loader_self_check_is_missing_or_malformed_by_name, "mlflow loader"),
@@ -1299,6 +1350,7 @@ CASES: dict[str, tuple[Callable[[Checker], None], str]] = {
         case_loader_default_fetch_refuses_a_folder_without_fetching_a_descendant,
         "mlflow loader",
     ),
+    "loader_default_fetch_refuses_an_answer_for_another_run": (case_loader_default_fetch_refuses_an_answer_for_another_run, "mlflow loader"),
     "loader_default_fetch_writes_four_fixed_names_into_one_folder": (case_loader_default_fetch_writes_four_fixed_names_into_one_folder, "mlflow loader"),
     "loader_default_fetch_is_cut_off_at_its_deadline": (case_loader_default_fetch_is_cut_off_at_its_deadline, "mlflow loader"),
     "loader_deadline_refusals_never_hold_more_than_one_worker": (case_loader_deadline_refusals_never_hold_more_than_one_worker, "mlflow loader"),

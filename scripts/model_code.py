@@ -654,10 +654,11 @@ MAX_NODES = 1024
 
 class DataRuleError(ValueError):
     """A bundle file or its fetch breaks a rule. ``rule`` names it: ``unreadable``, ``too_large`` (a file over its byte cap), ``not_a_file`` (a folder, a link
-    or another file where the fetch must leave one regular file), ``not_served`` (the run's artifacts are not on the tracking server), ``deadline`` (a fetch
-    or a lookup did not finish in its time), ``busy`` (the one worker slot stayed taken by an abandoned call for the whole deadline), ``not_json``,
-    ``feature_list``, ``provenance``, ``self_check_not_object``, ``self_check_keys``, ``self_check_references``, ``self_check_row_count``,
-    ``self_check_row_width``, ``self_check_cells`` or ``self_check_predictions``. The message names the place and the rule, never a value of the file."""
+    or another file where the fetch must leave one regular file), ``wrong_run`` (the run lookup answered with another run), ``not_served`` (the run's
+    artifacts are not on the tracking server), ``deadline`` (a fetch or a lookup did not finish in its time), ``busy`` (the one worker slot stayed taken
+    by an abandoned call for the whole deadline), ``not_json``, ``feature_list``, ``provenance``, ``self_check_not_object``, ``self_check_keys``,
+    ``self_check_references``, ``self_check_row_count``, ``self_check_row_width``, ``self_check_cells`` or ``self_check_predictions``. The message
+    names the place and the rule, never a value of the file."""
 
     def __init__(self, rule: str, detail: str) -> None:
         super().__init__(detail)
@@ -988,10 +989,10 @@ def mlflow_fetch(run_id: str, artifact_path: str, local_path: str, limit: int, s
     never does. Any other reader of a run's single file can call it with its own path, cap and time.
 
     It does not call ``download_artifacts``, which lists the path and downloads every file below a folder with no limit (MLflow 3.18.0
-    ``artifact_repo.py:346``, ``http_artifact_repo.py:145``). It looks up the run, lists the path once, refuses a folder, then sends the one streamed GET of
-    ``_download_file`` and counts each chunk, all inside the one deadline. At the deadline it closes the response, removes the file it wrote and raises
-    ``DataRuleError`` (``deadline``); on any other failure it removes the file too. Other errors: ``not_served``, ``not_a_file`` and ``too_large``; a missing
-    file or a failed request raises the MLflow or requests error as it is.
+    ``artifact_repo.py:346``, ``http_artifact_repo.py:145``). It looks up the run, refuses an answer for another run, lists the path once, refuses a folder,
+    then sends the one streamed GET of ``_download_file`` and counts each chunk, all inside the one deadline. At the deadline it closes the response, removes
+    the file it wrote and raises ``DataRuleError`` (``deadline``); on any other failure it removes the file too. Other errors: ``wrong_run``, ``not_served``,
+    ``not_a_file`` and ``too_large``; a missing file or a failed request raises the MLflow or requests error as it is.
     """
     cancel_ref: list[Cancel] = []
 
@@ -1002,7 +1003,10 @@ def mlflow_fetch(run_id: str, artifact_path: str, local_path: str, limit: int, s
         http = importlib.import_module("mlflow.store.artifact.http_artifact_repo")
         credentials = importlib.import_module("mlflow.utils.credentials")
         rest = importlib.import_module("mlflow.utils.rest_utils")
-        repository = registry.get_artifact_repository(mlflow.MlflowClient().get_run(run_id).info.artifact_uri)
+        info = mlflow.MlflowClient().get_run(run_id).info
+        if info.run_id != run_id:
+            raise DataRuleError("wrong_run", "the answer of the run lookup holds another run ID than the one asked for")
+        repository = registry.get_artifact_repository(info.artifact_uri)
         cancel.check(artifact_path)
         if not isinstance(repository, http.HttpArtifactRepository):
             raise DataRuleError("not_served", "the run's artifacts are not served by the tracking server")

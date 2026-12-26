@@ -802,6 +802,17 @@ def case_deploy(c: Checker) -> None:
                 )
             ),
         )
+        other = "hai_model_HAI_2"
+        with mock.patch.object(w.registry, "get_model_version_by_alias", lambda name, alias: SimpleNamespace(name=other, version=PRODUCTION, tags={})):
+            text = refusal_text(partial(canary_deploy, w, 10))
+        c.check(f"a production answer for another registered model is refused without its name ({text!r})", "another name" in text and other not in text)
+        with mock.patch.object(w.registry, "hai_type", "HAI_2"):
+            text = refusal_text(partial(canary_deploy, w, 10))
+        c.check(f"a candidate answer for another registered model is refused without its name ({text!r})", "another name" in text and other not in text)
+        with mock.patch.dict(w.registry.versions):
+            del w.registry.versions[CANDIDATE]
+            text = refusal_text(partial(canary_deploy, w, 10))
+        c.check(f"a version that the registered model does not have is still named as missing ({text!r})", f"has no version {CANDIDATE}" in text)
         w.registry.aliases.clear()
         c.check(
             "a deploy with no production model is refused",
@@ -3590,6 +3601,17 @@ def case_startup_binds_before_the_load(c: Checker) -> None:
         c.check("with no deployment the service stays alive and not ready, as before", s.api.live().status == 200 and s.api.health().status == 503)
 
 
+def case_failed_load_log(c: Checker) -> None:
+    """The log line of a failed load carries the text of a refusal that the loader wrote itself, and only the class of any other error."""
+    for error, shown in ((service.LoadRefused("the answer holds another name"), True), (RuntimeError("synthetic outside text"), False)):
+        with world(deployment=False) as w, captured_logs() as logs, mock.patch.object(w.loader, "load", side_effect=planned(error)):
+            canary_deploy(w, 10)
+            refreshed(w)
+        lines = [line for line in logs.getvalue().splitlines() if "did not load" in line]
+        c.check(f"{type(error).__name__}: each failed load names the class ({lines})", bool(lines) and all(type(error).__name__ in line for line in lines))
+        c.check(f"{type(error).__name__}: its text is {'shown' if shown else 'kept out of the log'}", all((str(error) in line) is shown for line in lines))
+
+
 def case_startup_failed_load(c: Checker) -> None:
     """A first load that fails leaves the service unready with the reason, and /v1/live fails so ECS replaces the task. A retry that succeeds makes it live and
     ready again. A load that outlives its deadline fails /v1/live too. A service that never loaded nothing because no deployment exists stays live."""
@@ -6044,6 +6066,7 @@ CASES: dict[str, tuple[Callable[[Checker], None], str]] = {
     "liveness_without_a_deployment": (case_liveness_without_a_deployment, "api monitoring"),
     "startup_binds_before_the_load": (case_startup_binds_before_the_load, "api startup"),
     "startup_ceiling_and_fetch_deadlines_compose": (case_startup_ceiling_and_fetch_deadlines_compose, "api startup mlflow loader"),
+    "failed_load_log": (case_failed_load_log, "api startup"),
     "startup_failed_load": (case_startup_failed_load, "api startup"),
     "main_binds_before_the_load": (case_main_binds_before_the_load, "api startup"),
     "background_refresh_without_traffic": (case_background_refresh_without_traffic, "api refresh"),
