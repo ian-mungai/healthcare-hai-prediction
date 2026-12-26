@@ -114,6 +114,8 @@ READS_LIMIT = timedelta(minutes=10)
 DECIDE_TIMEOUT = dag_runtime.CHECK_TIMEOUT
 # A call with no answer or a cut one, and the message of ``dag_runtime`` for a server error of the Airflow API.
 NO_ANSWER = (OSError, http.client.HTTPException)
+# The same from the SDK, by the names of its error classes: a DAG file imports no SDK.
+NO_ANSWER_FROM_S3 = {"ConnectionError", "HTTPClientError", "IncompleteReadError"}
 SERVER_ERROR = re.compile(r"the Airflow API answered 5\d\d ")
 GROUP = ", ".join(model_label(model) for model in RESEARCH_MODELS)
 
@@ -122,9 +124,8 @@ def s3_client() -> Any:
     """The S3 client of Airflow's own Amazon hook, made on first use. It signs with the credentials of the service's task role. A call makes one try with
     short timeouts, because ``read_again`` repeats it and holds the time limit."""
     from airflow.providers.amazon.aws.hooks.s3 import S3Hook
-    from botocore.config import Config
 
-    return S3Hook(config=Config(connect_timeout=5, read_timeout=10, retries={"total_max_attempts": 1, "mode": "standard"})).get_conn()
+    return S3Hook(config={"connect_timeout": 5, "read_timeout": 10, "retries": {"total_max_attempts": 1, "mode": "standard"}}).get_conn()
 
 
 class ReadFailed(RuntimeError):
@@ -178,8 +179,6 @@ def fetch(s3: Any, bucket: str, key: str, deadline: float) -> bytes | None:
     """Return the object's bytes, or None when S3 says that it does not exist. Any other error names the object with the HTTP status and the type of the
     error, never a text of the reply, and only a failed read is tried again. The scheduler's role may read this prefix and not list it, so S3 answers
     AccessDenied for an absent object too."""
-    from botocore.exceptions import ConnectionError as NoConnection
-    from botocore.exceptions import HTTPClientError, IncompleteReadError
 
     def read() -> bytes | None:
         try:
@@ -190,7 +189,8 @@ def fetch(s3: Any, bucket: str, key: str, deadline: float) -> bytes | None:
             code = str(answer.get("Error", {}).get("Code", ""))
             if code in ("NoSuchKey", "404"):
                 return None
-            unanswered = not answer and isinstance(error, (*NO_ANSWER, NoConnection, HTTPClientError, IncompleteReadError))
+            kinds = {base.__name__ for base in type(error).__mro__ if base.__module__ == "botocore.exceptions"}
+            unanswered = not answer and (isinstance(error, NO_ANSWER) or bool(kinds & NO_ANSWER_FROM_S3))
             status = answer.get("ResponseMetadata", {}).get("HTTPStatusCode", 0)
             denied = code == "AccessDenied"
             reason = f"HTTP status {status}, {type(error).__name__}" if answer else type(error).__name__
