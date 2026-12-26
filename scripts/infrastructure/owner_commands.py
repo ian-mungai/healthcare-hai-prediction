@@ -86,7 +86,7 @@ def shell_values(record_dir: Path, overrides: dict[str, str] | None = None) -> d
     }
 
 
-FUNCTION_OPEN = re.compile(r"[a-z_]+\(\) \{")
+FUNCTION_OPEN = re.compile(r"[a-z_][a-z0-9_]*\(\) \{")
 SCRIPT_FRAME = ("set -", "trap ", 'cd "$(')
 
 

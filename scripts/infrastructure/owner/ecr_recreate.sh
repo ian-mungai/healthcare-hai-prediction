@@ -207,19 +207,19 @@ read_keyed
 digests_present || { cat "$WORK/digest_check.txt" "$WORK/digest_error.txt" >&2; exit 1; }
 cat "$WORK/digest_check.txt"
 
-# Step 8: start the host. With the digests of the start, no task definition changes. With a digest that you recorded on the way, the jobs come first, then the host, then the services:
-# a services apply waits for stable services, so it needs a running host. It takes the apply lock and clears the hold itself. The refresh prepares the host and redeploys every service.
-if cmp -s "$WORK/first_digests.json" "$WORK/expected_digests.json"; then
+# Step 8: start the host. Only a plan reads which digests the task definitions name, so both plans always run. The jobs come first, then the host, then the services: a services apply waits
+# for stable services, so it needs a running host. It takes the apply lock and clears the hold itself. The refresh prepares the host and redeploys every service.
+bash scripts/infrastructure/terraform.sh --jobs plan -no-color -out "$WORK/jobs.tfplan" > "$WORK/jobs_plan.txt"
+show_changes "$WORK/jobs_plan.txt"
+if ! grep -q '^No changes' "$WORK/jobs_plan.txt"; then
+  confirm "Apply the jobs plan above?" "$WORK/jobs.tfplan"
+  bash scripts/infrastructure/terraform.sh --jobs apply "$WORK/jobs.tfplan"
+fi
+bash scripts/infrastructure/terraform.sh --services plan -no-color -out "$WORK/services.tfplan" > "$WORK/services_plan.txt"
+show_changes "$WORK/services_plan.txt"
+if grep -q '^No changes' "$WORK/services_plan.txt" && [ ! -e "$WORK/refresh_pending" ]; then
   .venv/bin/python -m scripts.infrastructure.host_session start
 else
-  bash scripts/infrastructure/terraform.sh --jobs plan -no-color -out "$WORK/jobs.tfplan" > "$WORK/jobs_plan.txt"
-  show_changes "$WORK/jobs_plan.txt"
-  if ! grep -q '^No changes' "$WORK/jobs_plan.txt"; then
-    confirm "Apply the jobs plan above?" "$WORK/jobs.tfplan"
-    bash scripts/infrastructure/terraform.sh --jobs apply "$WORK/jobs.tfplan"
-  fi
-  bash scripts/infrastructure/terraform.sh --services plan -no-color -out "$WORK/services.tfplan" > "$WORK/services_plan.txt"
-  show_changes "$WORK/services_plan.txt"
   if ! grep -q '^No changes' "$WORK/services_plan.txt"; then
     confirm "Start the host and apply the services plan above?" "$WORK/services.tfplan"
   fi

@@ -183,6 +183,7 @@ def variable_flow_checks() -> dict[str, bool]:
         "a variable assigned on its own line is set for the next line": unset_names(['A="1"', 'printf "$A"']) == [],
         "a variable read before its assignment is unset": unset_names(['printf "$A"', 'A="1"']) == ["A"],
         "a name read into by read -r is set for the next line": unset_names(["read -r A", 'printf "$A"']) == [],
+        "the body of a function with a digit in its name holds no command": owner_commands.commands('wait_ec2() {\n  printf "$A"\n}\nprintf x') == ["printf x"],
     }
 
 

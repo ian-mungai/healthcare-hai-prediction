@@ -490,6 +490,17 @@ def changed(scratch: Scratch) -> dict[str, bool]:
     return found | finished(scratch, "a move with a changed digest ends on the key")
 
 
+def unapplied(scratch: Scratch) -> dict[str, bool]:
+    """The recorded digests are those of the start, but the jobs and the services still name an older digest that ECR does not hold."""
+    older = {**scratch.digests, "model_api": f"sha256:{'d' * 64}"}
+    scratch.set(jobs=older, services=older)
+    code, calls = scratch.run()
+    found = {f"a move with digests that no apply brought to the stacks ends on the key :: {code}, {scratch.output[-200:]}": code == 0 and moved(scratch)}
+    order = ("wrapper --jobs apply", "set-desired-capacity", "wrapper --services apply", "host_session refresh")
+    found |= ordered("a move with digests that no apply brought to the stacks", calls, order)
+    return found | finished(scratch, "a move with digests that no apply brought to the stacks stays on the key")
+
+
 def refusals(scratch: Scratch) -> dict[str, bool]:
     found = {}
     for label, state, message in (
@@ -931,6 +942,7 @@ WHOLE: dict[str, Scene] = {
     "full": full,
     "stopped inside a copy": half_saved,
     "changed digest": changed,
+    "digest that no apply brought to the stacks": unapplied,
     "refusals": refusals,
     "no copy": no_copy,
     "last image changed": last_changed,
@@ -1220,6 +1232,13 @@ MUTANTS: tuple[Defect, ...] = (
         "true",
         "changed digest",
         "a move with a changed digest runs wrapper --jobs apply before set-desired-capacity",
+    ),
+    (
+        "a host start without the plans",
+        'if grep -q \'^No changes\' "$WORK/services_plan.txt" && [ ! -e "$WORK/refresh_pending" ]; then',
+        "if true; then",
+        "digest that no apply brought to the stacks",
+        "a move with digests that no apply brought to the stacks ends on the key",
     ),
     ("no mark for an open refresh", 'touch "$WORK/refresh_pending"', "true", "changed move stopped after apply_services", PREPARED),
     ("the mark of a stopped way back stays", '\nrm -f "$WORK/refresh_pending"', "", "move after a stopped way back", ENDS),

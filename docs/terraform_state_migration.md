@@ -393,7 +393,7 @@ Every command uses the project profile. No pusher or puller needs a grant on the
 | 5 | Deletes the other repositories, each after a new check of its copy |
 | 6 | Creates them on the key and pushes every image that ECR does not hold |
 | 7 | Checks that every repository is on the key and that ECR holds every recorded digest |
-| 8 | Starts the host with `host_session start`. When you recorded a new digest on the way: `bash scripts/infrastructure/terraform.sh --jobs apply`, then `aws autoscaling set-desired-capacity` to `1`, then `bash scripts/infrastructure/terraform.sh --services apply` and `host_session refresh` |
+| 8 | Plans the jobs and the services, because only a plan shows which digests the task definitions name. Without a change it starts the host with `host_session start`. With a change, for example a digest that you recorded on the way, it asks for each plan and runs `bash scripts/infrastructure/terraform.sh --jobs apply`, then `aws autoscaling set-desired-capacity` to `1`, then `bash scripts/infrastructure/terraform.sh --services apply` and `host_session refresh` |
 | 9 | Asks what you checked and clears the hold with `services_apply resolve` |
 
 - **When the script stops:** fix the cause and run it again. It skips a copy that is proven, a repository that is on the key and an image that ECR holds, so it deletes and pushes nothing twice.
