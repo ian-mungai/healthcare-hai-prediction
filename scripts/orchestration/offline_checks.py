@@ -754,7 +754,8 @@ def in_image(platform: dict[str, Any], test_registry: str | None) -> dict[str, A
     began, before = datetime.now(UTC), real_image_dags.inventory(ROOT, real_image_dags.IMAGE_SOURCES)
     try:
         principal = client.principal_alloc(allocation)
-        result = client.run_attempt(principal, "orchestration_check", "offline-checks", [], {}, checkout=ROOT, seconds=600)
+        # 8.5 minutes on the Mac (Dec 26 2026), most of it DAG runs that wait; the hosted job ends after 30 minutes.
+        result = client.run_attempt(principal, "orchestration_check", "offline-checks", [], {}, checkout=ROOT, seconds=1200)
     except launcher.ClientError as error:
         return {"error": f"the in-image check could not run: {error}", "image": description}
     finally:
@@ -917,7 +918,10 @@ def main() -> int:
     from scripts.orchestration.run_lineage_provider_e2e import test_launcher
 
     launchers: list[dict[str, Any]] = []
-    with test_launcher({}, launchers):
+    # The launcher proves its Docker event stream with a container of the analytics image that it creates and never starts. Hosted CI builds only the Airflow
+    # image, so the test launcher takes that image for the probe.
+    probe_image = launcher.ComposeModel(ROOT / "docker-compose.yaml").image("analytics")
+    with test_launcher({probe_image: json.loads(PLATFORM_FILE.read_text())["airflow"]["image"]}, launchers):
         code = run(args, str(launchers[0]["registry"]))
     sys.stdout.write(f"test launcher cleanup: {launchers[0].get('cleanup')}\n")
     return code if launchers[0].get("cleanup") == "done" else 1

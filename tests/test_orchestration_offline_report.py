@@ -186,7 +186,7 @@ class ImageJobTransport:
         self.events.append("attempt")
         check(principal == {"kind": "alloc", "alloc_id": ALLOCATION}, "the image job uses its allocation principal")
         check(
-            (template, launch_id, arguments, parameters, checkout, seconds) == ("orchestration_check", "offline-checks", [], {}, self.root, 600),
+            (template, launch_id, arguments, parameters, checkout, seconds) == ("orchestration_check", "offline-checks", [], {}, self.root, 1200),
             "the real image job is requested",
         )
         if self.refuse_attempt:
