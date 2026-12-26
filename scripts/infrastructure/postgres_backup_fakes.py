@@ -118,7 +118,7 @@ if statement is None:
     if "\\\\" in script or len(script.strip().splitlines()) != 1:
         sys.exit("psql: the fake read an unknown script")
     statement = script.strip()
-log.write(f"psql {database}: {statement}\\n")
+log.write(f"psql {database}: {' '.join(statement.split())}\\n")
 if faults.get("cut_off_at") and faults["cut_off_at"] in statement:
     os.kill(os.getppid(), signal.SIGKILL)
     sys.exit("psql: the task was stopped")
@@ -130,6 +130,24 @@ elif statement.startswith("SELECT count(*) FROM pg_database"):
     print(int(name_of(statement, r"datname = '([^']+)'") in state["databases"]))
 elif statement.startswith("SELECT count(*) FROM pg_stat_activity") and "application_name = 'pg_restore'" in statement:
     print(faults.get("restore_sessions", 0))
+elif statement.startswith("REVOKE ALL ON DATABASE postgres FROM PUBLIC"):
+    if database != "postgres" or faults.get("fail_revoke"):
+        sys.exit("psql: error: permission denied")
+    state["databases"]["postgres"]["closed"] = True
+    save()
+elif statement.lstrip().startswith("BEGIN;") and "OWNER TO polaris_service" in statement:
+    if database != "polaris" or not statement.rstrip().endswith("COMMIT;"):
+        sys.exit("psql: error: the owner change is not one transaction on polaris")
+    if "polaris_service" not in state["roles"]:
+        sys.exit('psql: error: role "polaris_service" does not exist')
+    if faults.get("fail_owner"):
+        sys.exit("psql: error: canceling statement due to lock timeout")
+    state["databases"]["polaris"]["owner"] = "polaris_service"
+    save()
+elif "relowner" in statement:
+    print(faults.get("other_owners", 0) if state["databases"]["polaris"].get("owner") == "polaris_service" else 99)
+elif "rolsuper" in statement:
+    print(faults.get("limited", "t") if state["databases"]["postgres"].get("closed") else "f")
 elif "FROM pg_class" in statement:
     if "unreadable_after" in faults and faults["unreadable_after"] in open(os.environ["FAKE_LOG"]).read():
         sys.exit(f'psql: error: connection to database "{database}" failed')
@@ -174,7 +192,7 @@ elif "catalog_recovery_owed" in statement:
     else:
         sys.exit(f"psql: the fake does not know: {statement}")
     save()
-elif statement.startswith("DROP SCHEMA IF EXISTS") or statement.startswith("CREATE SCHEMA IF NOT EXISTS"):
+elif statement.startswith("DROP SCHEMA IF EXISTS"):
     pass
 else:
     sys.exit(f"psql: the fake does not know: {statement}")

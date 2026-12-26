@@ -1025,7 +1025,7 @@ run "postgres_creates_the_exporter_role_again_without_harm" {
   assert {
     condition = (
       contains(split(" ", { for item in jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].environment : item.name => item.value }["PG_ROLES"]), "postgres_exporter:POSTGRES_EXPORTER_PASSWORD")
-      && strcontains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].command[0], "if [ \"$role\" = postgres_exporter ]; then limited=\" CONNECTION LIMIT 3\"; else limited=\"\"; fi")
+      && strcontains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].command[0], "case $role in postgres_exporter) limited=\" CONNECTION LIMIT 3\" ;;")
       && strcontains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].command[0], "SELECT 'CREATE ROLE $role LOGIN$limited' WHERE NOT EXISTS")
       && strcontains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].command[0], "ALTER ROLE $role PASSWORD :'pw_$role'")
       && strcontains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].command[0], "if [ \"$role\" = postgres_exporter ]; then printf '%s\\n' \"GRANT pg_monitor TO $role;\"; fi")

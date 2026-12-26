@@ -707,9 +707,9 @@ def terraform_names(root: Path) -> dict[str, bool]:
         "the source check matches every kind of block of the Secrets Manager and Parameter Store types": all(
             SECRET_RESOURCE.search(f'{kind} "{name}" "x" {{}}') for kind in ("resource", "data", "ephemeral") for name in (*family, *parameters)
         ),
-        "the 24 variable defaults equal the module's managed names in order": declared == list(secret_store.MANAGED),
-        "the 24 managed names and the read-only name are all different": len(set(ordered)) == len(ordered) == 25,
-        "the policy files grant the module's names: five shared secrets read only, 25 parameters read, 24 written": secret_store.policy_names(
+        "the variable defaults equal the module's managed names in order": declared == list(secret_store.MANAGED),
+        "the managed names and the read-only name are all different": len(set(ordered)) == len(ordered),
+        "the policy files grant the module's names: five shared secrets read only, one parameter too, the managed ones also written": secret_store.policy_names(
             root / secret_store.VARIABLES
         )
         == {
@@ -1343,6 +1343,12 @@ def postgres_exporter_password(root: Path) -> dict[str, bool]:
     return password_tool(root, tool, secret_store.POSTGRES_EXPORTER_PASSWORD)
 
 
+def polaris_db_password(root: Path) -> dict[str, bool]:
+    from scripts.infrastructure import create_polaris_db_password as tool
+
+    return password_tool(root, tool, secret_store.POLARIS_DB_PASSWORD)
+
+
 def airflow_admin_password(root: Path) -> dict[str, bool]:
     """The Airflow administrator password is created once by its tool; no service reads it and the default store still refuses to write it."""
     from scripts.infrastructure import create_airflow_admin_password as tool
@@ -1438,6 +1444,7 @@ def secret_writes_stay_out_of_debug_logs(root: Path) -> dict[str, bool]:
     from scripts.infrastructure import (
         create_airflow_admin_password,
         create_model_api_redis_password,
+        create_polaris_db_password,
         mlflow_reader_setup,
         openmetadata_persistent_bootstrap,
         openmetadata_secrets,
@@ -1474,6 +1481,8 @@ def secret_writes_stay_out_of_debug_logs(root: Path) -> dict[str, bool]:
         redis_exporter_value = stand_in.values.get(secret_store.REDIS_EXPORTER_PASSWORD, "")
         postgres_exporter_text = captured(lambda: postgres_exporter_password_run(root, stand_in.endpoint))[1]
         postgres_exporter_value = stand_in.values.get(secret_store.POSTGRES_EXPORTER_PASSWORD, "")
+        polaris_db_text = captured(lambda: create_polaris_db_password.run(root, stand_in.endpoint))[1]
+        polaris_db_value = stand_in.values.get(create_polaris_db_password.NAME, "")
     with StandIn(shared={}) as stand_in:
         admin_text = captured(lambda: create_airflow_admin_password.run(root, stand_in.endpoint))[1]
         admin_value = stand_in.values.get(secret_store.AIRFLOW_ADMIN, "")
@@ -1497,6 +1506,7 @@ def secret_writes_stay_out_of_debug_logs(root: Path) -> dict[str, bool]:
         "the OpenMetadata passwords stay out of the log": all(len(value) >= 32 and value not in om_text for value in om_values),
         "the Redis exporter password stays out of the log": len(redis_exporter_value) >= 32 and redis_exporter_value not in redis_exporter_text,
         "the Postgres exporter password stays out of the log": len(postgres_exporter_value) >= 32 and postgres_exporter_value not in postgres_exporter_text,
+        "the database password of the Polaris service stays out of the log": len(polaris_db_value) >= 32 and polaris_db_value not in polaris_db_text,
         "the Airflow administrator password stays out of the log": len(admin_value) >= 32 and admin_value not in admin_text,
         "an OpenMetadata bot token write and read stay out of the log": token not in token_text and token not in token_read_text,
         "the MLflow reader password stays out of the log": len(reader_value) >= 32 and reader_value not in reader_text,
@@ -2104,6 +2114,7 @@ CASES: dict[str, Case] = {
     "model_api_redis_password": model_api_redis_password,
     "redis_exporter_password": redis_exporter_password,
     "postgres_exporter_password": postgres_exporter_password,
+    "polaris_db_password": polaris_db_password,
     "airflow_admin_password": airflow_admin_password,
     "adopted_password_writers": adopted_password_writers,
     "adopted_writes_refused": adopted_writes_refused,

@@ -33,6 +33,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from scripts.infrastructure import secret_metadata_root_cases, secret_store
+from scripts.infrastructure.case_cleanup import exit_code
 from scripts.infrastructure.secret_store_stand_in import ACCOUNT, StandIn
 from scripts.process import TimeoutExpired, run_command
 from scripts.quality import case_shards
@@ -365,4 +366,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(exit_code(main, secret_metadata_root_cases.without_values))

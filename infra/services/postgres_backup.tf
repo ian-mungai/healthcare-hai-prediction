@@ -80,7 +80,7 @@ locals {
   )
   postgres_database_names = [for pair in local.postgres_database_pairs : split(":", pair)[0]]
   postgres_role_pairs = concat(
-    ["airflow:AIRFLOW_DB_PASSWORD"],
+    ["airflow:AIRFLOW_DB_PASSWORD", "polaris_service:POLARIS_DB_PASSWORD"],
     var.mlflow_enabled ? ["mlflow:MLFLOW_DB_PASSWORD"] : [],
     local.om_on ? ["openmetadata_user:OPENMETADATA_DB_PASSWORD"] : [],
     var.monitoring_enabled ? ["postgres_exporter:POSTGRES_EXPORTER_PASSWORD"] : [],

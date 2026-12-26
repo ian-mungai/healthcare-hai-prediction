@@ -160,6 +160,7 @@ PARAMETERS = (
     "model_api_mlflow_credential",
     "model_api_mlflow_user",
     "model_api_redis_password",
+    "polaris_db_password",
     "polaris_gold_client_id",
     "polaris_gold_client_secret",
     "polaris_reader_client_id",
@@ -176,7 +177,7 @@ PARAMETERS = (
 READ_ONLY_PARAMETERS = ("airflow_admin",)
 # The old hand-made Secrets Manager copy of the Airflow administrator password; no policy grants it since the one-time copy was done.
 LEGACY_AIRFLOW_ADMIN = "healthcare-hai-prediction/airflow-admin"
-# The ten control-plane parameters the task execution role injects (seven in the base policy and three while monitoring is on); each is one of PARAMETERS.
+# The eleven control-plane parameters the task execution role injects (eight in the base policy and three while monitoring is on); each is one of PARAMETERS.
 EXECUTION_PARAMETERS = (
     "postgres_password",
     "airflow_db_password",
@@ -185,6 +186,7 @@ EXECUTION_PARAMETERS = (
     "airflow_api_secret_key",
     "redis_password",
     "polaris_root_secret",
+    "polaris_db_password",
     "grafana_admin_password",
     "redis_exporter_password",
     "postgres_exporter_password",
@@ -3598,7 +3600,7 @@ def snapshot_cases() -> Iterator[Case]:
 
 
 def execution_cases() -> Iterator[Case]:
-    """The task execution role: it injects exactly eight parameters, pulls project images and writes project logs."""
+    """The task execution role: it injects exactly eleven parameters, pulls project images and writes project logs."""
     names = EXECUTION_PARAMETERS
 
     def case(label: str, action: str, resource: str, allowed: bool, region: str | None = None) -> Case:
@@ -3697,10 +3699,10 @@ def code_staging_cases() -> Iterator[Case]:
 
 
 def serving_execution_cases() -> Iterator[Case]:
-    """The dedicated serving execution role: it injects exactly the six serving parameters, pulls two images and writes two log groups.
+    """The dedicated serving execution role: it injects exactly the serving parameters, pulls two images and writes two log groups.
 
     GitHub registers serving task definition revisions that name this role, so it must read none of the control-plane secrets that the shared task
-    execution role injects. The shared role's nine parameters are each refused.
+    execution role injects. The shared role's eleven parameters are each refused.
     """
 
     def case(label: str, action: str, resource: str, allowed: bool, region: str | None = R) -> Case:

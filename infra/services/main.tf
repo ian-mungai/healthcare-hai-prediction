@@ -83,6 +83,7 @@ locals {
     airflow_jwt_secret     = var.airflow_jwt_secret_name
     airflow_api_secret_key = var.airflow_api_secret_key_name
     redis_password         = var.redis_password_name
+    polaris_db_password    = var.polaris_db_password_name
     polaris_root_secret    = var.polaris_root_secret_name
     mlflow_db_password     = var.mlflow_db_password_name
     mlflow_admin_password  = var.mlflow_admin_password_name

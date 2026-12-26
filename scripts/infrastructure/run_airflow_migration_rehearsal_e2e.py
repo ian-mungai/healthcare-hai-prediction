@@ -25,7 +25,6 @@ import re
 import shutil
 import signal
 import sys
-import tempfile
 import time
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
@@ -33,9 +32,10 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
+from scripts.infrastructure.case_cleanup import cleaned_up, exit_code, launched, work_folder
 from scripts.infrastructure.postgres_backup_fakes import BUCKET, StandInS3, upload
 from scripts.infrastructure.run_postgres_backup_e2e import SCRIPTS, load
-from scripts.process import run_command, start, stop_launch
+from scripts.process import run_command, start
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "data" / "e2e" / "airflow_migration_rehearsal"
@@ -364,8 +364,9 @@ def server(folder: Path) -> Iterator[None]:
     if program is None:
         raise SystemExit("postgres is not on PATH; set PG_BIN")
     quiet = ["-c", "listen_addresses=", "-c", "log_min_messages=panic", "-c", "log_min_error_statement=panic", "-c", "fsync=off"]
-    process = start([program, "-D", str(folder / "data"), "-k", str(folder), *quiet], cwd=folder, env=None, new_session=True)
-    try:
+    with cleaned_up() as at_end:
+        command = [program, "-D", str(folder / "data"), "-k", str(folder), *quiet]
+        process = launched(at_end, "the disposable server", lambda: start(command, cwd=folder, env=None, new_session=True), START_SECONDS, signal.SIGINT)
         deadline = time.monotonic() + START_SECONDS
         while run_command("pg_isready", ["-d", "postgres"], timeout=15).returncode != 0:
             if process.poll() is not None or time.monotonic() > deadline:
@@ -374,13 +375,6 @@ def server(folder: Path) -> Iterator[None]:
         require_the_disposable_server(folder)
         guarded(folder, "CREATE DATABASE polaris;")
         yield
-    finally:
-        if process.poll() is None:
-            process.send_signal(signal.SIGINT)
-        with contextlib.suppress(TimeoutError, OSError):
-            process.communicate(timeout=START_SECONDS)
-        if stop_launch(process.pid, process, session=True):
-            raise SystemExit(f"the disposable server {process.pid} could not be stopped")
 
 
 def take_backup(client: StandInS3, run: str, work: Path) -> bytes:
@@ -882,16 +876,12 @@ def main() -> int:
     if os.environ.get("PG_BIN"):
         os.environ["PATH"] = os.environ["PG_BIN"] + os.pathsep + os.environ["PATH"]
     results: dict[str, Any] = {}
-    work = Path(tempfile.mkdtemp(prefix="hai_amr_"))
-    try:
-        with server(work):
-            for name, case in cases(Rehearsal(work)).items():
-                try:
-                    results[name] = case()
-                except (AssertionError, LookupError, OSError, ValueError, ImportError, StopIteration) as error:
-                    results[name] = {f"the case ended with {type(error).__name__}: {error}": False}
-    finally:
-        shutil.rmtree(work)
+    with work_folder("hai_amr_") as work, server(work):
+        for name, case in cases(Rehearsal(work)).items():
+            try:
+                results[name] = case()
+            except (AssertionError, LookupError, OSError, ValueError, ImportError, StopIteration) as error:
+                results[name] = {f"the case ended with {type(error).__name__}: {error}": False}
     passed = bool(results) and all(all(checks.values()) for checks in results.values())
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     OUTPUT.mkdir(parents=True, exist_ok=True)
@@ -904,4 +894,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(exit_code(main))

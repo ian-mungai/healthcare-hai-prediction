@@ -57,6 +57,7 @@ locals {
       secrets = concat([
         { name = "AIRFLOW_DB_PASSWORD", valueFrom = local.secret_arn["airflow_db_password"] },
         { name = "PGPASSWORD", valueFrom = local.secret_arn["postgres_password"] },
+        { name = "POLARIS_DB_PASSWORD", valueFrom = local.secret_arn["polaris_db_password"] },
       ], var.mlflow_enabled ? [{ name = "MLFLOW_DB_PASSWORD", valueFrom = local.secret_arn["mlflow_db_password"] }] : [], local.om_on ? [{ name = "OPENMETADATA_DB_PASSWORD", valueFrom = local.secret_arn["openmetadata_db_password"] }] : [], var.monitoring_enabled ? [{ name = "POSTGRES_EXPORTER_PASSWORD", valueFrom = local.secret_arn["postgres_exporter_password"] }] : [])
       dependsOn        = concat([{ containerName = "postgres", condition = "HEALTHY" }], local.pg_restore_on ? [{ containerName = "postgres_restore_fetch", condition = "SUCCESS" }] : [])
       logConfiguration = local.log_configuration["postgres_databases"]

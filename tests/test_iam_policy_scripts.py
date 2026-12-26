@@ -491,7 +491,11 @@ def test_the_names_come_from_the_terraform_variable_defaults_and_nowhere_else() 
         all(name.startswith(f"{declared['PARAMETER_FOLDER_NAME']}/") for name in declared["READ_PARAMETER_NAME"]),
         "every parameter that was read is under the folder of the one grant",
     )
-    check(len(declared["READ_PARAMETER_NAME"]) == 25 and len(declared["MANAGED_PARAMETER_NAME"]) == 24, "25 parameters are read and 24 are written")
+    check(declared["MANAGED_PARAMETER_NAME"] == sorted(secret_store.MANAGED), "the written parameters are exactly the managed names")
+    check(
+        declared["READ_PARAMETER_NAME"] == sorted([secret_store.AIRFLOW_ADMIN, *secret_store.MANAGED]),
+        "the read parameters are exactly the managed names and the Airflow administrator password",
+    )
     check(
         "/healthcare_hai_prediction/airflow_admin" in declared["READ_PARAMETER_NAME"]
         and "/healthcare_hai_prediction/airflow_admin" not in declared["MANAGED_PARAMETER_NAME"],
@@ -507,10 +511,22 @@ def test_the_names_come_from_the_terraform_variable_defaults_and_nowhere_else() 
     owner = render_policy.render_template((REPO_ROOT / "infra/iam/owner_policies/task_execution.json").read_text(encoding="utf-8"), values)
     monitoring = render_policy.render_template((REPO_ROOT / "infra/iam/owner_policies/task_execution_monitoring.json").read_text(encoding="utf-8"), values)
     injected_names = [item for item in owner["Statement"] if item["Sid"] == "InjectNamedParameters"][0]["Resource"]
-    check(len(injected_names) == 7 and not any("grafana" in item for item in injected_names), "the base task execution policy names no Grafana parameter")
-    injected_names = [*injected_names, *monitoring["Statement"][0]["Resource"]]
+    base = (
+        secret_store.POSTGRES_PASSWORD,
+        secret_store.POLARIS_DB_PASSWORD,
+        secret_store.POLARIS_ROOT_SECRET,
+        secret_store.AIRFLOW_DB_PASSWORD,
+        secret_store.AIRFLOW_FERNET_KEY,
+        secret_store.AIRFLOW_JWT_SECRET,
+        secret_store.AIRFLOW_API_SECRET_KEY,
+        secret_store.REDIS_PASSWORD,
+    )
+    check(sorted(injected_names) == sorted(prefix + name for name in base), "the base task execution policy names exactly these and no Grafana parameter")
+    injected_names = [*injected_names, *(item for statement in monitoring["Statement"] for item in statement["Resource"])]
+    monitored = (secret_store.GRAFANA_ADMIN_PASSWORD, secret_store.REDIS_EXPORTER_PASSWORD, secret_store.POSTGRES_EXPORTER_PASSWORD)
     check(
-        len(injected_names) == 8 and all(item.removeprefix(prefix) in declared["MANAGED_PARAMETER_NAME"] for item in injected_names),
+        sorted(injected_names) == sorted(prefix + name for name in (*base, *monitored))
+        and all(item.removeprefix(prefix) in declared["MANAGED_PARAMETER_NAME"] for item in injected_names),
         "the task execution parameters must be managed parameters named by their variables, not PROJECT_NAME",
     )
     injected = {

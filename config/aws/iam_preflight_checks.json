@@ -433,6 +433,11 @@
     },
     {
       "role": "task_execution",
+      "action": "ssm:GetParameters",
+      "resource": "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${POLARIS_DB_PASSWORD_NAME}"
+    },
+    {
+      "role": "task_execution",
       "action": "ecr:BatchGetImage",
       "resource": "arn:aws:ecr:${AWS_REGION}:${AWS_ACCOUNT_ID}:repository/${PROJECT_NAME}_analytics_${ENVIRONMENT}"
     },

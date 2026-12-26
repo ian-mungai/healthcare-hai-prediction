@@ -3,7 +3,9 @@
 # Restore is on when RESTORE_DIR names a folder: pg_restore_fetch has then written NAME.dump into it for each database that the newest completed backup holds. Without
 # RESTORE_DIR no dump is looked for, and every missing database is created empty.
 # PG_ROLES is "role:PASSWORD_VARIABLE ..."; the monitoring role postgres_exporter is created with a limit of three connections and holds the built-in
-# read-only role pg_monitor and nothing else. PG_DATABASES is "database:owner ..." (polaris exists from the image's first start, so it is the one database that
+# read-only role pg_monitor and nothing else. The role polaris_service is the sign-in of the Polaris service and its bootstrap: every start sets its limited
+# attributes, gives it the schema polaris_schema with the tables in it and nothing else, and closes the database postgres to every service account. The setup
+# is refused when an object of that schema has another owner or the role has more rights. PG_DATABASES is "database:owner ..." (polaris exists from the image's first start, so it is the one database that
 # may exist and be empty). For each database: one that has any relation is left as it is. A missing one with a dump is restored into NAME__restore
 # (one transaction, stop at the first error), checked against the dump's table list and renamed only when every database of the set passed, so a consumer
 # can never connect to half-restored data and a failure leaves each database whole or absent. An empty existing one with a dump is restored in place in
@@ -65,6 +67,12 @@ refuse() {
   exit 1
 }
 
+# Ends a setup in which no restore is under way: the databases stay as they are and no closing line is printed, so the next start does the step again.
+stop() {
+  echo "postgres_databases: setup refused: $1" >&2
+  exit 1
+}
+
 # The session sends the role passwords as statements, so it stops reporting its activity first: pg_stat_activity then shows no statement text of it to a role with
 # pg_read_all_stats (pg_monitor includes it), which the monitoring role holds from the second start on. The connection user is the superuser, who may set it.
 roles() {
@@ -73,11 +81,41 @@ roles() {
     role=${pair%%:*}
     variable=${pair#*:}
     printf '%s\n' "\\getenv pw_$role $variable"
-    if [ "$role" = postgres_exporter ]; then limited=" CONNECTION LIMIT 3"; else limited=""; fi
+    case $role in postgres_exporter) limited=" CONNECTION LIMIT 3" ;; polaris_service) limited=" CONNECTION LIMIT 50" ;; *) limited="" ;; esac
     printf '%s\n' "SELECT 'CREATE ROLE $role LOGIN$limited' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '$role') \\gexec"
     printf '%s\n' "ALTER ROLE $role PASSWORD :'pw_$role';"
     if [ "$role" = postgres_exporter ]; then printf '%s\n' "GRANT pg_monitor TO $role;"; fi
+    if [ "$role" = polaris_service ]; then printf '%s\n' "ALTER ROLE $role LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 50;"; fi
   done
+}
+
+# The table of the owed recovery is in the database postgres, so no service account may connect there or create anything in it.
+close_postgres() {
+  sql postgres "REVOKE ALL ON DATABASE postgres FROM PUBLIC; REVOKE CREATE ON SCHEMA public FROM PUBLIC" || stop "the database postgres cannot be closed to the service accounts"
+}
+
+# One transaction: every table changes its owner or none does. A restored dump brings the owners of its time back, so this runs on every start. An index follows
+# its table. An object of any other kind that polaris_service does not own is new in Polaris and needs a look, so the setup is refused.
+own_polaris_schema() {
+  sql polaris "BEGIN;
+SET LOCAL lock_timeout = '30s';
+CREATE SCHEMA IF NOT EXISTS polaris_schema;
+ALTER SCHEMA polaris_schema OWNER TO polaris_service;
+DO \$\$
+DECLARE item record;
+BEGIN
+  FOR item IN
+    SELECT c.oid::regclass AS relation FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'polaris_schema' AND c.relkind IN ('r', 'p') AND c.relowner <> 'polaris_service'::regrole
+  LOOP
+    EXECUTE format('ALTER TABLE %s OWNER TO polaris_service', item.relation);
+  END LOOP;
+END \$\$;
+COMMIT;" || stop "polaris_schema and its tables cannot be given to polaris_service"
+  others=$(sql polaris "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'polaris_schema' AND c.relowner <> 'polaris_service'::regrole") || stop "the owners of polaris_schema cannot be read"
+  if [ "$others" != 0 ]; then stop "$others object(s) of polaris_schema do not belong to polaris_service"; fi
+  limited=$(sql postgres "SELECT NOT r.rolsuper AND NOT r.rolcreaterole AND NOT r.rolcreatedb AND NOT r.rolreplication AND NOT r.rolbypassrls AND NOT EXISTS (SELECT FROM pg_auth_members m WHERE m.member = r.oid) AND NOT has_database_privilege(r.oid, 'postgres', 'CONNECT') FROM pg_roles r WHERE r.rolname = 'polaris_service'") || stop "the rights of polaris_service cannot be read"
+  if [ "$limited" != t ]; then stop "polaris_service has more rights than its own schema"; fi
 }
 
 owe_recovery() {
@@ -108,6 +146,7 @@ verify() {
 }
 
 roles | guarded | psql -X
+close_postgres
 
 if [ -n "$restore_dir" ]; then missing="no completed dump"; else missing="restore is off"; fi
 
@@ -155,7 +194,7 @@ for name in $staged; do
   echo "postgres_databases: restored database $name"
 done
 
-sql polaris "CREATE SCHEMA IF NOT EXISTS polaris_schema"
+own_polaris_schema
 if [ -n "$restore_dir" ]; then rm -f "$restore_dir"/*.dump "$restore_dir/RUN"; fi
 owed=""
 table=$(sql postgres "SELECT to_regclass('public.catalog_recovery_owed')") || refuse "the owed catalog recovery cannot be read"

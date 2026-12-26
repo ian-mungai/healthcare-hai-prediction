@@ -249,6 +249,7 @@ variables {
           "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/airflow_api_secret_key",
           "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/redis_password",
           "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/polaris_root_secret",
+          "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/polaris_db_password",
         ]
       },
     ]
@@ -1135,7 +1136,7 @@ run "platform_roles" {
 
   assert {
     condition     = jsondecode(aws_iam_role_policy.task_execution.policy) == var.want_task_execution && jsondecode(aws_iam_role_policy.ecs_host.policy) == var.want_ecs_host && jsondecode(aws_iam_role_policy.polaris_task.policy) == var.want_polaris_task && jsondecode(aws_iam_role_policy.snapshots.policy) == var.want_snapshots
-    error_message = "The execution, host, Polaris and snapshot policies are exactly their var.want_ values, statement by statement: only the execution role reads secrets, only as ssm:GetParameters on the nine control-plane parameter ARNs, with no Secrets Manager or KMS grant; the Polaris role has S3 only."
+    error_message = "The execution, host, Polaris and snapshot policies are exactly their var.want_ values, statement by statement: only the execution role reads secrets, only as ssm:GetParameters on the control-plane parameter ARNs, with no Secrets Manager or KMS grant; the Polaris role has S3 only."
   }
 
   assert {
@@ -1303,9 +1304,10 @@ run "project_secret_names" {
         "postgres_password", "polaris_root_secret", "polaris_reader_client_id", "polaris_reader_client_secret", "polaris_gold_client_id",
         "polaris_gold_client_secret", "polaris_silver_client_id", "polaris_silver_client_secret", "airflow_db_password", "airflow_fernet_key",
         "airflow_jwt_secret", "airflow_api_secret_key", "redis_password", "mlflow_db_password", "mlflow_admin_password",
+        "polaris_db_password",
       ] : "/healthcare_hai_prediction/${name}"
     ]
-    error_message = "While monitoring is off the managed parameters are exactly the 15 project parameters under /healthcare_hai_prediction/, none of them the Airflow administrator password or the Grafana password."
+    error_message = "While monitoring is off the managed parameters are exactly the 16 project parameters under /healthcare_hai_prediction/, none of them the Airflow administrator password or the Grafana password."
   }
 
   assert {
@@ -1628,6 +1630,16 @@ run "reject_overlong_secret_name" {
   expect_failures = [var.hud_secret_name]
 }
 
+run "reject_empty_polaris_db_password_name" {
+  command = plan
+
+  variables {
+    polaris_db_password_name = ""
+  }
+
+  expect_failures = [var.polaris_db_password_name]
+}
+
 run "reject_empty_postgres_password_name" {
   command = plan
 
@@ -1904,9 +1916,10 @@ run "monitoring_off_leaves_the_iam_stack_unchanged" {
         "/healthcare_hai_prediction/redis_password",
         "/healthcare_hai_prediction/mlflow_db_password",
         "/healthcare_hai_prediction/mlflow_admin_password",
+        "/healthcare_hai_prediction/polaris_db_password",
       ]
     )
-    error_message = "The task execution policy is exactly var.want_task_execution and the managed parameters are exactly these 15: with monitoring off, the task execution policy and the managed parameter inventory hold no Grafana password."
+    error_message = "The task execution policy is exactly var.want_task_execution and the managed parameters are exactly these 16: with monitoring off, the task execution policy and the managed parameter inventory hold no Grafana password."
   }
 }
 
@@ -1967,11 +1980,12 @@ run "monitoring_on_adds_only_the_grafana_and_the_two_exporter_parameters" {
         "/healthcare_hai_prediction/redis_password",
         "/healthcare_hai_prediction/mlflow_db_password",
         "/healthcare_hai_prediction/mlflow_admin_password",
+        "/healthcare_hai_prediction/polaris_db_password",
         "/healthcare_hai_prediction/grafana_admin_password",
         "/healthcare_hai_prediction/redis_exporter_password",
         "/healthcare_hai_prediction/postgres_exporter_password",
       ]
     )
-    error_message = "The base task execution policy is exactly var.want_task_execution and the managed parameters are exactly these 18: the base task execution policy is the same in both states. The inventory gains the Grafana and the two exporter names only while monitoring is on."
+    error_message = "The base task execution policy is exactly var.want_task_execution and the managed parameters are exactly these 19: the base task execution policy is the same in both states. The inventory gains the Grafana and the two exporter names only while monitoring is on."
   }
 }

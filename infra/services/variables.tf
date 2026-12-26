@@ -423,7 +423,7 @@ variable "airflow_parallelism" {
 }
 
 variable "postgres_password_name" {
-  description = "Parameter Store SecureString name of the Postgres superuser and Polaris database password."
+  description = "Parameter Store SecureString name of the Postgres superuser password. Only the postgres and backup tasks read it."
   type        = string
   default     = "/healthcare_hai_prediction/postgres_password"
 
@@ -485,6 +485,17 @@ variable "redis_password_name" {
   validation {
     condition     = length(var.redis_password_name) <= 512 && can(regex("^/(?:[A-Za-z0-9_]+/){0,14}[A-Za-z0-9_]+$", var.redis_password_name)) && !can(regex("^/(?i:aws|ssm)", var.redis_password_name))
     error_message = "Use a parameter path of at most 512 characters that starts with a slash and has up to 15 parts of letters, digits and underscores; dashes, wildcards, spaces and the prefixes aws and ssm are not allowed."
+  }
+}
+
+variable "polaris_db_password_name" {
+  description = "Parameter Store SecureString name of the password of the Postgres role polaris_service, which the Polaris service and its bootstrap sign in with (created by an owner script, never by Terraform). The Postgres database task sets it on every start."
+  type        = string
+  default     = "/healthcare_hai_prediction/polaris_db_password"
+
+  validation {
+    condition     = length(var.polaris_db_password_name) <= 512 && can(regex("^/(?:[A-Za-z0-9_]+/){0,14}[A-Za-z0-9_]+$", var.polaris_db_password_name)) && !can(regex("^/(?i:aws|ssm)", var.polaris_db_password_name)) && var.polaris_db_password_name != var.postgres_password_name
+    error_message = "Use a parameter path of at most 512 characters that starts with a slash and has up to 15 parts of letters, digits and underscores, other than the Postgres superuser password. Dashes, wildcards, spaces and the prefixes aws and ssm are not allowed."
   }
 }
 

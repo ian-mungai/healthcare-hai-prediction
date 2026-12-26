@@ -960,7 +960,8 @@ def case_one_pass_main_uploads_only_the_set_of_its_own_dump() -> dict[str, bool]
     }
 
 
-ROLES = "airflow:AIRFLOW_DB_PASSWORD mlflow:MLFLOW_DB_PASSWORD"
+ROLES = "airflow:AIRFLOW_DB_PASSWORD polaris_service:POLARIS_DB_PASSWORD mlflow:MLFLOW_DB_PASSWORD"
+ROLE_NAMES = ["airflow", "polaris_service", "mlflow"]
 LIST = "polaris:polaris airflow:airflow mlflow:mlflow mlflow_auth:mlflow"
 
 
@@ -978,6 +979,7 @@ def restore_environment(folder: Path, databases: dict[str, int], dumps: dict[str
         "RESTORE_SECONDS": "20",
         "AIRFLOW_DB_PASSWORD": "a-secret-value",
         "MLFLOW_DB_PASSWORD": "b-secret-value",
+        "POLARIS_DB_PASSWORD": "d-secret-value",
         "PGDATABASE": "polaris",
         **extra,
     }
@@ -1015,7 +1017,7 @@ def case_restore_fills_a_fresh_server_from_the_dumps() -> dict[str, bool]:
         "the exit code is 0": code == 0,
         "every database holds its dump": all(databases.get(name, {}).get("tables") == count for name, count in FRESH_DUMPS.items()),
         "no temporary database stays": not any(name.endswith("__restore") for name in databases),
-        "the roles were created before any restore": state["roles"] == ["airflow", "mlflow"] and log_lines(folder / "fake.log")[0] == "psql roles",
+        "the roles were created before any restore": state["roles"] == ROLE_NAMES and log_lines(folder / "fake.log")[0] == "psql roles",
         "the output reports each restore": all(f"restored database {name}" in output for name in FRESH_DUMPS),
         "the last line is the closing line with the owed ID that the postgres database holds": owed(output) == databases["postgres"].get("owed"),
         "no password reaches the output": "secret-value" not in output,
@@ -1036,7 +1038,7 @@ def case_restore_gives_the_monitoring_role_its_grant_and_limit() -> dict[str, bo
         "the exit code is 0 and the role is created": code == 0 and "postgres_exporter" in server_state(folder / "server.json")["roles"],
         "the role is created with its connection limit": any("CREATE ROLE postgres_exporter LOGIN CONNECTION LIMIT 3'" in line for line in lines),
         "it gets pg_monitor after it exists": wanted in lines and lines.index(wanted) > created,
-        "no other role gets the grant or the limit": sum("GRANT" in line or "CONNECTION LIMIT" in line for line in lines) == 2,
+        "no other role gets the grant or this limit": sum("GRANT" in line or "CONNECTION LIMIT 3" in line for line in lines) == 2,
         "a stack without monitoring grants nothing": "pg_monitor" not in without and "postgres_exporter" not in without,
         "the session stops reporting its activity before the first password": "SET track_activities = off;" in lines[:first_secret],
     }
@@ -1147,6 +1149,50 @@ def case_restore_that_fails_after_restored_data_is_visible_stays_owed() -> dict[
     }
 
 
+def case_setup_gives_the_polaris_service_its_limited_account() -> dict[str, bool]:
+    code, output, folder = restore_run(FRESH, FRESH_DUMPS)
+    session = (folder / "fake.log.roles").read_text(encoding="utf-8").splitlines()
+    log = log_lines(folder / "fake.log")
+    created = next((index for index, line in enumerate(session) if "CREATE ROLE polaris_service LOGIN CONNECTION LIMIT 50'" in line), len(session))
+    limits = "ALTER ROLE polaris_service LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 50;"
+    closed = next((index for index, line in enumerate(log) if "REVOKE ALL ON DATABASE postgres FROM PUBLIC" in line), len(log))
+    owned = next((index for index, line in enumerate(log) if "OWNER TO polaris_service" in line), -1)
+    restored = [index for index, line in enumerate(log) if line.startswith("pg_restore") or "RENAME TO" in line]
+    checked = [index for index, line in enumerate(log) if "relowner <> 'polaris_service'" in line or "rolsuper" in line]
+    return {
+        "the exit code is 0 and the last line is the closing line": code == 0 and owed(output) not in ("", "none"),
+        "the role is created with its connection limit": created < len(session),
+        "every start sets its attributes after it exists": limits in session and session.index(limits) > created,
+        "its password is read with \\getenv and set by the psql variable only": "\\getenv pw_polaris_service POLARIS_DB_PASSWORD" in session
+        and "ALTER ROLE polaris_service PASSWORD :'pw_polaris_service';" in session,
+        "no other role gets its attributes or its limit": sum("NOSUPERUSER" in line for line in session) == 1
+        and sum("CONNECTION LIMIT 50" in line for line in session) == 2,
+        "the database of the owed ID is closed to every service account before the first restore": closed < min(restored),
+        "its schema and tables change owner after the last restore and rename": owned > max(restored),
+        "both checks run after the owner change": [log[index].split(":")[0] for index in checked].count("psql polaris") >= 1
+        and len(checked) == 3
+        and max(checked) > owned,
+    }
+
+
+def case_setup_refuses_a_polaris_account_that_is_not_limited() -> dict[str, bool]:
+    former = str(uuid.uuid4())
+    checks: dict[str, bool] = {}
+    faults: dict[str, Any]
+    for label, faults, dumps, words in (
+        ("the database postgres cannot be closed", {"fail_revoke": True}, {}, "the database postgres"),
+        ("the owner change is blocked", {"fail_owner": True}, {}, "polaris_schema"),
+        ("the owner change is blocked after a restore", {"fail_owner": True}, {"polaris": 7}, "polaris_schema"),
+        ("an object of polaris_schema has another owner", {"other_owners": 1}, {}, "1 object"),
+        ("the role has more rights", {"limited": "f"}, {}, "polaris_service has more rights"),
+    ):
+        code, output, state = failed_restore(former, dumps, faults)
+        checks[f"{label}: the setup fails by name"] = code == 1 and f"postgres_databases: setup refused: {words}" in output
+        checks[f"{label}: it prints no closing line"] = CLOSING_LINE not in output
+        checks[f"{label}: the owed ID is {'new' if dumps else 'kept'}"] = (state["postgres"].get("owed") != former) == bool(dumps)
+    return checks
+
+
 def failed_restore(former: str | None, dumps: dict[str, int], faults: dict[str, Any], fail_restore: str = "") -> tuple[int, str, dict[str, Any]]:
     """A setup that fails on a new disk whose record holds the ID ``former``, under the ``faults`` of the fake server and with a failing ``pg_restore`` of the
     database ``fail_restore``; returns the exit code, the output and the databases."""
@@ -1207,11 +1253,14 @@ def case_setup_with_restore_off_creates_every_missing_database_empty() -> dict[s
     (folder / "server.json").write_text(json.dumps(state), encoding="utf-8")
     again, owing = databases_shell(environment, folder)
     return {
-        "the exit code is 0 and the roles exist": code == 0 and state["roles"] == ["airflow", "mlflow"],
+        "the exit code is 0 and the roles exist": code == 0 and state["roles"] == ROLE_NAMES,
         "every missing database exists and is empty": all(state["databases"].get(name, {}).get("tables") == 0 for name in ("airflow", "mlflow", "mlflow_auth")),
         "no pg_restore ran and no dump was removed": not any(line.startswith("pg_restore") for line in log)
         and len(list((folder / "restore").glob("*.dump"))) == len(FRESH_DUMPS),
-        "the schema of polaris is created": "psql polaris: CREATE SCHEMA IF NOT EXISTS polaris_schema" in log,
+        "the schema of polaris is created and belongs to its service account": any(
+            line.startswith("psql polaris: BEGIN;") and "CREATE SCHEMA IF NOT EXISTS polaris_schema;" in line for line in log
+        )
+        and state["databases"]["polaris"].get("owner") == "polaris_service",
         "no line speaks of a completed dump, which was never looked for": "completed dump" not in output and output.count("restore is off") == 4,
         "the last line is the closing line and nothing is owed": owed(output) == "none",
         "an ID that an earlier restore left is still printed": again == 0 and owed(owing) == held,
@@ -1328,6 +1377,8 @@ CASES: dict[str, Callable[[], dict[str, bool]]] = {
     "restore_off_creates_every_missing_database_empty": case_setup_with_restore_off_creates_every_missing_database_empty,
     "restore_owed_id_is_new_for_each_restore_and_enters_no_dump": case_restore_owed_id_is_new_for_each_restore_and_enters_no_dump,
     "restore_gives_the_monitoring_role_its_grant_and_limit": case_restore_gives_the_monitoring_role_its_grant_and_limit,
+    "setup_gives_the_polaris_service_its_limited_account": case_setup_gives_the_polaris_service_its_limited_account,
+    "setup_refuses_a_polaris_account_that_is_not_limited": case_setup_refuses_a_polaris_account_that_is_not_limited,
     "restore_never_touches_a_database_with_data": case_restore_never_touches_a_database_with_data,
     "restore_only_fills_the_empty_ones": case_restore_only_fills_the_empty_ones,
     "restore_that_was_cut_off_is_done_again_by_the_next_task": case_restore_that_was_cut_off_is_done_again_by_the_next_task,

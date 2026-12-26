@@ -159,6 +159,17 @@ variable "postgres_password_name" {
   }
 }
 
+variable "polaris_db_password_name" {
+  description = "Parameter Store SecureString name of the database password of the Polaris service account; the project may read, create and put it."
+  type        = string
+  default     = "/healthcare_hai_prediction/polaris_db_password"
+
+  validation {
+    condition     = length(var.polaris_db_password_name) <= 512 && can(regex("^/(?:[A-Za-z0-9_]+/){0,14}[A-Za-z0-9_]+$", var.polaris_db_password_name)) && !can(regex("^/(?i:aws|ssm)", var.polaris_db_password_name))
+    error_message = "Use a parameter path of at most 512 characters that starts with a slash and has up to 15 parts of letters, digits and underscores; dashes, wildcards, spaces and the prefixes aws and ssm are not allowed."
+  }
+}
+
 variable "polaris_root_secret_name" {
   description = "Parameter Store SecureString name of the catalog root client secret; the project may read, create and put it."
   type        = string

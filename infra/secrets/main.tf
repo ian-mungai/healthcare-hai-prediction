@@ -25,6 +25,7 @@ provider "aws" {
 locals {
   secret_names = {
     postgres_password                  = var.postgres_password_name
+    polaris_db_password                = var.polaris_db_password_name
     polaris_root_secret                = var.polaris_root_secret_name
     polaris_reader_client_id           = var.polaris_reader_client_id_name
     polaris_reader_client_secret       = var.polaris_reader_client_secret_name

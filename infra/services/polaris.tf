@@ -14,11 +14,11 @@ locals {
         { name = "POLARIS_PERSISTENCE_TYPE", value = "relational-jdbc" },
         { name = "POLARIS_REALM_CONTEXT_REALMS", value = "POLARIS" },
         { name = "QUARKUS_DATASOURCE_JDBC_URL", value = "jdbc:postgresql://127.0.0.1:5432/polaris" },
-        { name = "QUARKUS_DATASOURCE_USERNAME", value = "polaris" },
+        { name = "QUARKUS_DATASOURCE_USERNAME", value = "polaris_service" },
         { name = "QUARKUS_MANAGEMENT_HOST", value = "127.0.0.1" },
         { name = "QUARKUS_OTEL_SDK_DISABLED", value = "true" },
       ]
-      secrets = [{ name = "QUARKUS_DATASOURCE_PASSWORD", valueFrom = local.secret_arn["postgres_password"] }]
+      secrets = [{ name = "QUARKUS_DATASOURCE_PASSWORD", valueFrom = local.secret_arn["polaris_db_password"] }]
       portMappings = [
         { containerPort = 8181, hostPort = 8181, protocol = "tcp" },
         { containerPort = 8182, hostPort = 8182, protocol = "tcp" },

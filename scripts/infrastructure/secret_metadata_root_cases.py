@@ -15,6 +15,7 @@ import gc
 import io
 import json
 import os
+import re
 import shutil
 import signal
 import stat
@@ -28,7 +29,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
-from types import FrameType
+from types import FrameType, SimpleNamespace
 from typing import Any, cast
 from unittest import mock
 from xml.sax.saxutils import escape
@@ -38,6 +39,7 @@ from botocore.config import Config
 from scripts.infrastructure import secret_metadata_apply as wrapper
 from scripts.infrastructure import secret_metadata_proof as proof
 from scripts.infrastructure import secret_store
+from scripts.infrastructure.case_cleanup import CleanupFailed, Register, cleaned_up, failed_checks, launched
 from scripts.infrastructure.secret_store_stand_in import ACCOUNT, DESCRIBE_PAGE, StandIn, StandInHandler
 from scripts.process import CompletedProcess, TimeoutExpired, run_command, start
 
@@ -276,6 +278,13 @@ def reviewed(item: Scene) -> tuple[str, str]:
     return (text, wrapper.digest_of(text)) if code == 0 else ("", "")
 
 
+def owned_names(item: Scene) -> list[str]:
+    """The parameter name of every address in the scene's state, in order; an address that the root does not declare stands for itself."""
+    wanted = wrapper.expectation(item.root)
+    names = wanted.names if wanted else {}
+    return sorted(names.get(address, address) for address in wrapper.state_addresses(item.root) or [])
+
+
 def adopted_names() -> set[str]:
     variables = REPO / "infra" / "iam" / "variables.tf"
     protected = secret_store.protected_names(variables)
@@ -338,12 +347,12 @@ def case_join_existing_state(work: Path) -> dict[str, bool]:
         text, digest = reviewed(item)
         after = run_apply(item, digest, report=reports.append)
         return {
-            "38 names were adopted first": before == wrapper.DONE and puts == 38,
+            "every name but the six was adopted first": before == wrapper.DONE and puts == len(set(item.names) - added),
             "the second plan imports six": "Plan: 6 to import, 0 to add, 6 to change, 0 to destroy." in text,
             "only the six advance once": item.terraform_puts() - puts == 6
             and item.stand_in.versions == {name: v + int(name in added) for name, v in versions.items()},
             "complete state": after == wrapper.DONE
-            and len(wrapper.state_addresses(item.root) or []) == 44
+            and owned_names(item) == sorted(item.names)
             and wrapper.verify(item.root, report=lambda line: None) == wrapper.DONE,
             "no values exposed or changed": clean and not item.holders(text + "".join(reports)) and item.values_intact(),
         }
@@ -406,7 +415,7 @@ def case_names_match_the_policy_names(work: Path) -> dict[str, bool]:
         owned = set(wanted.names.values()) if wanted else set()
     return {
         "the root owns the managed names, the AWS Polaris pairs, the features pair and the six adopted names": owned == expected == set(item.names),
-        "the root holds 44 names": len(owned) == 44,
+        "every entry of the root has its own name": wanted is not None and len(wanted.names) == len(owned),
         "no excluded name is owned": not any(part in name for name in owned for part in EXCLUDED_NAMES),
         "every name is under the project prefix": all(name.startswith(secret_store.PREFIX) for name in owned),
     }
@@ -429,11 +438,12 @@ def case_import_apply_refresh_repeat(work: Path) -> dict[str, bool]:
         printed += refresh
         tagged = all(item.stand_in.tags.get(name) == {"Project": PROJECT, "Environment": "dev"} for name in item.names)
         return {
-            "the plan text imports every name and creates none": "Plan: 44 to import, 0 to add, 44 to change, 0 to destroy." in text,
+            "the plan text imports every name and creates none": f"Plan: {len(item.names)} to import, 0 to add, {len(item.names)} to change, 0 to destroy."
+            in text,
             "the apply finishes": applied == wrapper.DONE,
             "no value is in any file or text": item.holders(printed + "".join(reports)) == [],
             "the state check passes": verified == wrapper.DONE,
-            "every parameter is rewritten once with its own value": first_puts == 44 and versions == {2},
+            "every parameter is rewritten once with its own value": first_puts == len(item.names) and versions == {2},
             "the stored values are unchanged": item.values_intact(),
             "every parameter carries the Project and Environment tags": tagged,
             "Terraform created no parameter": item.creates_by_terraform() == 0,
@@ -510,8 +520,8 @@ def case_one_write_refused(work: Path) -> dict[str, bool]:
             "no value is in any file after the failure": item.holders() == [],
             "nothing is published after the failure": kept == [],
             "the failure names the parameter that holds a value or is missing": any("redis_password" in line for line in report),
-            "the rerun writes every parameter and finishes": recovered == wrapper.DONE and item.terraform_puts() - puts_before == 44,
-            "the final state is clean and complete": len(wrapper.state_addresses(item.root) or []) == 44 and item.holders() == [],
+            "the rerun writes every parameter and finishes": recovered == wrapper.DONE and item.terraform_puts() - puts_before == len(item.names),
+            "the final state is clean and complete": owned_names(item) == sorted(item.names) and item.holders() == [],
         }
 
 
@@ -574,14 +584,14 @@ def case_live_proof_script(work: Path) -> dict[str, bool]:
                 results[f"{label}: the direct apply is reported as failed"] = checks["the direct apply finishes"] is False
                 results[f"{label}: an empty state is not called verified"] = checks["the state check passes"] is False
     foreign = proof.proof_name("c3d4e5f6")
-    with StandIn(values={foreign: "somebody-elses-value"}) as stand_in:
+    with StandIn(values={foreign: "SENTINEL-of-somebody-else"}) as stand_in:
         out = work / "proof_c3d4e5f6"
         out.mkdir(parents=True)
         checks = proof.run_proof(
             proof.Connection(region="us-west-2", endpoint=stand_in.endpoint), out, "c3d4e5f6", ACCOUNT, environment, report=lambda line: None
         )
         results["a foreign value: the run is refused"] = checks.get("the proof ran to the end") is False
-        results["a foreign value: the parameter is left as it was"] = stand_in.values.get(foreign) == "somebody-elses-value"
+        results["a foreign value: the parameter is left as it was"] = stand_in.values.get(foreign) == "SENTINEL-of-somebody-else"
         results["a foreign value: nothing was written or deleted"] = stand_in.changed() == []
     return results
 
@@ -597,6 +607,44 @@ def watch_for_values(folder: Path, sentinels: Mapping[str, str], stop: threading
             except OSError:
                 continue
         stop.wait(0.05)
+
+
+WATCHER_SECONDS = 10.0
+
+
+def ends_with_its_block(at_end: Register, name: str, thread: threading.Thread, request: Callable[[], object], seconds: float) -> None:
+    """Register the end of a thread before it starts, as cleanup steps of their own: the request that lets it end, the wait for its end within ``seconds``
+    and the look at whether it ended, which fails when it did not."""
+
+    def require_ended() -> None:
+        if thread.is_alive():
+            raise RuntimeError(f"{name} did not end within {seconds} seconds")
+
+    at_end(f"the request to end {name}", request)
+    at_end(f"the wait for {name}", partial(thread.join, seconds))
+    at_end(f"the end of {name}", require_ended)
+
+
+@contextmanager
+def watched(item: Scene, seen: list[str]) -> Iterator[None]:
+    """Watch the folder of the scene for values while the block runs. The watcher ends with the block, also when the block raises, and one that ended before the
+    block did, or that does not end, fails the case: it saw only a part of the run."""
+    stop = threading.Event()
+    watcher = threading.Thread(target=watch_for_values, args=(item.base, item.sentinels, stop, seen), daemon=True)
+    with cleaned_up() as at_end:
+        ends_with_its_block(at_end, "the watcher", watcher, stop.set, WATCHER_SECONDS)
+        watcher.start()
+        yield
+        if not watcher.is_alive():
+            raise RuntimeError("the watcher ended before the run did")
+
+
+def signal_while_running(child: Any, number: int) -> bool:
+    """Send the signal to a child that still runs; false, and no signal, when it ended before."""
+    if child.poll() is not None:
+        return False
+    os.kill(child.pid, number)
+    return True
 
 
 def processes_of(folder: Path) -> list[str]:
@@ -661,12 +709,8 @@ def case_a_failed_import_never_persists_a_value(work: Path) -> dict[str, bool]:
             _, digest = reviewed(item)
             item.stand_in.refused_names = set(item.names) if setup else set()
             seen: list[str] = []
-            stop = threading.Event()
-            watcher = threading.Thread(target=watch_for_values, args=(item.base, item.sentinels, stop, seen), daemon=True)
-            watcher.start()
-            code = run_apply(item, digest)
-            stop.set()
-            watcher.join(10)
+            with watched(item, seen):
+                code = run_apply(item, digest)
             results[f"{label}: no file under the folder ever held a value"] = seen == []
             results[f"{label}: the outcome is as expected"] = code == (wrapper.FAILED if setup else wrapper.DONE)
             results[f"{label}: no state backup or crash file is left"] = not [
@@ -700,27 +744,25 @@ def case_interrupts_clean_up(work: Path) -> dict[str, bool]:
     """SIGTERM and SIGINT during the apply: the wrapper stops, the Terraform it started is gone, no value, private folder or crash file is left."""
     results: dict[str, bool] = {}
     for name, number in (("SIGTERM", signal.SIGTERM), ("SIGINT", signal.SIGINT)):
-        with scene(work, f"interrupt_{name.lower()}") as item:
+        with scene(work, f"interrupt_{name.lower()}") as item, cleaned_up() as at_end:
             item.stand_in.stalled_names = set(item.names)
             before = private_folders()
-            child = start(
-                [sys.executable, "-c", CHILD, str(item.folder)],
-                REPO,
-                dict(item.root.environment) | {"PYTHONPATH": str(REPO)},
-                new_session=True,
+            child = launched(
+                at_end,
+                "the wrapper",
+                lambda: start([sys.executable, "-c", CHILD, str(item.folder)], REPO, dict(item.root.environment) | {"PYTHONPATH": str(REPO)}, new_session=True),
             )
             deadline = time.monotonic() + 120
             while time.monotonic() < deadline and not [line for line in processes_of(item.folder) if " apply " in line and "-auto-approve" in line]:
                 time.sleep(0.5)
             started = bool([line for line in processes_of(item.folder) if " apply " in line and "-auto-approve" in line])
             time.sleep(3)
-            os.kill(child.pid, number)
+            started = signal_while_running(child, number) and started
             try:
                 child.wait(timeout=90)
                 ended = True
-            except Exception:
+            except TimeoutExpired:
                 ended = False
-                os.killpg(child.pid, signal.SIGKILL)
             item.stand_in.released.set()
             time.sleep(1)
             results[f"{name}: the apply was running when the signal came"] = started
@@ -781,7 +823,8 @@ def case_state_reading_is_three_valued(work: Path) -> dict[str, bool]:
         instances[1]["attributes"]["value"] = "another-value"
         state_path.write_text(json.dumps(document))
         report: list[str] = []
-        results["an insecure_value and a value are both found"] = wrapper.verify(item.root, report=report.append) == wrapper.FAILED and len(instances) == 44
+        refused = wrapper.verify(item.root, report=report.append) == wrapper.FAILED
+        results["an insecure_value and a value are both found"] = refused and len(instances) == len(item.names)
         reading = wrapper.read_state(item.root)
         results["only the two entries that hold a value are called dirty"] = len(reading.dirty) == 2 and len(reading.clean) == len(instances) - 2
         state_path.write_text(good)
@@ -943,13 +986,14 @@ def case_the_proof_keeps_its_budget_and_reads_all_output(work: Path) -> dict[str
 
 def case_the_private_state_is_owner_only(work: Path) -> dict[str, bool]:
     """While a stalled apply runs and after it is released, every private folder is 0700 and every file in it, Terraform's own state and lock files included,
-    is readable by its owner only."""
-    with scene(work, "modes") as item:
+    is readable by its owner only. The apply runs in a thread of its own, which is released and waited for on every path."""
+    with scene(work, "modes") as item, cleaned_up() as at_end:
         _, digest = reviewed(item)
         item.stand_in.stalled_names = set(item.names)
         before = private_folders()
         outcome: list[int] = []
         thread = threading.Thread(target=lambda: outcome.append(run_apply(item, digest, seconds=90)), daemon=True)
+        ends_with_its_block(at_end, "the apply", thread, item.stand_in.released.set, 30)
         thread.start()
         folder_modes: dict[str, int] = {}
         file_modes: dict[str, int] = {}
@@ -1001,13 +1045,9 @@ def case_a_failed_cleanup_publishes_nothing(work: Path) -> dict[str, bool]:
         item.stand_in.refused_names = set(item.names)
         before = private_folders()
         seen: list[str] = []
-        stop = threading.Event()
-        watcher = threading.Thread(target=watch_for_values, args=(item.base, item.sentinels, stop, seen), daemon=True)
-        watcher.start()
         report: list[str] = []
-        code = run_apply(item, digest, root=broken, report=report.append)
-        stop.set()
-        watcher.join(10)
+        with watched(item, seen):
+            code = run_apply(item, digest, root=broken, report=report.append)
         results["no earlier state: the run ends nonzero"] = code == wrapper.FAILED
         results["no earlier state: nothing is published"] = not (item.folder / "terraform.tfstate").exists()
         results["no earlier state: no file under the folder ever held a value"] = seen == []
@@ -1055,25 +1095,25 @@ def case_the_proof_survives_sigterm_outside_the_apply(work: Path) -> dict[str, b
     run_id = "a7b8c9d0"
     name = proof.proof_name(run_id)
     results: dict[str, bool] = {}
-    with StandIn() as stand_in:
+    with StandIn() as stand_in, cleaned_up() as at_end:
         stand_in.stalled = {"GetParameter"}
         out = work / "proof_signal"
         out.mkdir(parents=True)
         environment = {key: value for key, value in os.environ.items() if key not in ("AWS_PROFILE", "TF_LOG", "TF_LOG_PATH")} | {"PYTHONPATH": str(REPO)}
-        child = start([sys.executable, "-c", PROOF_CHILD, stand_in.endpoint, str(out), run_id], REPO, environment, new_session=True)
+        command = [sys.executable, "-c", PROOF_CHILD, stand_in.endpoint, str(out), run_id]
+        child = launched(at_end, "the proof", lambda: start(command, REPO, environment, new_session=True))
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline and name not in stand_in.values:
             time.sleep(0.1)
         results["the parameter was created before the signal"] = name in stand_in.values
         time.sleep(1)
-        os.kill(child.pid, signal.SIGTERM)
+        results["the proof was running when the signal came"] = signal_while_running(child, signal.SIGTERM)
         stand_in.released.set()
         try:
             child.wait(timeout=90)
             ended = True
-        except Exception:
+        except TimeoutExpired:
             ended = False
-            os.killpg(child.pid, signal.SIGKILL)
         results["the proof ended"] = ended
         results["the throwaway parameter is deleted"] = name not in stand_in.values
         results["the proof folder is deleted"] = not (out / f"proof_{run_id}").exists()
@@ -1239,7 +1279,7 @@ def case_a_published_state_ends_the_run(work: Path) -> dict[str, bool]:
 
 
 def case_every_apply_write_is_counted_once(work: Path) -> dict[str, bool]:
-    """Terraform rewrites each of the 44 parameters exactly once."""
+    """Terraform rewrites each parameter of the root exactly once."""
     with scene(work, "counted") as item:
         _, digest = reviewed(item)
         code = run_apply(item, digest)
@@ -1249,7 +1289,7 @@ def case_every_apply_write_is_counted_once(work: Path) -> dict[str, bool]:
                 counts[name] = counts.get(name, 0) + 1
         return {
             "the apply finishes": code == wrapper.DONE,
-            "Terraform rewrote every one of the 44 names exactly once": sorted(counts) == sorted(item.names) and set(counts.values()) == {1},
+            "Terraform rewrote every name of the root exactly once": sorted(counts) == sorted(item.names) and set(counts.values()) == {1},
         }
 
 
@@ -1305,20 +1345,19 @@ def case_an_interrupted_proof_create_reports_its_name_and_run_id(work: Path) -> 
     run_id = "e1f20314"
     name = proof.proof_name(run_id)
     results: dict[str, bool] = {}
-    with StandIn() as stand_in:
+    with StandIn() as stand_in, cleaned_up() as at_end:
         stand_in.stalled = {"CreateParameter"}
         out = work / "proof_create_signal"
         out.mkdir(parents=True)
         environment = {key: value for key, value in os.environ.items() if key not in ("AWS_PROFILE", "TF_LOG", "TF_LOG_PATH")} | {"PYTHONPATH": str(REPO)}
-        child = start([sys.executable, "-c", PROOF_CHILD, stand_in.endpoint, str(out), run_id], REPO, environment, new_session=True)
+        command = [sys.executable, "-c", PROOF_CHILD, stand_in.endpoint, str(out), run_id]
+        child = launched(at_end, "the proof", lambda: start(command, REPO, environment, new_session=True))
         time.sleep(4)
-        os.kill(child.pid, signal.SIGTERM)
+        results["the proof was running when the signal came"] = signal_while_running(child, signal.SIGTERM)
         output = ""
-        try:
+        with contextlib.suppress(TimeoutExpired):
             stdout, stderr = child.communicate(timeout=90)
             output = f"{stdout}\n{stderr}"
-        except Exception:
-            os.killpg(child.pid, signal.SIGKILL)
         stand_in.released.set()
         deadline = time.monotonic() + 15
         while name not in stand_in.values and time.monotonic() < deadline:
@@ -1617,17 +1656,16 @@ def case_the_proof_folder_cleanup_is_armed_at_once(work: Path) -> dict[str, bool
     """SIGTERM after the proof folder exists and before its marker file is written: the folder is deleted all the same. A folder that was there before the run
     and carries no marker is not the proof's to delete."""
     results: dict[str, bool] = {}
-    with StandIn() as stand_in:
+    with StandIn() as stand_in, cleaned_up() as at_end:
         out = work / "proof_marker_signal"
         out.mkdir(parents=True)
         environment = {key: value for key, value in os.environ.items() if key not in ("AWS_PROFILE", "TF_LOG", "TF_LOG_PATH")} | {"PYTHONPATH": str(REPO)}
-        child = start([sys.executable, "-c", PROOF_MARKER_CHILD, stand_in.endpoint, str(out), "e1e2e3e4"], REPO, environment, new_session=True)
+        command = [sys.executable, "-c", PROOF_MARKER_CHILD, stand_in.endpoint, str(out), "e1e2e3e4"]
+        child = launched(at_end, "the proof", lambda: start(command, REPO, environment, new_session=True))
         output = ""
-        try:
+        with contextlib.suppress(TimeoutExpired):
             stdout, stderr = child.communicate(timeout=90)
             output = f"{stdout}\n{stderr}"
-        except Exception:
-            os.killpg(child.pid, signal.SIGKILL)
         results["the signal arrived before the marker was written"] = "the proof stopped with KeyboardInterrupt" in output
         results["the proof folder is deleted"] = not (out / "proof_e1e2e3e4").exists()
         foreign = work / "proof_foreign"
@@ -2042,14 +2080,14 @@ def case_a_value_the_proof_does_not_own_is_left_to_the_ownership_checked_rerun(w
     for label, run_id, foreign in (("a foreign value", "b6c7d8e9", True), ("a refused delete", "b6c7d8ea", False)):
         name = proof.proof_name(run_id)
         report: list[str] = []
-        with StandIn(values={name: "somebody-elses-value"} if foreign else None) as stand_in:
+        with StandIn(values={name: "SENTINEL-of-somebody-else"} if foreign else None) as stand_in:
             if not foreign:
                 stand_in.denied = {"DeleteParameter", "OverwriteParameter"}
             out = work / f"proof_report_{run_id}"
             out.mkdir(parents=True)
             proof.run_proof(proof.Connection(region="us-west-2", endpoint=stand_in.endpoint), out, run_id, ACCOUNT, environment, report=report.append)
             if foreign:
-                results[f"{label}: it is left as it was"] = stand_in.values.get(name) == "somebody-elses-value"
+                results[f"{label}: it is left as it was"] = stand_in.values.get(name) == "SENTINEL-of-somebody-else"
                 results[f"{label}: no delete was sent"] = not [action for action, _ in stand_in.raw_requests if action == "DeleteParameter"]
         text = "\n".join(report)
         results[f"{label}: the report names the exact parameter"] = name in text
@@ -3027,6 +3065,147 @@ def case_a_stop_at_any_line_is_reported(work: Path) -> dict[str, bool]:
     return results
 
 
+# A run of the runner through its own entry point, started as a command. Its first case raises with a value in its text while a watcher runs, and the
+# watcher sends the run an interrupt signal when it is told to stop and ends half a second later. A second case would print that it ran.
+INTERRUPTED_RUN = """
+import os, runpy, signal, sys, time
+from types import SimpleNamespace
+from scripts.infrastructure import secret_metadata_root_cases as cases
+
+def watch(folder, sentinels, stop, seen):
+    stop.wait()
+    os.kill(os.getpid(), signal.SIGINT)
+    time.sleep(0.5)
+    print("the watcher ended after the interrupt signal")
+
+def interrupted(work):
+    with cases.watched(SimpleNamespace(base=work, sentinels={}), []):
+        raise cases.wrapper.MetadataApplyError("the step failed near SENTINEL-of-the-case")
+
+cases.watch_for_values = watch
+cases.CASES = {"interrupted": interrupted, "next": lambda work: print("the next case ran") or {"it ran": True}}
+sys.argv[1:] = ["--out", sys.argv[1], "--only", "interrupted,next"]
+runpy.run_module("scripts.infrastructure.run_secret_metadata_e2e", run_name="__main__")
+"""
+
+# In place of the proof: it stores the parameter and deletes it, and ends on its own before the case sends its signal.
+PROOF_THAT_ENDS_EARLY = """
+import sys, time
+from scripts.infrastructure import secret_metadata_proof as p
+client = p.ssm_client(p.Connection(region="us-west-2", endpoint=sys.argv[1]))
+client.put_parameter(Name=p.proof_name(sys.argv[3]), Value=p.proof_value(sys.argv[3]), Type="SecureString")
+time.sleep(0.5)
+client.delete_parameter(Name=p.proof_name(sys.argv[3]))
+"""
+
+
+def failures_that_a_case_must_show(work: Path) -> dict[str, bool]:
+    """A run that raises ends the watcher of its case and leaves the text of the failure without a value in the result. A watcher or a proof that ends before
+    the case is done with it fails the case. A cleanup step that fails is an entry of its own in the result, whole and without a value. A run that raises
+    while its apply runs in a thread of its own releases that apply and waits for its end. An interrupt signal while a watcher is ended lets the watcher end
+    and then ends the run, with the text of the failure without a value and no other text."""
+    results: dict[str, bool] = {}
+    folder = work / "watched"
+    folder.mkdir()
+    values = {name: sentinel(name) for name in root_names().values()}
+    planted = next(iter(values.values()))
+    released = threading.Event()
+    item = SimpleNamespace(
+        base=folder, folder=folder, names=list(values), sentinels=values, stand_in=SimpleNamespace(released=released), root=SimpleNamespace(environment={})
+    )
+    item.make_root = lambda environment: item.root
+
+    @contextmanager
+    def without_terraform(*given: object) -> Iterator[SimpleNamespace]:
+        yield item
+
+    def failing(*given: object, **options: object) -> int:
+        raise wrapper.MetadataApplyError(f"the step failed near '{planted}'\nand {proof.proof_value('a1b2c3d4')}, then stopped")
+
+    def slow(*given: object, **options: object) -> int:
+        time.sleep(0.3)
+        return wrapper.FAILED
+
+    def lingering(*given: object) -> None:
+        time.sleep(1)
+
+    ended: list[str] = []
+    listings = [set[str]()]
+
+    def stalled(*given: object, **options: object) -> int:
+        released.wait(60)
+        time.sleep(0.5)
+        ended.append("the apply")
+        return wrapper.DONE
+
+    def listed_once() -> set[str]:
+        if not listings:
+            raise OSError("the folders could not be listed")
+        return listings.pop()
+
+    def outcome(name: str, **patches: Any) -> dict[str, bool]:
+        shutil.rmtree(folder / "stub", ignore_errors=True)
+        with mock.patch.multiple(sys.modules[__name__], **patches):
+            return run_all(work, {name})[name]
+
+    for name in ("a_failed_import_never_persists_a_value", "a_failed_cleanup_publishes_nothing"):
+        checks = outcome(name, scene=without_terraform, reviewed=lambda item: ("", ""), run_apply=failing)
+        text = "\n".join(checks)
+        results[f"a run that raises in {name}: no watcher is left"] = not [thread for thread in threading.enumerate() if "watch_for_values" in thread.name]
+        results[f"a run that raises in {name}: the result keeps the text of the failure on one line"] = list(checks.values()) == [False] and (
+            "MetadataApplyError: the step failed near" in text and "then stopped" in text and "\n" not in text
+        )
+        results[f"a run that raises in {name}: no value is in the result"] = "SENTINEL-" not in text and "PROOF-" not in text
+        checks = outcome(name, scene=without_terraform, reviewed=lambda item: ("", ""), run_apply=failing, WATCHER_SECONDS=0.1, watch_for_values=lingering)
+        text = "\n".join(checks)
+        first, *others = checks
+        results[f"a watcher that does not end in {name} is reported on an entry of its own after the failure of the run"] = (
+            "MetadataApplyError: the step failed near" in first
+            and others == ["the case ended with cleanup step failed, the end of the watcher: RuntimeError: the watcher did not end within 0.1 seconds (2 of 2)"]
+            and "SENTINEL-" not in text
+        )
+        checks = outcome(name, scene=without_terraform, reviewed=lambda item: ("", ""), run_apply=slow, watch_for_values=lambda *given: None)
+        results[f"a watcher that ends early in {name} fails the case by name"] = checks == {
+            "the case ended with RuntimeError: the watcher ended before the run did": False
+        }
+    long = {f"step {number}": f"{number} of 3 " + "x" * 183 for number in (1, 2, 3)}
+
+    def with_failed_steps(given: Path) -> dict[str, bool]:
+        with cleaned_up() as at_end:
+            for step, said in long.items():
+                at_end(step, raising(OSError(said)))
+            at_end("a step with a value", raising(OSError(f"it failed near {planted}")))
+            at_end("a step with a value at the cut", raising(OSError("y" * 280 + " " + planted)))
+            at_end("a step with a long text", raising(OSError("z" * 400)))
+        return {"the block passed": True}
+
+    entries = [*outcome("failed_steps", CASES={"failed_steps": with_failed_steps}), *[""] * 6][:6]
+    results["failed cleanup steps of 190 characters: each one is named whole on an entry of its own"] = [
+        [step for step, said in long.items() if step in entry and said in entry] for entry in entries[:3]
+    ] == [[step] for step in long]
+    results["failed cleanup steps with a value: no value is in the result, also not one that the cut divides"] = (
+        "SENTINEL" not in "\n".join(entries)
+        and "a step with a value: OSError: it failed near <value>" in entries[3]
+        and entries[4].endswith(" <value> (5 of 6)")
+    )
+    results["a failed cleanup step with a long text: its entry keeps 300 characters of the error"] = entries[5].count("z") == 300 - len("OSError: ")
+    checks = outcome("the_proof_survives_sigterm_outside_the_apply", PROOF_CHILD=PROOF_THAT_ENDS_EARLY)
+    results["a proof that ends before the signal fails its case by name"] = [check for check, ok in checks.items() if not ok] == [
+        "the proof was running when the signal came"
+    ]
+    checks = outcome("the_private_state_is_owner_only", scene=without_terraform, reviewed=lambda item: ("", ""), run_apply=stalled, private_folders=listed_once)
+    results["a run that raises in the_private_state_is_owner_only: its stalled apply was released and had ended when the case did"] = checks == {
+        "the case ended with OSError: the folders could not be listed": False
+    } and ended == ["the apply"]
+    run = run_command(sys.executable, ["-c", INTERRUPTED_RUN, str(work / "interrupted_run")], cwd=REPO, timeout=120)
+    results["an interrupt signal while a watcher is ended: the watcher ends, no later case runs and the run ends as an interrupt without a value"] = (
+        run.returncode,
+        run.stdout,
+        run.stderr,
+    ) == (130, "the watcher ended after the interrupt signal\n", "MetadataApplyError: the step failed near <value>\n")
+    return results
+
+
 def case_an_exit_never_passes_for_a_result(work: Path) -> dict[str, bool]:
     """An exit with status 0 that is raised below a command of this lane is a failure of that command: the live proof after its create, also in its cleanup,
     ``verify``, and the two case runners, which go on with their next case."""
@@ -3083,8 +3262,9 @@ def case_an_exit_never_passes_for_a_result(work: Path) -> dict[str, bool]:
     with mock.patch.dict(CASES, {"first": zero, "second": second}, clear=True):
         status(lambda: found.update(run_all(work / "cases")) or 0)
     results["SystemExit(0) in a root case: the case is failed and the next one runs"] = found.get("first") == {
-        "the case ended with SystemExit": False
+        "the case ended with SystemExit: 0": False
     } and bool(ran)
+    results |= failures_that_a_case_must_show(work)
     with mock.patch.object(runner, "run_scenario", zero), mock.patch.object(runner.secret_metadata_root_cases, "run_all", lambda *given: {}):
         code, _ = status(partial(runner.main, ["--out", str(work / "scenarios"), "--only", "naive_direct_apply"]))
     results["SystemExit(0) in a scenario: the runner exits 1 and keeps its record"] = code == 1 and (work / "scenarios" / "result.json").is_file()
@@ -3273,6 +3453,15 @@ CASES: dict[str, Callable[[Path], dict[str, bool]]] = {
 }
 
 
+# Every value that a case or the proof stores starts with one of these words.
+VALUE = re.compile(r"(?:SENTINEL|PROOF)-\S*")
+
+
+def without_values(text: str) -> str:
+    """The text of a report with every stored value taken out."""
+    return VALUE.sub("<value>", text)
+
+
 @contextmanager
 def known_start() -> Iterator[None]:
     """A file mode mask and an interrupt handler that do not depend on how the run was started, put back afterwards. A trial that waits for the command to
@@ -3289,7 +3478,8 @@ def known_start() -> Iterator[None]:
 
 
 def run_all(work: Path, only: set[str] | None = None) -> dict[str, dict[str, bool]]:
-    """Every case under ``work``; a case that raises is one failed check named after the exception type."""
+    """Every case under ``work``; a case that raises is a failed check for each entry of its error (the exception, or the error of a block and each cleanup
+    step that failed), without any value: the values are taken out after each entry was cut."""
     os.environ.pop("AWS_PROFILE", None)
     results: dict[str, dict[str, bool]] = {}
     with known_start():
@@ -3298,6 +3488,6 @@ def run_all(work: Path, only: set[str] | None = None) -> dict[str, dict[str, boo
                 continue
             try:
                 results[name] = function(work)
-            except (Exception, SystemExit) as error:
-                results[name] = {f"the case ended with {type(error).__name__}": False}
+            except (Exception, SystemExit, CleanupFailed) as error:
+                results[name] = failed_checks(error, without_values)
     return results

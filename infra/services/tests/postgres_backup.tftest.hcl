@@ -117,7 +117,7 @@ run "default_postgres_task_runs_the_one_setup_script_without_a_restore" {
       && jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].memory == 128
       && length(setintersection([for item in jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].environment : item.name], ["RESET_SCHEMAS", "RESTORE_DIR", "RESTORE_SECONDS"])) == 0
       && contains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].environment, { name = "PG_DATABASES", value = "polaris:polaris airflow:airflow mlflow:mlflow mlflow_auth:mlflow openmetadata_db:openmetadata_user" })
-      && contains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].environment, { name = "PG_ROLES", value = "airflow:AIRFLOW_DB_PASSWORD mlflow:MLFLOW_DB_PASSWORD openmetadata_user:OPENMETADATA_DB_PASSWORD postgres_exporter:POSTGRES_EXPORTER_PASSWORD" })
+      && contains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].environment, { name = "PG_ROLES", value = "airflow:AIRFLOW_DB_PASSWORD polaris_service:POLARIS_DB_PASSWORD mlflow:MLFLOW_DB_PASSWORD openmetadata_user:OPENMETADATA_DB_PASSWORD postgres_exporter:POSTGRES_EXPORTER_PASSWORD" })
       && !contains(keys(aws_ecs_task_definition.service), "postgres_backup")
       && !contains(keys(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1]), "mountPoints")
     )
@@ -164,7 +164,7 @@ run "restore_adds_the_fetch_container_and_the_restore_script" {
   assert {
     condition = (
       contains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].environment, { name = "PG_DATABASES", value = "polaris:polaris airflow:airflow mlflow:mlflow mlflow_auth:mlflow openmetadata_db:openmetadata_user" })
-      && contains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].environment, { name = "PG_ROLES", value = "airflow:AIRFLOW_DB_PASSWORD mlflow:MLFLOW_DB_PASSWORD openmetadata_user:OPENMETADATA_DB_PASSWORD postgres_exporter:POSTGRES_EXPORTER_PASSWORD" })
+      && contains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].environment, { name = "PG_ROLES", value = "airflow:AIRFLOW_DB_PASSWORD polaris_service:POLARIS_DB_PASSWORD mlflow:MLFLOW_DB_PASSWORD openmetadata_user:OPENMETADATA_DB_PASSWORD postgres_exporter:POSTGRES_EXPORTER_PASSWORD" })
       && contains([for item in jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].secrets : item.name], "POSTGRES_EXPORTER_PASSWORD")
       && contains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[2].environment, { name = "DATA_BUCKET_NAME", value = "example-project-data-dev" })
     )
@@ -188,7 +188,7 @@ run "restore_without_monitoring_names_no_monitoring_role" {
   }
 
   assert {
-    condition     = contains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].environment, { name = "PG_ROLES", value = "airflow:AIRFLOW_DB_PASSWORD mlflow:MLFLOW_DB_PASSWORD openmetadata_user:OPENMETADATA_DB_PASSWORD" })
+    condition     = contains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].environment, { name = "PG_ROLES", value = "airflow:AIRFLOW_DB_PASSWORD polaris_service:POLARIS_DB_PASSWORD mlflow:MLFLOW_DB_PASSWORD openmetadata_user:OPENMETADATA_DB_PASSWORD" })
     error_message = "Without monitoring the setup creates no monitoring role, whose password the task then does not have."
   }
 }

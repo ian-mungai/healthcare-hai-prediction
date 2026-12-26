@@ -1,6 +1,6 @@
 """Read, create and put the project's managed secrets in AWS Systems Manager Parameter Store; a value lives in memory and nowhere else.
 
-The 24 managed names are the committed defaults of the root variables in ``infra/iam/variables.tf``; ``terraform_defaults`` reads them back so a check
+The managed names are the committed defaults of the root variables in ``infra/iam/variables.tf``; ``terraform_defaults`` reads them back so a check
 can compare the two. Each is a SecureString parameter named ``/healthcare_hai_prediction/<name_with_underscores>`` on the standard tier, encrypted with
 the AWS managed key ``aws/ssm``. The five shared secrets stay in Secrets Manager, created by hand; this module only reads them. The project profile and
 region come from the rendered ``infra/deployment.auto.tfvars.json``. Errors name the secret and the action, never a value.
@@ -29,6 +29,7 @@ PREFIX = "/healthcare_hai_prediction/"
 # Project fact 2: every resource carries Project = the project. A creator whose grant allows ssm:AddTagsToResource passes this to ``ensure``.
 PROJECT_TAGS: list[dict[str, str]] = [{"Key": "Project", "Value": PREFIX.strip("/")}]
 POSTGRES_PASSWORD = PREFIX + "postgres_password"
+POLARIS_DB_PASSWORD = PREFIX + "polaris_db_password"
 POLARIS_ROOT_SECRET = PREFIX + "polaris_root_secret"
 POLARIS_READER_CLIENT_ID = PREFIX + "polaris_reader_client_id"
 POLARIS_READER_CLIENT_SECRET = PREFIX + "polaris_reader_client_secret"
@@ -55,6 +56,7 @@ STREAMLIT_MODEL_API_KEY = PREFIX + "streamlit_model_api_key"
 CANARY_REPLAY_MODEL_API_KEY = PREFIX + "canary_replay_model_api_key"
 MANAGED = (
     POSTGRES_PASSWORD,
+    POLARIS_DB_PASSWORD,
     POLARIS_ROOT_SECRET,
     POLARIS_READER_CLIENT_ID,
     POLARIS_READER_CLIENT_SECRET,
@@ -89,7 +91,7 @@ SHARED_VARIABLES = (*API_KEY_VARIABLES, "dhi_token_secret_name")
 DOCKER_READ_NAME_VARIABLE = "dhi_token_secret_name"
 READ_ONLY_VARIABLES = ("airflow_admin_secret_name",)
 JOB_READER_VARIABLES = ("aws_polaris_reader_client_id_name", "aws_polaris_reader_client_secret_name")
-# Twelve of the fourteen AWS Polaris pair names: outside the 24 managed names, written only by the AWS catalog setup (scripts/lakehouse/aws_catalog_setup.py).
+# Twelve of the fourteen AWS Polaris pair names: outside the managed names, written only by the AWS catalog setup (scripts/lakehouse/aws_catalog_setup.py).
 # The other two, the features pair, are declared beside the job writer variables (FEATURES_PAIR_VARIABLES).
 AWS_POLARIS_VARIABLES = (
     *JOB_READER_VARIABLES,
@@ -180,7 +182,7 @@ def terraform_variables(variables: Path, overrides: Mapping[str, str] | None = N
 
 def terraform_defaults(root: Path) -> list[str]:
     """The default of every secret variable in ``infra/iam/variables.tf`` that is under the project prefix, in file order, without the
-    shared administrator password, which the project only reads, and the ten AWS Polaris pair names, which have their own statements."""
+    shared administrator password, which the project only reads, and the AWS Polaris pair names, which have their own statements."""
     return [
         value
         for name, value in terraform_variables(root / VARIABLES).items()
@@ -192,8 +194,8 @@ def policy_names(variables: Path, overrides: Mapping[str, str] | None = None) ->
     """The names the project user's policy files grant, read from the variable defaults (or the ``.env`` ``overrides``), sorted: one list for each placeholder.
 
     ``SHARED_SECRET_NAME`` is the five Secrets Manager secrets (read only), ``API_KEY_SECRET_NAME`` the four API keys among them (the delivery boundary
-    describes these four and no more), ``READ_PARAMETER_NAME`` the 25 parameters the user may read and ``MANAGED_PARAMETER_NAME`` the 24 it may also put.
-    The ten AWS Polaris pair names have their own statements and single-name placeholders.
+    describes these four and no more), ``READ_PARAMETER_NAME`` the parameters the user may read and ``MANAGED_PARAMETER_NAME`` those it may also put.
+    The AWS Polaris pair names have their own statements and single-name placeholders.
     These variable defaults and the ``.env`` names are the only source of the names: no policy file lists one.
     """
     defaults = terraform_variables(variables, overrides)

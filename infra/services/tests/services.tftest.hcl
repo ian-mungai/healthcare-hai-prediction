@@ -738,7 +738,7 @@ run "database_passwords_stay_out_of_statement_logs" {
   assert {
     condition = (
       can(regex("(?s)\nroles\\(\\) \\{\n  printf '%s\\\\n' '\\\\set ON_ERROR_STOP on' '\\\\set VERBOSITY terse' 'SET track_activities = off;' \"SET log_statement = 'none';\" \"SET log_min_error_statement = 'panic';\" 'SET log_min_duration_statement = -1;'\n.*getenv pw_\\$role \\$variable\"\n.*ALTER ROLE \\$role PASSWORD :'pw_\\$role';\"\n.*\nroles \\| guarded \\| psql -X\n", jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].command[0]))
-      && contains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].environment, { name = "PG_ROLES", value = "airflow:AIRFLOW_DB_PASSWORD" })
+      && contains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].environment, { name = "PG_ROLES", value = "airflow:AIRFLOW_DB_PASSWORD polaris_service:POLARIS_DB_PASSWORD" })
     )
     error_message = "The databases script must read each password with \\getenv, switch statement and error-statement logging off before the first ALTER ROLE and keep error reports terse."
   }
@@ -753,6 +753,7 @@ run "secrets_come_from_parameter_store" {
       "/healthcare_hai_prediction/airflow_db_password",
       "/healthcare_hai_prediction/airflow_fernet_key",
       "/healthcare_hai_prediction/airflow_jwt_secret",
+      "/healthcare_hai_prediction/polaris_db_password",
       "/healthcare_hai_prediction/polaris_root_secret",
       "/healthcare_hai_prediction/postgres_password",
       "/healthcare_hai_prediction/redis_password",
@@ -798,13 +799,13 @@ run "each_secret_gets_its_own_arn" {
 run "the_arn_set_is_the_execution_role_grant" {
   command = plan
 
-  # The foundation grants ssm:GetParameters on arn:aws:ssm:<region>:<account>:parameter/healthcare_hai_prediction/<name> for these seven names, no other action and no KMS action.
+  # The foundation grants ssm:GetParameters on arn:aws:ssm:<region>:<account>:parameter/healthcare_hai_prediction/<name> for these eight names, no other action and no KMS action.
   assert {
     condition = toset(output.parameter_arns_used) == toset([
-      for name in ["postgres_password", "airflow_db_password", "airflow_fernet_key", "airflow_jwt_secret", "airflow_api_secret_key", "redis_password", "polaris_root_secret"] :
+      for name in ["postgres_password", "airflow_db_password", "airflow_fernet_key", "airflow_jwt_secret", "airflow_api_secret_key", "redis_password", "polaris_db_password", "polaris_root_secret"] :
       "arn:aws:ssm:us-west-2:111111111111:parameter/healthcare_hai_prediction/${name}"
     ])
-    error_message = "The task definitions must inject exactly the seven parameters the execution role may read (the Airflow administrator password is not injected)."
+    error_message = "The task definitions must inject exactly the eight parameters the execution role may read (the Airflow administrator password is not injected)."
   }
 }
 
@@ -1151,6 +1152,36 @@ run "airflow_sign_in_needs_no_password_file" {
   }
 }
 
+# Polaris and its bootstrap sign in to Postgres as polaris_service with that role's own password. The administrator's password stays in the postgres task.
+run "polaris_signs_in_with_its_own_limited_account" {
+  command = plan
+
+  assert {
+    condition = alltrue([
+      for container in concat(jsondecode(aws_ecs_task_definition.service["polaris"].container_definitions), jsondecode(aws_ecs_task_definition.one_shot["polaris_bootstrap"].container_definitions)) :
+      contains(container.environment, { name = "QUARKUS_DATASOURCE_USERNAME", value = "polaris_service" })
+      && contains(container.secrets, { name = "QUARKUS_DATASOURCE_PASSWORD", valueFrom = "arn:aws:ssm:us-west-2:111111111111:parameter/healthcare_hai_prediction/polaris_db_password" })
+      && !strcontains(jsonencode(container), "postgres_password")
+    ])
+    error_message = "The Polaris service and its bootstrap must sign in as polaris_service with the parameter polaris_db_password and hold no administrator password."
+  }
+
+  assert {
+    condition     = contains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].secrets, { name = "POLARIS_DB_PASSWORD", valueFrom = "arn:aws:ssm:us-west-2:111111111111:parameter/healthcare_hai_prediction/polaris_db_password" })
+    error_message = "The databases container sets the password of polaris_service from the same parameter."
+  }
+}
+
+run "polaris_db_password_shared_with_the_administrator_is_refused" {
+  command = plan
+
+  variables {
+    polaris_db_password_name = "/healthcare_hai_prediction/postgres_password"
+  }
+
+  expect_failures = [var.polaris_db_password_name]
+}
+
 run "polaris_bootstrap_keeps_the_root_secret_off_the_command_line" {
   command = plan
 
@@ -1261,10 +1292,10 @@ run "container_definitions_match_the_approved_versions" {
       "airflow_scheduler/airflow_scheduler"         = "e3d72d2561ead2a90b6b00c453e944e96198803601f6aedf5df2da47be5dfe15"
       "airflow_triggerer/airflow_triggerer"         = "d5454f2c39b7aa44cabf92e87b5b6f69462e04bc1279c0ddb033b8c9309024bf"
       "host_prepare/host_prepare"                   = "2429e837019e419107a3b87c3df556c09d82643c94c98c4ce0640ee04f285c2f"
-      "polaris/polaris"                             = "5ccebba38cbf1cf5c8a873b8a2d3781cd4f37813f11b2f03969910d029c8efc7"
-      "polaris_bootstrap/polaris_bootstrap"         = "e0982f642ed4e8d606e64cafb24b612b71e041e5e0d61a2a17cbf66f67783679"
+      "polaris/polaris"                             = "313dcd43710a25f90d64389be4ac93ca6a2fdda5d4335ff4db92cf6adaa865c8"
+      "polaris_bootstrap/polaris_bootstrap"         = "04b507146928d2ff715597bac458162038e76f8b825dba11e122433255346425"
       "postgres/postgres"                           = "700a10c04c3315adf2f5425e7dbc0eba7e707a6bc8db66b8ec0d9e6a839231dd"
-      "postgres/postgres_databases"                 = "dda9189ca9298dd1dff566ed15be6cc199132e93dd7a3ba816b6e50f456ba864"
+      "postgres/postgres_databases"                 = "d4e8cf1adcfea9551f5c89b3b6cec7343aa07c62dfb525d2701be60bf38af1bf"
       "redis/redis"                                 = "61cef9b8d040ae40bce6a832a7f545d91e8edd2f548d4b207ad2f8666e411dcf"
     }
     error_message = "A container script changed from its reviewed version. Review the change, then record its digest here. Current digests: ${jsonencode(output.execution_digests)}"

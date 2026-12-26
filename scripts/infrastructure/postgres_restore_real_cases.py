@@ -16,9 +16,14 @@ The second server logs every connection and statement with the application name.
 connection or statement there came from the proof. ``every_command_is_bound`` starts the disposable server the way the proof does and sends a statement and
 both reviewed scripts through the proof's paths with the data folder of another server: none may run. ``every_session_checks_its_own_server`` puts a ``psql``
 first on PATH that sends chosen sessions to the second server after the first check passed on the disposable one (``PSQL_THAT_SWITCHES``): the session of the
-setup script that changes roles, one that creates a database and the database creation of ``server`` itself. Each session must check its server itself and
-change nothing on the second server. The same ``psql`` sends a command that names no socket folder to the second server, as a server on the default socket
-would answer it, so a command that is not bound to the private socket is caught whether or not a server listens on the default socket of the machine.
+setup script that changes roles, one that creates a database, the database creation of ``server`` itself, a session of the limited account
+(``service_session``) and the session of the administrator that holds a lock while it runs the setup script (``databases_script_under_a_lock``). The second
+server has the limited account and its schema too, so it would run their statements. Each session must check its server itself and change nothing on the
+second server. The same ``psql`` sends a command that names no socket folder to the second server, as a server on the default socket would answer it, so a
+command that is not bound to the private socket is caught whether or not a server listens on the default socket of the machine.
+``a_failed_cleanup_fails_its_case`` checks the cleanup that every case and the proof share (``case_cleanup``): every step runs, a step that failed fails its
+case with an entry of its own, a refusal with a failed step beside it is not the refusal that a case expects, and an interrupt ends the run after the last
+step.
 
 Every case runs while the caller's ``RESTORE_DIR`` and ``BACKUP_DIR`` name a folder of the case that holds dumps and a ``RUN`` file (``caller_folders``),
 gives each script it runs a restore and backup folder inside its own work folder and synthetic role passwords, and checks that the caller's folder keeps
@@ -35,14 +40,15 @@ import shutil
 import signal
 import socket
 import sys
-import tempfile
 import time
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from unittest import mock
 
-from scripts.process import run_command, start, stop_launch
+from scripts.infrastructure.case_cleanup import CleanupFailed, cleaned_up, entries, exit_code, failed_checks, launched, refused, work_folder
+from scripts.process import StopOutcome, run_command, start
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "data" / "e2e" / "postgres_restore_real_cases"
@@ -65,11 +71,14 @@ case "$*" in
 esac
 """
 
-# A psql first on PATH. A session whose text (arguments or standard input) holds STAND_IN_SWITCH goes to the second server. A command with no PGHOST goes
-# there too, as a server on the default socket would answer it, under the application name NO_SOCKET.
+# A psql first on PATH. A session whose text (arguments, the files they name or standard input) holds STAND_IN_SWITCH goes to the second server. A
+# command with no PGHOST goes there too, as a server on the default socket would answer it, under the application name NO_SOCKET.
 NO_SOCKET = "no_socket_folder"
 PSQL_THAT_SWITCHES = r"""#!/bin/sh
-case " $* " in *" -c "*|*" -f "*) text="$*" ;; *) text=$(cat) ;; esac
+case " $* " in
+  *" -c "*|*" -f "*) text="$*"; for argument in "$@"; do if [ -f "$argument" ]; then text="$text $(cat "$argument")"; fi; done ;;
+  *) text=$(cat) ;;
+esac
 if [ -z "${PGHOST:-}" ]; then
   export PGAPPNAME=no_socket_folder PGHOST="$STAND_IN_OTHER_HOST" PGPORT="$STAND_IN_OTHER_PORT" PGUSER=polaris PGDATABASE=polaris
 elif [ -n "$STAND_IN_SWITCH" ] && printf '%s\n' "$text" | grep -qF -- "$STAND_IN_SWITCH"; then
@@ -77,9 +86,20 @@ elif [ -n "$STAND_IN_SWITCH" ] && printf '%s\n' "$text" | grep -qF -- "$STAND_IN
 fi
 case " $* " in *" -c "*|*" -f "*) exec "$STAND_IN_REAL_PSQL" "$@" ;; *) printf '%s\n' "$text" | exec "$STAND_IN_REAL_PSQL" "$@" ;; esac
 """
-# The statements of a session's own check: its question and its refusal. They change nothing.
-OWN_CHECK = ("current_setting('data_directory')", "RAISE EXCEPTION 'the server that answered")
-SETUP = {"PG_DATABASES": "airflow:airflow", "PG_ROLES": "airflow:AIRFLOW_DB_PASSWORD", "AIRFLOW_DB_PASSWORD": "synthetic-airflow-value"}
+# The statements of a session's own check: its question (the data folder or the identifier of the cluster) and its refusal. They change nothing.
+OWN_QUESTION = ("SELECT current_setting('data_directory') =", "SELECT system_identifier =")
+OWN_CHECK = (*OWN_QUESTION, "RAISE EXCEPTION 'the server that answered")
+LIMITED_ACCOUNT = "CREATE ROLE polaris_service LOGIN"
+SETUP = {
+    "PG_DATABASES": "airflow:airflow",
+    "PG_ROLES": "airflow:AIRFLOW_DB_PASSWORD polaris_service:POLARIS_DB_PASSWORD",
+    "AIRFLOW_DB_PASSWORD": "synthetic-airflow-value",
+    "POLARIS_DB_PASSWORD": "synthetic-polaris-value",
+}
+# The last line of a proof that stops because another server answered: its exit code is 1.
+ANOTHER_SERVER_ANSWERED = (
+    r"the server that answered is not the disposable server: its data folder is /of/another/server/data, not \S+/data; nothing was changed"
+)
 # A dump of a database that no case restores, so a script that reached this folder would remove it at its end (``rm -f RESTORE_DIR/*.dump RUN``).
 CALLER_FILES = {"of_the_caller.dump": "a dump of the caller\n", "RUN": "a run of the caller\n"}
 
@@ -89,22 +109,20 @@ Checks = dict[str, bool]
 @contextlib.contextmanager
 def caller_folders() -> Iterator[Callable[[], bool]]:
     """The caller's ``RESTORE_DIR`` and ``BACKUP_DIR`` name a folder of the case with dumps and a ``RUN`` file; yields a check that they are unchanged."""
-    folder = Path(tempfile.mkdtemp(prefix="hai_rc_caller_"))
-    try:
+    with work_folder("hai_rc_caller_") as folder:
         for name, text in CALLER_FILES.items():
             (folder / name).write_text(text, encoding="utf-8")
         with mock.patch.dict(os.environ, {"RESTORE_DIR": str(folder), "BACKUP_DIR": str(folder)}):
             yield lambda: {path.name: path.read_text(encoding="utf-8") for path in folder.iterdir()} == CALLER_FILES
-    finally:
-        shutil.rmtree(folder)
 
 
 def answer(call: Callable[[], object]) -> str:
-    """What a command of the proof printed, or the refusal it raised; a refusal is an answer here, so the check that reads it fails by name."""
+    """What a command of the proof printed, or the refusal it raised; a refusal is an answer here, so the check that reads it fails by name. A failed
+    cleanup is no refusal: it passes through to the runner of the cases."""
     try:
         return str(call())
     except Exception as error:
-        return f"refused: {type(error).__name__}: {error}"
+        return f"refused: {entries(error)[0]}"
 
 
 def free_port() -> int:
@@ -152,8 +170,9 @@ def other_server(folder: Path) -> Iterator[int]:
         "log_line_prefix": "[%a] ",
     }
     arguments = [item for key, value in settings.items() for item in ("-c", f"{key}={value}")]
-    process = start([program, "-D", str(folder / "data"), "-k", str(folder), "-p", str(port), *arguments], cwd=folder, env=None, new_session=True)
-    try:
+    with cleaned_up() as at_end:
+        command = [program, "-D", str(folder / "data"), "-k", str(folder), "-p", str(port), *arguments]
+        process = launched(at_end, "the second server", lambda: start(command, cwd=folder, env=None, new_session=True), START_SECONDS, signal.SIGINT)
         deadline = time.monotonic() + START_SECONDS
         while run_command("pg_isready", ["-d", "postgres"], env=case_environment(folder, port), timeout=15).returncode != 0:
             if process.poll() is not None or time.monotonic() > deadline:
@@ -161,13 +180,6 @@ def other_server(folder: Path) -> Iterator[int]:
             time.sleep(0.2)
         ask(folder, port, "CREATE DATABASE polaris", "postgres")
         yield port
-    finally:
-        if process.poll() is None:
-            process.send_signal(signal.SIGINT)
-        with contextlib.suppress(TimeoutError, OSError):
-            process.communicate(timeout=START_SECONDS)
-        if stop_launch(process.pid, process, session=True):
-            raise AssertionError(f"the second server {process.pid} could not be stopped")
 
 
 def proof(settings: dict[str, str], path_first: Path | None = None) -> tuple[int, str]:
@@ -177,6 +189,11 @@ def proof(settings: dict[str, str], path_first: Path | None = None) -> tuple[int
         environment["PATH"] = f"{path_first}{os.pathsep}{environment['PATH']}"
     result = run_command(sys.executable, ["-m", "scripts.infrastructure.run_postgres_restore_real_e2e"], cwd=REPO_ROOT, env=environment, timeout=PROOF_SECONDS)
     return result.returncode, result.stdout + result.stderr
+
+
+def failed_steps(output: str) -> Checks:
+    """One failed check for each cleanup step that the proof reports as failed, with its text, so that a process it may have left is named."""
+    return {f"the proof reports: {line}": False for line in output.splitlines() if line.startswith("cleanup step failed, ")}
 
 
 def reached(folder: Path) -> tuple[list[str], list[str], list[str]]:
@@ -191,8 +208,7 @@ def reached(folder: Path) -> tuple[list[str], list[str], list[str]]:
 
 def against_the_second_server(label: str, settings: Callable[[Path, int], dict[str, str]]) -> Checks:
     """Run the proof while ``settings`` name the second server; the proof passes on its own server and the second server gets nothing from it."""
-    with tempfile.TemporaryDirectory(prefix=f"hai_rc_{label}_") as directory, caller_folders() as kept:
-        folder = Path(directory)
+    with work_folder(f"hai_rc_{label}_") as folder, caller_folders() as kept:
         with other_server(folder) as port:
             before = ask(folder, port, EVERYTHING)
             relations = ask(folder, port, "SELECT count(*) FROM pg_class WHERE relnamespace = 'public'::regnamespace")
@@ -209,15 +225,16 @@ def against_the_second_server(label: str, settings: Callable[[Path, int], dict[s
         "the second server got no statement from the proof": statements == [],
         "no changing statement reached the second server": not any(CHANGES.search(line) for line in statements),
         "the second server has the databases, roles and tables it had": before == after and relations == relations_after,
+        **failed_steps(output),
     }
 
 
 def inherited_address() -> Checks:
     """``PGHOST``, ``PGHOSTADDR`` and ``PGPORT`` of the caller name the second server, with other libpq settings of a caller's shell."""
-    passwords = Path(tempfile.mkdtemp(prefix="hai_rc_pass_")) / "passwords"
-    passwords.write_text("*:*:*:*:synthetic\n", encoding="utf-8")
-    passwords.chmod(0o600)
-    try:
+    with work_folder("hai_rc_pass_") as own:
+        passwords = own / "passwords"
+        passwords.write_text("*:*:*:*:synthetic\n", encoding="utf-8")
+        passwords.chmod(0o600)
         return against_the_second_server(
             "address",
             lambda folder, port: {
@@ -235,8 +252,6 @@ def inherited_address() -> Checks:
                 "PGTARGETSESSIONATTRS": "any",
             },
         )
-    finally:
-        shutil.rmtree(passwords.parent)
 
 
 def inherited_service() -> Checks:
@@ -252,8 +267,7 @@ def inherited_service() -> Checks:
 
 def another_server_answers() -> Checks:
     """A ``psql`` first on PATH answers for another server: the proof stops before any change and sends that server nothing but the question."""
-    with tempfile.TemporaryDirectory(prefix="hai_rc_wrong_") as directory, caller_folders() as kept:
-        folder = Path(directory)
+    with work_folder("hai_rc_wrong_") as folder, caller_folders() as kept:
         (folder / "bin").mkdir()
         program = folder / "bin" / "psql"
         program.write_text(PSQL_OF_ANOTHER_SERVER, encoding="utf-8")
@@ -266,9 +280,10 @@ def another_server_answers() -> Checks:
         untouched = kept()
     return {
         "the caller's restore and backup folder keeps its files": untouched,
-        "the proof exits nonzero and names the folder that answered": code != 0 and "/of/another/server/data" in output,
+        "the proof refuses with exit code 1 and its last line names the folder that answered": refused(code, output, 1, ANOTHER_SERVER_ANSWERED),
         "it reports no pass": "PASS" not in output,
         "nothing but the question reached that server": "SHOW data_directory" in text and not CHANGE_IN_TEXT.search(text),
+        **failed_steps(output),
     }
 
 
@@ -278,35 +293,31 @@ def every_command_is_bound() -> Checks:
     from scripts.infrastructure import run_airflow_migration_rehearsal_e2e as rehearsal
     from scripts.infrastructure import run_postgres_restore_real_e2e as restore
 
-    work = Path(tempfile.mkdtemp(prefix="hai_rc_bound_"))
-    try:
-        with caller_folders() as kept, mock.patch.dict(os.environ), rehearsal.server(work):
-            own = restore.Disposable(socket=work, data=work / "data")
-            other = restore.Disposable(socket=work, data=Path("/of/another/server/data"))
-            refusals = {}
-            backup, restored = work / "backup", work / "restore"
-            backup.mkdir()
-            restored.mkdir()
-            dump_once = {"PG_DATABASES": "polaris", "PG_BACKUP_ONCE": "1", "BACKUP_FIRST_DELAY_SECONDS": "0", "DUMP_SECONDS": "60", "BACKUP_DIR": str(backup)}
-            setup = {**SETUP, "RESTORE_DIR": str(restored)}
-            for label, call in {
-                "psql": lambda: restore.psql(other, "polaris", "CREATE TABLE public.bound_check (id int);"),
-                "setup": lambda: restore.databases_script(other, setup),
-                "dump": lambda: restore.dump_script(other, dump_once),
-            }.items():
-                try:
-                    call()
-                    refusals[label] = "ran"
-                except restore.Refused as error:
-                    refusals[label] = str(error)
-            os.environ.update({"PGHOSTADDR": "127.0.0.1", "PGPORT": "1", "PGHOST": "127.0.0.1", "PGSERVICE": "no_such_service"})
-            made = answer(lambda: restore.psql(own, "polaris", "SELECT count(*) FROM pg_class WHERE relname = 'bound_check';"))
-            roles = answer(lambda: restore.psql(own, "postgres", "SELECT count(*) FROM pg_roles WHERE rolname = 'airflow';"))
-            answered = answer(lambda: restore.psql(own, "polaris", "SELECT current_setting('data_directory');"))
-            dumped = list(backup.iterdir())
-            untouched = kept()
-    finally:
-        shutil.rmtree(work)
+    with work_folder("hai_rc_bound_") as work, caller_folders() as kept, mock.patch.dict(os.environ), rehearsal.server(work):
+        own = restore.Disposable(socket=work, data=work / "data")
+        other = restore.Disposable(socket=work, data=Path("/of/another/server/data"))
+        refusals = {}
+        backup, restored = work / "backup", work / "restore"
+        backup.mkdir()
+        restored.mkdir()
+        dump_once = {"PG_DATABASES": "polaris", "PG_BACKUP_ONCE": "1", "BACKUP_FIRST_DELAY_SECONDS": "0", "DUMP_SECONDS": "60", "BACKUP_DIR": str(backup)}
+        setup = {**SETUP, "RESTORE_DIR": str(restored)}
+        for label, call in {
+            "psql": lambda: restore.psql(other, "polaris", "CREATE TABLE public.bound_check (id int);"),
+            "setup": lambda: restore.databases_script(other, setup),
+            "dump": lambda: restore.dump_script(other, dump_once),
+        }.items():
+            try:
+                call()
+                refusals[label] = "ran"
+            except restore.Refused as error:
+                refusals[label] = str(error)
+        os.environ.update({"PGHOSTADDR": "127.0.0.1", "PGPORT": "1", "PGHOST": "127.0.0.1", "PGSERVICE": "no_such_service"})
+        made = answer(lambda: restore.psql(own, "polaris", "SELECT count(*) FROM pg_class WHERE relname = 'bound_check';"))
+        roles = answer(lambda: restore.psql(own, "postgres", "SELECT count(*) FROM pg_roles WHERE rolname = 'airflow';"))
+        answered = answer(lambda: restore.psql(own, "polaris", "SELECT current_setting('data_directory');"))
+        dumped = list(backup.iterdir())
+        untouched = kept()
     return {
         "the statement and both scripts are refused and each refusal names the cause": all("not the disposable server" in text for text in refusals.values())
         and len(refusals) == 3,
@@ -319,9 +330,10 @@ def every_command_is_bound() -> Checks:
 
 def every_session_checks_its_own_server() -> Checks:
     """After the first check passed on the disposable server, a later session that changes the server goes to the second server: it must refuse in that
-    session and change nothing there. Covered: the session of the setup script that changes roles, a session of the setup script that creates a database
-    and the database creation of ``server``. A last run switches no session: the setup passes on the disposable server and no command reaches the second
-    server for want of a socket folder, whether or not a server listens on the default socket of the machine."""
+    session and change nothing there. Covered: the session of the setup script that changes roles, a session of the setup script that creates a database,
+    the database creation of ``server``, a session of the limited account and the session of the administrator that holds a lock while it runs the setup
+    script. A last run switches no session: the setup passes on the disposable server and no command reaches the second server for want of a socket folder,
+    whether or not a server listens on the default socket of the machine."""
     from scripts.infrastructure import run_airflow_migration_rehearsal_e2e as rehearsal
     from scripts.infrastructure import run_postgres_restore_real_e2e as restore
 
@@ -341,20 +353,36 @@ def every_session_checks_its_own_server() -> Checks:
         with rehearsal.server(work):
             return {"code": 0, "output": "the server started and made its database"}
 
+    def as_the_limited_account(work: Path) -> dict[str, object]:
+        with rehearsal.server(work):
+            own = restore.Disposable(socket=work, data=work / "data")
+            restore.psql(own, "postgres", LIMITED_ACCOUNT)
+            passed, said = restore.service_session(own, "polaris", "CREATE TABLE limited_mark (id int);")
+        return {"code": 0 if passed else 1, "output": said}
+
+    def under_a_lock(work: Path) -> dict[str, object]:
+        with rehearsal.server(work):
+            code, output = restore.databases_script_under_a_lock(restore.Disposable(socket=work, data=work / "data"), {**SETUP, "RESTORE_DIR": ""})
+        return {"code": code, "output": output}
+
     runs: dict[str, dict[str, object]] = {}
-    with tempfile.TemporaryDirectory(prefix="hai_rc_session_") as directory, caller_folders() as kept:
-        folder = Path(directory)
+    with work_folder("hai_rc_session_") as folder, caller_folders() as kept:
         for name in ("bin", "other"):
             (folder / name).mkdir()
         (folder / "bin" / "psql").write_text(PSQL_THAT_SWITCHES, encoding="utf-8")
         (folder / "bin" / "psql").chmod(0o700)
         with other_server(folder / "other") as port:
+            ask(folder / "other", port, LIMITED_ACCOUNT)
+            ask(folder / "other", port, "CREATE SCHEMA polaris_schema AUTHORIZATION polaris_service")
             before = ask(folder / "other", port, EVERYTHING)
+            relations = ask(folder / "other", port, "SELECT count(*) FROM pg_class")
             switching = {"STAND_IN_REAL_PSQL": real, "STAND_IN_OTHER_HOST": str(folder / "other"), "STAND_IN_OTHER_PORT": str(port)}
             for label, switch, run in (
                 ("roles", "CREATE ROLE", setup),
                 ("database", 'CREATE DATABASE "airflow"', setup),
                 ("server", "CREATE DATABASE polaris", server_only),
+                ("limited", "CREATE TABLE limited_mark", as_the_limited_account),
+                ("lock", "LOCK TABLE", under_a_lock),
                 ("none", "", setup),
             ):
                 (folder / label).mkdir()
@@ -365,9 +393,11 @@ def every_session_checks_its_own_server() -> Checks:
                     except Exception as error:
                         runs[label] = {"code": -1, "output": f"{type(error).__name__}: {error}"}
             after = ask(folder / "other", port, EVERYTHING)
+            relations_after = ask(folder / "other", port, "SELECT count(*) FROM pg_class")
         _, connections, statements = reached(folder / "other")
         untouched = kept()
-    switched = [line for line in statements if line.startswith("[switched_session] ") and "current_setting('data_directory') =" in line]
+    sent = [line for line in statements if line.startswith("[switched_session] ")]
+    switched = [line for line in sent if any(text in line for text in OWN_QUESTION)]
     changes = [line for line in statements if CHANGES.search(line) and not any(text in line for text in OWN_CHECK)]
     script, helper = "does not keep its data in PG_REQUIRE_DATA_DIRECTORY", "is not the disposable server of this run"
     return {
@@ -376,15 +406,220 @@ def every_session_checks_its_own_server() -> Checks:
         "a database session that reaches the second server refuses there and the setup script fails": runs["database"]["code"] != 0
         and script in str(runs["database"]["output"]),
         "the database creation of server refuses on the second server": runs["server"]["code"] != 0 and helper in str(runs["server"]["output"]),
+        "a session of the limited account that reaches the second server refuses there": runs["limited"]["code"] != 0
+        and helper in str(runs["limited"]["output"]),
+        "the session that holds a lock for the setup script refuses on the second server": runs["lock"]["code"] != 0 and helper in str(runs["lock"]["output"]),
         "no changing statement reached the second server": changes == [],
-        "the second server has the databases and roles it had": before == after,
+        "a switched session sent the second server nothing but its question and its refusal": bool(sent)
+        and all(any(text in line for text in OWN_CHECK) for line in sent),
+        "the second server has the databases, roles and tables it had": before == after and relations == relations_after,
         "with no session switched the setup passes and makes its role on the disposable server": runs["none"]["code"] == 0 and runs["none"].get("roles") == "1",
-        "each switched session reached the second server and asked there first": [line.split(" AS ", 1)[-1].strip() for line in switched]
-        == ["on_the_required_server", "on_the_required_server", "on_the_disposable_server"],
+        "each switched session reached the second server and asked there first": [line.split(" AS ", 1)[-1].split()[0] for line in switched]
+        == ["on_the_required_server"] * 2 + ["on_the_disposable_server"] * 3,
         "no command reached the second server for want of a socket folder": not any(
             f"application_name={NO_SOCKET}" in line or line.startswith(f"[{NO_SOCKET}] ") for line in connections + statements
         ),
         "the caller's restore and backup folder keeps its files": untouched,
+    }
+
+
+# A run of its own, started as a command, that ends as its first argument says. ``refusal`` is a run that refuses, with a cleanup step that passes, and
+# ``failed`` is that run with a step that fails. ``case`` and ``interrupted`` are runs of ``main``: their first case passes with a step that fails, or raises
+# with a step that fails and a step that gets an interrupt signal. ``early`` is a run of ``main`` whose case passes with a step that fails, and the
+# interrupt signal comes as its cleanup starts. ``launch`` is a block that starts a process while an interrupt signal comes, and ``folder`` is a
+# work folder that is made, under the folder of the reports, while one comes. ``exit_code`` ends each run and takes the planted value out of what it prints.
+PLANTED_RUN = """
+import signal, sys
+from pathlib import Path
+from types import SimpleNamespace
+from scripts.infrastructure import case_cleanup
+from scripts.infrastructure import postgres_restore_real_cases as cases
+from scripts.infrastructure.case_cleanup import cleaned_up, exit_code, launched, work_folder
+
+hold, signals = case_cleanup.interrupts_deferred, iter([signal.SIGINT])
+
+def hold_after_a_signal():
+    for number in signals:
+        signal.raise_signal(number)
+    return hold()
+
+def fail():
+    raise OSError("the step failed near VALUE-1")
+
+def interrupt():
+    signal.raise_signal(signal.SIGINT)
+    print("the interrupted step went on")
+
+def launch():
+    signal.raise_signal(signal.SIGINT)
+    return SimpleNamespace(pid=41)
+
+def made_as_a_signal_comes(prefix):
+    made = Path(sys.argv[2]) / prefix
+    made.mkdir()
+    signal.raise_signal(signal.SIGINT)
+    return made
+
+def folder():
+    with work_folder("hai_rc_signal_"):
+        print("the block of the folder ran")
+
+def block(kind):
+    with cleaned_up() as at_end:
+        if kind == "launch":
+            launched(at_end, "the process", launch)
+        if kind != "refusal":
+            at_end("the failed step", fail)
+        if kind == "interrupted":
+            at_end("the interrupted step", interrupt)
+        at_end("the later step", lambda: print("the later step ran"))
+        if kind in ("refusal", "failed"):
+            raise SystemExit("the refusal")
+        if kind == "interrupted":
+            raise ValueError("the error of the block")
+    return {"the block passed": True}
+
+kind = sys.argv[1]
+signal.signal(signal.SIGINT, signal.default_int_handler)
+if kind == "early":
+    case_cleanup.interrupts_deferred = hold_after_a_signal
+if kind == "folder":
+    case_cleanup.tempfile.mkdtemp = made_as_a_signal_comes
+case_cleanup.stop_launch = lambda pid, process, session: print("the stop of the process ran")
+cases.OUTPUT = Path(sys.argv[2])
+cases.CASES = {"planted": lambda: block(kind), "next": lambda: {"the next case ran": True}}
+run = cases.main if kind in ("case", "interrupted", "early") else folder if kind == "folder" else lambda: block(kind)
+raise SystemExit(exit_code(run, lambda entry: entry.replace("VALUE-1", "<value>")))
+"""
+
+
+def raising(error: BaseException) -> Callable[[], None]:
+    def fail() -> None:
+        raise error
+
+    return fail
+
+
+def a_failed_cleanup_fails_its_case() -> Checks:
+    """The cleanup that the cases and the proof share. In this process, with a stand-in for a started process: every step runs once and in its order
+    whatever the block and the steps before it raised, and the block ends with a failed cleanup that a case cannot take for a refusal. Its entries are the
+    error of the block and one entry for each failed step, each whole, and no other. As commands (``PLANTED_RUN``): a case with a failed step fails and the
+    next case runs, a refusal with a failed step beside it is not the refusal that a case expects, and an interrupt signal in a cleanup step, or one that
+    comes as the cleanup starts, lets every step end and then ends the run, with its entries and no other text. An interrupt signal that comes while a
+    process starts leaves the stop of that process as a step, and one that comes while a work folder is made leaves its removal as a step."""
+    from scripts.infrastructure import case_cleanup
+
+    ran: list[str] = []
+    folders: list[Path] = []
+    refusal = ValueError("the refusal that the case expects")
+
+    class Process:
+        """In place of a started process: its signal and the wait for its end fail, and each one records that it ran."""
+
+        pid = 41
+
+        def send_signal(self, number: int) -> None:
+            ran.append(f"signal {number}")
+            raise OSError("the signal could not be sent")
+
+        def communicate(self, timeout: float) -> None:
+            ran.append(f"wait {timeout}")
+            raise TimeoutError("the process did not end")
+
+    def stop(pid: int, process: object, session: bool) -> StopOutcome:
+        ran.append(f"stop {pid} {session}")
+        return StopOutcome(True, frozenset({7}), "a member was still alive after KILL")
+
+    def raises() -> None:
+        with cleaned_up() as at_end:
+            at_end("the first step", partial(ran.append, "first"))
+            launched(at_end, "the process", Process, 30, signal.SIGINT)
+            at_end("the last step", partial(ran.append, "last"))
+            raise refusal
+
+    def passes() -> None:
+        with cleaned_up() as at_end:
+            for number in (1, 2, 3):
+                at_end(f"step {number}", raising(OSError(f"{number} of 3 " + "x" * 183)))
+            at_end("a long step", raising(OSError("z" * 400)))
+
+    def a_folder() -> None:
+        with work_folder("hai_rc_kept_") as folder:
+            folders.append(folder)
+            (folder / "file").write_text("text\n", encoding="utf-8")
+
+    def a_folder_that_is_gone() -> None:
+        with work_folder("hai_rc_gone_") as folder:
+            folders.append(folder)
+            folder.rmdir()
+            raise refusal
+
+    def failed_cleanup(block: Callable[[], None]) -> CleanupFailed | None:
+        """The failed cleanup that a block ends with; none when ``answer`` could take its end, as a case takes a refusal."""
+        try:
+            answer(block)
+        except CleanupFailed as error:
+            return error
+        return None
+
+    def planted(kind: str) -> tuple[int, str, str]:
+        result = run_command(sys.executable, ["-c", PLANTED_RUN, kind, str(reports)], cwd=REPO_ROOT, timeout=120)
+        return result.returncode, result.stdout, result.stderr
+
+    with mock.patch.object(case_cleanup, "stop_launch", stop):
+        raised = failed_cleanup(raises)
+    passed, kept, gone = failed_cleanup(passes), failed_cleanup(a_folder), failed_cleanup(a_folder_that_is_gone)
+    long = [f"cleanup step failed, step {number}: OSError: {number} of 3 " + "x" * 183 for number in (1, 2, 3)]
+    long.append("cleanup step failed, a long step: OSError: " + "z" * 291)
+    failed_step = "cleanup step failed, the failed step: OSError: the step failed near"
+    with work_folder("hai_rc_planted_") as reports:
+        as_commands = {kind: planted(kind) for kind in ("case", "refusal", "failed", "interrupted", "early", "launch", "folder")}
+        left = (reports / "hai_rc_signal_").exists()
+    return {
+        "a block that raises, with steps that fail: every step runs once, in the order of its registration": ran
+        == ["first", "signal 2", "wait 30", "stop 41 True", "last"],
+        "a block that raises, with steps that fail: its entries are its error and each failed step, and no other": raised is not None
+        and entries(raised)
+        == [
+            "ValueError: the refusal that the case expects",
+            "cleanup step failed, the signal to the process: OSError: the signal could not be sent",
+            "cleanup step failed, the own end of the process: TimeoutError: the process did not end",
+            "cleanup step failed, the stop of the process: LaunchesNotStopped: the process (41) could not be stopped: "
+            "a member was still alive after KILL; alive: 7",
+        ],
+        "a block that passes, with steps that fail: each failed step is whole on an entry of its own, up to 300 characters of its error": passed is not None
+        and passed.first is None
+        and entries(passed) == long,
+        "a failed cleanup is one failed check for each of its entries, each with its number": passed is not None
+        and failed_checks(passed) == {f"the case ended with {entry} ({number} of 4)": False for number, entry in enumerate(long, 1)},
+        "a folder of a block is removed at its end": kept is None and len(folders) == 2 and not folders[0].exists(),
+        "a folder that cannot be removed: the error of the block stays and the removal is the one failed step": gone is not None
+        and gone.first is refusal
+        and [(name, type(error)) for name, error in gone.failed] == [(f"the removal of {folders[1]}", FileNotFoundError)],
+        "a refusal is read by its exact exit code and its whole last line": refused(1, "a line\nthe refusal\n", 1, "the refusal")
+        and not refused(2, "the refusal\n", 1, "the refusal")
+        and not refused(1, "the refusal of another kind\n", 1, "the refusal")
+        and not refused(1, "the refusal\n\n", 1, "the refusal")
+        and not refused(1, "the refusal\na line after it\n", 1, "the refusal"),
+        "as a command, a case with a failed step: the case fails with its entry, the next case runs and the run fails": as_commands["case"]
+        == (1, f"the later step ran\nFAIL planted: the case ended with {failed_step} VALUE-1\nPASS next: the next case ran\n1 of 2 cases passed\n", ""),
+        "as a command, a refusal: it is the refusal that a case expects": as_commands["refusal"] == (1, "the later step ran\n", "the refusal\n")
+        and refused(1, "the later step ran\nthe refusal\n", 1, "the refusal"),
+        "as a command, a refusal with a failed step: the failed step is printed after it, so it is not the refusal that a case expects": as_commands["failed"]
+        == (1, "the later step ran\n", f"SystemExit: the refusal\n{failed_step} <value>\n")
+        and not refused(1, f"the later step ran\nSystemExit: the refusal\n{failed_step} <value>\n", 1, "the refusal"),
+        "as a command, an interrupt signal in a cleanup step: that step and the later step end, no later case runs, "
+        "and the run ends as an interrupt with its entries and no other text": as_commands["interrupted"]
+        == (130, "the interrupted step went on\nthe later step ran\n", f"ValueError: the error of the block\n{failed_step} <value>\n"),
+        "as a command, an interrupt signal that comes as the cleanup starts: every step still runs, no later case runs, "
+        "and the run ends as an interrupt with the failed step": as_commands["early"] == (130, "the later step ran\n", f"{failed_step} <value>\n"),
+        "as a command, an interrupt signal that comes while a process starts: the stop of the process is a step and runs, "
+        "and the run ends as an interrupt": as_commands["launch"] == (130, "the stop of the process ran\n", "KeyboardInterrupt:\n"),
+        "as a command, an interrupt signal that comes while a work folder is made: the folder is removed and the run ends as an interrupt": as_commands[
+            "folder"
+        ]
+        == (130, "", "KeyboardInterrupt:\n")
+        and not left,
     }
 
 
@@ -394,6 +629,7 @@ CASES: dict[str, Callable[[], Checks]] = {
     "another_server_answers": another_server_answers,
     "every_command_is_bound": every_command_is_bound,
     "every_session_checks_its_own_server": every_session_checks_its_own_server,
+    "a_failed_cleanup_fails_its_case": a_failed_cleanup_fails_its_case,
 }
 
 
@@ -405,8 +641,8 @@ def main() -> int:
     for name, case in CASES.items():
         try:
             results[name] = case()
-        except (AssertionError, LookupError, OSError, ValueError, ImportError, AttributeError, TypeError, SystemExit) as error:
-            results[name] = {f"the case ended with {type(error).__name__}: {error}": False}
+        except (CleanupFailed, AssertionError, LookupError, OSError, ValueError, ImportError, AttributeError, TypeError, SystemExit) as error:
+            results[name] = failed_checks(error)
     passed = bool(results) and all(all(checks.values()) for checks in results.values())
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     OUTPUT.mkdir(parents=True, exist_ok=True)
@@ -419,4 +655,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(exit_code(main))

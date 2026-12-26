@@ -57,6 +57,13 @@ variable "postgres_password_name" {
   nullable    = false
 }
 
+variable "polaris_db_password_name" {
+  description = "Parameter Store name of one project secret; Terraform owns the metadata of the parameter and never its value."
+  type        = string
+  default     = "/healthcare_hai_prediction/polaris_db_password"
+  nullable    = false
+}
+
 variable "polaris_root_secret_name" {
   description = "Parameter Store name of one project secret; Terraform owns the metadata of the parameter and never its value."
   type        = string

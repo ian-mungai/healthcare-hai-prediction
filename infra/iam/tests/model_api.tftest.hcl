@@ -97,6 +97,7 @@ variables {
           "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/airflow_api_secret_key",
           "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/redis_password",
           "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/polaris_root_secret",
+          "arn:aws:ssm:eu-west-1:111111111111:parameter/healthcare_hai_prediction/polaris_db_password",
         ]
       },
     ]
@@ -371,6 +372,7 @@ run "the_four_owner_parameters_are_managed_only_while_the_model_api_is_prepared"
         "/healthcare_hai_prediction/redis_password",
         "/healthcare_hai_prediction/mlflow_db_password",
         "/healthcare_hai_prediction/mlflow_admin_password",
+        "/healthcare_hai_prediction/polaris_db_password",
       ]
     )
     error_message = "The managed parameters are exactly these: without model_api_prepared the managed inventory names none of the serving parameters."
@@ -404,6 +406,7 @@ run "the_five_owner_parameters_join_the_managed_inventory" {
         "/healthcare_hai_prediction/redis_password",
         "/healthcare_hai_prediction/mlflow_db_password",
         "/healthcare_hai_prediction/mlflow_admin_password",
+        "/healthcare_hai_prediction/polaris_db_password",
         "/healthcare_hai_prediction/model_api_key_hashes",
         "/healthcare_hai_prediction/model_api_mlflow_user",
         "/healthcare_hai_prediction/model_api_mlflow_credential",
@@ -428,6 +431,7 @@ run "the_five_owner_parameters_join_the_managed_inventory" {
         "/healthcare_hai_prediction/redis_password",
         "/healthcare_hai_prediction/mlflow_db_password",
         "/healthcare_hai_prediction/mlflow_admin_password",
+        "/healthcare_hai_prediction/polaris_db_password",
         "/healthcare_hai_prediction/model_api_key_hashes",
         "/healthcare_hai_prediction/model_api_mlflow_user",
         "/healthcare_hai_prediction/model_api_mlflow_credential",
@@ -463,6 +467,7 @@ run "the_redis_task_gets_the_password_of_the_model_api_user_only_while_prepared"
         "/healthcare_hai_prediction/redis_password",
         "/healthcare_hai_prediction/mlflow_db_password",
         "/healthcare_hai_prediction/mlflow_admin_password",
+        "/healthcare_hai_prediction/polaris_db_password",
       ]
     )
     error_message = "The managed parameters are exactly these: while the model API is not prepared nothing names the password of its Redis user."
@@ -511,6 +516,7 @@ run "the_shared_execution_role_injects_the_model_api_redis_password_and_nothing_
         "/healthcare_hai_prediction/redis_password",
         "/healthcare_hai_prediction/mlflow_db_password",
         "/healthcare_hai_prediction/mlflow_admin_password",
+        "/healthcare_hai_prediction/polaris_db_password",
         "/healthcare_hai_prediction/model_api_key_hashes",
         "/healthcare_hai_prediction/model_api_mlflow_user",
         "/healthcare_hai_prediction/model_api_mlflow_credential",
