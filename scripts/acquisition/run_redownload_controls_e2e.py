@@ -1311,9 +1311,9 @@ def exercise(scenario: Any, root: Path, fixture_type: Any, web_type: Any) -> Non
         result = run_command(sys.executable, ["-c", planted + LOADED_CODE], cwd=harness.REPO_ROOT, timeout=120)
         require(result.returncode != 0 and error in result.stderr, f"A wrong plan loader was not named: {result.returncode}: {result.stderr[-300:]}")
 
-    def late_import_is_bound(statement: str) -> None:
+    def late_import_is_bound(form: str, statement: str) -> None:
         """A collector function that starts to import another project module brings that module into the reviewed controls, with the import never run."""
-        run, _unit, _web = build("late_import")
+        run, _unit, _web = build(f"late_{form}")
         original_read = Path.read_bytes
         collector = harness.REPO_ROOT / "scripts/acquisition/collect_bls_api.py"
         require("scripts/phase_failure.py" not in harness.runtime_controls(run)["code_sha256"], "The planted module is bound without the import")
@@ -1345,7 +1345,7 @@ def exercise(scenario: Any, root: Path, fixture_type: Any, web_type: Any) -> Non
     ):
         scenario(f"a_misspelled_{part}_of_a_plan_loader_is_named", lambda entry=entry, error=error: wrong_plan_loader_stops_the_check(entry, error))
     for form, statement in (("import", "import scripts.phase_failure"), ("from_import", "from scripts import phase_failure")):
-        scenario(f"module_behind_a_late_{form}_is_bound_to_the_review", lambda statement=statement: late_import_is_bound(statement))
+        scenario(f"module_behind_a_late_{form}_is_bound_to_the_review", lambda form=form, statement=statement: late_import_is_bound(form, statement))
     for shared_name in ("command_flags", "data_key", "infrastructure/render_project_config", "process", "s3_listing", "sdk_logs"):
         scenario(f"changed_{Path(shared_name).stem}_invalidates_review", lambda name=f"scripts/{shared_name}.py": shared_code_change(name))
     scenario("every_loaded_project_module_is_bound_to_the_review", loaded_code_is_bound)
