@@ -3,7 +3,8 @@
 It knows no web framework. The FastAPI adapter (``api.py``) passes the key header, the request id header and the parsed body here and sends the reply
 back. One process holds, for each HAI type, the stable model and at most one canary model. Each version has its own state, so a version that fails to
 load or keeps failing affects only itself. A canary that fails three requests in a row is ejected until the next deployment. Its requests fall back to
-the stable model, and the row records both versions.
+the stable model, and the row records both versions. A canary whose features are unavailable (its store is loading, say) also sends its requests to the
+stable model, but it is not ejected and answers again once its store is ready.
 
 Each loaded model is one ``Instance``. A deployment's roles (``Slot``) point to instances, and a request holds the instances of the deployment that it began
 under until it ends. The failures in a row are counted on the instance, whoever asked it, so a request that ends after a promotion counts for the model that
@@ -503,7 +504,8 @@ class ModelService:
     def _answer(self, active: Active, slot: Slot, ccn: str, window_year: int) -> tuple[float, contract.Served] | None:
         """Read the features for the slot's model and predict. None when the slot cannot predict.
 
-        Store errors propagate as serving errors. A feature error that belongs to a canary model counts as that model's failure.
+        A store error of the stable model propagates as a serving error. A canary's is logged and counts no failure, because the store recovers without a new
+        deployment. A feature error that belongs to a canary model counts as that model's failure.
         """
         instance = slot.instance
         if instance is None or self._spent(instance):
@@ -524,6 +526,11 @@ class ModelService:
             self._failed(active.deployment.hai_type, instance, error)
             if slot is active.stable:
                 raise
+            return None
+        except contract.Unavailable as error:
+            if slot is active.stable:
+                raise
+            LOG.warning("model version %s has no features, so the stable model answers (reason=%s%s)", slot.version, error.reason, describe(error))
             return None
         if self._spent(instance):
             return None

@@ -7,7 +7,8 @@ and write each launch record once, replace the decision record of a run with a v
 prefix. It reads every run's code run binding, ``lakehouse/run_stage/<run>/inputs/code_run.json``, creates it once and lists exactly that key and the
 staged code digest, so a missing binding or digest answers 404. A role that may start the bronze family also reads the run record of each bronze run,
 ``lakehouse/bronze_runs/<run>/check.json``, as the job's evidence, and one that may start the drift family reads the records under ``drift/`` for the drift
-DAG's decision. It holds nothing else.
+DAG's decision. Its one managed policy reads the per-table inputs record of each dbt copy and lists the exact names of the research records that the
+scheduler lists before it reads them, and nothing else under ``research/``. It holds nothing else.
 
 The first check is closed: the permitted (action, resource, required conditions) triples of the role are written below as data, and every Allow statement
 of the policies must be inside them. An action outside the set, a wildcard, a NotAction, a resource outside its triple or a missing required
@@ -39,6 +40,9 @@ RECORDS_TEMPLATE = ROOT / "infra/iam/owner_policies/airflow_launch_records.json"
 REQUESTS_TEMPLATE = ROOT / "infra/iam/owner_policies/airflow_launch_requests.json"
 BRONZE_RECORD_TEMPLATE = ROOT / "infra/iam/owner_policies/airflow_launch_bronze_record.json"
 CODE_RUNS_TEMPLATE = ROOT / "infra/iam/owner_policies/airflow_launch_code_runs.json"
+# The managed policy of the role. It does not count against the limit of the inline policies and has the limit of one managed policy.
+LINEAGE_TEMPLATE = ROOT / "infra/iam/owner_policies/airflow_launch_lineage.json"
+MANAGED = ("lineage",)
 # The drift DAG reads the records the drift task publishes. The launch role holds the same document as the drift read of the drift_prepared stack.
 DRIFT_RECORDS_TEMPLATE = ROOT / "infra/iam/owner_policies/drift_records_read.json"
 ENVIRONMENT = "dev"
@@ -57,7 +61,15 @@ FAMILIES = ["bronze", "gold", "promote", "serve", "silver", "train"]
 DRIFT_FAMILIES = sorted([*FAMILIES, "drift"])
 STAGE_FAMILIES = ["bronze_stage", "train"]
 RECORD_PREFIX = "lakehouse/launch_records/"
+# The names of the research records that the scheduler lists before it reads them (orchestration/airflow_steps.py, object_reader): a research run ID of each
+# of its three lengths, the four kinds that the chain and the serve preflight read, and one character for the type.
+RESEARCH_RECORD_NAMES = [
+    f"research/{run}/{kind}_HAI_?.json"
+    for kind in ("research", "canary", "notice", "notice_final")
+    for run in ("research_????????", "research_????????_?", "research_????????_??")
+]
 INLINE_LIMIT = 10240
+MANAGED_LIMIT = 6144
 ECS_TASKS = "ecs-tasks.amazonaws.com"
 Context = dict[str, tuple[str, ...]]
 Role = dict[str, dict[str, Any]]
@@ -99,6 +111,8 @@ BRONZE_RECORD = f"{BRONZE_RUNS}/bronze_b0b0b0b0/check.json"
 CODE_RUN = f"{STAGE}/code_run.json"
 CODE_RUN_PREFIX = "lakehouse/run_stage/silver_abcdef01/inputs/code_run.json"
 DRIFT_RECORD = f"arn:aws:s3:::{BUCKET}/drift/drift_elastic_net_abcdef01/HAI_1.json"
+TABLE_INPUTS = f"arn:aws:s3:::{BUCKET}/metadata/dbt/silver/silver_abcdef01/table_inputs.json"
+RESEARCH_FOLDER = "research/research_abcdef01/"
 LAYER_RUNS = f"arn:aws:s3:::{BUCKET}/lakehouse/layer_runs"
 LAYER_RUN_RECORD = f"{LAYER_RUNS}/silver/silver_abcdef01/layer_run.json"
 AUTOSCALING_GROUP = (
@@ -552,6 +566,56 @@ def code_run_cases() -> list[tuple[Any, ...]]:
     ]
 
 
+WRITES = {"write": "s3:PutObject", "delete": "s3:DeleteObject", "read an earlier version of": "s3:GetObjectVersion"}
+
+
+def managed_policy_cases() -> list[tuple[Any, ...]]:
+    """The managed policy of the role: the per-table inputs record of a dbt copy is read and never written, and a list request is allowed only with the
+    exact name of a research record that the scheduler reads as its prefix."""
+    bucket, name = f"arn:aws:s3:::{BUCKET}", f"{RESEARCH_FOLDER}canary_HAI_1.json"
+
+    def lists(label: str, prefix: str, expected: bool = False, resource: str = bucket) -> tuple[Any, ...]:
+        return (f"list {label}", "s3:ListBucket", resource, expected, {"s3:prefix": (prefix,)})
+
+    rows: list[tuple[Any, ...]] = [
+        ("read the table inputs record of a dbt copy", "s3:GetObject", TABLE_INPUTS, True),
+        ("read another record of a dbt copy", "s3:GetObject", TABLE_INPUTS.replace("table_inputs.json", "manifest.json"), False),
+        ("read the table inputs record of another folder", "s3:GetObject", TABLE_INPUTS.replace("/dbt/silver/", "/dbt/bronze/"), False),
+        *((f"{verb} the table inputs record", action, TABLE_INPUTS, False) for verb, action in WRITES.items()),
+        ("list the research records without a prefix", "s3:ListBucket", bucket, False),
+        (
+            "list the multipart uploads under the name of a research record",
+            "s3:ListBucketMultipartUploads",
+            bucket,
+            False,
+            {"s3:prefix": (name,)},
+        ),
+    ]
+    for kind in ("research", "canary", "notice", "notice_final"):
+        rows += [
+            lists(f"the name of a {kind} record of a run with {run or 'no'} attempt", f"research/research_abcdef01{run}/{kind}_HAI_6.json", True)
+            for run in ("", "_2", "_99")
+        ]
+    rows += [
+        lists("the name of a replay report, a kind that the scheduler does not read", f"{RESEARCH_FOLDER}replay_HAI_1.json"),
+        lists("a name of another kind", f"{RESEARCH_FOLDER}report_HAI_1.json"),
+        lists("a name that ends like a research record", f"{RESEARCH_FOLDER}my_canary_HAI_1.json"),
+        lists("a research record name in a deeper folder", f"{RESEARCH_FOLDER}deeper/canary_HAI_1.json"),
+        lists("a research record name under folders in the place of the run", "research/a/b/c/d/canary_HAI_1.json"),
+        lists("a longer name than a research record", f"{name}.tmp"),
+        lists("a research record name with a longer type", f"{RESEARCH_FOLDER}canary_HAI_12.json"),
+        lists("a shorter name than a research record", f"{RESEARCH_FOLDER}canary_HAI_"),
+        lists("a research record name of a run ID with seven digits", "research/research_abcdef0/canary_HAI_1.json"),
+        lists("a research record name of a run ID with a three digit attempt", "research/research_abcdef01_100/canary_HAI_1.json"),
+        lists("a research record name of a run ID of the old stamp form", "research/20261101T000000Z-abcdef01/canary_HAI_1.json"),
+        lists("the folder of a research run", RESEARCH_FOLDER),
+        lists("the research records", "research/"),
+        lists("a research record name outside research", f"other/{name}"),
+        lists("a research record name in another bucket", name, resource="arn:aws:s3:::another-bucket"),
+    ]
+    return rows
+
+
 def drift_record_cases() -> list[Case]:
     """A role that may start the drift family also reads the records the drift task published, for the drift DAG's decision. It writes none of them."""
     bucket = f"arn:aws:s3:::{BUCKET}"
@@ -643,6 +707,7 @@ RESOURCES = (
     Resource("lakehouse table file", LAKEHOUSE_FILE, NONE, NONE),
     Resource("the data bucket", f"arn:aws:s3:::{BUCKET}", frozenset({"s3:ListBucket"}) | VERSIONS, NONE),
     Resource("layer run record", LAYER_RUN_RECORD, GET, GET),
+    Resource("table inputs record of a dbt copy", TABLE_INPUTS, GET, GET),
     Resource("auto scaling group of the host", AUTOSCALING_GROUP, NONE, NONE),
     Resource("job log stream", STREAM, frozenset({"logs:GetLogEvents"}), frozenset({"logs:GetLogEvents"})),
     Resource("log stream of another group", STREAM.replace(LOG_GROUP, f"{PROJECT}_mlflow_{ENVIRONMENT}"), NONE, NONE),
@@ -828,6 +893,8 @@ WIDENING_ACTIONS = {
     "ReadLayerRunRecords": ("s3:PutObject", "s3:DeleteObject", "s3:GetObjectVersion"),
     "ReadStagedCodeArchive": ("s3:PutObject", "s3:DeleteObject", "s3:GetObjectVersion"),
     "ListLakehouseVersions": ("s3:ListBucket", "s3:ListBucketMultipartUploads"),
+    "ReadLayerRunLineageRecords": ("s3:PutObject", "s3:DeleteObject", "s3:GetObjectVersion"),
+    "ListResearchRecordNames": ("s3:ListBucketMultipartUploads",),
     "DescribeHostGroup": ("autoscaling:SetDesiredCapacity", "autoscaling:UpdateAutoScalingGroup"),
 }
 
@@ -1040,6 +1107,7 @@ def planted(documents: Role) -> list[tuple[str, str, dict[str, Any]]]:
             replaced(bronze_record, "ReadBronzeRunRecords", Action=["s3:GetObject", "s3:GetObjectVersion"]),
         ),
         *planted_code_runs(documents["code_runs"]),
+        *planted_managed(documents["lineage"]),
     ]
 
 
@@ -1061,6 +1129,31 @@ def planted_code_runs(code_runs: dict[str, Any]) -> list[tuple[str, str, dict[st
             appended(
                 code_runs, {"Sid": "Extra", "Effect": "Allow", "Action": "s3:PutObject", "Resource": f"{bucket}/lakehouse/run_stage/*/inputs/code_run.json"}
             ),
+        ),
+    ]
+
+
+def planted_managed(lineage: dict[str, Any]) -> list[tuple[str, str, dict[str, Any]]]:
+    """Named widenings of the managed policy: the list grant on the names of the research records with a wider name, and a wider read."""
+    wider = {
+        "every_record_under_research": ["research/*"],
+        "every_name_that_ends_like_a_record": ["research/*/*_HAI_?.json"],
+        "a_star_for_the_run": [name.replace("research_????????/", "*/") for name in RESEARCH_RECORD_NAMES],
+        "a_star_for_the_attempt": [name.replace("research_????????_??/", "research_????????*/") for name in RESEARCH_RECORD_NAMES],
+        "a_star_for_the_kind": [*RESEARCH_RECORD_NAMES, "research/research_????????/*_HAI_?.json"],
+        "the_replay_report_too": [*RESEARCH_RECORD_NAMES, "research/research_????????/replay_HAI_?.json"],
+        "a_longer_type": [*RESEARCH_RECORD_NAMES, "research/research_????????/canary_HAI_??.json"],
+        "the_folder_of_a_run": [*RESEARCH_RECORD_NAMES, "research/research_????????/"],
+    }
+    return [
+        *(
+            ("lineage", f"ListResearchRecordNames_{label}", replaced(lineage, "ListResearchRecordNames", Condition={"StringLike": {"s3:prefix": names}}))
+            for label, names in wider.items()
+        ),
+        (
+            "lineage",
+            "ReadLayerRunLineageRecords_every_record_of_a_dbt_copy",
+            replaced(lineage, "ReadLayerRunLineageRecords", Resource=f"arn:aws:s3:::{BUCKET}/metadata/dbt/*"),
         ),
     ]
 
@@ -1110,6 +1203,7 @@ def allowed_grants(families: list[str]) -> list[Grant]:
     staged += (f"{stage}/code_run.json",)
     staged += (f"{stage}/code.tar.gz", f"arn:aws:s3:::{BUCKET}/lakehouse/layer_runs/*")
     staged += (f"arn:aws:s3:::{BUCKET}/drift/*",) if "drift" in named else ()
+    staged += tuple(f"arn:aws:s3:::{BUCKET}/metadata/dbt/{layer}/*/table_inputs.json" for layer in ("silver", "gold", "features"))
     tagged_tasks: Conditions = {"StringEquals": {"aws:ResourceTag/HaiJob": named}}
     return [
         Grant(
@@ -1139,6 +1233,7 @@ def allowed_grants(families: list[str]) -> list[Grant]:
             (f"arn:aws:s3:::{BUCKET}",),
             {"StringLike": {"s3:prefix": ["lakehouse/run_stage/*/inputs/code_run.json", "lakehouse/run_stage/*/inputs/code.sha256"]}},
         ),
+        Grant("s3:ListBucket", (f"arn:aws:s3:::{BUCKET}",), {"StringLike": {"s3:prefix": RESEARCH_RECORD_NAMES}}),
         Grant("s3:ListBucketVersions", (f"arn:aws:s3:::{BUCKET}",), {"StringLike": {"s3:prefix": ["lakehouse/*"]}}),
         Grant("autoscaling:DescribeAutoScalingGroups", ("*",), {"StringEquals": {"aws:RequestedRegion": [REGION]}}),
         Grant("logs:GetLogEvents", (f"arn:aws:logs:{REGION}:{ACCOUNT}:log-group:{LOG_GROUP}:log-stream:*",), {}),
@@ -1209,6 +1304,7 @@ def role_documents(directory: Path, families: list[str]) -> Role:
         "jobs": render(directory / JOBS_TEMPLATE.name, families),
         "records": render(directory / RECORDS_TEMPLATE.name, families),
         "code_runs": render(directory / CODE_RUNS_TEMPLATE.name, families),
+        "lineage": render(directory / LINEAGE_TEMPLATE.name, families),
     }
     if any(family in REQUEST_FILES for family in families):
         documents["requests"] = render(directory / REQUESTS_TEMPLATE.name, families)
@@ -1232,15 +1328,26 @@ def evaluate_role(documents: Role, rows: list[Case]) -> list[dict[str, Any]]:
 
 
 def size_checks(label: str, documents: Role) -> list[dict[str, Any]]:
-    """The aggregate of the inline policies of one role stays under the IAM limit, white space not counted."""
-    size = sum(len(re.sub(r"\s", "", json.dumps(document, separators=(",", ":")))) for document in documents.values())
+    """The aggregate of the inline policies of one role stays under the IAM limit, and each managed policy under the limit of one managed policy, white space
+    not counted."""
+    sizes = {name: len(re.sub(r"\s", "", json.dumps(document, separators=(",", ":")))) for name, document in documents.items()}
+    size = sum(count for name, count in sizes.items() if name not in MANAGED)
     return [
         {
             "case": f"the inline policies of the {label} role fit the IAM aggregate limit",
             "expected": INLINE_LIMIT,
             "observed": size,
             "passed": size <= INLINE_LIMIT,
-        }
+        },
+        *(
+            {
+                "case": f"the managed policy {name} of the {label} role fits the IAM limit of one managed policy",
+                "expected": MANAGED_LIMIT,
+                "observed": sizes[name],
+                "passed": sizes[name] <= MANAGED_LIMIT,
+            }
+            for name in MANAGED
+        ),
     ]
 
 
@@ -1273,7 +1380,8 @@ def verify(output: Path, directory: Path = JOBS_TEMPLATE.parent) -> int:
     train_only = role_documents(directory, ["train"])
     drift = role_documents(directory, DRIFT_FAMILIES)
     stage_only = role_documents(directory, STAGE_FAMILIES)
-    rows = with_empty_context(job_cases() + record_cases() + request_cases() + bronze_record_cases() + code_run_cases()) + matrix_cases()
+    rows = with_empty_context(job_cases() + record_cases() + request_cases() + bronze_record_cases() + code_run_cases() + managed_policy_cases())
+    rows += matrix_cases()
     checks = allowlist_checks("six family", documents, FAMILIES) + allowlist_checks("train only", train_only, ["train"])
     checks += allowlist_checks("six family and drift", drift, DRIFT_FAMILIES)
     checks += allowlist_checks("bronze stage and train", stage_only, STAGE_FAMILIES)
@@ -1312,7 +1420,7 @@ def verify(output: Path, directory: Path = JOBS_TEMPLATE.parent) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--policy-directory", type=Path, default=JOBS_TEMPLATE.parent, help="The folder with the four launch policy templates to inspect.")
+    parser.add_argument("--policy-directory", type=Path, default=JOBS_TEMPLATE.parent, help="The folder with the launch policy templates to inspect.")
     arguments = parser.parse_args()
     return verify(arguments.output, arguments.policy_directory)
 

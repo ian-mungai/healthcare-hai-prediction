@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import secrets
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -21,7 +22,7 @@ MAX_ATTEMPT = 99
 # The retry period is days 2 and 3 of the month (owner, Nov 16 2026, 9:06 AM PST); a retry run ID ends in its day of the month.
 RETRY_FIRST_DAY = 2
 RETRY_LAST_DAY = 3
-CHAIN_STEPS = ("canary_deploy", "canary", "promote", "release", "stable_deploy", "notice")
+CHAIN_STEPS = ("canary_deploy", "canary", "promote", "release", "stable_deploy", "notice", "notice_final")
 # The first DAG runs every other DAG of one pipeline run (owner, Nov 18 2026). Its name is these two constants: its run ID name and its DAG id.
 PIPELINE_RUN = "pipeline"
 PIPELINE_DAG = f"{PIPELINE_RUN}_dag"
@@ -95,6 +96,114 @@ def model_run_pattern(name: str, model: str) -> str:
     if name not in MODEL_QUALIFIED or model not in MODEL_NAMES:
         raise ValueError(f"a model run name is one of {', '.join(MODEL_QUALIFIED)} and a model one of {', '.join(MODEL_NAMES)}")
     return f"{name}_{re.escape(MODEL_NAMES[model])}_{HEX_DIGITS}{ATTEMPT_TAIL}"
+
+
+ERROR_CODE = re.compile(r"[A-Za-z0-9.]{1,64}")
+
+
+# The error codes with which S3 itself answers that a key is absent, and that the condition of a write does not hold.
+ABSENT = ("NoSuchKey",)
+CONDITION_REFUSED = ("PreconditionFailed", "ConditionalRequestConflict")
+# The most pages that one listing reads, and what a page that fails the one comparison of ``list_names`` is called.
+LIST_PAGES = 50
+PAGE_REFUSED = "a page whose KeyCount, Contents, IsTruncated and NextContinuationToken do not agree with each other, with the prefix or with an earlier page"
+ANY_NAME = re.compile(r"(?s).*")
+
+
+class NoAnswer(Exception):
+    """A call of a service gave no checked answer: the service refused it, the transport or the client failed, or the answer lacks a field. Nobody knows
+    then whether a write landed. ``refusal`` is the error code that the service itself answered, when it is a short identifier, and None for every other
+    failure, so the name of a failure is never read as an answer. ``code`` is that code or else the type of the failure or the missing field. The message
+    names the operation and ``code``. It holds no text of the network."""
+
+    def __init__(self, operation: str, cause: Exception | str) -> None:
+        response = getattr(cause, "response", None)
+        error = response.get("Error") if isinstance(response, dict) else None
+        code = error.get("Code") if isinstance(error, dict) else None
+        self.refusal = code if isinstance(code, str) and ERROR_CODE.fullmatch(code) else None
+        self.code = self.refusal or (cause if isinstance(cause, str) else type(cause).__name__)
+        super().__init__(f"the call {operation} ({self.code}) failed")
+
+
+def answered(operation: str, call: Callable[..., Any], *needs: str, **arguments: Any) -> dict[str, Any]:
+    """Call a service and return its answer. Each field in ``needs`` is checked: ``Body`` is read here and is bytes, every other one is text that is not
+    empty. Whatever fails while the call or the read of the body runs raises ``NoAnswer``, and so does an answer that lacks a needed field. This is the one
+    place that decides it, so no caller lists the forms of a failure."""
+    try:
+        answer = dict(call(**arguments) or {})
+        if "Body" in needs:
+            answer["Body"] = answer["Body"].read()
+    except Exception as error:
+        raise NoAnswer(operation, error) from None
+    for name in needs:
+        if not isinstance(answer.get(name), bytes if name == "Body" else str) or answer[name] == "":
+            raise NoAnswer(operation, f"no {name}")
+    return answer
+
+
+def read_object(client: Any, bucket: str, key: str, *needs: str) -> dict[str, Any] | None:
+    """The answer of the read of one object, with its body as bytes, or None when S3 itself answers that the key is absent. Every other failure raises
+    ``NoAnswer``: a read that failed is never an absent key."""
+    try:
+        return answered("GetObject", client.get_object, "Body", *needs, Bucket=bucket, Key=key)
+    except NoAnswer as error:
+        if error.refusal in ABSENT:
+            return None
+        raise
+
+
+def write_object(client: Any, bucket: str, key: str, body: bytes, **arguments: Any) -> bool:
+    """Write one JSON object. False when S3 itself refuses the condition of the write. Every other failure raises ``NoAnswer``."""
+    try:
+        answered("PutObject", client.put_object, Bucket=bucket, Key=key, Body=body, ContentType="application/json", **arguments)
+    except NoAnswer as error:
+        if error.refusal in CONDITION_REFUSED:
+            return False
+        raise
+    return True
+
+
+def list_names(client: Any, bucket: str, prefix: str, form: re.Pattern[str]) -> list[re.Match[str]]:
+    """The names under a prefix, in listing order, each as the match of ``form`` with what follows the prefix in its key. One comparison decides each page:
+    it counts as many keys as it names, every key lies under the prefix and has a name of the form, and it either ends the listing and names no next page
+    or goes on and names a next page that no earlier page named. Every other page, a call that fails and a listing of more than ``LIST_PAGES`` pages raise
+    ``NoAnswer``, whose text names the call and never a key: a listing that is not whole is never a shorter or an empty one."""
+    found: list[re.Match[str]] = []
+    tokens: list[str] = []
+    for _ in range(LIST_PAGES):
+        page = answered("ListObjectsV2", client.list_objects_v2, Bucket=bucket, Prefix=prefix, **({"ContinuationToken": tokens[-1]} if tokens else {}))
+        try:
+            keys = [entry["Key"] for entry in page.get("Contents", [])]
+            names = [form.fullmatch(key[len(prefix) :]) if key.startswith(prefix) else None for key in keys]
+            token, last = page.get("NextContinuationToken"), page["IsTruncated"] is False
+            more = page["IsTruncated"] is True and isinstance(token, str) and token != "" and token not in tokens
+            whole = page["KeyCount"] == len(keys) and None not in names and (last if token is None else more)
+        except Exception:
+            whole = False
+        if not whole:
+            raise NoAnswer("ListObjectsV2", PAGE_REFUSED)
+        found += [name for name in names if name]
+        if last:
+            return found
+        tokens.append(str(token))
+    raise NoAnswer("ListObjectsV2", f"more than {LIST_PAGES} pages")
+
+
+def key_listed(client: Any, bucket: str, key: str) -> bool:
+    """Whether a listing with ``key`` as its prefix names exactly that key. A role that may list the name of a record reads the record only after this
+    says that it is there, so nothing rests on what S3 answers for the read of an absent key. A key that goes on after ``key`` is another object and not the
+    record. A listing that is refused or not whole raises ``NoAnswer`` (``list_names``): it is never an absent key."""
+    return any(name.group() == "" for name in list_names(client, bucket, key, ANY_NAME))
+
+
+def json_object(body: bytes) -> dict[str, Any] | None:
+    """The JSON object that a stored body holds, or None when it holds none. Whatever the parse raises is that one answer, so a body that cannot be read
+    is a record that is present and not readable, and never an absent one or an error of the parser."""
+    try:
+        document = json.loads(body)
+    except Exception:
+        return None
+    return document if isinstance(document, dict) else None
 
 
 @dataclass(frozen=True)
@@ -302,8 +411,8 @@ def research_dag_run_id(training_run: str) -> str:
 
 
 # The records of one infection type that the research run and the steps after it store, under ``research/<research run>/<kind>_<type>.json`` in the data
-# bucket: the research record, the replay report of its canary, the canary check's result and the owner notice's receipt.
-RECORD_KINDS = ("research", "replay", "canary", "notice")
+# bucket: the research record, the replay report of its canary, the canary check's result and the receipts of the open owner notice and of the last one.
+RECORD_KINDS = ("research", "replay", "canary", "notice", "notice_final")
 
 
 def record_key(kind: str, research_run: str, hai_type: str) -> str:
@@ -705,8 +814,47 @@ CHAIN_PARAMETER_KEYS = {
     "canary_check": {"research_run", "hai_type", "mlflow"},
     "owner_notice": {"research_run", "hai_type", "outcome", "mlflow"},
 }
-PROMOTION_OUTCOMES = ("promoted", "promoted_not_rolled_out", "held", "rolled_back")
+PROMOTION_OUTCOMES = ("promoted", "promoted_not_rolled_out", "promotion_unfinished", "promotion_failed", "held", "held_canary_not_ended")
+NOTICE_KINDS = ("notice", "notice_final")  # the owner notice of a chain that can still change, and the last one, of a chain that has ended
+# How often the task ``close`` of ``research_dag`` runs again while a promotion chain has not ended, and how far apart. Together the retries cover the longest
+# life of a canary (``canary_ttl_hours`` of the job table), after which a check that never ran holds the challenger.
+CLOSE_RETRIES, CLOSE_RETRY_DELAY = 6, timedelta(minutes=20)
 SERVE_MODES = ("canary", "stable")
+STABLE_DEPLOY_TASK = "stable_deploy"  # the task of ``model_promotion_dag`` that deploys the version the Production alias names
+
+
+def research_challenger(document: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The challenger that a research record names, or None for a type without one: the research action stores that as a null in the field ``challenger``
+    of the object ``promotion``. Every other record is refused: a ``promotion`` that is no object or lacks the field, and a challenger that is not a
+    promotable model with a version. The text of the refusal follows the name of the record."""
+    promotion = document.get("promotion")
+    if not isinstance(promotion, dict) or "challenger" not in promotion:
+        raise ValueError("names no promotion object with a challenger field")
+    challenger = promotion["challenger"]
+    if challenger is None:
+        return None
+    version = challenger.get("version") if isinstance(challenger, dict) else None
+    if not isinstance(challenger, dict) or challenger.get("model") not in PROMOTION_MODELS or not isinstance(version, str) or not version:
+        raise ValueError("names a challenger that is not a promotable model and version")
+    return challenger
+
+
+def notice_receipt(kind: str, document: Mapping[str, Any]) -> tuple[str, bool]:
+    """The outcome in the stored receipt of a notice of ``kind`` and whether that notice was the last one of its chain. A malformed receipt is refused.
+
+    A receipt of schema 1 holds no ``final``. It is the first notice of its chain, and the last one too when its outcome is promoted or held."""
+    schema, outcome, final = document.get("schema"), document.get("outcome"), document.get("final")
+    if outcome not in PROMOTION_OUTCOMES:
+        raise ValueError("names no outcome of a chain")
+    if type(schema) is not int or schema not in (1, 2):
+        raise ValueError("has another schema than 1 or 2")
+    if schema == 1:
+        if kind != "notice" or "final" in document:
+            raise ValueError("is of schema 1, which only the first notice of a chain has, and it holds no final")
+        return str(outcome), outcome in ("promoted", "held")
+    if final is not (kind == "notice_final"):
+        raise ValueError(f"does not say whether it is the last notice as a receipt of {kind} does")
+    return str(outcome), bool(final)
 
 
 def serving_parameters_for(raw: Any) -> dict[str, str]:

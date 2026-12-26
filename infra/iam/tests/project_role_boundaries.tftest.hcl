@@ -1234,16 +1234,32 @@ run "every_grant_roles" {
       length(aws_iam_role_policy.job_writer_features_feast) == 1 &&
       length([for policy in output.project_role_policies : policy if policy.role == "example_project_airflow_launch_task_dev" && jsondecode(policy.policy) == {
         Version = "2012-10-17"
-        Statement = [{
-          Sid    = "ReadLayerRunLineageRecords"
-          Effect = "Allow"
-          Action = "s3:GetObject"
-          Resource = [
-            "arn:aws:s3:::example-data-bucket/metadata/dbt/silver/*/table_inputs.json",
-            "arn:aws:s3:::example-data-bucket/metadata/dbt/gold/*/table_inputs.json",
-            "arn:aws:s3:::example-data-bucket/metadata/dbt/features/*/table_inputs.json",
-          ]
-        }]
+        Statement = [
+          {
+            Sid    = "ReadLayerRunLineageRecords"
+            Effect = "Allow"
+            Action = "s3:GetObject"
+            Resource = [
+              "arn:aws:s3:::example-data-bucket/metadata/dbt/silver/*/table_inputs.json",
+              "arn:aws:s3:::example-data-bucket/metadata/dbt/gold/*/table_inputs.json",
+              "arn:aws:s3:::example-data-bucket/metadata/dbt/features/*/table_inputs.json",
+            ]
+          },
+          {
+            Sid      = "ListResearchRecordNames"
+            Effect   = "Allow"
+            Action   = "s3:ListBucket"
+            Resource = "arn:aws:s3:::example-data-bucket"
+            Condition = {
+              StringLike = {
+                "s3:prefix" = flatten([
+                  for kind in ["research", "canary", "notice", "notice_final"] :
+                  [for run in ["research_????????", "research_????????_?", "research_????????_??"] : "research/${run}/${kind}_HAI_?.json"]
+                ])
+              }
+            }
+          },
+        ]
       }]) == 1 &&
       length(aws_iam_role_policy.job_writer_layer_upload) == 2 &&
       length(aws_iam_role_policy.model_api_prediction_writes) == 1 &&

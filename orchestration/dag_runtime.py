@@ -42,6 +42,8 @@ from orchestration.interface import SubmissionRequest
 from orchestration.training_contract import (
     AWAIT_ALONE_TASK,
     CHOOSE_SLOT_TASK,
+    CLOSE_RETRIES,
+    CLOSE_RETRY_DELAY,
     DAG_PARAM_DEFAULTS,
     DAGS,
     FEATURE_DAGS,
@@ -53,6 +55,7 @@ from orchestration.training_contract import (
     PIPELINE_STAGE_DAGS,
     RESEARCH_MODELS,
     SCOPE_KEYS,
+    STABLE_DEPLOY_TASK,
     TRAINING_SLOTS,
     compose_run_id,
     drift_attempt_of,
@@ -88,7 +91,9 @@ SELECTIONS = {"pin_silver": "silver_snapshot_run", "pin_gold": "gold_snapshot_ru
 MODEL_SELECTIONS = {"pin_gold": "base_snapshot_run"}
 # The serving deployment's form names the research run whose record names the candidate of a canary.
 SERVING_DAG = "serving_deploy_dag"
-SERVING_SELECTIONS = {"serve_deploy": "research_run"}
+SERVE_TEMPLATE = "serve_deploy"
+PROMOTION_DAG = "model_promotion_dag"
+SERVING_SELECTIONS = {SERVE_TEMPLATE: "research_run"}
 # The drift check reads one model run's published set: its form names that run, and the check's job needs the features job of that run to have passed.
 DRIFT_DAG = "drift_monitoring_dag"
 DRIFT_SELECTIONS = {"drift_run": "features_run"}
@@ -102,7 +107,7 @@ CHAIN_TASKS = ("preflight", "job", "evidence")
 # The step of the Run 3 publisher: its DAG form names the run kind and the capture root, and the launch checks them.
 PUBLISHER_TEMPLATE = "publisher_run"
 RETRY_DAG = "ingestion_retry_dag"
-RESEARCH_TASKS = ("ready", "research", "chain")
+RESEARCH_TASKS = ("ready", "research", "chain", "close")
 # The module that launches a step, and the environment setting that names the pool of host jobs.
 LAUNCH_MODULE = "orchestration.airflow_steps"
 POOL_SETTING = "HAI_LAUNCH_POOL"
@@ -622,8 +627,10 @@ class ModelRoute:
             started = task_outcome(self.dag, self.run, "trigger_research")
             if started in STARTED:
                 self.move("research", RESEARCH_DAG, research_dag_run_id(self.run))
-            elif started == "skipped":
+            elif started == "skipped" and self.model not in RESEARCH_MODELS:
                 self.finish("done", "the model starts no research")
+            elif started == "skipped":
+                self.finish("failed", f"training run {self.run} started no research, and research waits for its model (trigger_research is skipped)")
             else:
                 self.finish("failed", f"training run {self.run} did not say whether it started research (trigger_research is {started})")
         else:
@@ -932,6 +939,9 @@ def step_request(template: str, context: dict[str, Any]) -> SubmissionRequest:
         if params.get("research_attempt", 1) != 1:  # attempt 1 is the default and is never sent, so the first research run keeps its parameters
             raw["research_attempt"] = params["research_attempt"]
         training = parameters_for(RESEARCH_DAG, raw, LAUNCH_LANES)  # the research step runs on AWS: mlflow=local is refused by name
+    elif instance.dag_id == PROMOTION_DAG and template == SERVE_TEMPLATE:
+        training = serving_parameters_for({"hai_type": params["hai_type"], "deploy_mode": "stable"})
+        mode = "real"
     elif instance.dag_id == SERVING_DAG:
         training = serving_parameters_for({name: params[name] for name in ("hai_type", "deploy_mode")})  # a closed request: no version and no share
     elif instance.dag_id in DAGS:
@@ -941,7 +951,7 @@ def step_request(template: str, context: dict[str, Any]) -> SubmissionRequest:
             else ("hai_type", "model_version", "mlflow")
         )
         raw = {name: params[name] for name in names}
-        if instance.dag_id == "model_promotion_dag":
+        if instance.dag_id == PROMOTION_DAG:
             raw["promotion_mode"] = mode
             mode = "real"
         training = parameters_for(instance.dag_id, raw, LAUNCH_LANES)  # every step runs on AWS: mlflow=local is refused by name
@@ -1013,6 +1023,11 @@ class JobLineage:
     def built(self, operator: Any) -> None:
         self.launch = operator
 
+    def forward_from(self, operator: Any) -> None:
+        """Give the task's operator these hooks."""
+        operator.get_openlineage_facets_on_complete = self.get_openlineage_facets_on_complete
+        operator.get_openlineage_facets_on_failure = self.get_openlineage_facets_on_failure
+
     def get_openlineage_facets_on_complete(self, task_instance: Any) -> Any:
         return None if self.launch is None else self.launch.get_openlineage_facets_on_complete(task_instance)
 
@@ -1020,9 +1035,25 @@ class JobLineage:
         return None if self.launch is None else self.launch.get_openlineage_facets_on_failure(task_instance)
 
 
-def build_job_chain(template: str, asset: str | None = None, family: str | None = None) -> Any:
+def build_stable_deploy() -> Any:
+    """Create the task that launches the serve job for the version that the Production alias names now, alone, and return its operator. It checks the launch
+    record of the job itself, so a deployment that failed fails the task."""
+    lineage = JobLineage()
+
+    @task(task_id=STABLE_DEPLOY_TASK, retries=0, execution_timeout=STEP_TIMEOUT, **pool_settings("serve"))
+    def stable_deploy() -> Any:
+        collapsed_step("job", SERVE_TEMPLATE, lineage.built)
+        return collapsed_step("evidence", SERVE_TEMPLATE)
+
+    operator = stable_deploy().operator
+    lineage.forward_from(operator)
+    return operator
+
+
+def build_job_chain(template: str, asset: str | None = None, family: str | None = None, deploys: bool = False) -> Any:
     """Create preflight, job, evidence and gate for the job that ``template`` names and return the gate operator. The gate carries ``asset``. ``family`` is
-    the host family the DAG launches in when it is not the job's own (a model set's); it sets the slots of the job task."""
+    the host family the DAG launches in when it is not the job's own (a model set's); it sets the slots of the job task. With ``deploys`` the evidence is
+    followed by the stable deployment (``build_stable_deploy``), which the gate then needs as well."""
 
     @task(task_id="preflight", retries=0, execution_timeout=PREFLIGHT_TIMEOUT)
     def preflight() -> str:
@@ -1040,16 +1071,20 @@ def build_job_chain(template: str, asset: str | None = None, family: str | None 
 
     @task(task_id="gate", trigger_rule=TriggerRule.ALL_DONE, retries=0, execution_timeout=CHECK_TIMEOUT, outlets=[Asset(asset)] if asset else [])
     def gate() -> str:
-        states = task_states(CHAIN_TASKS)
+        states = task_states((*CHAIN_TASKS, STABLE_DEPLOY_TASK) if deploys else CHAIN_TASKS)
         failures = [name for name, state in states.items() if state != "success"]
         if failures:
             raise RuntimeError(f"the job gate rejected the run: {', '.join(f'{name} {states[name]}' for name in failures)}")
         return "accepted"
 
-    first, launched, found, last = preflight().operator, job().operator, evidence().operator, gate().operator
-    launched.get_openlineage_facets_on_complete = lineage.get_openlineage_facets_on_complete
-    launched.get_openlineage_facets_on_failure = lineage.get_openlineage_facets_on_failure
-    first >> launched >> found >> last
+    first, launched, found = preflight().operator, job().operator, evidence().operator
+    lineage.forward_from(launched)
+    first >> launched >> found
+    before = build_stable_deploy() if deploys else found
+    if deploys:
+        found >> before
+    last = gate().operator
+    before >> last
     return last
 
 
@@ -1152,16 +1187,18 @@ def research_request() -> SubmissionRequest:
 
 
 def build_research_tasks() -> Any:
-    """Create ready, research, chain and gate for ``research_dag`` and return the gate operator.
+    """Create ready, research, chain, close and gate for ``research_dag`` and return the gate operator.
 
     ``ready`` launches nothing: it ends skipped, not failed, until m1, m2, m4 and m6 each have a passed training launch on the base run in the launch store,
     and every task after it is then skipped too, so neither research nor promotion runs before m6 passed. Then it fails by name when the claim of any of the
     four launches records another scope than the request, or none (``research_scope_problem``), so no research run is bound to one model's types. Last it
     ends skipped, naming them, when the features run of any of the four sets on the base run records another base run, or none, as the base run it read
     (``publication_problems``, never the run ID). It reads nothing from Airflow run settings. ``research`` is the one-job step of the promote family (its
-    preflight and launch run in the one task, joined by a retry). ``chain`` runs the promotion chain of each infection type that has a challenger
-    (``promotion_chain``). Its release step launches the features job, which needs the whole job room, so the chain holds every pool slot. ``gate`` runs
-    after a failure too and fails the DAG run unless the three passed, or every one was skipped.
+    preflight and launch run in the one task, joined by a retry). ``chain`` runs the forward steps of the promotion chain of each infection type that has
+    a challenger, and ``close`` ends each chain by what is stored (``promotion_chain``): it runs after a failed or killed ``chain`` too, and is skipped
+    unless ``research`` passed. It is the only task that Airflow retries, and only while a chain has not ended. Each of the two can launch the release,
+    which is the features job and needs the whole job room, so each holds every pool slot. ``gate`` waits for the last attempt of ``close``, runs after a
+    failure too and fails the DAG run unless the four passed, or every one was skipped.
     """
 
     @task(task_id="ready", retries=0, execution_timeout=CHECK_TIMEOUT)
@@ -1192,6 +1229,25 @@ def build_research_tasks() -> Any:
     def chain() -> str:
         return str(launch_module().research_chain_step(research_request(), get_current_context()))
 
+    @task(
+        task_id="close",
+        trigger_rule=TriggerRule.ALL_DONE,
+        retries=CLOSE_RETRIES,
+        retry_delay=CLOSE_RETRY_DELAY,
+        execution_timeout=STEP_TIMEOUT,
+        **pool_settings("features"),
+    )
+    def close() -> str:
+        from airflow.sdk.exceptions import AirflowFailException, AirflowSkipException
+
+        if task_states(("research",))["research"] != "success":
+            raise AirflowSkipException("research did not pass, so there is no chain to close")
+        steps = launch_module()
+        try:
+            return str(steps.research_close_step(research_request(), get_current_context()))
+        except steps.ChainFailed as error:
+            raise AirflowFailException(str(error)) from None
+
     @task(task_id="gate", trigger_rule=TriggerRule.ALL_DONE, retries=0, execution_timeout=CHECK_TIMEOUT)
     def gate() -> str:
         states = task_states(RESEARCH_TASKS)
@@ -1202,8 +1258,8 @@ def build_research_tasks() -> Any:
             raise RuntimeError(f"the research gate rejected the run: {', '.join(f'{name} {states[name]}' for name in failures)}")
         return "accepted"
 
-    first, researched, chained, last = ready().operator, research().operator, chain().operator, gate().operator
-    first >> researched >> chained >> last
+    first, researched, chained, closed, last = ready().operator, research().operator, chain().operator, close().operator, gate().operator
+    first >> researched >> chained >> closed >> last
     return last
 
 

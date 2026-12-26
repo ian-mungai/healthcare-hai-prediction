@@ -1,0 +1,116 @@
+# promtool fixtures of the rollback alert of ../grafana/provisioning/alerting/rules_models.yml. Grafana raises the alert of a type when the query gives 1.
+# The Pushgateway keeps the group of the last finished promote job of a type, so the age of its push decides: a rollback counts for 15 minutes.
+# push_time_seconds is the Pushgateway's own series. It has the labels of the group only, so the infection type is in job_type and there is no hai_type.
+# Native promtool is the authority for what the query returns; run it as a heavy run:
+#   promtool test rules monitoring/promtool/model_alerts_test.yml
+# in the pinned prom/prometheus image (infra/services/images.json) with this folder mounted read only. The case
+# training_the_rollback_alert_is_on_for_15_minutes binds each evaluation to the query of the rule.
+evaluation_interval: 1m
+tests:
+- name: fires_for_15_minutes_after_each_rollback
+  interval: 1m
+  input_series:
+  - series: push_time_seconds{job="promote",phase="promote",job_type="HAI_1",outcome="succeeded"}
+    values: _x10 600+0x49 3600+0x59
+  - series: hai_promotion_executed{job="promote",phase="promote",job_type="HAI_1",outcome="succeeded",hai_type="HAI_1",action="rollback"}
+    values: _x10 1+0x109
+  promql_expr_test:
+  - expr: max by (hai_type) (hai_promotion_executed{action="rollback"} * on (job, phase, model_set, job_type, outcome) group_left () ((time() - push_time_seconds) < bool 900))
+    eval_time: 9m
+  - expr: max by (hai_type) (hai_promotion_executed{action="rollback"} * on (job, phase, model_set, job_type, outcome) group_left () ((time() - push_time_seconds) < bool 900))
+    eval_time: 10m
+    exp_samples:
+    - labels: '{hai_type="HAI_1"}'
+      value: 1
+  - expr: max by (hai_type) (hai_promotion_executed{action="rollback"} * on (job, phase, model_set, job_type, outcome) group_left () ((time() - push_time_seconds) < bool 900))
+    eval_time: 24m
+    exp_samples:
+    - labels: '{hai_type="HAI_1"}'
+      value: 1
+  - expr: max by (hai_type) (hai_promotion_executed{action="rollback"} * on (job, phase, model_set, job_type, outcome) group_left () ((time() - push_time_seconds) < bool 900))
+    eval_time: 25m
+    exp_samples:
+    - labels: '{hai_type="HAI_1"}'
+      value: 0
+  - expr: max by (hai_type) (hai_promotion_executed{action="rollback"} * on (job, phase, model_set, job_type, outcome) group_left () ((time() - push_time_seconds) < bool 900))
+    eval_time: 59m
+    exp_samples:
+    - labels: '{hai_type="HAI_1"}'
+      value: 0
+  - expr: max by (hai_type) (hai_promotion_executed{action="rollback"} * on (job, phase, model_set, job_type, outcome) group_left () ((time() - push_time_seconds) < bool 900))
+    eval_time: 60m
+    exp_samples:
+    - labels: '{hai_type="HAI_1"}'
+      value: 1
+  - expr: max by (hai_type) (hai_promotion_executed{action="rollback"} * on (job, phase, model_set, job_type, outcome) group_left () ((time() - push_time_seconds) < bool 900))
+    eval_time: 74m
+    exp_samples:
+    - labels: '{hai_type="HAI_1"}'
+      value: 1
+  - expr: max by (hai_type) (hai_promotion_executed{action="rollback"} * on (job, phase, model_set, job_type, outcome) group_left () ((time() - push_time_seconds) < bool 900))
+    eval_time: 75m
+    exp_samples:
+    - labels: '{hai_type="HAI_1"}'
+      value: 0
+  - expr: max by (hai_type) (hai_promotion_executed{action="rollback"} * on (job, phase, model_set, job_type, outcome) group_left () ((time() - push_time_seconds) < bool 900))
+    eval_time: 110m
+    exp_samples:
+    - labels: '{hai_type="HAI_1"}'
+      value: 0
+- name: a_promotion_stays_silent
+  interval: 1m
+  input_series:
+  - series: push_time_seconds{job="promote",phase="promote",job_type="HAI_1",outcome="succeeded"}
+    values: _x10 600+0x29
+  - series: hai_promotion_executed{job="promote",phase="promote",job_type="HAI_1",outcome="succeeded",hai_type="HAI_1",action="promote"}
+    values: _x10 1+0x29
+  promql_expr_test:
+  - expr: max by (hai_type) (hai_promotion_executed{action="rollback"} * on (job, phase, model_set, job_type, outcome) group_left () ((time() - push_time_seconds) < bool 900))
+    eval_time: 11m
+  - expr: max by (hai_type) (hai_promotion_executed{action="rollback"} * on (job, phase, model_set, job_type, outcome) group_left () ((time() - push_time_seconds) < bool 900))
+    eval_time: 30m
+- name: a_promotion_soon_after_a_rollback_ends_the_alert
+  interval: 1m
+  input_series:
+  - series: push_time_seconds{job="promote",phase="promote",job_type="HAI_1",outcome="succeeded"}
+    values: _x10 600+0x4 900+0x29
+  - series: hai_promotion_executed{job="promote",phase="promote",job_type="HAI_1",outcome="succeeded",hai_type="HAI_1",action="rollback"}
+    values: _x10 1+0x4 stale
+  - series: hai_promotion_executed{job="promote",phase="promote",job_type="HAI_1",outcome="succeeded",hai_type="HAI_1",action="promote"}
+    values: _x15 1+0x29
+  promql_expr_test:
+  - expr: max by (hai_type) (hai_promotion_executed{action="rollback"} * on (job, phase, model_set, job_type, outcome) group_left () ((time() - push_time_seconds) < bool 900))
+    eval_time: 14m
+    exp_samples:
+    - labels: '{hai_type="HAI_1"}'
+      value: 1
+  - expr: max by (hai_type) (hai_promotion_executed{action="rollback"} * on (job, phase, model_set, job_type, outcome) group_left () ((time() - push_time_seconds) < bool 900))
+    eval_time: 16m
+- name: a_rollback_pushed_days_ago_stays_silent
+  interval: 1h
+  input_series:
+  - series: push_time_seconds{job="promote",phase="promote",job_type="HAI_1",outcome="succeeded"}
+    values: 0+0x72
+  - series: hai_promotion_executed{job="promote",phase="promote",job_type="HAI_1",outcome="succeeded",hai_type="HAI_1",action="rollback"}
+    values: 1+0x72
+  - series: push_time_seconds{job="promote",phase="promote",job_type="HAI_1",outcome="failed"}
+    values: _x71 255600+0x2
+  - series: push_time_seconds{job="promote",phase="promote",job_type="HAI_2",outcome="succeeded"}
+    values: _x71 255600+0x2
+  - series: hai_promotion_executed{job="promote",phase="promote",job_type="HAI_2",outcome="succeeded",hai_type="HAI_2",action="rollback"}
+    values: _x71 1+0x2
+  promql_expr_test:
+  - expr: max by (hai_type) (hai_promotion_executed{action="rollback"} * on (job, phase, model_set, job_type, outcome) group_left () ((time() - push_time_seconds) < bool 900))
+    eval_time: 71h
+    exp_samples:
+    - labels: '{hai_type="HAI_1"}'
+      value: 0
+    - labels: '{hai_type="HAI_2"}'
+      value: 1
+  - expr: max by (hai_type) (hai_promotion_executed{action="rollback"} * on (job, phase, model_set, job_type, outcome) group_left () ((time() - push_time_seconds) < bool 900))
+    eval_time: 72h
+    exp_samples:
+    - labels: '{hai_type="HAI_1"}'
+      value: 0
+    - labels: '{hai_type="HAI_2"}'
+      value: 0

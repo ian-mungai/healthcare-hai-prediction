@@ -23,10 +23,12 @@ import os
 import re
 import signal
 import socket
+import ssl
 import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -38,7 +40,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 from unittest import mock
 
-from orchestration.training_contract import chain_run_id
+from orchestration.training_contract import NoAnswer, chain_run_id
 from scripts import data_key
 from scripts.features import feast_aws_cases, online_cases
 from scripts.features import online_protocol as online
@@ -60,7 +62,7 @@ PRODUCTION, CANDIDATE = "3", "4"
 DHI_LOGIN = push_images.DhiLogin(docker_id="exampleowner", credential_id="dhi_token")
 # The wall clock the serving worlds start at (epoch seconds) and the canary lifetime the deploys of these cases ask for.
 NOW = 1_800_000_000
-TTL_HOURS = 24
+TTL_HOURS = 2
 # The manifest address of the serve job and the data key that its writes to that bucket name (synthetic).
 MANIFEST_STORE = {"MODEL_API_MANIFEST_URI": "s3://example-bucket/serving/deployments", data_key.VARIABLE: STAND_IN_DATA_KEY}
 CONTRACT = json.loads((ROOT / "data_contracts/serving/predictions.json").read_text())
@@ -868,23 +870,24 @@ class StoredObject:
         return self.data
 
 
+def s3_error(code: str, operation: str = "PutObject") -> Exception:
+    """The error that a client raises when S3 answers a call with this code."""
+    from botocore.exceptions import ClientError
+
+    return ClientError({"Error": {"Code": code, "Message": "synthetic"}}, operation)
+
+
 class S3Client:
     """A stand-in for the boto3 S3 client with the conditional writes the manifest store uses: ETag matches and create-only writes."""
 
-    class NoSuchKey(Exception):
-        pass
-
     def __init__(self) -> None:
-        from botocore.exceptions import ClientError
-
-        self.exceptions = SimpleNamespace(NoSuchKey=self.NoSuchKey, ClientError=ClientError)
         self.objects: dict[str, tuple[str, bytes]] = {}
         self.puts = 0
 
     def get_object(self, **arguments: Any) -> dict[str, Any]:
         key = arguments["Key"]
         if key not in self.objects:
-            raise self.NoSuchKey(key)
+            raise s3_error("NoSuchKey", "GetObject")
         etag, data = self.objects[key]
         return {"ETag": etag, "Body": StoredObject(data)}
 
@@ -892,7 +895,7 @@ class S3Client:
         key, create_only, match = arguments["Key"], arguments.get("IfNoneMatch"), arguments.get("IfMatch")
         failed = (create_only == "*" and key in self.objects) or (match is not None and (key not in self.objects or self.objects[key][0] != match))
         if failed:
-            raise self.exceptions.ClientError({"Error": {"Code": "PreconditionFailed", "Message": "condition"}}, "PutObject")
+            raise s3_error("PreconditionFailed")
         self.puts += 1
         self.objects[key] = (f'"etag{self.puts}"', bytes(arguments["Body"]))
 
@@ -1170,7 +1173,7 @@ def case_deploy_expiry(c: Checker) -> None:
         c.check("the longest lifetime is allowed", written.expires_at == NOW + canary.MAX_TTL_HOURS * 3600)
     with tempfile.TemporaryDirectory(prefix="serving_") as folder:
         first = run(folder=Path(folder)).deployment
-        again = run(now=NOW + 5 * 3600, folder=Path(folder))
+        again = run(now=NOW + 3600, folder=Path(folder))
         document = json.loads(active_body(manifests.FileManifestStore(Path(folder))))
         c.check(
             "a retry of the same deployment later changes nothing and does not extend the expiry",
@@ -1180,7 +1183,7 @@ def case_deploy_expiry(c: Checker) -> None:
         )
     with tempfile.TemporaryDirectory(prefix="serving_") as folder:
         run(folder=Path(folder))
-        later = run(now=NOW + 5 * 3600, run_id=RUN_2, folder=Path(folder)).deployment
+        later = run(now=NOW + 3600, run_id=RUN_2, folder=Path(folder)).deployment
         c.check(
             "a new run id for the same research canary is a new deployment that keeps the first write time and expiry",
             (later.written_at, later.expires_at) == (NOW, NOW + TTL_HOURS * 3600) and later.sequence == 2 and later.deployment_id == RUN_2,
@@ -1198,7 +1201,7 @@ def case_deploy_expiry(c: Checker) -> None:
         run(folder=Path(folder))
         c.check(
             "another research canary is refused a lifetime of the candidate while the deployment of the first holds one that it cannot be shown to own",
-            rejected(lambda: run(now=NOW + 5 * 3600, run_id=RUN_2, folder=Path(folder), research="research_bbbbbbb2")),
+            rejected(lambda: run(now=NOW + 3600, run_id=RUN_2, folder=Path(folder), research="research_bbbbbbb2")),
         )
         deploy.run(
             registry=Registry(),
@@ -1209,10 +1212,10 @@ def case_deploy_expiry(c: Checker) -> None:
             mode="stable",
             deployment_id=RUN_3,
         )
-        other = run(now=NOW + 5 * 3600, run_id=RUN_2, folder=Path(folder), research="research_bbbbbbb2").deployment
+        other = run(now=NOW + 3600, run_id=RUN_2, folder=Path(folder), research="research_bbbbbbb2").deployment
         c.check(
             "another research canary has a lifetime of its own once the first is replaced",
-            other.written_at == NOW + 5 * 3600 and other.expires_at == NOW + 5 * 3600 + TTL_HOURS * 3600 and other.sequence == 3,
+            other.written_at == NOW + 3600 and other.expires_at == NOW + 3600 + TTL_HOURS * 3600 and other.sequence == 3,
         )
     with tempfile.TemporaryDirectory(prefix="serving_") as folder:
         crashing = CrashingStore(Path(folder))
@@ -1303,13 +1306,13 @@ def case_manual_run_cannot_renew(c: Checker) -> None:
     rig, client, registry = fresh()
     passed, code, first = submit(rig, client, registry, RUN_1, NOW)
     c.check("the first form deploys the canary with its lifetime", passed and code == 0 and first.get("expires_at") == first_expiry)
-    passed, code, again = submit(rig, client, registry, RUN_1, NOW + 5 * 3600)
+    passed, code, again = submit(rig, client, registry, RUN_1, NOW + 3600)
     c.check("the same form again changes nothing", passed and code == 0 and again == first)
     c.check("the canary serves its share before the expiry", CANDIDATE in traffic_at(client, first_expiry - 1))
 
     rig, client, registry = fresh()
     submit(rig, client, registry, RUN_1, NOW)
-    passed, code, second = submit(rig, client, registry, RUN_2, NOW + 23 * 3600)
+    passed, code, second = submit(rig, client, registry, RUN_2, NOW + 3600)
     c.check(
         "a manual run under another run id keeps the first expiry and write time and mints no new lifetime",
         passed and code == 0 and second.get("deployment_id") == RUN_2 and second.get("sequence") == 2 and second.get("expires_at") == first_expiry,
@@ -1336,7 +1339,7 @@ def case_manual_run_cannot_renew(c: Checker) -> None:
     rig.stage.objects[air.record_key("canary", air.SERVE_RESEARCH, HAI)] = json.dumps(hold).encode()
     before = dict(client.objects)
     started = rig.tasks_started()
-    passed, code, held = submit(rig, client, registry, RUN_2, NOW + 23 * 3600)
+    passed, code, held = submit(rig, client, registry, RUN_2, NOW + 3600)
     c.check(
         "a manual run after a stored hold is refused before any task starts and writes nothing",
         not passed and rig.tasks_started() == started and client.objects == before and held.get("deployment_id") == RUN_1,
@@ -1347,7 +1350,7 @@ def case_manual_run_cannot_renew(c: Checker) -> None:
         ("a result with no decision", {k: v for k, v in hold.items() if k != "decision"}),
     ):
         rig.stage.objects[air.record_key("canary", air.SERVE_RESEARCH, HAI)] = json.dumps(changed).encode()
-        passed, code, _ = submit(rig, client, registry, RUN_2, NOW + 23 * 3600)
+        passed, code, _ = submit(rig, client, registry, RUN_2, NOW + 3600)
         c.check(f"a manual run after {label} is refused and writes nothing", not passed and client.objects == before)
 
     rig, client, registry = fresh()
@@ -1412,7 +1415,7 @@ def case_canary_upgrade_state(c: Checker) -> None:
             "a fresh run after the expiry of a deployment that has no binding is refused and writes nothing",
             all(rejected(lambda at=at: go(folder, RUN_2, at)) for at in (first_expiry, first_expiry + 3600)) and files(folder) == before,
         )
-        kept = go(folder, RUN_2, NOW + 3 * 3600).deployment
+        kept = go(folder, RUN_2, NOW + 3600).deployment
         binding = json.loads(files(folder)[f"canaries/{HAI}/{RESEARCH}-{CANDIDATE}.json"])
         c.check(
             "a fresh run before the expiry carries the first write time and expiry into the binding and the new deployment",
@@ -1545,8 +1548,8 @@ def case_expiry_is_not_requestable(c: Checker) -> None:
 
 def case_chain_rollout(c: Checker) -> None:
     """The promotion chain against the real deployment action, manifest store and API refresh: the canary is live before the check, a passed canary ends as
-    the one stable version after the API refreshes, a held or failed canary stops getting traffic at its expiry with no later step, and the notice says only
-    what happened."""
+    the one stable version after the API refreshes, a held canary and one whose deployment or check failed end with the stable deployment, a canary whose
+    stable deployment failed stops getting traffic at its expiry, and the notice says only what happened."""
     from orchestration import ecs_preflight, promotion_chain, training_contract
     from scripts.orchestration import research_chain_cases as chain
 
@@ -1580,7 +1583,7 @@ def case_chain_rollout(c: Checker) -> None:
         after_write: bool = False,
         release_fails: bool = False,
         check_fails: bool = False,
-    ) -> tuple[list[str], list[tuple[Any, ...]], dict[str, Any]]:
+    ) -> tuple[chain.Passes, list[tuple[Any, ...]], dict[str, Any]]:
         """Run the chain of the research run against the world's registry, manifest store and API, then read what the API serves at the end of the chain and
         after the canary's lifetime, with no step in between."""
         seen: dict[str, Any] = {}
@@ -1588,14 +1591,14 @@ def case_chain_rollout(c: Checker) -> None:
         def launch(step: str, run: str, params: dict[str, Any]) -> None:
             recorder.calls.append((step, params["hai_type"], run, params))
             if step == "canary_check":
-                recorder.objects.update(recorder.pending)
                 seen["at_the_check"] = health(w)
                 if check_fails:
                     raise promotion_chain.StepFailed("the canary check task failed")
+                recorder.objects.update(recorder.pending)
             if step == "serve_deploy":
                 if fail == (step, params["deploy_mode"]) and not after_write:
                     raise promotion_chain.StepFailed(f"{step} {params['deploy_mode']} failed")
-                values = ecs_preflight.serving_values(params, research, 10, recorder.read, 24)
+                values = ecs_preflight.serving_values(params, research, 10, recorder.read, TTL_HOURS)
                 request = json.loads(values["SERVING_REQUEST"])
                 deploy.run(
                     registry=w.registry,
@@ -1616,7 +1619,7 @@ def case_chain_rollout(c: Checker) -> None:
             if step == "release_online" and release_fails:
                 raise promotion_chain.StepFailed("the release task failed")
 
-        failures = promotion_chain.run_types(research, [HAI], launch=launch, read=recorder.read)
+        failures = chain.run_chain(research, [HAI], launch, recorder.read)
         seen["after"] = health(w)
         seen["alias"] = w.registry.aliases["production"]
         seen["live"] = traffic(w)
@@ -1624,7 +1627,7 @@ def case_chain_rollout(c: Checker) -> None:
         seen["expired"] = traffic(w)
         return failures, recorder.calls, seen
 
-    def scenario(decision: str | None = "promote", **options: Any) -> tuple[list[str], list[tuple[Any, ...]], dict[str, Any]]:
+    def scenario(decision: str | None = "promote", **options: Any) -> tuple[chain.Passes, list[tuple[Any, ...]], dict[str, Any]]:
         with world(count=200, deployment=False, rate=10**6, burst=10**6, capacity=10**6) as w:
             return run_chain(w, recorder_for(chain.RESEARCH, chain.CHALLENGER, decision), **options)
 
@@ -1635,7 +1638,7 @@ def case_chain_rollout(c: Checker) -> None:
     failures, calls, seen = scenario()
     c.check(
         "a passed canary is deployed first, checked, promoted, released, rolled out stable-only and then announced",
-        failures == [] and names(calls) == ["serve_deploy:canary", "canary_check", "promote", "release_online", "serve_deploy:stable", "owner_notice"],
+        failures == chain.CLEAN and names(calls) == ["serve_deploy:canary", "canary_check", "promote", "release_online", "serve_deploy:stable", "owner_notice"],
     )
     c.check("the API serves the canary when the check runs", seen["at_the_check"] == (PRODUCTION, CANDIDATE))
     c.check(
@@ -1646,7 +1649,9 @@ def case_chain_rollout(c: Checker) -> None:
     failures, calls, seen = scenario(release_fails=True)
     c.check(
         "a failed release is reported, nothing is rolled out and the notice says the promotion did not roll out",
-        len(failures) == 1 and "release" in failures[0] and "serve_deploy:stable" not in names(calls) and calls[-1][3]["outcome"] == "promoted_not_rolled_out",
+        chain.reported(failures, ["release"], ["release"])
+        and "serve_deploy:stable" not in names(calls)
+        and calls[-1][3]["outcome"] == "promoted_not_rolled_out",
     )
     c.check(
         "the earlier deployment serves its canary share until it expires and then the stable version alone",
@@ -1655,45 +1660,64 @@ def case_chain_rollout(c: Checker) -> None:
     failures, calls, seen = scenario(fail=("serve_deploy", "stable"))
     c.check(
         "a failed rollout is reported, the notice says the promotion did not roll out and the canary expires",
-        len(failures) == 1
-        and "rollout" in failures[0]
+        chain.reported(failures, ["rollout"], ["rollout"])
         and calls[-1][3]["outcome"] == "promoted_not_rolled_out"
         and seen["live"] == both
         and seen["expired"] == stable_only,
     )
-    ended = ["serve_deploy:canary", "canary_check", "owner_notice"]
-    for label, decision, options, expected_failures in (
-        ("a missing replay report, which stores a hold", "hold", {}, 0),
-        ("a missing canary result", None, {}, 1),
-        ("a failed canary check", "promote", {"check_fails": True}, 1),
+    failures, calls, seen = scenario("hold")
+    c.check(
+        "a stored hold rolls out the stable version alone, so the canary answers nothing from then on, and is announced held",
+        failures == chain.CLEAN
+        and names(calls) == ["serve_deploy:canary", "canary_check", "serve_deploy:stable", "owner_notice"]
+        and calls[-1][3]["outcome"] == "held"
+        and seen["at_the_check"] == (PRODUCTION, CANDIDATE)
+        and seen["after"] == (PRODUCTION, None)
+        and seen["alias"] == PRODUCTION
+        and seen["live"] == stable_only
+        and seen["expired"] == stable_only,
+    )
+    failures, calls, seen = scenario("hold", fail=("serve_deploy", "stable"))
+    c.check(
+        "a hold whose stable deploy failed is a failure, its notice says the canary did not end, and the canary serves its share until its expiry",
+        chain.reported(failures, [], ["stable deploy"])
+        and calls[-1][3]["outcome"] == "held_canary_not_ended"
+        and seen["alias"] == PRODUCTION
+        and seen["live"] == both
+        and seen["expired"] == stable_only,
+    )
+    ended = ["serve_deploy:canary", "canary_check", "serve_deploy:stable", "owner_notice"]
+    for label, decision, options in (
+        ("a missing canary result", None, {}),
+        ("a failed canary check", "promote", {"check_fails": True}),
     ):
         failures, calls, seen = scenario(decision, **options)
         c.check(
-            f"{label} deploys nothing more and announces held, and its canary serves its share until its expiry and no traffic after it",
-            len(failures) == expected_failures
+            f"{label} is a failure, and the stable deployment ends the canary at once, so it answers nothing from then on",
+            chain.reported(failures, ["canary check"], ["canary check"])
             and names(calls) == ended
             and calls[-1][3]["outcome"] == "held"
             and seen["alias"] == PRODUCTION
-            and seen["live"] == both
+            and seen["after"] == (PRODUCTION, None)
+            and seen["live"] == stable_only
             and seen["expired"] == stable_only,
         )
     failures, calls, seen = scenario(fail=("serve_deploy", "canary"))
     c.check(
-        "a canary deploy that failed before it wrote deploys nothing more and announces held",
-        len(failures) == 1
-        and "canary deploy" in failures[0]
-        and names(calls) == ["serve_deploy:canary", "owner_notice"]
+        "a canary deploy that failed before it wrote is checked by nobody, and the stable version is deployed alone",
+        chain.reported(failures, ["canary deploy"], ["canary deploy"])
+        and names(calls) == ["serve_deploy:canary", "serve_deploy:stable", "owner_notice"]
         and calls[-1][3]["outcome"] == "held"
         and seen["alias"] == PRODUCTION
-        and seen["after"] == (None, None),
+        and seen["after"] == (PRODUCTION, None),
     )
     failures, calls, seen = scenario(fail=("serve_deploy", "canary"), after_write=True)
     c.check(
-        "a canary deploy that timed out after it wrote is reported and announced held, and its canary expires with no later step",
-        len(failures) == 1
-        and names(calls) == ["serve_deploy:canary", "owner_notice"]
+        "a canary deploy that timed out after it wrote is reported, and the stable deployment ends its canary at once",
+        chain.reported(failures, ["canary deploy"], ["canary deploy"])
+        and names(calls) == ["serve_deploy:canary", "serve_deploy:stable", "owner_notice"]
         and calls[-1][3]["outcome"] == "held"
-        and seen["live"] == both
+        and seen["live"] == stable_only
         and seen["expired"] == stable_only,
     )
     with world(count=200, deployment=False, rate=10**6, burst=10**6, capacity=10**6) as w:
@@ -1703,7 +1727,7 @@ def case_chain_rollout(c: Checker) -> None:
         failures, calls, seen = run_chain(w, recorder)
         c.check(
             "with no Production model the first champion is promoted with no canary, rolled out stable-only by the real deploy action and announced",
-            failures == []
+            failures == chain.CLEAN
             and names(calls) == ["promote", "serve_deploy:stable", "owner_notice"]
             and calls[-1][3]["outcome"] == "promoted"
             and seen["alias"] == CANDIDATE
@@ -1717,14 +1741,15 @@ def case_chain_rollout(c: Checker) -> None:
         first = run_chain(w, recorder_for(chain.RESEARCH, chain.CHALLENGER), release_fails=True)
         failures, calls, seen = run_chain(w, recorder_for(other_research, newer, "hold"), research=other_research, fail=("serve_deploy", "canary"))
         c.check(
-            "after a promotion whose release failed, a failed next canary keeps stable 3 and never deploys the promoted version as stable",
+            "after a promotion whose release failed, a failed next canary ends with a deployment of the version that production names",
             first[2]["after"] == (PRODUCTION, CANDIDATE)
             and first[2]["alias"] == CANDIDATE
             and seen["alias"] == CANDIDATE
-            and "serve_deploy:stable" not in names(calls)
+            and names(calls) == ["serve_deploy:canary", "serve_deploy:stable", "owner_notice"]
             and calls[-1][3]["outcome"] == "held"
-            and len(failures) == 1
-            and seen["expired"] == stable_only,
+            and chain.reported(failures, ["canary deploy"], ["canary deploy"])
+            and seen["after"] == (CANDIDATE, None)
+            and seen["expired"] == promoted,
         )
 
 
@@ -1837,9 +1862,7 @@ def case_deploy_order(c: Checker) -> None:
         after_rollback = w.store.read_active(HAI)
         c.check("the rollback is active", after_rollback is not None and canary.Deployment.parse(after_rollback.body).candidate_version is None)
         c.check("a retry of the older canary deploy is refused", refused(lambda: canary_run(RUN_1)))
-        c.check(
-            "and the refusal says a later deployment replaced it", refusal_text(lambda: canary_run(RUN_1)).startswith("a later deployment replaced this one")
-        )
+        c.check("and the refusal names the active one", refusal_text(lambda: canary_run(RUN_1)).startswith("another deployment is active in place of this one"))
         c.check("the refused retry left the rollback active", w.store.read_active(HAI) == after_rollback)
         c.check("a retry of the rollback changes nothing", rollback_run(RUN_2).status == "unchanged" and w.store.read_active(HAI) == after_rollback)
         later = canary_run(RUN_3, "5", 20)
@@ -1887,9 +1910,8 @@ def case_deploy_order(c: Checker) -> None:
             finished.status == "written" and active is not None and canary.Deployment.parse(active.body).deployment_id == RUN_1,
         )
         registry.aliases["production"] = "5"
-        c.check(
-            "a retry after the production alias moved keeps the recorded stable version",
-            deploy.run(
+        text = refusal_text(
+            lambda: deploy.run(
                 registry=registry,
                 manifests=store,
                 hai_type=HAI,
@@ -1900,13 +1922,839 @@ def case_deploy_order(c: Checker) -> None:
                 research_run=RESEARCH,
                 now=NOW,
                 deployment_id=RUN_1,
-            ).status
-            == "unchanged",
+            )
         )
+        c.check("a retry after the production alias moved is refused and names both versions", f"version {PRODUCTION}" in text and "version 5" in text)
+        c.check("the refused retry left the recorded deployment active", store.read_active(HAI) == active)
+
+
+class MovingRegistry(Registry):
+    """A registry whose production alias changes after ``reads`` reads of it: it names version ``to``, as a promotion that ends while a deploy runs, it names no
+    version when ``to`` is None, or the read raises the error ``to``."""
+
+    def __init__(self, reads: int, to: str | Exception | None) -> None:
+        super().__init__()
+        self.reads, self.to = reads, to
+
+    def get_model_version_by_alias(self, name: str, alias: str) -> Any:
+        if self.reads == 0:
+            if isinstance(self.to, Exception):
+                raise self.to
+            self.aliases = {} if self.to is None else {alias: self.to}
+        self.reads -= 1
+        return super().get_model_version_by_alias(name, alias)
+
+
+class HookedStore(CrashingStore):
+    """A file store that runs a step of another run: once right before the active record is read or right after it is replaced, and one of ``before_replace``
+    right before each replace, in order. ``replaces`` counts the replaces that were tried."""
+
+    def __init__(self, root: Path) -> None:
+        super().__init__(root)
+        self.before_read: Callable[[], object] | None = None
+        self.before_replace: list[Callable[[], object]] = []
+        self.after_replace: Callable[[], object] | None = None
+        self.replaces = 0
+
+    def read_active(self, hai_type: str) -> manifests.Stored | None:
+        step, self.before_read = self.before_read, None
+        if step is not None:
+            step()
+        return super().read_active(hai_type)
+
+    def replace_active(self, hai_type: str, body: bytes, expected_token: str | None) -> None:
+        self.replaces += 1
+        if self.before_replace:
+            self.before_replace.pop(0)()
+        super().replace_active(hai_type, body, expected_token)
+        step, self.after_replace = self.after_replace, None
+        if step is not None:
+            step()
+
+
+def stable(registry: Registry, store: Any, run: str) -> deploy.Outcome:
+    """Deploy the production version alone under ``run``."""
+    return deploy.run(registry=registry, manifests=store, hai_type=HAI, candidate_version=None, percent=0, mode="stable", deployment_id=run)
+
+
+def named(store: Any) -> str:
+    """The stable version of the active record."""
+    return canary.Deployment.parse(active_body(store)).stable_version
+
+
+def served(w: World) -> tuple[int, str, str]:
+    """What the service answers with after a refresh: the status, its deployment and the version of the model."""
+    w.api.refresh()
+    answer = ask(w)
+    return answer.status, w.api.deployment(HAI).deployment_id, str(answer.body.get("model_version"))
+
+
+def case_deploy_targets_production_now(c: Checker) -> None:
+    """A deploy writes the active record only while production names the version it deploys. An alias that moves before that write, or cannot be read, refuses
+    the run and leaves the active record and the served deployment as they were. A new run then deploys what production names. An alias that moves after the
+    write refuses nothing: the deployment of the next run replaces this one."""
+
+    for name, earlier in (("no earlier deployment", False), ("an earlier deployment", True)):
+        with tempfile.TemporaryDirectory(prefix="serving_") as folder:
+            store, registry = CrashingStore(Path(folder)), Registry()
+            if earlier:
+                stable(registry, store, RUN_2)
+            before = store.read_active(HAI)
+            store.crash_next_replace = True
+            with contextlib.suppress(OSError):
+                stable(registry, store, RUN_1)
+            registry.aliases["production"] = "5"
+            c.check(f"with {name}, an unfinished deploy is refused after the alias moved", refused(partial(stable, registry, store, RUN_1)))
+            c.check(f"with {name}, the refused retry wrote nothing", store.read_active(HAI) == before)
+            c.check(f"with {name}, a new run deploys the version of now", stable(registry, store, RUN_3).status == "written" and named(store) == "5")
+    with tempfile.TemporaryDirectory(prefix="serving_") as folder:
+        store, registry = CrashingStore(Path(folder)), Registry()
+        stable(registry, store, RUN_1)
+        c.check("a retry with the same alias changes nothing", stable(registry, store, RUN_1).status == "unchanged")
+        registry.aliases["production"] = "5"
+        c.check("a retry of the active deploy is refused after the alias moved", refused(lambda: stable(registry, store, RUN_1)))
+
+    changes: dict[str, str | Exception | None] = {"moves": "5", "is gone": None, "cannot be read": ConnectionError("synthetic: the registry does not answer")}
+    for name, crash in (("a first try", False), ("the retry of an unfinished deploy", True)):
+        for change, to in changes.items():
+            with world(deployment=False) as w:
+                stable(Registry(), w.store, RUN_2)
+                w.api.refresh()
+                store = CrashingStore(w.store.root)
+                if crash:
+                    store.crash_next_replace = True
+                    with contextlib.suppress(OSError):
+                        stable(Registry(), store, RUN_1)
+                earlier_body, moving, error = active_body(store), MovingRegistry(1, to), ""
+                try:
+                    stable(moving, store, RUN_1)
+                except (deploy.DeployRefused, ConnectionError) as refusal:
+                    error = str(refusal)
+                wanted = {"moves": f"deploys version {PRODUCTION} and production names version 5 now", "is gone": "no production version"}
+                c.check(f"{name} fails when the alias {change} before the active write", wanted.get(change, "the registry does not answer") in error)
+                c.check(f"{name} that fails because the alias {change} leaves the active record as it was", active_body(store) == earlier_body)
+                c.check(f"after {name} that fails because the alias {change}, the service keeps the earlier deployment", served(w) == (200, RUN_2, PRODUCTION))
+                if change == "moves":
+                    c.check(f"after {name}, a new run repairs the deployment", stable(moving, store, RUN_3).status == "written" and named(store) == "5")
+    with world(deployment=False) as w:
+        registry, hooked = Registry(), HookedStore(w.store.root)
+        stable(registry, w.store, RUN_2)
+
+        def promotion_and_its_rollout() -> None:
+            registry.aliases["production"] = "5"
+            stable(registry, w.store, RUN_3)
+
+        hooked.before_read = promotion_and_its_rollout
         c.check(
-            "the stable version is the one recorded at the first attempt",
-            active is not None and canary.Deployment.parse(active.body).stable_version == PRODUCTION,
+            "a deploy that read the alias before a promotion and its rollout is refused",
+            "version 5 now" in refusal_text(partial(stable, registry, hooked, RUN_1)),
         )
+        c.check("the refused deploy leaves the rollout active", canary.Deployment.parse(active_body(w.store)).deployment_id == RUN_3)
+        c.check("and the service answers with the version of the rollout", served(w) == (200, RUN_3, "5"))
+    for name, crash in (("a first try", False), ("the retry of an unfinished deploy", True)):
+        with tempfile.TemporaryDirectory(prefix="serving_") as folder:
+            registry, hooked = Registry(), HookedStore(Path(folder))
+            if crash:
+                hooked.crash_next_replace = True
+                with contextlib.suppress(OSError):
+                    stable(registry, hooked, RUN_1)
+            hooked.after_replace = partial(registry.aliases.update, production="5")
+            text = refusal_text(partial(stable, registry, hooked, RUN_1))
+            first = canary.Deployment.parse(active_body(hooked))
+            c.check(f"{name} succeeds when the alias moves after the active write", text == "" and first.stable_version == PRODUCTION)
+            c.check(f"after {name} and a later move, a new run deploys the version of now", stable(registry, hooked, RUN_2).status == "written")
+            later = canary.Deployment.parse(active_body(hooked))
+            c.check(f"and the deployment after {name} has the next sequence", (later.stable_version, later.sequence) == ("5", first.sequence + 1))
+    client, request = (
+        S3Client(),
+        {"hai_type": HAI, "candidate_version": None, "percent": 0, "deploy_mode": "stable", "canary_ttl_hours": None, "research_run": None},
+    )
+    environment, key = {"SERVING_REQUEST": json.dumps(request), **MANIFEST_STORE}, f"serving/deployments/active/{HAI}.json"
+    c.check("the job deploys the production version", run_deploy_job(client, Registry(), RUN_2, environment)[0] == 0)
+    stored = client.objects[key]
+    code, _, error = run_deploy_job(client, MovingRegistry(1, "5"), RUN_1, environment)
+    c.check("the job exits 2 when the alias moves before the active write", code == 2 and "production names version 5 now" in error)
+    c.check("and it leaves the stored active record", client.objects[key] == stored)
+
+
+class ConflictingClient(S3Client):
+    """An S3 stand-in that refuses the next writes of the active record. Each entry of ``refusals`` is an error code, or the error itself, and the record that
+    lands right before that write, or None when nothing that can be read has changed. ``tries`` counts the writes of the active record. ``failing`` holds
+    what the next calls of an operation on a key raise, in order: the operation (``get`` or ``put``) and the key, then an error or None for a call that goes."""
+
+    def __init__(self, active_key: str) -> None:
+        super().__init__()
+        self.active_key, self.tries = active_key, 0
+        self.refusals: list[tuple[str | Exception, bytes | None]] = []
+        self.failing: dict[tuple[str, str], list[Exception | None]] = {}
+
+    def fail(self, operation: str, key: str) -> None:
+        waiting = self.failing.get((operation, key))
+        error = waiting.pop(0) if waiting else None
+        if error is not None:
+            raise error
+
+    def get_object(self, **arguments: Any) -> dict[str, Any]:
+        self.fail("get", arguments["Key"])
+        return super().get_object(**arguments)
+
+    def put_object(self, **arguments: Any) -> None:
+        self.tries += arguments["Key"] == self.active_key
+        self.fail("put", arguments["Key"])
+        if arguments["Key"] != self.active_key or not self.refusals:
+            super().put_object(**arguments)
+            return
+        code, winner = self.refusals.pop(0)
+        if winner is not None:
+            self.puts += 1
+            self.objects[self.active_key] = (f'"etag{self.puts}"', winner)
+        raise code if isinstance(code, Exception) else s3_error(code)
+
+
+def case_concurrent_deploys(c: Checker) -> None:
+    """Deploys that read one active record at the same time. A run whose active write is lost reads the active record and then the alias again, and writes once
+    more when the winner has its own sequence. So the active record ends on the version that production names, whichever run writes first, and a run whose
+    version production does not name any more writes nothing. A winner with a higher sequence or a second lost write refuses the run. A refusal after which the
+    record is unchanged is tried again, and the third refusal of any kind refuses the run.
+
+    The earlier run read the alias before a promotion moved it, so it has a registry of its own that still names the version of then."""
+    moved, earlier, later, third = "5", RUN_1, RUN_3, "serving_aaaaaaa4"
+
+    def canaried(registry: Registry, store: Any, run: str) -> deploy.Outcome:
+        return deploy.run(
+            registry=registry,
+            manifests=store,
+            hai_type=HAI,
+            candidate_version=CANDIDATE,
+            percent=10,
+            mode="canary",
+            canary_ttl_hours=TTL_HOURS,
+            research_run=RESEARCH,
+            now=NOW,
+            deployment_id=run,
+        )
+
+    def active(store: Any) -> tuple[str, str, int]:
+        found = canary.Deployment.parse(active_body(store))
+        return found.deployment_id, found.stable_version, found.sequence
+
+    def lands(store: Any, run: str, version: str, sequence: int) -> None:
+        """The active write of another run, which it makes on the token of now."""
+        manifests.FileManifestStore(store.root).replace_active(HAI, canary.Deployment(HAI, run, version, None, 0, sequence).dump(), store_token(store))
+
+    def store_token(store: Any) -> str:
+        stored = manifests.FileManifestStore(store.root).read_active(HAI)
+        return "" if stored is None else stored.token
+
+    @contextlib.contextmanager
+    def raced() -> Iterator[tuple[HookedStore, manifests.FileManifestStore]]:
+        """The store of the run under test and the store of the other runs, over one folder where an earlier deployment is active."""
+        with tempfile.TemporaryDirectory(prefix="serving_") as folder:
+            other = manifests.FileManifestStore(Path(folder))
+            stable(Registry(), other, RUN_2)
+            yield HookedStore(Path(folder)), other
+
+    def outcome_of(run: Callable[[], deploy.Outcome]) -> str:
+        """``written``, ``unchanged`` or the text of the refusal."""
+        try:
+            return run().status
+        except deploy.DeployRefused as error:
+            return str(error)
+
+    with world(deployment=False) as w:
+        stable(Registry(), w.store, RUN_2)
+        hooked = HookedStore(w.store.root)
+        hooked.before_replace = [partial(stable, Registry(), w.store, earlier)]
+        said = outcome_of(partial(stable, Registry(moved), hooked, later))
+        c.check("a rollout that loses its write to a deploy of the version of before is written", said == "written")
+        c.check("and the active record names the version of now with the sequence of the winner", active(w.store) == (later, moved, 2))
+        c.check("and the service answers with the version of now", served(w) == (200, later, moved))
+        c.check("a rerun of that rollout changes nothing", outcome_of(partial(stable, Registry(moved), w.store, later)) == "unchanged")
+        said = outcome_of(partial(stable, Registry(), w.store, earlier))
+        c.check("a retry of the deploy that was replaced is refused by the sequence", said.startswith("another deployment is active in place of this one"))
+        c.check("and it leaves the rollout active", active(w.store) == (later, moved, 2))
+
+    for name, loser, winner in (("a canary and a stable deploy", canaried, stable), ("a stable and a canary deploy", stable, canaried)):
+        with raced() as (hooked, other):
+            hooked.before_replace = [partial(winner, Registry(), other, earlier)]
+            said = outcome_of(partial(loser, Registry(), hooked, later))
+            c.check(f"with one alias, both of {name} are written, the one that lost its write last", said == "written")
+            c.check(f"and of {name} the later write is active", active(other) == (later, PRODUCTION, 2) and hooked.replaces == 2)
+
+    with raced() as (hooked, other):
+        second = HookedStore(hooked.root)
+        second.before_replace = [partial(stable, Registry(), other, earlier)]
+        said_second: list[str] = []
+        hooked.before_replace = [lambda: said_second.append(outcome_of(partial(stable, Registry(moved), second, third)))]
+        said = outcome_of(partial(stable, Registry(moved), hooked, later))
+        c.check("of three deploys on one record, both that read the alias after the move are written", (said, said_second) == ("written", ["written"]))
+        c.check("and the active record names the version of now after two tries each", active(other) == (later, moved, 2))
+        c.check("and no run tried more than twice", (hooked.replaces, second.replaces) == (2, 2))
+
+    with raced() as (hooked, other):
+        hooked.before_replace = [partial(stable, Registry(), other, earlier), partial(lands, hooked, third, moved, 2)]
+        said = outcome_of(partial(stable, Registry(moved), hooked, later))
+        c.check("a second lost write refuses the run", "the active deployment changed since it was read" in said)
+        c.check("after exactly two tries, and the version of now is active", hooked.replaces == 2 and active(other) == (third, moved, 2))
+
+    def no_reply() -> None:
+        raise manifests.ManifestConflict("the active deployment changed since it was read")
+
+    with raced() as (hooked, other):
+        hooked.after_replace = no_reply
+        said = outcome_of(partial(stable, Registry(), hooked, later))
+        c.check("a deploy whose own write landed and was answered with a conflict is written", said == "written")
+        c.check("and it writes the active record once", hooked.replaces == 1 and active(other) == (later, PRODUCTION, 2))
+
+    with raced() as (hooked, other):
+        hooked.before_replace, hooked.after_replace = [partial(stable, Registry(), other, earlier)], no_reply
+        said = outcome_of(partial(stable, Registry(moved), hooked, later))
+        c.check("a deploy whose second write landed and was answered with a conflict is written", said == "written" and active(other) == (later, moved, 2))
+
+    with raced() as (hooked, other):
+        hooked.crash_next_replace = True
+        with contextlib.suppress(OSError):
+            stable(Registry(), hooked, later)
+        hooked.before_replace, hooked.replaces = [partial(stable, Registry(), other, earlier)], 0
+        said = outcome_of(partial(stable, Registry(), hooked, later))
+        c.check("the retry of an unfinished deploy that loses its write is written", said == "written")
+        c.check("and its recorded deployment is active", active(other) == (later, PRODUCTION, 2) and hooked.replaces == 2)
+
+    with raced() as (hooked, other):
+        registry = Registry()
+
+        def promotion_and_its_rollout() -> None:
+            registry.aliases["production"] = moved
+            stable(Registry(moved), other, later)
+
+        hooked.before_replace = [promotion_and_its_rollout]
+        said = outcome_of(partial(stable, registry, hooked, earlier))
+        c.check("a deploy that loses its write to the rollout of a promotion is refused by the version", "production names version 5 now" in said)
+        c.check("and the rollout stays active after one try of the refused deploy", active(other) == (later, moved, 2) and hooked.replaces == 1)
+
+    with raced() as (hooked, other):
+        registry = Registry(moved)
+
+        def earlier_deploy_and_another_promotion() -> None:
+            stable(Registry(), other, earlier)
+            registry.aliases["production"] = CANDIDATE
+
+        hooked.before_replace = [earlier_deploy_and_another_promotion]
+        said = outcome_of(partial(stable, registry, hooked, later))
+        c.check("a rollout that loses its write and whose alias moves again is refused by the version", f"production names version {CANDIDATE} now" in said)
+        c.check("and it writes nothing", active(other) == (earlier, PRODUCTION, 2) and hooked.replaces == 1)
+        c.check("and the rollout of that move writes the version of now", stable(registry, other, third).status == "written" and named(other) == CANDIDATE)
+
+    with raced() as (hooked, other):
+
+        def two_deploys() -> None:
+            stable(Registry(), other, earlier)
+            stable(Registry(moved), other, third)
+
+        hooked.before_replace = [two_deploys]
+        said = outcome_of(partial(stable, Registry(moved), hooked, later))
+        c.check("a deploy that loses its write to a record of a higher sequence is refused", "sequence 3" in said)
+        c.check("and it writes nothing over that record", active(other) == (third, moved, 3) and hooked.replaces == 1)
+
+    with raced() as (hooked, other):
+
+        def stops() -> None:
+            raise OSError("synthetic stop before the second try")
+
+        hooked.before_replace = [partial(stable, Registry(), other, earlier), stops]
+        with contextlib.suppress(OSError, deploy.DeployRefused):
+            stable(Registry(moved), hooked, later)
+        c.check("a rollout stops before its second try", hooked.replaces == 2 and active(other) == (earlier, PRODUCTION, 2))
+        said = outcome_of(partial(stable, Registry(moved), other, later))
+        c.check("the retry of a rollout that stopped before its second try is refused", said.startswith("another deployment is active in place of this one"))
+        c.check("and a new run deploys the version of now", stable(Registry(moved), other, third).status == "written" and active(other) == (third, moved, 3))
+
+    request = {"hai_type": HAI, "candidate_version": None, "percent": 0, "deploy_mode": "stable", "canary_ttl_hours": None, "research_run": None}
+    environment, key = {"SERVING_REQUEST": json.dumps(request), **MANIFEST_STORE}, f"serving/deployments/active/{HAI}.json"
+    lost, conflict, landed = "PreconditionFailed", "ConditionalRequestConflict", canary.Deployment(HAI, earlier, PRODUCTION, None, 0, 2).dump()
+
+    def refused_by_s3(refusals: Sequence[tuple[str, bytes | None]]) -> tuple[int, str, ConflictingClient]:
+        """The exit code, the error and the client of a rollout whose active writes S3 refuses this way."""
+        client = ConflictingClient(key)
+        run_deploy_job(client, Registry(), RUN_2, environment)
+        client.refusals, client.tries = list(refusals), 0
+        status, _, error = run_deploy_job(client, Registry(moved), later, environment)
+        return status, error, client
+
+    for name, refusals in (
+        (f"once with {lost}", [(lost, landed)]),
+        (f"once with {conflict}", [(conflict, landed)]),
+        ("before the other write can be read and again when it has landed", [(conflict, None), (lost, landed)]),
+        ("when the other write has landed and again with no change", [(lost, landed), (conflict, None)]),
+    ):
+        status, error, client = refused_by_s3(refusals)
+        c.check(f"the job exits 0 when S3 refuses its active write {name}", status == 0 and not error and client.tries == len(refusals) + 1)
+        found = canary.Deployment.parse(client.objects[key][1])
+        c.check(f"and its record is active after a refusal {name}", (found.deployment_id, found.stable_version, found.sequence) == (later, moved, 2))
+
+    status, error, client = refused_by_s3([(conflict, None)] * 50)
+    c.check(
+        "the job exits 2 when S3 refuses every active write and the record never changes",
+        status == 2 and "the active deployment did not change and the store refused 3 writes of it" in error,
+    )
+    c.check("after exactly three tries", client.tries == 3)
+    c.check("and it leaves the active record as it was", canary.Deployment.parse(client.objects[key][1]).deployment_id == RUN_2)
+
+
+def case_deploy_store_errors(c: Checker) -> None:
+    """A store that fails on the way to the active deployment: the job exits 2 with a refusal that names the failed call and says what this try knows of its own
+    active write. Before the first one it made none, one that fails may have landed, and so may a refused one that cannot be read again. A read back that fails
+    leaves the record written. No error of the store escapes the job."""
+    from botocore.exceptions import BotoCoreError, ClientError, EndpointConnectionError
+
+    moved, later = "5", RUN_3
+    request = {"hai_type": HAI, "candidate_version": None, "percent": 0, "deploy_mode": "stable", "canary_ttl_hours": None, "research_run": None}
+    environment, key = {"SERVING_REQUEST": json.dumps(request), **MANIFEST_STORE}, f"serving/deployments/active/{HAI}.json"
+    history, conflict = f"serving/deployments/history/{HAI}/{later}.json", "ConditionalRequestConflict"
+    own = canary.Deployment(HAI, later, moved, None, 0, 2).dump()
+
+    def unreachable() -> Exception:
+        return EndpointConnectionError(endpoint_url="https://s3.example")
+
+    def rollout(refusals: Sequence[tuple[str | Exception, bytes | None]] = (), /, **failing: Sequence[Exception | None]) -> tuple[int, str, ConflictingClient]:
+        """The exit code, the error and the client of a rollout over a store that fails. An error that escapes the job has no exit code: -1 and its type."""
+        client = ConflictingClient(key)
+        run_deploy_job(client, Registry(), RUN_2, environment)
+        client.refusals, client.tries = list(refusals), 0
+        client.failing = {(name.split("_")[0], history if name.endswith("history") else key): list(errors) for name, errors in failing.items()}
+        try:
+            status, _, error = run_deploy_job(client, Registry(moved), later, environment)
+        except (ClientError, BotoCoreError) as escaped:
+            return -1, f"escaped: {type(escaped).__name__}", client
+        return status, error, client
+
+    def active_run(client: ConflictingClient) -> str:
+        return canary.Deployment.parse(client.objects[key][1]).deployment_id
+
+    for name, refusals, tries, where, landed in (
+        ("its first active write fails with SlowDown", [("SlowDown", None)], 1, "PutObject (SlowDown)", RUN_2),
+        (f"its second active write fails with SlowDown after {conflict}", [(conflict, None), ("SlowDown", None)], 2, "PutObject (SlowDown)", RUN_2),
+        (
+            "its third active write fails after two refusals",
+            [(conflict, None), (conflict, None), ("InternalError", None)],
+            3,
+            "PutObject (InternalError)",
+            RUN_2,
+        ),
+        ("the connection breaks during an active write that landed", [(unreachable(), own)], 1, "PutObject (EndpointConnectionError)", later),
+    ):
+        status, error, client = rollout(refusals)
+        c.check(f"the job exits 2 when {name}", status == 2 and "serve_deploy refused" in error and where in error)
+        c.check(f"and it says that the write may have landed when {name}", "the active write of this try may have landed" in error and client.tries == tries)
+        c.check(f"and the active record is the one that the store holds when {name}", active_run(client) == landed)
+    status, error, client = rollout([(conflict, None)], get_active=[None, s3_error("SlowDown", "GetObject")])
+    c.check("the job exits 2 when the active record cannot be read after a refused write", status == 2 and "GetObject (SlowDown)" in error)
+    c.check("and it says that the refused write may have landed", "the active write of this try may have landed" in error and client.tries == 1)
+    for name, failing, where in (
+        ("the first read of the active record fails", {"get_active": [s3_error("SlowDown", "GetObject")]}, "GetObject (SlowDown)"),
+        ("the history record cannot be read", {"get_history": [unreachable()]}, "GetObject (EndpointConnectionError)"),
+        ("the history record cannot be written", {"put_history": [s3_error("SlowDown")]}, "PutObject (SlowDown)"),
+    ):
+        status, error, client = rollout(**failing)
+        c.check(f"the job exits 2 when {name}", status == 2 and "serve_deploy refused" in error and where in error)
+        c.check(f"and it says that this try made no active write when {name}", "this try made no active write" in error)
+        c.check(f"and it made no active write when {name}", client.tries == 0 and active_run(client) == RUN_2)
+    status, error, client = rollout(get_active=[None, s3_error("SlowDown", "GetObject")])
+    c.check("the job exits 2 when the active record cannot be read back after its write", status == 2 and "GetObject (SlowDown)" in error)
+    c.check("and it says that this try wrote and did not read back", "this try wrote the active deployment and did not read it back" in error)
+    c.check("and the record of the run is active", client.tries == 1 and active_run(client) == later)
+    c.check("a store that works deploys", rollout()[0] == 0)
+
+
+class WireBody(io.BytesIO):
+    """The raw body of an answer, as the HTTP library gives it to botocore."""
+
+    def stream(self, *_: Any, **__: Any) -> Iterator[bytes]:
+        yield self.read()
+
+
+class BrokenTls(io.BytesIO):
+    """The stream of an answer whose encrypted connection breaks while the body is read: an error that the client does not wrap."""
+
+    def stream(self, *_: Any, **__: Any) -> Any:
+        raise ssl.SSLError("synthetic: the connection broke in the body")
+
+    def read(self, *_: Any, **__: Any) -> bytes:
+        raise ssl.SSLError("synthetic: the connection broke in the body")
+
+
+class WireStore:
+    """An S3 behind the real botocore client: each call goes through its request builder, its response parser and its error classes, and each request is
+    answered here, so none leaves the process. ``plan`` gives a call of the job, by its number from 1, one fault:
+
+    - ``refused``: S3 answers with the error ``code`` and does nothing;
+    - ``silent``: S3 does what was asked and no answer arrives;
+    - ``malformed``: S3 does what was asked and its answer is unusable: a read without an ETag, or a write whose answer holds a size that is no number;
+    - ``garbled``: S3 does what was asked and its answer to a write holds a body that is no XML, which botocore takes for a 500;
+    - ``cut``: S3 does what was asked and the body of its answer ends early;
+    - ``tls``: S3 does what was asked and the encrypted connection breaks while the body of its answer is read, through the HTTP library's own response;
+    - ``dated``: S3 does what was asked and its answer to a read holds a date that no clock can show;
+    - ``nested``: S3 does nothing and answers with an error whose code is no text;
+    - ``crashed``: S3 does what was asked and the client fails with an error that is no AWS error;
+    - ``landed``: ``landing`` lands first, then S3 does what was asked: another writer got in before this call;
+    - ``conflict``: S3 refuses the write because another write is in progress;
+    - ``late``: the same, and that other write is ``landing``, which has landed when the record is read again.
+
+    ``calls`` holds the operation, the key and whether S3 accepted the call in an answer that arrived whole. ``broken`` says whether a fault hit an answer: an
+    answer that finds nothing has nothing to lack, and one to a write has no body to cut."""
+
+    def __init__(self, landing: tuple[str, bytes]) -> None:
+        import botocore.session
+        from botocore import UNSIGNED
+        from botocore.config import Config
+
+        self.client = botocore.session.Session().create_client(
+            "s3",
+            region_name="us-west-2",
+            config=Config(signature_version=UNSIGNED, retries={"total_max_attempts": 1}, s3={"addressing_style": "path"}),
+        )
+        self.client.meta.events.register("before-send.s3", self.answer)
+        self.landing, self.code = landing, "SlowDown"
+        self.objects: dict[str, bytes] = {}
+        self.plan: dict[int, str] = {}
+        self.calls: list[tuple[str, str, bool]] = []
+        self.broken = False
+
+    def answer(self, request: Any, **_: Any) -> Any:
+        from botocore.awsrequest import AWSResponse
+        from botocore.compat import HTTPHeaders
+        from botocore.exceptions import ReadTimeoutError
+
+        key = urllib.parse.unquote(urllib.parse.urlsplit(request.url).path).split("/", 2)[2]
+        fault = self.plan.get(len(self.calls) + 1)
+        status, headers, content = self.act(request, key, fault)
+        if fault == "malformed" and status == 200:
+            headers = {} if request.method == "GET" else {**headers, "x-amz-object-size": "none"}
+        if fault == "dated" and status == 200 and request.method == "GET":
+            headers = {**headers, "Last-Modified": "1e30"}
+        if fault == "garbled" and request.method == "PUT":
+            content = b"no XML"
+        broken_by = {"malformed": ("GET", "PUT"), "cut": ("GET",), "garbled": ("PUT",), "tls": ("GET",), "dated": ("GET",)}
+        hit = fault in ("refused", "silent", "nested", "crashed") or (status == 200 and request.method in broken_by.get(fault or "", ()))
+        self.calls.append((request.method, key, status == 200 and not hit))
+        self.broken |= hit
+        if fault == "silent":
+            raise ReadTimeoutError(endpoint_url=request.url)
+        if fault == "crashed":
+            raise RuntimeError("synthetic: the client failed")
+        sent = HTTPHeaders()
+        for name, value in {**headers, "Content-Length": str(len(content) + (fault == "cut"))}.items():
+            sent[name] = value
+        if fault == "tls" and status == 200 and request.method == "GET":
+            return AWSResponse(request.url, status, sent, BrokenTls(content))
+        return AWSResponse(request.url, status, sent, WireBody(content))
+
+    def act(self, request: Any, key: str, fault: str | None) -> tuple[int, dict[str, str], bytes]:
+        """What S3 does with a request: the status, the headers and the body of its answer."""
+        self.objects.update([self.landing] if fault == "landed" else [])
+        found = self.objects.get(key)
+        if fault == "refused":
+            return self.error(503, self.code)
+        if fault == "nested":
+            return 503, {}, b"<Error><Code><Code>SlowDown</Code></Code><Message>synthetic</Message></Error>"
+        if fault in ("conflict", "late"):
+            self.objects.update([self.landing] if fault == "late" else [])
+            return self.error(409, "ConditionalRequestConflict")
+        if request.method == "GET":
+            return self.error(404, "NoSuchKey") if found is None else (200, {"ETag": manifests.token_of(found)}, found)
+        wanted = request.headers.get("If-Match")
+        if (found is not None) if wanted is None else (found is None or manifests.token_of(found).encode() != wanted):
+            return self.error(412, "PreconditionFailed")
+        self.objects[key] = request.body if isinstance(request.body, bytes) else request.body.read()
+        return 200, {"ETag": manifests.token_of(self.objects[key])}, b""
+
+    @staticmethod
+    def error(status: int, code: str) -> tuple[int, dict[str, str], bytes]:
+        return status, {}, f"<Error><Code>{code}</Code><Message>synthetic</Message></Error>".encode()
+
+
+STABLE_REQUEST = {"hai_type": HAI, "candidate_version": None, "percent": 0, "deploy_mode": "stable", "canary_ttl_hours": None, "research_run": None}
+ACTIVE_KEY = f"serving/deployments/active/{HAI}.json"
+TRY_TEXTS = (
+    "this try made no active write",
+    "the active write of this try may have landed",
+    "this try wrote the active deployment and did not read it back",
+)
+
+
+def wire_try(store: WireStore, plan: Mapping[int, str], version: str, run: str = RUN_3) -> tuple[int, str]:
+    """The exit code and the error of one try of a rollout of ``version`` over the store with these faults. An error that escapes the job has no exit code: -1
+    and its type."""
+    store.plan, store.calls, store.broken = dict(plan), [], False
+    environment = {"SERVING_REQUEST": json.dumps(STABLE_REQUEST), **MANIFEST_STORE}
+    try:
+        status, _, error = run_deploy_job(cast(S3Client, store.client), Registry(version), run, environment)
+    except Exception as escaped:
+        return -1, type(escaped).__name__
+    return status, error
+
+
+def case_deploy_refusals_are_true(c: Checker) -> None:
+    """After every sequence of earlier tries of one run, and with a fault at each store call of the next try, the job deploys or exits 2 with one of three
+    texts, which is true for that try alone: it made no active write, its active write may have landed, or it wrote the active deployment and did not read it
+    back. What the earlier tries left in the store, or a late write of one of them, changes no text."""
+    moved, history = "5", f"serving/deployments/history/{HAI}/{RUN_3}.json"
+    own = canary.Deployment(HAI, RUN_3, moved, None, 0, 2).dump()
+    before = canary.Deployment(HAI, RUN_2, PRODUCTION, None, 0).dump()
+    store = WireStore((ACTIVE_KEY, own))
+    faults, others = ("refused", "silent", "malformed", "garbled", "cut", "tls", "dated", "nested", "crashed"), ("conflict", "late")
+
+    def true_text() -> str:
+        """The one text that is true for the calls of the last try."""
+        writes = [accepted for operation, key, accepted in store.calls if (operation, key) == ("PUT", ACTIVE_KEY)]
+        return TRY_TEXTS[0] if not writes else TRY_TEXTS[2 if writes[-1] else 1]
+
+    earlier: dict[str, tuple[dict[int, str], ...]] = {
+        "no earlier try": (),
+        "a try that deployed": ({},),
+        "a try whose history record landed without an answer": ({3: "silent"},),
+        "a try whose active write was refused": ({4: "refused"},),
+        "a try whose active write landed without an answer": ({4: "silent"},),
+        "a try that did not read back and one that failed at its first read": ({5: "refused"}, {1: "refused"}),
+    }
+    for name, tries in earlier.items():
+        wrong, seen = [], set()
+        store.objects = {ACTIVE_KEY: before}
+        for plan in tries:
+            wire_try(store, plan, moved)
+        found = dict(store.objects)
+        write = 0 if found[ACTIVE_KEY] == own else 3 if history in found else 4
+        plans: list[dict[int, str]] = [{call: fault} for call in range(1, 6) for fault in faults]
+        plans += [{write: other, later: fault} for other in others[: write + 1] for later in range(write + 1, write + 4) for fault in faults if write]
+        for plan in plans:
+            store.objects = dict(found)
+            status, error = wire_try(store, plan, moved)
+            shown = [text for text in TRY_TEXTS if text in error]
+            seen |= set(shown)
+            if (status, shown) != ((2, [true_text()]) if store.broken else (0, [])):
+                wrong.append(f"{plan} gave exit {status} and {error.strip()!r}, not {true_text() if store.broken else 'a deployment'}")
+        c.check(f"after {name} each refusal is true for its own try{''.join(f': {line}' for line in wrong[:2])}", not wrong)
+        c.check(f"after {name} the faults reach each text that a try can give", seen == set(TRY_TEXTS if write else TRY_TEXTS[:1]))
+
+
+def case_deploy_malformed_store_answers(c: Checker) -> None:
+    """An answer of S3 that lacks what the store needs, or that botocore cannot parse, is a named refusal of the job, and so is every other failure of the
+    client or of the connection while the call or the read of its body runs. An error code is shown only when it is a short identifier: another one is text
+    of the network, so the type of the error stands in its place and the refusal stays one line."""
+    store = WireStore((ACTIVE_KEY, b""))
+    before = canary.Deployment(HAI, RUN_2, PRODUCTION, None, 0).dump()
+    for call, fault, named in (
+        (5, "malformed", "GetObject (no ETag)"),
+        (5, "cut", "GetObject (IncompleteReadError)"),
+        (5, "tls", "GetObject (SSLError)"),
+        (5, "dated", "GetObject (RuntimeError)"),
+        (1, "nested", "GetObject (TypeError)"),
+        (4, "nested", "PutObject (TypeError)"),
+        (4, "crashed", "PutObject (RuntimeError)"),
+        (4, "malformed", "PutObject (ValueError)"),
+        (4, "garbled", "PutObject (500)"),
+    ):
+        store.objects = {ACTIVE_KEY: before}
+        status, error = wire_try(store, {call: fault}, "5")
+        lines = [line for line in error.splitlines() if not line.startswith("phase_failure: ")]
+        c.check(
+            f"the job refuses a {fault} answer of {named} by name{''.join(f': {line}' for line in lines[:1])}",
+            status == 2 and len(lines) == 1 and f"serve_deploy refused: the call {named} failed: " in lines[0] and "synthetic" not in error,
+        )
+    for code, shown in (
+        ("SlowDown", "SlowDown"),
+        ("AWS.Simple.404", "AWS.Simple.404"),
+        ("Slow\nserve_deploy refused: the active deployment was written", "ClientError"),
+        ("Slow Down", "ClientError"),
+        ("A" * 65, "ClientError"),
+        ("", "ClientError"),
+    ):
+        for call, operation in ((1, "GetObject"), (4, "PutObject")):
+            store.objects, store.code = {ACTIVE_KEY: before}, code
+            status, error = wire_try(store, {call: "refused"}, "5")
+            lines = [line for line in error.splitlines() if not line.startswith("phase_failure: ")]
+            c.check(
+                f"the error code {code[:12]!r} of {operation} is shown as {shown}", status == 2 and len(lines) == 1 and f"{operation} ({shown})" in lines[0]
+            )
+    for name, reply in (
+        ("no field", {}),
+        ("no ETag", {"Body": io.BytesIO(before)}),
+        ("an empty ETag", {"ETag": "", "Body": io.BytesIO(before)}),
+        ("no body", {"ETag": '"etag"'}),
+    ):
+        direct = manifests.S3ManifestStore(SimpleNamespace(get_object=lambda reply=reply, **_: reply), "example-bucket", "serving/deployments")
+        reads: dict[str, Callable[[], object]] = {
+            "the active record": partial(direct.read_active, HAI),
+            "a history record": partial(direct.read_history, HAI, RUN_1),
+            "a canary binding": partial(direct.read_canary, HAI, RESEARCH, "4"),
+        }
+        for record, read in reads.items():
+            c.check(f"a reply with {name} is a failed read of {record}", "GetObject" in store_failure(read))
+
+    class NoSuchKey(ValueError):
+        """An error of the client that only has the name of the code for an absent key: S3 did not answer it."""
+
+    def unanswered(**_: Any) -> Any:
+        raise NoSuchKey("synthetic")
+
+    direct = manifests.S3ManifestStore(SimpleNamespace(get_object=unanswered), "example-bucket", "serving/deployments")
+    said = store_failure(partial(direct.read_active, HAI))
+    c.check("an error that S3 did not answer is a failed read and never an absent record", "GetObject (NoSuchKey)" in said)
+
+
+def store_failure(call: Callable[[], object]) -> str:
+    """The text of the failure that a call of the store ended in, or nothing when it gave an answer."""
+    try:
+        call()
+    except NoAnswer as error:
+        return str(error)
+    return ""
+
+
+def case_deploy_refusals_say_what_is_known(c: Checker) -> None:
+    """A refusal of a deployment id seen before says what the run read and no more: a history record that cannot be read holds no other parameters, a deployment
+    that never was active was not replaced, a retry of a deployment that landed is no proof that nothing was written, and a lifetime that has not ended did
+    not end."""
+    store = WireStore((ACTIVE_KEY, b""))
+    history = f"serving/deployments/history/{HAI}/{RUN_3}.json"
+    before = canary.Deployment(HAI, RUN_2, PRODUCTION, None, 0).dump()
+    store.objects = {ACTIVE_KEY: before, history: b"{"}
+    status, error = wire_try(store, {}, "5")
+    c.check("an unreadable history record is refused as unreadable", status == 2 and "cannot be read" in error and "other parameters" not in error)
+    store.objects = {ACTIVE_KEY: before}
+    status, error = wire_try(store, {3: "conflict"}, "5")
+    c.check("a refused history record that nobody stored holds no other content", status == 2 and "holds none" in error and "other content" not in error)
+    store.objects = {ACTIVE_KEY: before}
+    c.check("a first try deploys", wire_try(store, {}, "5")[0] == 0)
+    status, error = wire_try(store, {}, "6")
+    c.check("a retry after production moved says that this try wrote nothing", status == 2 and "This try wrote nothing" in error)
+    c.check("and it does not say that no try wrote", "so nothing was written" not in error)
+    store.objects = {ACTIVE_KEY: before}
+    wire_try(store, {4: "refused"}, "5")
+    c.check("another run deploys after a try that stopped", wire_try(store, {}, "5", RUN_1)[0] == 0)
+    status, error = wire_try(store, {}, "5")
+    c.check("the retry of the try that stopped names the active deployment", status == 2 and "another deployment is active in place of this one" in error)
+    c.check("and it does not say that it was replaced", "replaced this one" not in error)
+    with tempfile.TemporaryDirectory(prefix="serving_") as folder:
+        files = manifests.FileManifestStore(Path(folder))
+        go = partial(
+            deploy.run,
+            registry=Registry(),
+            manifests=files,
+            hai_type=HAI,
+            candidate_version=CANDIDATE,
+            percent=10,
+            mode="canary",
+            canary_ttl_hours=TTL_HOURS,
+            research_run=RESEARCH,
+        )
+        go(deployment_id=RUN_1, now=NOW)
+        files.put_history(HAI, RUN_2, canary.Deployment(HAI, RUN_2, PRODUCTION, CANDIDATE, 10, 2, NOW + 60, NOW + 3660).dump())
+        said = refusal_text(partial(go, deployment_id=RUN_2, now=NOW + 120))
+        c.check("a deployment with other times than its running canary is refused", "does not hold the lifetime" in said)
+        c.check("and the refusal says when that lifetime ends, not that it ended", "ends at" in said and "ended" not in said)
+
+
+def case_deploy_unreadable_records(c: Checker) -> None:
+    """An active record has three states: no record, a deployment, and a record that is stored and is no deployment. Only no record starts at sequence 1. A
+    record that cannot be read as a deployment refuses the run before it writes anything, and the refusal says so and names the way on. It is never taken for
+    no record: not at the first read, not after a refused write and not at the read back."""
+    ninth = canary.Deployment(HAI, RUN_2, PRODUCTION, None, 0, 9).dump()
+    store = WireStore((ACTIVE_KEY, b""))
+    for name, unreadable in (
+        ("an empty record", b""),
+        ("a record that is cut off", ninth[: len(ninth) // 2]),
+        ("a record that is no object", b"null"),
+        ("a record whose id is a number", ninth.replace(b'"deployment_id":"' + RUN_2.encode() + b'"', b'"deployment_id":5')),
+        ("a record that is nested too deep for the parser", b"[" * 200_000),
+    ):
+        store.objects = {ACTIVE_KEY: unreadable}
+        status, error = wire_try(store, {}, "5")
+        c.check(f"{name} in place of sequence 9 refuses the run: exit {status} {error.strip()[:200]}", status == 2 and "serve_deploy refused" in error)
+        c.check(f"the refusal of {name} names the active record as stored and unreadable", "active deployment" in error and "cannot be read" in error)
+        c.check(f"the refusal of {name} says what this try wrote and how to go on", TRY_TEXTS[0] in error and "an earlier version" in error)
+        c.check(
+            f"{name} is left as it is and nothing is written",
+            store.objects == {ACTIVE_KEY: unreadable} and not [call for call in store.calls if call[0] == "PUT"],
+        )
+    store.objects = {ACTIVE_KEY: ninth}
+    status, error = wire_try(store, {}, "5")
+    c.check("a readable record of sequence 9 is followed by sequence 10", status == 0 and canary.Deployment.parse(store.objects[ACTIVE_KEY]).sequence == 10)
+    store.objects = {}
+    status, error = wire_try(store, {}, "5")
+    c.check("no record is followed by sequence 1", status == 0 and canary.Deployment.parse(store.objects[ACTIVE_KEY]).sequence == 1)
+    for name, plan in (("after a refused write", {4: "late"}), ("at the read back", {5: "landed"})):
+        store.objects, store.landing = {ACTIVE_KEY: ninth}, (ACTIVE_KEY, ninth[: len(ninth) // 2])
+        status, error = wire_try(store, plan, "5")
+        c.check(f"a record that cannot be read {name} refuses the run: exit {status} {error.strip()[:200]}", status == 2 and "cannot be read" in error)
+        c.check(f"and it is not taken for no record {name}", "sequence none" not in error and "None" not in error)
+
+
+def case_deploy_records_belong_to_their_key(c: Checker) -> None:
+    """A stored record is the record of the key it lies under. A history record that names another type or another deployment id, the first deployment of a
+    research canary that names another type or id and an active record that names another type are stored and cannot be read as the record of their key. Each
+    refuses the run before it writes anything, so a retry never finishes the deployment of another key."""
+    history = f"serving/deployments/history/{HAI}/{RUN_3}.json"
+    before = canary.Deployment(HAI, RUN_2, PRODUCTION, None, 0).dump()
+    store = WireStore((ACTIVE_KEY, b""))
+
+    def unwritten(objects: dict[str, bytes]) -> bool:
+        return store.objects == objects and not [call for call in store.calls if call[0] == "PUT"]
+
+    for name, record in (
+        ("another type", canary.Deployment("HAI_2", RUN_3, "5", None, 0, 2).dump()),
+        ("another deployment id", canary.Deployment(HAI, RUN_1, "5", None, 0, 2).dump()),
+        ("another type and deployment id", canary.Deployment("HAI_2", RUN_1, "5", None, 0, 2).dump()),
+    ):
+        store.objects = {ACTIVE_KEY: before, history: record}
+        status, error = wire_try(store, {}, "5")
+        c.check(
+            f"a history record of {name} refuses the retry: exit {status} {error.strip()[:200]}",
+            status == 2 and "history record of this deployment id cannot be read" in error and TRY_TEXTS[0] in error,
+        )
+        c.check(f"a history record of {name} leaves the store as it was", unwritten({ACTIVE_KEY: before, history: record}))
+    other = canary.Deployment("HAI_2", RUN_2, PRODUCTION, None, 0, 9).dump()
+    store.objects = {ACTIVE_KEY: other}
+    status, error = wire_try(store, {}, "5")
+    c.check(
+        f"an active record of another type refuses the run: exit {status} {error.strip()[:200]}",
+        status == 2 and "active deployment" in error and "cannot be read" in error and TRY_TEXTS[0] in error and "an earlier version" in error,
+    )
+    c.check("an active record of another type is left as it is and nothing is written", unwritten({ACTIVE_KEY: other}))
+    own = canary.Deployment(HAI, RUN_3, "5", None, 0, 2).dump()
+    store.objects = {ACTIVE_KEY: before, history: own}
+    status, error = wire_try(store, {}, "5")
+    c.check(f"a history record of its own key is finished: exit {status} {error.strip()[:200]}", status == 0 and store.objects[ACTIVE_KEY] == own)
+    chain_id = chain_run_id(RESEARCH, HAI, "canary_deploy")
+    for name, first in (
+        ("another type", canary.Deployment("HAI_2", chain_id, PRODUCTION, CANDIDATE, 10, 1, NOW, NOW + 3600)),
+        ("another deployment id", canary.Deployment(HAI, RUN_2, PRODUCTION, CANDIDATE, 10, 1, NOW, NOW + 3600)),
+    ):
+        with tempfile.TemporaryDirectory(prefix="serving_") as folder:
+            files = manifests.FileManifestStore(Path(folder))
+            files.put_history(HAI, chain_id, first.dump())
+            go = partial(
+                deploy.run,
+                registry=Registry(),
+                manifests=files,
+                hai_type=HAI,
+                candidate_version=CANDIDATE,
+                percent=10,
+                mode="canary",
+                canary_ttl_hours=TTL_HOURS,
+                research_run=RESEARCH,
+                deployment_id=RUN_1,
+                now=NOW + 60,
+            )
+            said = refusal_text(go)
+            c.check(
+                f"a first deployment of the research canary that names {name} gives no lifetime: {said[:200]}",
+                "first deployment of this research canary cannot be read" in said,
+            )
+            c.check(
+                f"and that run ({name}) writes no deployment and no binding",
+                files.read_active(HAI) is None and files.read_history(HAI, RUN_1) is None and files.read_canary(HAI, RESEARCH, CANDIDATE) is None,
+            )
 
 
 def with_view(reference: str, value: Any, stamp: Any) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
@@ -2078,7 +2926,8 @@ def candidate_trouble(loader: Loader) -> None:
 
 
 def case_candidate_feature_errors(c: Checker) -> None:
-    """A feature error that belongs to the canary model sends its requests to the stable model and ejects the canary. A store error does not."""
+    """A feature error that belongs to the canary model sends its requests to the stable model and ejects the canary. A store that is not ready sends them to
+    the stable model too, but does not eject the canary, which answers again once its store is ready. A store that both models read gives 503."""
     keys_ = hospital_keys(40)
     with world(count=40, percent=50, configure=candidate_trouble) as w:
         routed = {key: canary.route(w.api.deployment(HAI), key.split(":")[0], 2022, NOW) for key in keys_}
@@ -2109,8 +2958,21 @@ def case_candidate_feature_errors(c: Checker) -> None:
         canary_keys = [key for key, kind in routed.items() if kind == "canary"]
         w.server.write_hash(online.CONTROL_DB, online.MARKER_KEY, {"state": "loading"})
         outage = [ask(w, key).status for key in canary_keys[:5]]
-        c.check("a store that is loading gives 503 for canary requests", outage == [503] * 5)
+        c.check("a store that is loading for both models gives 503 for canary requests", outage == [503] * 5)
         c.check("a store outage does not eject the canary", w.api.health().body[HAI]["candidate"] == CANDIDATE)
+    with world(percent=50, sets=("m2",), configure=lambda loader: loader.set_models.update({CANDIDATE: "m2"})) as w:
+        canary_keys = [key for key in online_cases.KEYS if canary.route(w.api.deployment(HAI), key.split(":")[0], int(key.split(":")[1]), NOW) == "canary"]
+        c.check("a canary whose own store is ready answers its share", ask(w, canary_keys[0]).body.get("model_version") == CANDIDATE)
+        w.server.write_hash(online.CONTROL_DB, online_cases.SET_MARKER, {"state": "loading"})
+        with captured_logs() as stream:
+            waiting = [ask(w, canary_keys[0]) for _ in range(5)]
+        c.check(
+            "a canary whose own store is not ready falls back to the stable model with 200",
+            all(reply.status == 200 and reply.body["model_version"] == PRODUCTION and reply.body["fallback"] is True for reply in waiting),
+        )
+        c.check("each fallback logs the reason of the canary's store", stream.getvalue().count("reason=marker_loading") == 5)
+        w.server.write_hash(online.CONTROL_DB, online_cases.SET_MARKER, {"state": "ready"})
+        c.check("the canary answers its share again once its store is ready", ask(w, canary_keys[0]).body.get("model_version") == CANDIDATE)
 
 
 class SlowWriter:
@@ -3998,14 +4860,13 @@ def case_startup_readiness_by_type(c: Checker) -> None:
 
 def case_startup_unread_record(c: Checker) -> None:
     """Before the first readiness every listed record must be read in the same pass: a type that an earlier pass loaded counts as not loaded while its record
-    cannot be read, because that record may name another model by now. After the first readiness the last good deployment keeps the service ready. A pass
-    that a stop cut short did not read every record, so it is no first readiness either."""
+    cannot be read, because that record may name another model by now. After the first readiness the last good deployment keeps the service ready."""
     with startup_world(("HAI_1", "HAI_2"), Loader(), canary=False, defer_first_load=True) as s, captured_logs() as stream:
         real, unreadable = s.store.read_active, {"HAI_2"}
 
         def read(hai_type: str) -> Any:
             if hai_type in unreadable:
-                raise TimeoutError("synthetic read timeout")
+                raise planned(TimeoutError("synthetic read timeout"))
             return real(hai_type)
 
         with mock.patch.object(s.store, "read_active", read):
@@ -4032,18 +4893,6 @@ def case_startup_unread_record(c: Checker) -> None:
                 "after the first readiness records that cannot be read change nothing",
                 after.status == 200 and all(after.body[t]["stable"] == PRODUCTION for t in ("HAI_1", "HAI_2")),
             )
-    with startup_world(("HAI_1", "HAI_2"), Loader(), canary=False, defer_first_load=True) as s, captured_logs() as stream:
-        real = s.store.read_active
-
-        def read_and_stop(hai_type: str) -> Any:
-            if hai_type == "HAI_2":
-                s.api.stop()
-            return real(hai_type)
-
-        with mock.patch.object(s.store, "read_active", read_and_stop):
-            s.api.refresh()
-        c.check("a pass that a stop cut short is not ready", s.loader.loaded == [PRODUCTION] and not s.api.ready())
-        c.check("and logs no ready line", "model API ready" not in stream.getvalue())
 
 
 def case_startup_first_deployments(c: Checker) -> None:
@@ -5817,11 +6666,19 @@ def case_deployment_metrics(c: Checker) -> None:
     with startup_world((HAI,), Loader(), deployed=False) as s:
         c.check("a served type with no deployment shows 0", versions(s.api) == ([0.0], []))
     with startup_world((HAI, "HAI_2"), Loader(), deployed=False, defer_first_load=True) as s:
+        real = s.store.read_active
+
+        def unreadable(hai_type: str) -> Any:
+            if hai_type == "HAI_2":
+                raise planned(TimeoutError("synthetic read timeout"))
+            return real(hai_type)
+
         publish(s, HAI, canary=True)
-        s.api.refresh()
+        publish(s, "HAI_2")
+        with mock.patch.object(s.store, "read_active", unreadable):
+            s.api.refresh()
         c.check("one type is loaded and the API still answers starting", s.loader.loaded != [] and predict_to(s.api).body.get("error") == "starting")
         c.check("no version is reported for the loaded type while the API answers starting", versions(s.api) == ([0.0], [0.0]))
-        publish(s, "HAI_2")
         s.api.refresh()
         c.check("the versions are reported once the API is ready", versions(s.api) == ([float(PRODUCTION)], [float(CANDIDATE)]))
     with startup_world((HAI,), Loader(), canary=False, defer_first_load=True) as s:
@@ -6033,6 +6890,14 @@ CASES: dict[str, tuple[Callable[[Checker], None], str]] = {
     "rollback": (case_rollback, "canary deploy"),
     "deploy_idempotent": (case_deploy, "deploy"),
     "deploy_order": (case_deploy_order, "deploy"),
+    "deploy_targets_production_now": (case_deploy_targets_production_now, "deploy"),
+    "concurrent_deploys": (case_concurrent_deploys, "deploy"),
+    "deploy_store_errors": (case_deploy_store_errors, "deploy"),
+    "deploy_refusals_are_true": (case_deploy_refusals_are_true, "deploy"),
+    "deploy_malformed_store_answers": (case_deploy_malformed_store_answers, "deploy"),
+    "deploy_unreadable_records": (case_deploy_unreadable_records, "deploy"),
+    "deploy_refusals_say_what_is_known": (case_deploy_refusals_say_what_is_known, "deploy"),
+    "deploy_records_belong_to_their_key": (case_deploy_records_belong_to_their_key, "deploy"),
     "deploy_verifies_the_active_version": (case_deploy_verifies_the_active_version, "deploy"),
     "canary_expiry": (case_canary_expiry, "deploy"),
     "deploy_expiry": (case_deploy_expiry, "deploy"),

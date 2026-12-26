@@ -109,14 +109,12 @@ def check_replay(record: Mapping[str, Any], report: Mapping[str, Any], expected:
 
     The deployment read after the replay must be this canary's too, unless the replay stopped: it then holds the canary with its own reason."""
     if not replay.same(report.get("schema"), replay.SCHEMA):
-        raise CandidateRefused("replay_schema_differs", f"the replay report has the schema {report.get('schema')!r}, not {replay.SCHEMA}")
+        raise CandidateRefused("replay_schema_differs", f"the schema of the replay report is not {replay.SCHEMA}")
     for name, code in DIFFERS.items():
         if not replay.same(report.get(name), expected[name]):
-            raise CandidateRefused(code, f"the replay report has {name} {report.get(name)!r}, this canary {expected[name]!r}")
+            raise CandidateRefused(code, f"the replay report differs from this canary in {name}")
     if report.get("stopped") is None and not replay.same(report.get("deployment_id_after"), expected["deployment_id"]):
-        raise CandidateRefused(
-            "replay_deployment_differs", f"the API served {report.get('deployment_id_after')!r} after the replay, this canary is {expected['deployment_id']!r}"
-        )
+        raise CandidateRefused("replay_deployment_differs", "the replay report differs from this canary in deployment_id_after")
     source_run = record["promotion"]["challenger"].get("source_run")
     if not isinstance(source_run, str) or not source_run:
         raise CandidateRefused("research_source_run_missing", "the research record's challenger names no source run, so no version can be bound to it")
@@ -135,31 +133,30 @@ def check_candidate(store: Any, record: Mapping[str, Any], name: str, version: A
     tags = dict(getattr(version, "tags", {}) or {})
     source_run = challenger["source_run"]
     if str(version.run_id) != source_run or tags.get("source_run_id") != source_run:
-        raise CandidateRefused(
-            "candidate_source_run_differs",
-            f"version {version.version} of {name} came from {version.run_id}, the research record's challenger from {source_run}",
-        )
+        raise CandidateRefused("candidate_source_run_differs", f"the candidate version of {name} differs from the research record's challenger in source_run")
     for key, expected in (("model", challenger["model"]), ("hai_type", hai_type), ("base_run", record.get("base_run"))):
         if tags.get(key) != expected:
-            raise CandidateRefused(
-                f"candidate_{key}_differs", f"version {version.version} of {name} has {key} {tags.get(key)!r}, the research record {expected!r}"
-            )
+            raise CandidateRefused(f"candidate_{key}_differs", f"the candidate version of {name} differs from the research record in {key}")
     training_run = store.get_run(source_run).data.tags.get("run_id")
     if training_run != record.get("runs", {}).get(challenger["model"]):
-        raise CandidateRefused(
-            "candidate_training_run_differs", f"the source run {source_run} belongs to the training run {training_run!r}, not to the one the record selected"
-        )
+        raise CandidateRefused("candidate_training_run_differs", "the source run of the candidate differs from the research record in its training run")
 
 
 def plan(record: Mapping[str, Any]) -> dict[str, Any]:
     """Return the closed canary request and the promotion that follow from a research record, or no challenger."""
-    challenger = record["promotion"]["challenger"]
     if record.get("schema") != 1 or record.get("hai_type") not in training_contract.HAI_TYPES:
         raise PlanRefused("the research record has another schema or no known HAI type")
+    try:
+        challenger = training_contract.research_challenger(record)
+    except ValueError as error:
+        raise PlanRefused(f"the research record {error}") from None
     if challenger is None:
         return {"hai_type": record["hai_type"], "challenger": None}
-    if challenger["model"] not in training_contract.PROMOTION_MODELS or challenger["verdict"] not in ("pass", "pass_baseline"):
-        raise PlanRefused(f"the challenger {challenger} is not a promotion-eligible model with a passing verdict")
+    if challenger.get("verdict") not in ("pass", "pass_baseline"):
+        raise PlanRefused("the challenger of the research record has no passing verdict")
+    champion = record["promotion"].get("production_version") or registry.NO_CHAMPION
+    if registry.contradicts(challenger["verdict"], champion):
+        raise PlanRefused(f"the verdict {challenger['verdict']} cannot stand beside the Production version of the research record")
     return {
         "hai_type": record["hai_type"],
         "challenger": challenger,
@@ -179,15 +176,20 @@ def listed(report: Mapping[str, Any], name: str) -> list[Any]:
     return found if isinstance(found, list) else []
 
 
+def serve_settings() -> dict[str, Any]:
+    """The share and the lifetime that the serving launch gives every canary, from the job table."""
+    settings: dict[str, Any] = job_inputs.read_json(job_inputs.ROOT / "config/orchestration/ecs_broker_jobs.json", "ecs_broker_jobs")["jobs"]["serve"]
+    return settings
+
+
 def canary_split_of(expected: Mapping[str, str]) -> canary_split.Deployment:
     """The canary deployment as the API routes by it while it is live. The share is the one that the serving launch gives every canary."""
-    jobs = job_inputs.read_json(job_inputs.ROOT / "config/orchestration/ecs_broker_jobs.json", "ecs_broker_jobs")["jobs"]
     return canary_split.Deployment(
         expected["hai_type"],
         expected["deployment_id"],
         expected["stable_version"],
         expected["candidate_version"],
-        jobs["serve"]["canary_percent"],
+        serve_settings()["canary_percent"],
         written_at=0,
         expires_at=1,
     )
@@ -306,13 +308,15 @@ def notice_detail(record: Mapping[str, Any], canary: Mapping[str, Any] | None, o
     candidate = f"{owner_notice.model_name(challenger['model'])} version {challenger['version']}"
     first = FIRST_CHAMPION if "production_version" in record["promotion"] and record["promotion"]["production_version"] is None else ""
     if outcome == "promoted":
-        asked = "After the rollout, the chain did not ask the API which version it serves."
-        return f"{candidate} is the Production model and the deployment record names it alone. {asked}{first}"
+        served = "After the rollout, the chain did not ask the API which version it serves."
+        return f"{candidate} is the Production model and the deployment record names it alone. {served}{first}"
     if outcome == "promoted_not_rolled_out":
         served = "the API may serve no model of this type yet" if first else "the API may still serve the earlier deployment"
-        return f"{candidate} is the Production model, but its release or rollout failed, so {served}.{first}"
-    if outcome == "rolled_back":
-        return f"The promotion of {candidate} was reversed. Check the promotion record for the Production version and the reason."
+        return f"{candidate} is the Production model, but its release or rollout failed or has not finished, so {served}.{first}"
+    if outcome == "promotion_unfinished":
+        return f"The promotion of {candidate} has no recorded end, so it may still run."
+    if outcome == "promotion_failed":
+        return f"The promotion of {candidate} failed."
     failed = " and ".join(f"{CHECK_NAMES.get(key, key)} ({key})" for key in canary["failed"]) if canary is not None else ""
     reason = "no canary result was stored" if canary is None else f"the canary failed because {failed}" if canary["failed"] else "the canary passed"
     return f"{candidate} stays a challenger: {reason}.{replay_detail(canary)}"
@@ -345,6 +349,11 @@ def release(model: str, features_run: str) -> str:
 
 
 AIRFLOW = "Open Airflow with: bash scripts/open_ui.sh airflow"
+FOLLOWS = (
+    "No action is needed now. The research run follows the promotion by itself, for about two hours, and sends one more message when it has ended. "
+    "If it has not ended by then, the alert for a failed Airflow run comes instead.\n"
+    f"To see the steps of the research run:\n{AIRFLOW}"
+)
 OUTCOME_NOTICES = {
     "promoted": (
         "Model promoted for {name}",
@@ -355,50 +364,73 @@ OUTCOME_NOTICES = {
     "promoted_not_rolled_out": (
         "Model promoted but not rolled out for {name}",
         "The challenger model of {name} was promoted, but not rolled out.",
-        "The Production model of {name} changed. The API may not serve it yet.",
+        "The Production model of {name} changed. The API may not serve it yet. A canary of it, if there was one, ends at most {hours} hours after its "
+        "deployment.",
         f"Open the research run in Airflow and read the log of the step that failed.\n{AIRFLOW}",
+    ),
+    "promotion_unfinished": (
+        "Model promotion not finished for {name}",
+        "The promotion of the challenger model of {name} has not finished.",
+        "The Production model of {name} may change while the promotion runs. A canary of the challenger may answer its share of the requests "
+        "until it expires, at most {hours} hours after its deployment.",
+        FOLLOWS,
+    ),
+    "promotion_failed": (
+        "Model promotion failed for {name}",
+        "The promotion of the challenger model of {name} failed, and this research run does not try it again.",
+        "The Production model of {name} may have changed before the failure. A deployment of the model that Production names now was requested.",
+        f"Open the research run in Airflow and read the log of the task chain.\n{AIRFLOW}",
     ),
     "held": (
         "Challenger model held back for {name}",
         "The challenger model of {name} was not promoted.",
-        "The Production model of {name} did not change.",
+        "The Production model of {name} did not change. The deployment record gives the challenger no share of the requests.",
         f"No action is needed, because the promotion decision is automatic. To see the steps of the research run:\n{AIRFLOW}",
     ),
-    "rolled_back": (
-        "Promotion rolled back for {name}",
-        "A promotion of a challenger model of {name} was rolled back.",
-        "The Production model of {name} may have changed.",
-        f"Open the research run in Airflow and read the log of the step that failed.\n{AIRFLOW}",
+    "held_canary_not_ended": (
+        "Challenger held, canary not ended for {name}",
+        "The challenger model of {name} was not promoted, and a step of its canary failed.",
+        "The Production model of {name} did not change. The API may still send the challenger its canary share of the requests until the canary deployment "
+        "expires, at most {hours} hours after it was made.",
+        "To end the canary now, start serving_deploy_dag for {name} with the deploy mode stable. Then open the research run in Airflow and read the log of the "
+        f"step that failed.\n{AIRFLOW}",
     ),
 }
 
 
-def promotion_notice(hai_type: str, outcome: str, detail: str, run: str | None = None, now: Any = None) -> tuple[str, str]:
+def promotion_notice(hai_type: str, outcome: str, detail: str, run: str | None = None, now: Any = None, *, final: bool) -> tuple[str, str]:
     """The subject and the message of the owner notice of a type's challenger: what happened, when, what it affects, what to do next, the research run
-    when it is known, and the type and the outcome."""
-    subject, happened, affects, next_step = (text.format(name=owner_notice.hai_name(hai_type)) for text in OUTCOME_NOTICES[outcome])
+    when it is known, and the type and the outcome. A message that is not the last one (``final``) says that one more comes by itself."""
+    names = {"name": owner_notice.hai_name(hai_type), "hours": serve_settings()["canary_ttl_hours"]}
+    subject, happened, affects, next_step = (text.format(**names) for text in OUTCOME_NOTICES[outcome])
     notice = owner_notice.Notice(
         subject=subject,
         happened=f"{happened}\n{owner_notice.cut_text(owner_notice.clean_line(detail), owner_notice.DETAIL_LIMIT)}".strip(),
         affects=affects,
-        next_step=next_step,
+        next_step=next_step if final else FOLLOWS,
         where=(f"Research run: {run}", "Airflow DAG: research_dag") if run else (),
-        details=(f"Infection type: {owner_notice.hai_name(hai_type)}", f"Outcome: {outcome}"),
+        details=(
+            f"Infection type: {owner_notice.hai_name(hai_type)}",
+            f"Outcome: {outcome}",
+            "This is the last message about this challenger." if final else "",
+        ),
     )
     return owner_notice.render(notice, now)
 
 
-def notify(client: Any, topic_arn: str, hai_type: str, outcome: str, detail: str, run: str | None = None) -> str:
-    """Tell the owner what happened to a type's challenger through the alerts topic and return the message ID."""
+def notify(client: Any, topic_arn: str, hai_type: str, outcome: str, detail: str, run: str | None = None, *, final: bool) -> str:
+    """Tell the owner what happened to a type's challenger through the alerts topic and return the message ID. ``final`` says that no message follows.
+    Only an answer with a message ID counts as sent. Every other end of the publish raises ``NoAnswer``: the delivery is not confirmed then."""
     if outcome not in OUTCOMES or hai_type not in training_contract.HAI_TYPES:
         raise ValueError(f"the notice needs an outcome in {', '.join(OUTCOMES)} and an HAI type")
-    subject, message = promotion_notice(hai_type, outcome, detail, run)
-    answer = client.publish(TopicArn=topic_arn, Subject=subject, Message=message)
+    subject, message = promotion_notice(hai_type, outcome, detail, run, final=final)
+    answer = training_contract.answered("Publish", client.publish, "MessageId", TopicArn=topic_arn, Subject=subject, Message=message)
     return str(answer["MessageId"])
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Run one step and print its result as one JSON line; a refusal prints one JSON line to standard error and exits 2."""
+    """Run one step and print its result as one JSON line. A refusal prints one JSON line to standard error and exits 2, and so does a notice whose
+    delivery is not confirmed (``NoAnswer``)."""
     parser = argparse.ArgumentParser(prog="python -m scripts.training.auto_promotion", description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
     planned = commands.add_parser("plan")
@@ -413,7 +445,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     arguments = parser.parse_args(argv)
     try:
         if arguments.command == "plan":
-            result: Any = plan(json.loads(arguments.research.read_bytes()))
+            record = training_contract.json_object(arguments.research.read_bytes())
+            if record is None:
+                raise PlanRefused("the research file holds no JSON object")
+            result: Any = plan(record)
         elif arguments.command == "release":
             outcome = release(arguments.model, arguments.features_run)
             result = {"released": arguments.model, "features_run": arguments.features_run, "outcome": outcome}
@@ -423,8 +458,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             topic = os.environ.get("ALERTS_TOPIC_ARN", "")
             if not topic:
                 raise ValueError("ALERTS_TOPIC_ARN is not set")
-            result = {"message_id": notify(boto3.client("sns"), topic, arguments.hai_type, arguments.outcome, arguments.detail)}
-    except (PlanRefused, ValueError, RuntimeError, OSError, KeyError) as error:
+            result = {"message_id": notify(boto3.client("sns"), topic, arguments.hai_type, arguments.outcome, arguments.detail, final=True)}
+    except (PlanRefused, training_contract.NoAnswer, ValueError, RuntimeError, OSError, KeyError) as error:
         sys.stderr.write(json.dumps({"command": arguments.command, "failure": type(error).__name__, "detail": str(error)}) + "\n")
         return 2
     sys.stdout.write(json.dumps(result, sort_keys=True) + "\n")

@@ -2188,12 +2188,10 @@ tests:
     values: 0+0x30
   - series: hai_job_finish_timestamp_seconds{job="bronze",phase="stage",outcome="succeeded"}
     values: 100+0x30
-  - series: hai_promotion_notice{job="promote",phase="notify",model_set="m2",outcome="failed",hai_type="HAI_1",verdict="rolled_back"}
+  - series: hai_promotion_executed{job="promote",phase="promote",job_type="HAI_1",outcome="succeeded",hai_type="HAI_1",action="rollback"}
     values: 1+0x30
-  - series: hai_job_finish_timestamp_seconds{job="promote",phase="notify",model_set="m2",outcome="failed"}
+  - series: push_time_seconds{job="promote",phase="promote",job_type="HAI_1",outcome="succeeded"}
     values: 200+0x30
-  - series: hai_job_finish_timestamp_seconds{job="promote",phase="notify",model_set="m2",outcome="succeeded"}
-    values: 100+0x30
   alert_rule_test:
   - eval_time: 15m
     alertname: PublisherFilesMissingAfterRetry
@@ -2230,12 +2228,10 @@ tests:
     values: 0+0x30
   - series: hai_job_finish_timestamp_seconds{job="bronze",phase="stage",outcome="succeeded"}
     values: 200+0x30
-  - series: hai_promotion_notice{job="promote",phase="notify",model_set="m2",outcome="failed",hai_type="HAI_1",verdict="rolled_back"}
+  - series: hai_promotion_executed{job="promote",phase="promote",job_type="HAI_1",outcome="succeeded",hai_type="HAI_1",action="rollback"}
     values: 1+0x30
-  - series: hai_job_finish_timestamp_seconds{job="promote",phase="notify",model_set="m2",outcome="failed"}
-    values: 100+0x30
-  - series: hai_job_finish_timestamp_seconds{job="promote",phase="notify",model_set="m2",outcome="succeeded"}
-    values: 200+0x30
+  - series: push_time_seconds{job="promote",phase="promote",job_type="HAI_1",outcome="succeeded"}
+    values: 0+0x30
   alert_rule_test:
   - eval_time: 15m
     alertname: PublisherFilesMissingAfterRetry

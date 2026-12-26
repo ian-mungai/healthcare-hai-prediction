@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import math
+import os
 from collections import Counter
 from collections.abc import Callable
 from contextlib import redirect_stderr, redirect_stdout
@@ -234,6 +235,13 @@ def auto_promotion_cases(cases: Cases, folder: Path) -> None:
                 lambda challenger=challenger: auto_promotion.plan({**RESEARCH, "promotion": {**RESEARCH["promotion"], "challenger": challenger}}),
                 "challenger",
             )
+        won = RESEARCH["promotion"]["challenger"]
+        for verdict, production in (("pass", {"production_version": None}), ("pass", {}), ("pass_baseline", {"production_version": STABLE})):
+            promotion = {key: value for key, value in RESEARCH["promotion"].items() if key != "production_version"}
+            record = {**RESEARCH, "promotion": {**promotion, **production, "challenger": {**won, "verdict": verdict}}}
+            raises(lambda record=record: auto_promotion.plan(record), f"{verdict} cannot stand beside")
+        first = {**RESEARCH["promotion"], "production_version": None, "challenger": {**won, "verdict": "pass_baseline"}}
+        require(auto_promotion.plan({**RESEARCH, "promotion": first})["challenger"]["verdict"] == "pass_baseline", "a first champion was refused")
 
     def canary_passes() -> None:
         require(judged(REPORT) == {"decision": "promote", "failed": []}, f"a clean canary was held: {judged(REPORT)}")
@@ -494,10 +502,11 @@ def auto_promotion_cases(cases: Cases, folder: Path) -> None:
 
         client = SimpleNamespace(publish=publish)
         require(
-            auto_promotion.notify(client, "arn:aws:sns:example-region:example-account:alerts", "HAI_1", "promoted", "m2 version 4") == "m-1", "no message ID"
+            auto_promotion.notify(client, "arn:aws:sns:example-region:example-account:alerts", "HAI_1", "promoted", "m2 version 4", final=True) == "m-1",
+            "no message ID",
         )
         require(sent[0]["Subject"] == "Model promoted for CLABSI (HAI_1)" and "m2 version 4" in sent[0]["Message"], f"notice: {sent}")
-        raises(lambda: auto_promotion.notify(client, "arn", "HAI_1", "approved", "x"), "outcome")
+        raises(lambda: auto_promotion.notify(client, "arn", "HAI_1", "approved", "x", final=True), "outcome")
         require(len(sent) == 1, "a refused notice was sent")
 
     def notice_says_what_happened() -> None:
@@ -508,10 +517,28 @@ def auto_promotion_cases(cases: Cases, folder: Path) -> None:
         said = {outcome: auto_promotion.notice_detail(unknown, canary, outcome) for outcome in training_contract.PROMOTION_OUTCOMES}
         record_text = "the deployment record names it alone. After the rollout, the chain did not ask the API which version it serves."
         require(said["promoted"].endswith(record_text), f"promoted: {said['promoted']}")
-        require("failed" in said["promoted_not_rolled_out"], f"not rolled out: {said}")
-        require(said["promoted_not_rolled_out"].endswith("so the API may still serve the earlier deployment."), f"not rolled out: {said}")
-        require("stays a challenger" in said["held"] and "within_time_limit" in said["held"], f"held: {said['held']}")
-        require("the promotion record for the Production version" in said["rolled_back"], f"rolled back: {said['rolled_back']}")
+        require("not finished" in said["promoted_not_rolled_out"] and "earlier deployment" in said["promoted_not_rolled_out"], f"not rolled out: {said}")
+        table = json.loads((auto_promotion.job_inputs.ROOT / "config/orchestration/ecs_broker_jobs.json").read_bytes())
+        lifetime = f"at most {table['jobs']['serve']['canary_ttl_hours']} hours after"
+        for outcome in training_contract.PROMOTION_OUTCOMES:
+            text = auto_promotion.promotion_notice("HAI_1", outcome, said[outcome], final=True)[1]
+            canary_left = outcome in ("promoted_not_rolled_out", "promotion_unfinished", "held_canary_not_ended")
+            require((lifetime in text) is canary_left, f"{outcome}: only an outcome that can leave a canary names its longest lifetime: {text}")
+            waiting = auto_promotion.promotion_notice("HAI_1", outcome, said[outcome], final=False)[1]
+            require("follows the promotion by itself" in waiting and "one more message" in waiting, f"{outcome}: an open message asks for a hand: {waiting}")
+            require("clear" not in waiting and "last message" not in waiting and "last message" in text, f"{outcome}: {waiting} {text}")
+        for outcome in ("held", "held_canary_not_ended"):
+            require("stays a challenger" in said[outcome] and "within_time_limit" in said[outcome], f"{outcome}: {said[outcome]}")
+        held, not_ended = (auto_promotion.promotion_notice("HAI_1", outcome, said[outcome], final=True)[1] for outcome in ("held", "held_canary_not_ended"))
+        require("The deployment record gives the challenger no share of the requests." in held, f"the held notice claims what the API does: {held}")
+        require(
+            "may still send the challenger" in not_ended and "until the canary deployment expires" in not_ended and "serving_deploy_dag" in not_ended,
+            f"the notice of a canary that did not end does not say what the API does and how to end it: {not_ended}",
+        )
+        for outcome, words in (("promotion_unfinished", "has no recorded end"), ("promotion_failed", "failed")):
+            text = auto_promotion.promotion_notice("HAI_1", outcome, said[outcome], final=outcome == "promotion_failed")[1]
+            require(words in said[outcome] and "Elastic Net (m2) version 4" in text and "CLABSI (HAI_1)" in text, f"{outcome}: {text}")
+            require("stays a challenger" not in text and "may" in text, f"{outcome} says what became of the version: {text}")
         require(said["promoted"] != said["promoted_not_rolled_out"], "a failed rollout reads as a completed one")
         require(auto_promotion.notice_detail(RESEARCH, {"failed": []}, "held").endswith("the canary passed."), "a result without counts broke the notice")
         for reason, name in auto_promotion.STOP_NAMES.items():
@@ -541,7 +568,7 @@ def auto_promotion_cases(cases: Cases, folder: Path) -> None:
 
         client = SimpleNamespace(publish=publish)
         topic = "arn:aws:sns:example-region:example-account:alerts"
-        require(auto_promotion.notify(client, topic, "HAI_1", "promoted_not_rolled_out", said["promoted_not_rolled_out"]) == "m-2", "no message ID")
+        require(auto_promotion.notify(client, topic, "HAI_1", "promoted_not_rolled_out", said["promoted_not_rolled_out"], final=True) == "m-2", "no message ID")
         require(sent[0]["Subject"] == "Model promoted but not rolled out for CLABSI (HAI_1)", f"subject: {sent[0]['Subject']}")
 
     def command_line() -> None:
@@ -560,6 +587,30 @@ def auto_promotion_cases(cases: Cases, folder: Path) -> None:
                 require(stop.code == 2 and f"invalid choice: '{removed}'" in said.getvalue(), f"{removed} is still a command: {said.getvalue()}")
             else:
                 raise AssertionError(f"the command line still judges a canary by hand: {removed}")
+        for name, promotion in (
+            ("null", None),
+            ("an array", []),
+            ("text", "none"),
+            ("an empty object", {}),
+            ("a challenger that is text", {"challenger": "none"}),
+        ):
+            research.write_text(json.dumps({**RESEARCH, "promotion": promotion}))
+            code, out, error = command(["plan", "--research", str(research)])
+            require(code == 2 and not out and json.loads(error)["failure"] == "PlanRefused", f"plan with a promotion that is {name}: {code} {out} {error}")
+        for name, text in (("an array", "[]"), ("null", "null"), ("no JSON", "{")):
+            research.write_text(text)
+            code, out, error = command(["plan", "--research", str(research)])
+            require(code == 2 and not out and json.loads(error)["failure"] == "PlanRefused", f"plan with a file that holds {name}: {code} {out} {error}")
+        for name, answer in (("no message ID", {}), ("an empty message ID", {"MessageId": ""}), ("a refusal", RuntimeError("synthetic: the topic refused"))):
+            client = SimpleNamespace(publish=mock.Mock(side_effect=answer if isinstance(answer, Exception) else None, return_value=answer))
+            with (
+                mock.patch("boto3.client", return_value=client),
+                mock.patch.dict(os.environ, {"ALERTS_TOPIC_ARN": "arn:aws:sns:example-region:example-account:alerts"}),
+            ):
+                code, out, error = command(["notify", "--hai-type", "HAI_1", "--outcome", "promoted", "--detail", "m2 version 4"])
+            said = json.loads(error)
+            require(code == 2 and not out and client.publish.called and said["failure"] == "NoAnswer", f"notify with {name}: {code} {out} {error}")
+            require("Publish" in said["detail"] and "synthetic" not in error, f"notify with {name} names no call or shows its text: {error}")
 
     def record_refuses_a_candidate_of_another_identity() -> None:
         """The reviewer's scenario: a research record and its replay from one tracking store certify version 3 of another store, which holds another run."""

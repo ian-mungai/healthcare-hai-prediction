@@ -4,7 +4,8 @@
 active record moves, so a deploy that stops between the two writes finishes on its retry. The active record is replaced only when its current token is
 the one the writer read (a compare and swap). ``canaries/<HAI type>/<research run>-<version>.json`` binds one research canary to the lifetime of its first
 deployment: it is written once and never replaced, so a later deployment of the same canary reads the first expiry back. The file store serves the local
-lane and the cases. The S3 store is the AWS one and runs only in the serving image.
+lane and the cases. The S3 store is the AWS one and runs only in the serving image. It answers a refused condition as ``ManifestConflict``. Every other
+failed call ends as ``training_contract.NoAnswer``, after which nobody knows whether a write landed. An answer that lacks what the store needs is one too.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
+from orchestration.training_contract import read_object, write_object
 from scripts import data_key
 
 
@@ -110,7 +112,7 @@ class FileManifestStore:
 
 
 class S3ManifestStore:
-    """The AWS store: conditional writes by ETag. Not run offline. The check before a replace leaves a short window, closed by the DAG's single active run."""
+    """The AWS store: conditional writes by ETag. Not run offline."""
 
     def __init__(self, client: Any, bucket: str, prefix: str) -> None:
         self.client, self.bucket, self.prefix = client, bucket, prefix.strip("/")
@@ -119,11 +121,13 @@ class S3ManifestStore:
         return "/".join([self.prefix, *parts])
 
     def _get(self, key: str) -> tuple[str, bytes] | None:
-        try:
-            response = self.client.get_object(Bucket=self.bucket, Key=key)
-        except self.client.exceptions.NoSuchKey:
-            return None
-        return str(response["ETag"]), bytes(response["Body"].read())
+        """The ETag and the body of an object, or None when the key is absent."""
+        answer = read_object(self.client, self.bucket, key, "ETag")
+        return None if answer is None else (answer["ETag"], answer["Body"])
+
+    def _put(self, key: str, body: bytes, **condition: str) -> bool:
+        """Write ``body`` under ``key`` on the condition. False when S3 refuses the condition, also while another write of the key is in progress."""
+        return write_object(self.client, self.bucket, key, body, **condition, **data_key.put_arguments())
 
     def read_active(self, hai_type: str) -> Stored | None:
         found = self._get(self._key("active", f"{hai_type}.json"))
@@ -135,24 +139,18 @@ class S3ManifestStore:
 
     def put_history(self, hai_type: str, deployment_id: str, body: bytes) -> None:
         key = self._key("history", hai_type, f"{deployment_id}.json")
-        try:
-            self.client.put_object(Bucket=self.bucket, Key=key, Body=body, IfNoneMatch="*", ContentType="application/json", **data_key.put_arguments())
-        except self.client.exceptions.ClientError as error:
-            if error.response.get("Error", {}).get("Code") not in ("PreconditionFailed", "ConditionalRequestConflict"):
-                raise
-            existing = self._get(key)
-            if existing is None or existing[1] != body:
-                raise ManifestConflict("the history record of this deployment holds other content") from None
+        if self._put(key, body, IfNoneMatch="*"):
+            return
+        existing = self._get(key)
+        if existing is None:
+            raise ManifestConflict("the store refused the history record of this deployment and holds none")
+        if existing[1] != body:
+            raise ManifestConflict("the history record of this deployment holds other content")
 
     def replace_active(self, hai_type: str, body: bytes, expected_token: str | None) -> None:
-        key = self._key("active", f"{hai_type}.json")
         condition = {"IfNoneMatch": "*"} if expected_token is None else {"IfMatch": expected_token}
-        try:
-            self.client.put_object(Bucket=self.bucket, Key=key, Body=body, ContentType="application/json", **condition, **data_key.put_arguments())
-        except self.client.exceptions.ClientError as error:
-            if error.response.get("Error", {}).get("Code") in ("PreconditionFailed", "ConditionalRequestConflict"):
-                raise ManifestConflict("the active deployment changed since it was read") from None
-            raise
+        if not self._put(self._key("active", f"{hai_type}.json"), body, **condition):
+            raise ManifestConflict("the active deployment changed since it was read, or another write of it is in progress")
 
     def read_canary(self, hai_type: str, research_run: str, version: str) -> bytes | None:
         found = self._get(self._key("canaries", hai_type, f"{research_run}-{version}.json"))
@@ -160,13 +158,9 @@ class S3ManifestStore:
 
     def bind_canary(self, hai_type: str, research_run: str, version: str, body: bytes) -> bytes:
         key = self._key("canaries", hai_type, f"{research_run}-{version}.json")
-        try:
-            self.client.put_object(Bucket=self.bucket, Key=key, Body=body, IfNoneMatch="*", ContentType="application/json", **data_key.put_arguments())
-        except self.client.exceptions.ClientError as error:
-            if error.response.get("Error", {}).get("Code") not in ("PreconditionFailed", "ConditionalRequestConflict"):
-                raise
-            existing = self._get(key)
-            if existing is None:
-                raise ManifestConflict("the binding of this research canary could not be read back") from None
-            return existing[1]
-        return body
+        if self._put(key, body, IfNoneMatch="*"):
+            return body
+        existing = self._get(key)
+        if existing is None:
+            raise ManifestConflict("the binding of this research canary could not be read back")
+        return existing[1]

@@ -7,8 +7,11 @@ exclusion is a lease that every run takes before its intent and keeps until its 
 Records (all create-only, none is ever replaced or deleted):
 
 - ``lease-<generation>.json`` names the run that holds generation N of the model: schema, model, generation, run_id.
-- ``lease-<generation>.done.json`` closes generation N: outcome ``completed`` (written by the holder after its receipt is durable) or ``abandoned`` (written by
-  the owner). The next run takes generation N+1. The model is held while its highest generation has no ``done`` record.
+- ``lease-<generation>.done.json`` closes generation N as a promotion: outcome ``completed`` (written by the holder after its receipt is durable) or
+  ``abandoned`` (written by the owner). The features job expects a Production record of the newest generation closed this way (``newest_promotion``).
+- ``lease-<generation>.void.json`` closes generation N as no promotion: outcome ``void``, written by a holder that failed before it sent an alias request.
+
+The next run takes generation N+1. The model is held while its highest generation has neither close.
 
 A run takes the lease by listing the model prefix and creating the next generation with a conditional write. Exactly one concurrent creator wins. The loser
 lists again: it refuses while the lease is held, and takes the next generation when the winner has already closed it. The same run ID finding its own held
@@ -25,18 +28,19 @@ The library calls no process and starts no thread. Every S3 call has the client'
 
 from __future__ import annotations
 
-import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from orchestration.training_contract import json_object
 from scripts.training import promote_receipt
 from scripts.training.promote_receipt import ReceiptError
 
 PREFIX = f"{promote_receipt.PREFIX}/models"
 MODEL = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,80}")
-KEY = re.compile(r"lease-([0-9]{10})(\.done)?\.json")
+KEY = re.compile(r"lease-([0-9]{10})(?:\.(done|void))?\.json")
+DONE, VOID, OPEN = "done", "void", ""
 ATTEMPTS = 5
 
 
@@ -68,32 +72,32 @@ def prefix_of(model: str) -> str:
     return f"{PREFIX}/{model}/"
 
 
-def key_of(model: str, generation: int, done: bool = False) -> str:
-    """The object key of one lease record."""
-    return f"{prefix_of(model)}lease-{generation:010d}{'.done' if done else ''}.json"
+def key_of(model: str, generation: int, closed: str = OPEN) -> str:
+    """The object key of one lease record: the lease itself, or its close (``DONE`` or ``VOID``)."""
+    return f"{prefix_of(model)}lease-{generation:010d}{'.' + closed if closed else ''}.json"
 
 
-def generations(client: Any, bucket: str, model: str) -> dict[int, bool]:
-    """Map each generation of the model to whether it is closed. A key the library does not write raises ReceiptError."""
-    prefix, found = prefix_of(model), dict[int, bool]()
-    for key in promote_receipt.list_keys(client, bucket, prefix):
-        match = KEY.fullmatch(key.removeprefix(prefix))
-        if match is None:
-            raise ReceiptError(f"{key} is not a lease record, so the lease of {model} cannot be read")
-        generation = int(match[1])
-        found[generation] = found.get(generation, False) or match[2] is not None
+def generations(client: Any, bucket: str, model: str) -> dict[int, str]:
+    """Map each generation of the model to how it is closed (``DONE`` or ``VOID``), or to ``OPEN``, which is empty. A listing that is not whole, a key the
+    library does not write included, raises ReceiptError."""
+    found = dict[int, str]()
+    for name in promote_receipt.list_names(client, bucket, prefix_of(model), KEY):
+        generation = int(name[1])
+        found[generation] = name[2] or found.get(generation, OPEN)
     return found
+
+
+def newest_promotion(found: Mapping[int, str]) -> int:
+    """The newest generation that closed as a promotion, from ``generations``, or 0 for a model never promoted. A void generation moved nothing."""
+    return max((generation for generation, closed in found.items() if closed == DONE), default=0)
 
 
 def holder_of(client: Any, bucket: str, model: str, generation: int) -> dict[str, Any]:
     """The stored record of a held generation, checked against its key."""
     key = key_of(model, generation)
-    try:
-        record = json.loads(promote_receipt.fetch(client, bucket, key))
-    except ValueError:
-        record = None
+    record = json_object(promote_receipt.fetch(client, bucket, key))
     wanted = {"schema": 1, "model": model, "generation": generation}
-    if not isinstance(record, dict) or set(record) != {*wanted, "run_id"} or any(record[name] != value for name, value in wanted.items()):
+    if record is None or set(record) != {*wanted, "run_id"} or any(record[name] != value for name, value in wanted.items()):
         raise ReceiptError(f"{key} is not a lease of {model}")
     if not isinstance(record["run_id"], str) or not record["run_id"]:
         raise ReceiptError(f"{key} names no run")
@@ -103,10 +107,13 @@ def holder_of(client: Any, bucket: str, model: str, generation: int) -> dict[str
 def acquire(client: Any, bucket: str, model: str, run: str) -> Lease:
     """Take the lease of the model for the run, or resume the one the run already holds.
 
-    Raises Busy while another run holds it, and ReceiptError when the records cannot be listed or read, or the creation stays contested. Nothing but the
-    lease record is written, so a refusal leaves the registry and every other record alone.
+    The records are read before each of the ``ATTEMPTS`` writes and once more after the last one, because a write whose reply is lost may have landed: the
+    records decide, never the reply. Raises Busy while another run holds the lease, and ReceiptError when the records cannot be listed or read, or when the
+    last read shows no lease after the last write. That text keeps the cause of the last write: the write that could not be confirmed, with its error code,
+    or the run that took the key. Nothing but the lease record is written, so a refusal leaves the registry and every other record alone.
     """
-    for _ in range(ATTEMPTS):
+    cause = ""
+    for writes_left in range(ATTEMPTS, -1, -1):
         found = generations(client, bucket, model)
         latest = max(found, default=0)
         if latest and not found[latest]:
@@ -114,21 +121,24 @@ def acquire(client: Any, bucket: str, model: str, run: str) -> Lease:
             if holder == run:
                 return Lease(model, latest, run)
             raise Busy(model, holder, key_of(model, latest))
+        if not writes_left:
+            break
         lease = Lease(model, latest + 1, run)
         body = promote_receipt.canonical({"schema": 1, "model": model, "generation": lease.generation, "run_id": run})
         try:
             if promote_receipt.put_once(client, bucket, lease.key, body):
                 return lease
-        except promote_receipt.Uncertain:
-            pass
-    raise ReceiptError(f"the lease of {model} was contested {ATTEMPTS} times. Nothing was changed")
+            cause = f"another run took {lease.key}"
+        except promote_receipt.Uncertain as error:
+            cause = str(error)
+    raise ReceiptError(f"the lease of {model} could not be confirmed in {ATTEMPTS} tries: {cause}")
 
 
 def close(client: Any, bucket: str, lease: Lease, outcome: str, **details: str) -> None:
-    """Close the generation once. A generation that is already closed stays as it is."""
+    """Close the generation once, as void for the outcome ``void`` and as a promotion for any other. A generation closed so before stays as it is."""
     body = promote_receipt.canonical({"schema": 1, "model": lease.model, "generation": lease.generation, "run_id": lease.run_id, "outcome": outcome, **details})
     try:
-        promote_receipt.put_once(client, bucket, key_of(lease.model, lease.generation, done=True), body)
+        promote_receipt.put_once(client, bucket, key_of(lease.model, lease.generation, VOID if outcome == VOID else DONE), body)
     except promote_receipt.Uncertain as error:
         raise ReceiptError(f"the close of {lease.key} may not be stored: {error}") from None
 

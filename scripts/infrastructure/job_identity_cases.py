@@ -97,7 +97,6 @@ NEWEST = {
 RULE_NEWEST = {
     "hai_publisher_files_missing": "hai_job_finish_timestamp_seconds",
     "hai_bronze_stage_skipped_tables": "hai_job_finish_timestamp_seconds",
-    "hai_promotion_notice": "hai_job_finish_timestamp_seconds",
 }
 
 
@@ -120,7 +119,7 @@ def failure_and_latest_run_expressions_read_only_the_newest_run(root: Path) -> d
     return {
         "the rules and panels that read these results were found": len(reads) >= 12,
         "every one of them selects the newest run": broken == [],
-        "the rules on missing files, skipped tables and rollbacks select it too": len(rules) == len(RULE_NEWEST)
+        "the rules on missing files and skipped tables select it too": len(rules) == len(RULE_NEWEST)
         and not any(reads_every_run(expr, RULE_NEWEST) for _, expr in rules),
         "an expression with no selection is found by the check": reads_every_run('max(hai_spark_tasks_failed{outcome!="running"})'),
         "an expression with the selection is not": not reads_every_run(

@@ -51,6 +51,8 @@ VERSION_FAULTS = ("IsTruncated", "NextKeyMarker", "NextVersionIdMarker")
 EXTRA = "last-page-names-"  # the stand-in adds this next marker to the last page, which says it is not truncated
 REPEAT = "repeat"  # the stand-in answers each later page with the next marker it was asked with, so the listing would never end
 CYCLE = "cycle"  # the third page says it is truncated and names the marker the first page named, so the listing would run in a circle
+NO_ENTRIES = "no-entries"  # every object page keeps its key count and names no key
+LEASES = "promote/models/listing_model/"
 
 
 class LoopbackS3:
@@ -145,7 +147,7 @@ class LoopbackS3:
         if self.omit == CYCLE and first == 2 * size:
             truncated, following = True, f"c{size}"
         body.append(self.head(truncated, {"NextContinuationToken": following} if truncated else {}, "objects"))
-        for key, _version, data, modified in page:
+        for key, _version, data, modified in page if self.omit != NO_ENTRIES else []:
             body.append(
                 f"<Contents><Key>{escape(key)}</Key><LastModified>{modified.strftime('%Y-%m-%dT%H:%M:%S.000Z')}</LastModified>"
                 f"<ETag>&quot;{hashlib.md5(data, usedforsecurity=False).hexdigest()}&quot;</ETag><Size>{len(data)}</Size></Contents>"
@@ -481,10 +483,37 @@ def read_first_record(outcome: Any, store: LoopbackS3) -> bool:
     return bool(store.gets) and "IsTruncated" not in str(outcome) and "Next" not in str(outcome)
 
 
-def promote_keys(store: LoopbackS3, _tmp: Path) -> Any:
-    from scripts.training import promote_receipt
+def lease_generations(store: LoopbackS3, _tmp: Path) -> Any:
+    from scripts.training import promote_lease
 
-    return promote_receipt.list_keys(store.client(), BUCKET, "promote/receipts/")
+    return promote_lease.generations(store.client(), BUCKET, "listing_model")
+
+
+RECORD = "research/research_abcdef01/canary_HAI_1.json"
+RECORD_BODY = b'{"decision": "promote"}'
+
+
+def record_seed(store: LoopbackS3) -> None:
+    """The record and four longer keys that begin with its key, so the listing of its exact key takes three pages."""
+    store.put(RECORD, RECORD_BODY)
+    for number in range(1, 5):
+        store.put(f"{RECORD}.{number}", b"{}")
+
+
+def launch_record(store: LoopbackS3, _tmp: Path) -> Any:
+    from orchestration import airflow_steps
+
+    return airflow_steps.object_reader(store.client(), BUCKET)(RECORD)
+
+
+def record_refused(outcome: Any, missing: str) -> bool:
+    from orchestration.promotion_chain import RecordUnreadable
+
+    return isinstance(outcome, RecordUnreadable) and f"{RECORD} cannot be listed: " in str(outcome) and missing in str(outcome)
+
+
+def record_read(outcome: Any, store: LoopbackS3) -> bool:
+    return bool(outcome == RECORD_BODY and store.gets == [RECORD])
 
 
 def mirror_attempts(store: LoopbackS3, _tmp: Path) -> Any:
@@ -971,7 +1000,8 @@ SITES = [
         openmetadata_refused,
         read_first_record,
     ),
-    Site("promote_receipt_list_keys", "promote/receipts/", False, plain(5, "promote/receipts/"), promote_keys, receipt_refused, keys_of("promote/receipts/")),
+    Site("promote_lease_generations", LEASES, False, plain(5, f"{LEASES}lease-00000"), lease_generations, receipt_refused, keys_of(LEASES)),
+    Site("launch_record_reader", RECORD, False, record_seed, launch_record, record_refused, record_read),
     Site("bronze_mirror_attempts", "", False, mirror_seed, mirror_attempts, attempt_refused, read_first_record),
     Site("catalog_restore_names", "catalog_backups/", False, plain(5, "catalog_backups/"), catalog_names, catalog_refused, keys_of("catalog_backups/")),
     Site("layer_run_input_listing", "lakehouse/silver/", True, versioned("lakehouse/silver/", suffix=".parquet"), layer_input, step_refused),
@@ -1211,6 +1241,28 @@ def test_listing_refuses_a_marker_an_earlier_page_named(site: Site, tmp_path: Pa
         check(refused(outcome, "earlier page"), f"{site.name}: a marker an earlier page named is refused, got {outcome!r}")
         check(store.puts == [], f"{site.name}: nothing is written after a circular marker")
         check(pages_listed(site, store) == 3, f"{site.name}: the listing stops at the page that names an earlier marker")
+
+
+def test_a_promotion_listing_refuses_a_count_without_its_entries(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Through the real client: a page that counts keys and names none is refused by the readers of the lease and of the Production record. It is never
+    read as a prefix that holds no record."""
+    from scripts.training import production_record, promote_lease, promote_receipt
+
+    without_named_profile(monkeypatch)
+    with LoopbackS3() as store:
+        store.put(f"{LEASES}lease-0000000001.json", b"{}")
+        store.put("promote/production/HAI_1/0000000001.json", b"{}")
+        store.omit = NO_ENTRIES
+        client = store.client()
+        readers: dict[str, Callable[[], Any]] = {
+            "lease": lambda: promote_lease.generations(client, BUCKET, "listing_model"),
+            "Production record": lambda: production_record.newest(client, BUCKET, "HAI_1", "listing_model"),
+        }
+        for name, read in readers.items():
+            outcome = outcome_of(read)
+            refused = isinstance(outcome, promote_receipt.ReceiptError) and " cannot be listed: " in str(outcome) and "KeyCount" in str(outcome)
+            check(refused, f"the {name} listing with a count and no entries is refused, got {outcome!r}")
+        check(len(store.lists) == 2 and store.gets == [] and store.puts == [], f"each reader stops at its first page: {store.lists} {store.gets}")
 
 
 DUAL_SITES = ("retire_layout_retire", "verify_dataset_storage_inventory", "verify_dataset_storage_main", "run_e2e_inventory")

@@ -33,10 +33,10 @@ from scripts.infrastructure.installer_gates import GATE_SECONDS, Worker, after_f
 from scripts.orchestration.ecs_fake import client_error
 from scripts.orchestration.ecs_launch_fake import STAND_IN_DATA_KEY, FakeLaunchBucket
 from scripts.process import run_command
-from scripts.training import guards, mlflow_alias_stand_in, promote_receipt, promotion_check
+from scripts.training import guards, mlflow_alias_stand_in, promote_lease, promote_receipt, promotion_check
 from scripts.training import production_record as production_record_module
 from scripts.training import promote as promote_module
-from scripts.training.job_action_cases import GUARD, HAI_TYPE, REAL, SAVED, Fixture, require, single_window, standins
+from scripts.training.job_action_cases import GUARD, HAI_TYPE, REAL, SAVED, Fixture, judged, require, single_window, standins
 from scripts.training.job_cases import COMMIT, DIGEST
 from scripts.training.job_failure import EXIT_FAILED
 from scripts.training.lane_b_cases import RUN
@@ -1447,8 +1447,8 @@ def registry_fixture(folder: Path) -> Fixture:
     store.models[MODEL] = {"tags": {}, "versions": [], "aliases": {}}
     for tags in (
         {"promotion_verdict": "pass", "promoted_run": "promote_clabsi_aaaaaaaa"},
-        {"promotion_verdict": "pass", **canary("2")},
-        {"promotion_verdict": "fail:fairness"},
+        {**judged("pass", "1"), **canary("2")},
+        judged("fail:fairness", "1"),
     ):
         store.create_model_version(MODEL, "runs:/x/model", run_id="x", tags=tags)
     store.set_registered_model_alias(MODEL, "production", "1")
@@ -1796,7 +1796,7 @@ def serving_data_cases(cases: Any, folder: Path) -> None:
         fixture, bucket = Fixture(name), receipt_bucket()
         serving_data(fixture, documents=self_check_with(rows=[], predictions=[]))
         fixture.tracking.models[MODEL] = {"tags": {}, "versions": [], "aliases": {}}
-        fixture.tracking.create_model_version(MODEL, "runs:/x/model", run_id="x", tags={"promotion_verdict": "pass_baseline"})
+        fixture.tracking.create_model_version(MODEL, "runs:/x/model", run_id="x", tags=judged("pass_baseline", "none"))
         return fixture, bucket, None
 
     rollback = {**PROMOTION, "model_version": "1", "promotion_mode": "rollback"}
@@ -2038,6 +2038,7 @@ def promote_cases(cases: Any, folder: Path) -> None:
             fixture, bucket = registry_fixture(folder / name), receipt_bucket()
             if not champion:
                 del fixture.tracking.models[MODEL]["aliases"]["production"]
+                fixture.tracking.find_version(MODEL, "2")["tags"].update(judged("pass_baseline", "none"))
             bucket.put_faults["promote.json"] = [client_error("AccessDenied", "put_object")]
             code, _, error = promote_in(fixture, folder / f"{name}_first", bucket)
             require(code != 0 and "receipt_upload_failed" in error and alias(fixture) == "2", f"the first task did not stop after the move: {code} {error}")
@@ -2090,7 +2091,8 @@ def promote_cases(cases: Any, folder: Path) -> None:
         code, out, error = promote_in(fixture, folder / "intent_down_work", bucket)
         require(code != 0 and "promotion_intent_failed" in error, f"a failed intent write did not fail the job: {code} {error}")
         require(alias(fixture) == "1" and not writes(fixture), "the alias moved without a stored intent")
-        require(sorted(bucket.objects) == [f"{LEASE_PREFIX}lease-0000000001.json"], f"records after a failed intent: {sorted(bucket.objects)}")
+        records = [f"{LEASE_PREFIX}lease-0000000001.json", f"{LEASE_PREFIX}lease-0000000001.void.json"]
+        require(sorted(bucket.objects) == records, f"records after a failed intent: {sorted(bucket.objects)}")
         require(not any(item.get("step") == "promote" for item in lines_of(out)), "success was reported without an intent")
         require(promote_in(fixture, folder / "intent_down_retry", bucket)[0] == 0 and stored_receipt(bucket)["previous_version"] == "1", "the retry failed")
 
@@ -2153,7 +2155,10 @@ def promote_cases(cases: Any, folder: Path) -> None:
         )
 
     def allow_three(fixture: Fixture) -> None:
-        fixture.tracking.find_version(MODEL, "3")["tags"].update({"promotion_verdict": "pass", **canary("3")})
+        fixture.tracking.find_version(MODEL, "3")["tags"].update({**judged("pass", "1"), **canary("3")})
+
+    def judged_against_three(fixture: Fixture) -> None:
+        fixture.tracking.find_version(MODEL, "2")["tags"].update(judged("pass", "3"))
 
     def run_b(fixture: Fixture, work: Path, bucket: ListingBucket, version: str = "3", mode: str = "promote") -> tuple[int, str, str]:
         return promote_in(fixture, work, bucket, {**PROMOTION, "model_version": version, "promotion_mode": mode}, run=RUN_B)
@@ -2166,6 +2171,9 @@ def promote_cases(cases: Any, folder: Path) -> None:
 
     def lease_closed(generation: int) -> str:
         return f"lease-{generation:010d}.done.json"
+
+    def lease_void(generation: int) -> str:
+        return f"lease-{generation:010d}.void.json"
 
     def first_write_runs(bucket: ListingBucket, other: Callable[[], None]) -> None:
         """Run ``other`` once, at the start of the first write of the run under test: the point where a delayed run is overtaken."""
@@ -2216,9 +2224,105 @@ def promote_cases(cases: Any, folder: Path) -> None:
         first_write_runs(bucket, other)
         code, _, error = promote_in(fixture, folder / "overlap_a", bucket)
         require(outcome == [(0, "")] and receipt_of(bucket, RUN_B)["previous_version"] == "1", f"run B did not finish first: {outcome}")
-        require(code == 0 and alias(fixture) == "2", f"the delayed run A failed or did not move production: {code} {error}")
+        require(code != 0 and "verdict_of_another_champion" in error, f"the delayed run A used a verdict against version 1: {code} {error}")
+        require(alias(fixture) == "3", f"the refused run moved production to {alias(fixture)}")
+        require(not any(key.startswith(f"promote/{RUN}/") for key in bucket.objects), "the refused run stored records")
+        require(lease_void(2) in lease_keys(bucket), f"the refused run still holds the model: {lease_keys(bucket)}")
+        require(lease_closed(2) not in lease_keys(bucket), "a run that promoted nothing closed its lease as a promotion")
+        judged_against_three(fixture)
+        code, _, error = promote_in(fixture, folder / "overlap_a_new_check", bucket)
+        require(code == 0 and alias(fixture) == "2", f"run A did not follow run B after a new check: {code} {error}")
         require(receipt_of(bucket, RUN)["previous_version"] == "3", f"the delayed run published a predecessor it never replaced: {receipt_of(bucket, RUN)}")
-        require(lease_keys(bucket)[-2:] == ["lease-0000000002.done.json", "lease-0000000002.json"], f"{lease_keys(bucket)}")
+        require(lease_keys(bucket)[-2:] == ["lease-0000000003.done.json", "lease-0000000003.json"], f"{lease_keys(bucket)}")
+
+    def failure_before_the_alias_request_frees_the_model() -> None:
+        """Any failure under the lease, of whatever kind, frees the model when the run sent no alias request: the generation closes as void, another run
+        promotes and the same run can start again."""
+
+        def fails_to_read(fixture: Fixture, bucket: ListingBucket) -> None:
+            listing = bucket.list_objects_v2
+
+            def then_no_registry(**arguments: Any) -> dict[str, Any]:
+                if str(arguments["Prefix"]).startswith(LEASE_PREFIX):
+                    fixture.tracking.fail_on = "get_model_version_by_alias"
+                return listing(**arguments)
+
+            mock.patch.object(bucket, "list_objects_v2", then_no_registry).start()
+
+        def refuses(name: str) -> Callable[[Fixture, ListingBucket], None]:
+            return lambda _, bucket: bucket.put_faults.update({name: [client_error("AccessDenied", "put_object")]})
+
+        for name, arrange, records in (
+            ("registry_read", fails_to_read, []),
+            ("intent_write", refuses("intent.json"), []),
+            ("attempt_write", refuses("attempt.json"), ["intent.json"]),
+        ):
+            fixture, bucket = registry_fixture(folder / f"void_{name}"), receipt_bucket()
+            allow_three(fixture)
+            arrange(fixture, bucket)
+            code, _, error = promote_in(fixture, folder / f"void_{name}_a", bucket)
+            require(code != 0 and alias(fixture) == "1" and not writes(fixture), f"{name}: the run did not stop before its request: {code} {error}")
+            require(lease_keys(bucket) == ["lease-0000000001.json", lease_void(1)], f"{name}: {lease_keys(bucket)}")
+            require(sorted(key for key in bucket.objects if key.startswith(f"promote/{RUN}/")) == [f"promote/{RUN}/{item}" for item in records], f"{name}")
+            void = json.loads(bucket.objects[f"{LEASE_PREFIX}{lease_void(1)}"])
+            require(void == {"schema": 1, "model": MODEL, "generation": 1, "run_id": RUN, "outcome": "void"}, f"{name}: the void record: {void}")
+            mock.patch.stopall()
+            bucket.put_faults.clear()
+            fixture.tracking.fail_on = None
+            code, _, error = promote_in(fixture, folder / f"void_{name}_again", bucket)
+            require(code == 0 and alias(fixture) == "2" and lease_closed(2) in lease_keys(bucket), f"{name}: the retry did not promote: {code} {error}")
+            require(receipt_of(bucket, RUN)["previous_version"] == "1", f"{name}: the retry lost its predecessor")
+
+    def failure_that_leaves_the_request_unknown_keeps_the_lease() -> None:
+        """The lease stays held when the records cannot be listed, when the void close cannot be stored and once the attempt is stored."""
+        fixture, bucket = registry_fixture(folder / "keep_listing"), receipt_bucket()
+        listing, fault = bucket.list_objects_v2, client_error("AccessDenied", "list_objects_v2")
+
+        def only_before_the_lease(**arguments: Any) -> dict[str, Any]:
+            if str(arguments["Prefix"]) == f"promote/{RUN}/" and lease_keys(bucket):
+                raise fault
+            return listing(**arguments)
+
+        bucket.put_faults["intent.json"] = [client_error("AccessDenied", "put_object")]
+        with mock.patch.object(bucket, "list_objects_v2", only_before_the_lease):
+            code, _, error = promote_in(fixture, folder / "keep_listing_a", bucket)
+        require(code != 0 and "promotion_intent_failed" in error, f"the first error was replaced: {code} {error}")
+        require(lease_keys(bucket) == ["lease-0000000001.json"], f"an unknown state freed the model: {lease_keys(bucket)}")
+        fixture, bucket = registry_fixture(folder / "keep_void"), receipt_bucket()
+        bucket.put_faults.update({name: [client_error("AccessDenied", "put_object")] for name in ("intent.json", lease_void(1))})
+        code, _, error = promote_in(fixture, folder / "keep_void_a", bucket)
+        require(code != 0 and "promotion_intent_failed" in error and lease_keys(bucket) == ["lease-0000000001.json"], f"{code} {error} {lease_keys(bucket)}")
+        code, _, error = promote_in(fixture, folder / "keep_void_again", bucket)
+        require(code == 0 and lease_closed(1) in lease_keys(bucket), f"the retry did not resume its lease: {code} {error}")
+        fixture, bucket = registry_fixture(folder / "keep_attempt"), receipt_bucket()
+        fixture.tracking.fail_on = "set_registered_model_alias"
+        require(promote_in(fixture, folder / "keep_attempt_a", bucket)[0] != 0, "the alias call did not fail")
+        require(lease_keys(bucket) == ["lease-0000000001.json"], f"a run that sent its request freed the model: {lease_keys(bucket)}")
+
+    def failed_production_record_keeps_the_lease() -> None:
+        """The version may be in production already, and the record write may have landed: a retry of the run writes the record, so the lease stays held."""
+        fixture, bucket = registry_fixture(folder / "keep_record"), receipt_bucket()
+        fixture.tracking.set_registered_model_alias(MODEL, "production", "2")
+        bucket.put_faults[f"{PRODUCTION_PREFIX}0000000001.json"] = [client_error("AccessDenied", "put_object")]
+        code, _, error = promote_in(fixture, folder / "keep_record_a", bucket)
+        require(code != 0 and "production_record_failed" in error, f"the record write did not fail: {code} {error}")
+        require(lease_keys(bucket) == ["lease-0000000001.json"], f"a run without its Production record freed the model: {lease_keys(bucket)}")
+
+    def refused_retry_keeps_the_lease_of_a_sent_request() -> None:
+        fixture, bucket = registry_fixture(folder / "refused_retry"), receipt_bucket()
+        fixture.tracking.hold_alias = True
+        require(promote_in(fixture, folder / "refused_retry_a", bucket)[0] != 0, "run A did not stop after its alias request")
+        listing = bucket.list_objects_v2
+
+        def new_check_then_list(**arguments: Any) -> dict[str, Any]:
+            if str(arguments["Prefix"]).startswith(LEASE_PREFIX):
+                fixture.tracking.find_version(MODEL, "2")["tags"].update(judged("pass", "9"))
+            return listing(**arguments)
+
+        with mock.patch.object(bucket, "list_objects_v2", new_check_then_list):
+            code, _, error = promote_in(fixture, folder / "refused_retry_again", bucket)
+        require(code != 0 and "verdict_of_another_champion" in error, f"the retry was not refused: {code} {error}")
+        require(lease_keys(bucket) == ["lease-0000000001.json"], f"a run whose request can still commit freed the model: {lease_keys(bucket)}")
 
     def run_that_is_unresolved_blocks_the_delayed_run() -> None:
         fixture, bucket = registry_fixture(folder / "overlap_held"), receipt_bucket()
@@ -2239,12 +2343,13 @@ def promote_cases(cases: Any, folder: Path) -> None:
         require(
             run_b(fixture, folder / "overlap_held_b_retry", bucket)[0] == 0 and receipt_of(bucket, RUN_B)["previous_version"] == "1", "run B did not finish"
         )
+        judged_against_three(fixture)
         code, _, error = promote_in(fixture, folder / "overlap_held_a_retry", bucket)
         require(code == 0 and alias(fixture) == "2" and receipt_of(bucket, RUN)["previous_version"] == "3", f"run A did not follow run B: {code} {error}")
 
     def lease_survives_a_failure_before_the_intent() -> None:
         fixture, bucket = registry_fixture(folder / "lease_kept"), receipt_bucket()
-        bucket.put_faults["intent.json"] = [client_error("AccessDenied", "put_object")]
+        bucket.put_faults.update({name: [client_error("AccessDenied", "put_object")] for name in ("intent.json", lease_void(1))})
         require(promote_in(fixture, folder / "lease_kept_a", bucket)[0] != 0, "run A did not stop at its intent")
         fixture.tracking.calls.clear()
         code, _, error = run_b(fixture, folder / "lease_kept_b", bucket, "1", "rollback")
@@ -2292,6 +2397,110 @@ def promote_cases(cases: Any, folder: Path) -> None:
         fixture, bucket = seeded("pages_held", True)
         code, _, error = promote_in(fixture, folder / "pages_held_work", bucket)
         require(code != 0 and "promotion_busy" in error and alias(fixture) == "1" and not writes(fixture), f"{code} {error}")
+
+    def listing_page_that_does_not_agree_stops_the_run() -> None:
+        """A page of the lease listing whose count, entries and end do not agree with each other and with the prefix is no listing. The run stops before it
+        reads the registry or writes a record, and the readers of the lease, of the Production record and of the records of a run refuse the same page. The
+        text names the prefix and never a key that is not a written one."""
+        lease = f"{LEASE_PREFIX}lease-0000000001.json"
+        pages: dict[str, dict[str, Any]] = {
+            "a count without entries": {"KeyCount": 1, "IsTruncated": False},
+            "an entry without a key": {"Contents": [{}], "KeyCount": 1, "IsTruncated": False},
+            "a key that is no text": {"Contents": [{"Key": 7}], "KeyCount": 1, "IsTruncated": False},
+            "fewer entries than the count": {"Contents": [{"Key": lease}], "KeyCount": 2, "IsTruncated": False},
+            "a key of another prefix of the same length": {"Contents": [{"Key": "q" + lease[1:]}], "KeyCount": 1, "IsTruncated": False},
+            "a key that is not a written one": {"Contents": [{"Key": f"{LEASE_PREFIX}lease-1\nforged.json"}], "KeyCount": 1, "IsTruncated": False},
+            "a page that does not say whether it ends": {"Contents": [{"Key": lease}], "KeyCount": 1},
+            "an end that is no truth value": {"Contents": [{"Key": lease}], "KeyCount": 1, "IsTruncated": "false"},
+            "an end that names a next page": {"Contents": [{"Key": lease}], "KeyCount": 1, "IsTruncated": False, "NextContinuationToken": "next"},
+            "a page that goes on and names no next page": {"Contents": [{"Key": lease}], "KeyCount": 1, "IsTruncated": True},
+        }
+        for number, (name, page) in enumerate(pages.items()):
+            fixture, bucket = registry_fixture(folder / f"page_{number}"), receipt_bucket()
+            listing = bucket.list_objects_v2
+            with mock.patch.object(
+                bucket, "list_objects_v2", lambda page=page, listing=listing, **asked: dict(page) if asked["Prefix"] == LEASE_PREFIX else listing(**asked)
+            ):
+                code, _, error = promote_in(fixture, folder / f"page_{number}_work", bucket)
+            require(code != 0 and "promotion_lease_failed" in error and f"{LEASE_PREFIX} cannot be listed" in error, f"{name}: {code} {error}")
+            require(alias(fixture) == "1" and not writes(fixture) and not bucket.objects, f"{name}: the run went on: {alias(fixture)} {sorted(bucket.objects)}")
+            require("forged" not in error and "Traceback" not in error, f"{name}: the failure shows a key or a trace: {error}")
+            client = mock.Mock(list_objects_v2=lambda page=page, **_: dict(page))
+            readers: dict[str, Callable[[], Any]] = {
+                "lease": functools.partial(promote_lease.generations, client, BUCKET, MODEL),
+                "Production record": functools.partial(production_record_module.newest, client, BUCKET, HAI_TYPE, MODEL),
+                "run records": functools.partial(promote_receipt.records_of, client, BUCKET, RUN),
+            }
+            for reader, read in readers.items():
+                try:
+                    said = f"read as {read()!r}"
+                except promote_receipt.ReceiptError as refusal:
+                    said = str(refusal)
+                require(said.startswith("promote/") and " cannot be listed: " in said and "forged" not in said, f"{name}, {reader}: {said}")
+        fixture, bucket = registry_fixture(folder / "page_endless"), receipt_bucket()
+        bucket.page_size = 1
+        for generation in range(1, 27):
+            body = promote_receipt.canonical({"schema": 1, "model": MODEL, "generation": generation, "run_id": RUN_B})
+            bucket.objects.update({f"{LEASE_PREFIX}lease-{generation:010d}.json": body, f"{LEASE_PREFIX}lease-{generation:010d}.done.json": body})
+        before = dict(bucket.objects)
+        code, _, error = promote_in(fixture, folder / "page_endless_work", bucket)
+        require(code != 0 and "promotion_lease_failed" in error and f"{LEASE_PREFIX} cannot be listed" in error, f"more than 50 pages: {code} {error}")
+        require(alias(fixture) == "1" and not writes(fixture) and bucket.objects == before, "a listing without an end let the run go on")
+
+    def lease_is_decided_by_one_last_read() -> None:
+        """The run writes its lease at most five times and then reads once more, because the reply of the last write can be lost while the write landed.
+        A lease of the run is resumed, a lease of another run refuses the run as busy, and without a lease the failure names the last cause: the write
+        that could not be confirmed with its error code, or the run that took the key."""
+        name = "lease-0000000001.json"
+
+        def refused_then(bucket: ListingBucket, refusals: int, last: Callable[[str], None]) -> None:
+            """Refuse the first writes of a lease record, then run ``last`` at the start of each later one. The close of a lease is no such write."""
+            bucket.put_faults[name] = [client_error("AccessDenied", "put_object") for _ in range(refusals)]
+            seen: list[str] = []
+
+            def hook(key: str) -> None:
+                if key.startswith(LEASE_PREFIX) and key.count(".") == 1:
+                    seen.append(key)
+                    if len(seen) > refusals:
+                        last(key)
+
+            bucket.write_hook = hook
+
+        def other_lease(generation: int) -> bytes:
+            return promote_receipt.canonical({"schema": 1, "model": MODEL, "generation": generation, "run_id": RUN_B})
+
+        fixture, bucket = registry_fixture(folder / "last_read_lost"), receipt_bucket()
+        refused_then(bucket, 4, lambda _: setattr(bucket, "lose_reply_once", True))
+        code, _, error = promote_in(fixture, folder / "last_read_lost_work", bucket)
+        require(code == 0 and alias(fixture) == "2", f"the lease that landed with its fifth write was not resumed: {code} {error}")
+        require(lease_keys(bucket) == ["lease-0000000001.done.json", name], f"{lease_keys(bucket)}")
+
+        fixture, bucket = registry_fixture(folder / "last_read_refused"), receipt_bucket()
+        refused_then(bucket, 5, lambda _: None)
+        code, _, error = promote_in(fixture, folder / "last_read_refused_work", bucket)
+        require(code != 0 and "promotion_lease_failed" in error and alias(fixture) == "1" and not writes(fixture), f"five refused writes: {code} {error}")
+        require(
+            f"could not be confirmed in 5 tries: the storage of {LEASE_PREFIX}{name} could not be confirmed: AccessDenied" in error,
+            f"the failure does not keep its cause: {error}",
+        )
+        require(not bucket.objects and bucket.count("put_object") == 5, f"{sorted(bucket.objects)} after {bucket.count('put_object')} writes")
+
+        fixture, bucket = registry_fixture(folder / "last_read_busy"), receipt_bucket()
+        refused_then(bucket, 4, lambda key: bucket.objects.update({key: other_lease(1)}))
+        code, _, error = promote_in(fixture, folder / "last_read_busy_work", bucket)
+        require(code != 0 and "promotion_busy" in error and RUN_B in error, f"the lease another run took at the last write: {code} {error}")
+        require(alias(fixture) == "1" and not writes(fixture) and lease_keys(bucket) == [name], f"{alias(fixture)} {lease_keys(bucket)}")
+
+        fixture, bucket = registry_fixture(folder / "last_read_taken"), receipt_bucket()
+        refused_then(bucket, 0, lambda key: bucket.objects.update({key: other_lease(int(key[-15:-5])), key.replace(".json", ".done.json"): b"{}"}))
+        code, _, error = promote_in(fixture, folder / "last_read_taken_work", bucket)
+        require(
+            code != 0
+            and "promotion_lease_failed" in error
+            and f"could not be confirmed in 5 tries: another run took {LEASE_PREFIX}lease-0000000005.json" in error,
+            f"a key that another run took each time: {code} {error}",
+        )
+        require(alias(fixture) == "1" and not writes(fixture) and len(lease_keys(bucket)) == 10, f"{alias(fixture)} {lease_keys(bucket)}")
 
     def release_failure_keeps_the_lease_until_a_retry() -> None:
         fixture, bucket = registry_fixture(folder / "release"), receipt_bucket()
@@ -2622,7 +2831,7 @@ def promote_cases(cases: Any, folder: Path) -> None:
         serving_data(fixture)
         store = fixture.tracking
         store.models[MODEL] = {"tags": {}, "versions": [], "aliases": {}}
-        for tags in ({"promotion_verdict": "fail:rmse_improvement"}, {"promotion_verdict": "pass_baseline", **canary("2")}):
+        for tags in (judged("fail:rmse_improvement", "none"), {**judged("pass_baseline", "none"), **canary("2")}):
             store.create_model_version(MODEL, "runs:/x/model", run_id="x", tags=tags)
         store.set_registered_model_alias(MODEL, "challenger", "2")
         store.calls.clear()
@@ -2633,13 +2842,13 @@ def promote_cases(cases: Any, folder: Path) -> None:
         require(code == 0 and alias(fixture) == "2", f"a rerun after the first champion's alias moved was refused: {code} {error}")
 
     def first_champion_needs_no_canary_result() -> None:
-        """With no Production model, a version whose verdict is pass or pass_baseline becomes the first champion with no canary result (the owner's one-time
-        exception of Nov 15 2026); a failed verdict still does not."""
-        for verdict, moves in (("pass_baseline", True), ("pass", True), ("fail:rmse_improvement", False)):
+        """With no Production model, a version whose verdict is pass_baseline becomes the first champion with no canary result (the owner's one-time exception
+        of Nov 15 2026). A failed verdict still does not, and neither does a pass that names no champion."""
+        for verdict, moves in (("pass_baseline", True), ("pass", False), ("fail:rmse_improvement", False)):
             fixture, bucket = Fixture(folder / f"first_no_canary_{verdict.split(':')[0]}"), receipt_bucket()
             serving_data(fixture)
             fixture.tracking.models[MODEL] = {"tags": {}, "versions": [], "aliases": {}}
-            fixture.tracking.create_model_version(MODEL, "runs:/x/model", run_id="x", tags={"promotion_verdict": verdict})
+            fixture.tracking.create_model_version(MODEL, "runs:/x/model", run_id="x", tags=judged(verdict, "none"))
             fixture.tracking.set_registered_model_alias(MODEL, "challenger", "1")
             code, _, error = promote_in(fixture, folder / f"first_no_canary_{verdict.split(':')[0]}_work", bucket, {**PROMOTION, "model_version": "1"})
             require((code == 0) == moves, f"verdict {verdict} with no champion and no canary result: {code} {error}")
@@ -2651,10 +2860,59 @@ def promote_cases(cases: Any, folder: Path) -> None:
 
     def baseline_pass_needs_no_champion() -> None:
         fixture = registry_fixture(folder / "baseline_after_champion")
-        fixture.tracking.find_version(MODEL, "2")["tags"]["promotion_verdict"] = "pass_baseline"
+        fixture.tracking.find_version(MODEL, "2")["tags"].update(judged("pass_baseline", "none"))
         code, _, error = promote_call(fixture, folder / "baseline_after_champion_work")
-        require(code != 0 and "version_not_promotable" in error and "baseline" in error, f"a baseline pass replaced a champion: {code} {error}")
+        require(code != 0 and "verdict_of_another_champion" in error and "baseline" in error, f"a baseline pass replaced a champion: {code} {error}")
         require(alias(fixture) == "1" and not writes(fixture), "a baseline pass moved production while a champion exists")
+
+    def verdict_against_another_champion_is_refused() -> None:
+        """A verdict holds only against the version it was computed against: a version judged against an earlier champion (as after a new check and a
+        rollback) or against the baseline does not replace the version that production names now, even with a passed canary."""
+        for name, verdict, champion in (("earlier", "pass", "3"), ("baseline", "pass_baseline", "none")):
+            fixture = registry_fixture(folder / f"other_champion_{name}")
+            fixture.tracking.find_version(MODEL, "2")["tags"].update(judged(verdict, champion))
+            code, _, error = promote_call(fixture, folder / f"other_champion_{name}_work")
+            require(code != 0 and "verdict_of_another_champion" in error, f"a verdict against {name} was accepted: {code} {error}")
+            require("version 1" in error, f"the refusal does not name the version in production: {error}")
+            require(alias(fixture) == "1" and not writes(fixture), f"production moved on a verdict against {name}")
+
+    def a_verdict_against_a_version_needs_that_version_in_production() -> None:
+        """While production names no version, only a version judged against the baseline is a first champion."""
+        fixture = registry_fixture(folder / "champion_gone")
+        del fixture.tracking.models[MODEL]["aliases"]["production"]
+        code, _, error = promote_call(fixture, folder / "champion_gone_work")
+        require(code != 0 and "verdict_of_another_champion" in error and "no version" in error, f"a verdict against version 1 made a champion: {code} {error}")
+        require("production" not in fixture.tracking.models[MODEL]["aliases"] and not writes(fixture), "production moved")
+
+    def only_a_whole_result_is_a_verdict() -> None:
+        """The result tag decides alone and is read strictly. The verdict that is shown beside it decides nothing."""
+        good = json.loads(judged("pass", "1")["promotion_result"])
+        whole = json.dumps(good, sort_keys=True, separators=(",", ":"))
+        for name, text in {
+            "absent": None,
+            "not_json": "{",
+            "a_list": "[]",
+            "no_champion": json.dumps({key: good[key] for key in ("verdict", "comparison_sha256")}, sort_keys=True, separators=(",", ":")),
+            "another_key": json.dumps({**good, "extra": "1"}, sort_keys=True, separators=(",", ":")),
+            "champion_number": json.dumps({**good, "champion": 1}, sort_keys=True, separators=(",", ":")),
+            "champion_word": json.dumps({**good, "champion": "latest"}, sort_keys=True, separators=(",", ":")),
+            "short_hash": json.dumps({**good, "comparison_sha256": "c"}, sort_keys=True, separators=(",", ":")),
+            "repeated_key": whole.replace('"verdict"', '"verdict":"fail","verdict"'),
+            "failed": judged("fail:fairness", "1")["promotion_result"],
+            "pass_with_no_champion": judged("pass", "none")["promotion_result"],
+            "pass_baseline_with_a_champion": judged("pass_baseline", "1")["promotion_result"],
+        }.items():
+            fixture = registry_fixture(folder / f"result_{name}")
+            tags = fixture.tracking.find_version(MODEL, "2")["tags"]
+            tags["promotion_verdict"] = "pass"
+            tags.pop("promotion_result") if text is None else tags.update(promotion_result=text)
+            code, _, error = promote_call(fixture, folder / f"result_{name}_work")
+            require(code != 0 and "version_not_promotable" in error, f"{name}: a version without a passed result was promoted: {code} {error}")
+            require(alias(fixture) == "1" and not writes(fixture), f"{name}: production moved")
+        fixture = registry_fixture(folder / "result_alone")
+        del fixture.tracking.find_version(MODEL, "2")["tags"]["promotion_verdict"]
+        code, _, error = promote_call(fixture, folder / "result_alone_work")
+        require(code == 0 and alias(fixture) == "2", f"a check that stopped after its result needs the shown verdict: {code} {error}")
 
     def pass_tag_without_a_canary_result_is_refused() -> None:
         fixture = registry_fixture(folder / "no_canary")
@@ -2679,6 +2937,9 @@ def promote_cases(cases: Any, folder: Path) -> None:
         code, _, error = promote_in(fixture, folder / "rollback_no_canary_work", bucket, {**PROMOTION, "model_version": "1", "promotion_mode": "rollback"})
         require(code == 0 or "canary" not in error, f"a rollback asked for a canary result: {code} {error}")
 
+    cases.check("promote_refuses_a_verdict_against_another_champion", verdict_against_another_champion_is_refused)
+    cases.check("promote_refuses_a_verdict_against_a_version_that_production_names_no_more", a_verdict_against_a_version_needs_that_version_in_production)
+    cases.check("promote_reads_the_verdict_only_from_a_whole_result", only_a_whole_result_is_a_verdict)
     cases.check("promote_refuses_a_pass_tag_without_a_canary_result", pass_tag_without_a_canary_result_is_refused)
     cases.check("promote_refuses_a_canary_result_of_another_version_run_or_verdict", canary_result_of_another_candidate_is_refused)
     cases.check("promote_rollback_needs_no_canary_result", rollback_needs_no_canary_result)
@@ -2690,11 +2951,17 @@ def promote_cases(cases: Any, folder: Path) -> None:
     cases.check("promote_owner_resolution_needs_a_finished_mlflow_restart", resolution_needs_a_finished_restart)
     cases.check("promote_attempt_record_whose_reply_was_lost_fails_closed", attempt_reply_lost_fails_closed)
     cases.check("promote_concurrent_run_that_finishes_first_is_not_overwritten", run_that_finishes_first_is_not_overwritten)
+    cases.check("promote_failure_before_the_alias_request_frees_the_model", failure_before_the_alias_request_frees_the_model)
+    cases.check("promote_failure_that_leaves_the_request_unknown_keeps_the_lease", failure_that_leaves_the_request_unknown_keeps_the_lease)
+    cases.check("promote_failed_production_record_keeps_the_lease", failed_production_record_keeps_the_lease)
+    cases.check("promote_refused_retry_keeps_the_lease_of_a_sent_request", refused_retry_keeps_the_lease_of_a_sent_request)
     cases.check("promote_concurrent_run_is_refused_while_the_first_is_unresolved", run_that_is_unresolved_blocks_the_delayed_run)
     cases.check("promote_lease_survives_a_failure_before_the_intent", lease_survives_a_failure_before_the_intent)
     cases.check("promote_lease_whose_reply_was_lost_is_resumed", lease_lost_reply_is_resumed)
     cases.check("promote_lease_that_cannot_be_read_stops_the_run", lease_that_cannot_be_read_stops_the_run)
     cases.check("promote_lease_generations_span_listing_pages", lease_generations_span_listing_pages)
+    cases.check("promote_listing_page_that_does_not_agree_stops_the_run", listing_page_that_does_not_agree_stops_the_run)
+    cases.check("promote_lease_is_decided_by_one_last_read", lease_is_decided_by_one_last_read)
     cases.check("promote_release_failure_keeps_the_lease_until_a_retry", release_failure_keeps_the_lease_until_a_retry)
     cases.check("promote_completed_run_returns_its_receipt_while_another_holds_the_lease", completed_run_returns_its_receipt_while_another_holds_the_lease)
     cases.check("promote_owner_resolution_closes_a_stuck_lease_and_fences_the_run", owner_resolution_closes_a_stuck_lease_and_fences_the_run)

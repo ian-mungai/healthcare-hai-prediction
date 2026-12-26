@@ -25,8 +25,6 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from botocore.exceptions import BotoCoreError, ClientError
-
 from orchestration import layer_report, promotion_chain
 from orchestration.ecs_adapter import EcsAdapter, EcsSettings, FamilyNames, client_config, end_reason
 from orchestration.ecs_launch import Clock, EcsFitProbe, JobSpec, Launcher, LaunchError, LaunchRefused, S3LaunchStore, iso, launch_record_prefix
@@ -62,7 +60,7 @@ from orchestration.ecs_preflight import (
     table_map_collections,
 )
 from orchestration.interface import SubmissionRequest
-from orchestration.training_contract import training_family
+from orchestration.training_contract import NoAnswer, key_listed, read_object, training_family
 
 LOG = logging.getLogger(__name__)
 UNAVAILABLE_SECONDS = 600.0
@@ -200,18 +198,21 @@ def services() -> LaunchServices:
 
 
 def object_reader(s3: Any, bucket: str) -> Callable[[str], bytes | None]:
-    """Read an object of the data bucket: None when the key is absent, a refusal that names the key when the read fails for any other reason."""
+    """Read an object of the data bucket that may not be stored yet: None when a listing of its exact key does not name it, or when the read answers that it
+    is gone since. A listing or a read that fails for any other reason is a refusal that names the key. The key is listed first because the launch role may
+    list only the names of such records, and AWS documents no answer for the read of an absent key under a grant of that kind."""
 
     def read(key: str) -> bytes | None:
         try:
-            return bytes(s3.get_object(Bucket=bucket, Key=key)["Body"].read())
-        except ClientError as error:
-            code = str(error.response.get("Error", {}).get("Code", ""))
-            if code in ("NoSuchKey", "404", "NotFound"):
+            if not key_listed(s3, bucket, key):
                 return None
-            raise promotion_chain.RecordRefused(f"{key} cannot be read: {code or 'ClientError'}") from None
-        except BotoCoreError as error:
-            raise promotion_chain.RecordRefused(f"{key} cannot be read: {type(error).__name__}") from None
+        except NoAnswer as error:
+            raise promotion_chain.RecordUnreadable(f"{key} cannot be listed: {error.code}") from None
+        try:
+            answer = read_object(s3, bucket, key)
+        except NoAnswer as error:
+            raise promotion_chain.RecordUnreadable(f"{key} cannot be read: {error.code}") from None
+        return None if answer is None else answer["Body"]
 
     return read
 
@@ -422,10 +423,7 @@ def evidence_step(request: SubmissionRequest, context: Mapping[str, Any], select
     launch_services = services()
     store = launch_services.preflight.store
     job = job_of(request.template, request.dag_id)
-    claim = store.run_record(request.run_id, job, "claim")
-    end = None
-    if claim is not None:
-        end = {record["event"]: record for record in store.records(request.run_id, job, [claim["attempt"]])}.get("end")
+    claim, end = promotion_chain.launch_end(store, request.run_id, job)
     if claim is None or end is None or end.get("outcome") != "succeeded":
         found = end.get("outcome") if end is not None else "no end record"
         why = f" ({reason})" if (reason := end_reason(end)) else ""
@@ -485,14 +483,10 @@ def reserve_training_runs(runs: Mapping[str, str], scopes: Mapping[str, Mapping[
     return []
 
 
-def research_chain_step(request: SubmissionRequest, context: Mapping[str, Any]) -> str:
-    """Run the promotion chain of every infection type of the research request that has a challenger, and fail with every failure after the last type.
-
-    Each launching step binds its run to the code of the research run, launches once under its own run (a retry joins it) and fails by name when its binding,
-    its launch or its job does, so one type's failure never reaches another type.
-    """
+def chain_steps(request: SubmissionRequest, context: Mapping[str, Any]) -> promotion_chain.Steps:
+    """What the promotion chain of the research request calls. Each launching step binds its run to the code of the research run, launches once under its own
+    run (a retry joins it) and fails by name when its binding, its launch or its job does. The end of a step is the end record of that launch."""
     found = services()
-    training = request.training or {}
 
     def launch_step_of(template: str, run: str, parameters: dict[str, Any]) -> None:
         # The serve step derives its candidate from the research record of the run it deploys from, so it names that run as its input. The release phase of
@@ -510,10 +504,40 @@ def research_chain_step(request: SubmissionRequest, context: Mapping[str, Any]) 
 
     def read(key: str) -> bytes | None:
         if found.read_object is None:
-            raise promotion_chain.RecordRefused("these launch services cannot read the data bucket")
+            raise promotion_chain.RecordUnreadable("these launch services cannot read the data bucket")
         return found.read_object(key)
 
-    failures = promotion_chain.run_types(request.run_id, sorted(training["hai_types"]), launch=launch_step_of, read=read)
+    def ended(template: str, run: str) -> str | None:
+        try:
+            _, end = promotion_chain.launch_end(found.preflight.store, run, job_of(template, request.dag_id))
+        except LaunchError as error:
+            raise promotion_chain.StepFailed(f"{type(error).__name__}: {error}") from None
+        if end is None:
+            return None
+        return promotion_chain.SUCCEEDED if end.get("outcome") == promotion_chain.SUCCEEDED else promotion_chain.FAILED
+
+    return promotion_chain.Steps(launch_step_of, read, ended)
+
+
+def research_chain_step(request: SubmissionRequest, context: Mapping[str, Any]) -> str:
+    """Launch the forward steps of the promotion chain of every infection type of the research request that has a challenger (``promotion_chain.advance``), and
+    fail with every failure after the last type, so one type's failure never reaches another type."""
+    failures = promotion_chain.advance(request.run_id, sorted((request.training or {})["hai_types"]), chain_steps(request, context))
     if failures:
         raise RuntimeError("the promotion chain failed: " + "; ".join(failures))
     return "chained"
+
+
+class ChainFailed(RuntimeError):
+    """Every promotion chain has ended and something in one of them failed: another attempt would find the same."""
+
+
+def research_close_step(request: SubmissionRequest, context: Mapping[str, Any]) -> str:
+    """End the promotion chain of every infection type of the research request that has a challenger (``promotion_chain.finish``). After the last type, name the
+    types whose chain has not ended in an error, for another attempt, or raise ``ChainFailed`` when every chain has ended and something failed."""
+    failures, unfinished = promotion_chain.finish(request.run_id, sorted((request.training or {})["hai_types"]), chain_steps(request, context))
+    if unfinished:
+        raise RuntimeError(": ".join([f"the promotion of {', '.join(unfinished)} has not ended", *filter(None, ["; ".join(failures)])]))
+    if failures:
+        raise ChainFailed("the promotion chain did not close: " + "; ".join(failures))
+    return "closed"

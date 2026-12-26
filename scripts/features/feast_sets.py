@@ -599,7 +599,8 @@ def records_bucket(settings: feast_job.JobSettings) -> str:
 
 
 def unresolved_promotion(client: Any, bucket: str, models: Mapping[str, str]) -> dict[str, int]:
-    """The newest closed lease generation of each model by infection type (0 for a model never promoted), or ReadError while a promotion is unresolved.
+    """The newest lease generation that closed as a promotion of each model by infection type (0 for a model never promoted), or ReadError while a promotion
+    is unresolved. A generation that closed as void moved no alias, so it needs no Production record and is passed over.
 
     The promote action moves the ``production`` alias before it writes the Production record, so a promotion that failed or was abandoned in between leaves
     the newest record naming the schema production held before. A generation that is open is such a promotion, whatever the set of its version, so any open
@@ -617,14 +618,14 @@ def unresolved_promotion(client: Any, bucket: str, models: Mapping[str, str]) ->
                 f"the promotion of {models[hai_type]} ({hai_type}) is unresolved: lease generation {opened[-1]} is open, so production may not match its "
                 "newest Production record. Retry the promotion run, or resolve it with python -m scripts.training.promote_owner resolve, then run this again"
             )
-        newest[hai_type] = max(found, default=0)
+        newest[hai_type] = promote_lease.newest_promotion(found)
     return newest
 
 
 def stored_production(client: Any, bucket: str, feature_set: str) -> dict[str, str | None]:
     """The schema hash of each Production model of the set by infection type, from the newest Production record of each type in the data bucket.
 
-    The leases are listed first (``unresolved_promotion``). Then the newest record of every type must be the record of its model's newest closed generation:
+    The leases are listed first (``unresolved_promotion``). Then the newest record of every type must be the record of its model's newest promotion:
     a generation that closed without its record (a promotion the owner abandoned after the alias request) or a record newer than every generation the
     listing showed (a promotion that ran in between) is refused, so no older Production state decides the load or the release. With no generation and no
     record for any model, nothing is in production and the set loads (the first release)."""

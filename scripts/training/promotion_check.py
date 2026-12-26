@@ -17,7 +17,6 @@ closure was recorded). With no champion nothing of this applies and the baseline
 
 from __future__ import annotations
 
-import hashlib
 import os
 import tempfile
 from collections.abc import Mapping, Sequence
@@ -197,10 +196,15 @@ def baseline_predictions(
     }
 
 
+def tag_result(store: Any, name: str, version: Any, verdict: str, champion: str | None, document: bytes) -> None:
+    """Tag the version with the result of its check. The first tag is the whole result and the only one that a decision reads. The other is for display."""
+    store.set_model_version_tag(name, str(version.version), registry.RESULT_TAG, registry.result_text(verdict, champion, document))
+    store.set_model_version_tag(name, str(version.version), "promotion_verdict", verdict)
+
+
 def not_comparable(store: Any, name: str, version: Any, current: Any, hai_type: str, reason: str, json_name: str) -> dict[str, bytes]:
     """Record that this run's data cannot score the champion, so the version is not promotable on this base, and tag the version."""
-    store.set_model_version_tag(name, str(version.version), "promotion_verdict", "not_comparable")
-    document = {
+    record = {
         "schema": 1,
         "hai_type": hai_type,
         "registered_model": name,
@@ -209,7 +213,9 @@ def not_comparable(store: Any, name: str, version: Any, current: Any, hai_type: 
         "verdict": {"verdict": "not_comparable", "failed": ["champion_features"]},
         "reason": reason,
     }
-    return {json_name: job_actions.text(document)}
+    document = job_actions.text(record)
+    tag_result(store, name, version, "not_comparable", str(current.version), document)
+    return {json_name: document}
 
 
 def promotion_type(context: Any, record: Mapping[str, Any], parameters: Mapping[str, Any], hai_type: str, store: Any, scratch: Path) -> dict[str, bytes]:
@@ -323,8 +329,7 @@ def promotion_type(context: Any, record: Mapping[str, Any], parameters: Mapping[
         [(table, "comparison"), (scratch / json_name, "comparison")],
     )
     run_tracking.log_child(store, experiment, parent, spec, context.run, bundle_hash)
-    store.set_model_version_tag(name, str(version.version), "promotion_verdict", label)
-    store.set_model_version_tag(name, str(version.version), "comparison_sha256", hashlib.sha256(document).hexdigest())
+    tag_result(store, name, version, label, comparison["champion_version"], document)
     return {parquet_name: table.read_bytes(), json_name: document}
 
 

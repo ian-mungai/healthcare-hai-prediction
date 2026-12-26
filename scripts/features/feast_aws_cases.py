@@ -1374,20 +1374,23 @@ class ProductionBucket(FakeLaunchBucket):
     (never read) the lease records of one model under ``promote/models/<model>/``.
 
     ``production`` maps an infection type to the Production records the promote action wrote for it, oldest generation first. ``leases`` maps an infection
-    type to the state of each lease generation of its model (True closed, False open), oldest first. A type without an entry in ``leases`` gets one closed
-    generation per record, as the promote action leaves it; a record whose tags are None is not written (a generation that closed without a record)."""
+    type to the state of each lease generation of its model (True closed, False open, None closed as void because it promoted nothing), oldest first. A type
+    without an entry in ``leases`` gets one closed generation per record, as the promote action leaves it; a record whose tags are None is not written (a
+    generation that closed without a record)."""
 
     LEASE_LIST = re.compile(r"promote/models/[A-Za-z][A-Za-z0-9_]*/")
 
-    def __init__(self, production: Mapping[str, list[Mapping[str, Any] | None]] | None = None, leases: Mapping[str, list[bool]] | None = None) -> None:
+    def __init__(self, production: Mapping[str, list[Mapping[str, Any] | None]] | None = None, leases: Mapping[str, list[bool | None]] | None = None) -> None:
         super().__init__(FEATURE_BUCKET, "promote/")
         names = json.loads(feature_sets_module().MODEL_CONTRACT.read_text())["registered_models"]
-        for hai_type, states in {**{hai_type: [True] * len(records) for hai_type, records in (production or {}).items()}, **(leases or {})}.items():
+        generations: dict[str, list[bool | None]] = {hai_type: [True] * len(records) for hai_type, records in (production or {}).items()}
+        for hai_type, states in {**generations, **(leases or {})}.items():
             for generation, closed in enumerate(states, start=1):
                 lease = {"schema": 1, "model": names[hai_type], "generation": generation, "run_id": f"20261109T00000{generation}Z-0000c00{generation}"}
                 self.objects[f"promote/models/{names[hai_type]}/lease-{generation:010d}.json"] = json.dumps(lease).encode()
-                if closed:
-                    self.objects[f"promote/models/{names[hai_type]}/lease-{generation:010d}.done.json"] = json.dumps({**lease, "outcome": "completed"}).encode()
+                if closed is not False:
+                    how, outcome = ("done", "completed") if closed else ("void", "void")
+                    self.objects[f"promote/models/{names[hai_type]}/lease-{generation:010d}.{how}.json"] = json.dumps({**lease, "outcome": outcome}).encode()
         for hai_type, records in (production or {}).items():
             for generation, tags in enumerate(records, start=1):
                 if tags is None:
@@ -1736,6 +1739,11 @@ def case_fa29(c: Checker) -> None:
             ProductionBucket({"HAI_1": [same, same]}, {"HAI_1": [True]}),
             ("HAI_1", "generation 2"),
         ),
+        "an open lease after a void one": (ProductionBucket({"HAI_1": [same]}, {"HAI_1": [True, None, False]}), ("hai_model_HAI_1", "generation 3", "open")),
+        "a void lease after a closed generation without its Production record": (
+            ProductionBucket({"HAI_1": [same, None]}, {"HAI_1": [True, True, None]}),
+            ("hai_model_HAI_1", "generation 2", "no Production record"),
+        ),
     }
     for name, (bucket, words) in refused.items():
         for step in ("materialize", "release"):
@@ -1746,6 +1754,8 @@ def case_fa29(c: Checker) -> None:
     allowed = {
         "a resolved promotion with its record, after an abandoned generation": ProductionBucket({"HAI_1": [same, None, same], "HAI_5": [elsewhere]}),
         "no promotion of any model yet (the first release)": ProductionBucket(),
+        "a run after the last promotion that promoted nothing": ProductionBucket({"HAI_1": [same]}, {"HAI_1": [True, None]}),
+        "only runs that promoted nothing (still the first release)": ProductionBucket({}, {"HAI_1": [None, None]}),
     }
     for name, bucket in allowed.items():
         for step in ("materialize", "release"):

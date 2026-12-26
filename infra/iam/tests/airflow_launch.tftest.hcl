@@ -1139,6 +1139,20 @@ run "the_bronze_stage_family_starts_its_host_task_and_adds_no_object_grant" {
               "arn:aws:s3:::example-project-ci-bucket/metadata/dbt/features/*/table_inputs.json",
             ]
           },
+          {
+            Sid      = "ListResearchRecordNames"
+            Effect   = "Allow"
+            Action   = "s3:ListBucket"
+            Resource = "arn:aws:s3:::example-project-ci-bucket"
+            Condition = {
+              StringLike = {
+                "s3:prefix" = flatten([
+                  for kind in ["research", "canary", "notice", "notice_final"] :
+                  [for run in ["research_????????", "research_????????_?", "research_????????_??"] : "research/${run}/${kind}_HAI_?.json"]
+                ])
+              }
+            }
+          },
         ]
       }
     )
@@ -1708,9 +1722,23 @@ run "launch_role_reads_only_the_lineage_records_of_layer_runs" {
             "arn:aws:s3:::example-project-ci-bucket/metadata/dbt/features/*/table_inputs.json",
           ]
         },
+        {
+          Sid      = "ListResearchRecordNames"
+          Effect   = "Allow"
+          Action   = "s3:ListBucket"
+          Resource = "arn:aws:s3:::example-project-ci-bucket"
+          Condition = {
+            StringLike = {
+              "s3:prefix" = flatten([
+                for kind in ["research", "canary", "notice", "notice_final"] :
+                [for run in ["research_????????", "research_????????_?", "research_????????_??"] : "research/${run}/${kind}_HAI_?.json"]
+              ])
+            }
+          }
+        },
       ]
     )
-    error_message = "The lineage policy of the launch role reads only the per-table inputs record that the lineage of a layer run rebuilds its events from, and writes or lists nothing. The pin, pin claim and output records come from ReadLayerRunRecords."
+    error_message = "The managed policy of the launch role reads only the per-table inputs record that the lineage of a layer run rebuilds its events from and writes nothing. It lists only the exact names of the research records that the scheduler reads: a research run ID of each length, the kinds research, canary, notice and notice_final and one character for the type. The pin, pin claim and output records come from ReadLayerRunRecords."
   }
 
   assert {

@@ -359,6 +359,10 @@ class Skipped(Exception):
     """The stand-in of Airflow's ``AirflowSkipException``: the task ends skipped, not failed."""
 
 
+class FailedForGood(Exception):
+    """The stand-in of ``AirflowFailException``: the task ends failed and does not run again, whatever retries it has left."""
+
+
 class SensorTimeout(Exception):
     """The stand-in of ``AirflowSensorTimeout``: the sensor's timeout ended before its callable answered true."""
 
@@ -379,6 +383,7 @@ class World:
         self.context: dict[str, Any] = {}
         self.states: dict[str, str] = {}
         self.results: dict[str, Any] = {}
+        self.attempts: dict[str, int] = {}  # the last attempt of each task that ran
         self.built: list[Operator] = []
         self.dag_settings: dict[str, Any] = {}
         self.strict_enum = False  # a case that tests a form's enum turns this on; the other cases keep the stand-in's lenient form
@@ -513,7 +518,8 @@ class World:
         return forms
 
     def run_dag(self, dag_file: str) -> dict[str, str]:
-        """Run the tasks of a shipped DAG file in order, as the scheduler would: a task runs when its upstream tasks passed, or always for ``all_done``."""
+        """Run the tasks of a shipped DAG file in order, as the scheduler would: a task runs when its upstream tasks passed, or always for ``all_done``.
+        A task that raised runs again, as its next attempt, while it has retries left, unless it failed for good."""
         built = self.built
         forms = self.build_dag(dag_file)
         for form in forms:  # Airflow fills a parameter the trigger leaves out with the form's default, and refuses the trigger before any task runs
@@ -532,7 +538,6 @@ class World:
                     raise FormRefused(f"{name}={value!r} does not match {pattern}")
         left_out: set[str] = set()  # the tasks that a branch did not choose
         for node in built:
-            self.enter(node.task_id)
             before_states = [self.states.get(before.task_id) for before in node.upstream]
             rule = node.settings.get("trigger_rule")
             if node.task_id in left_out:
@@ -543,21 +548,29 @@ class World:
                 # A skipped upstream task skips an all_success task and a failed one fails it, as Airflow does.
                 self.states[node.task_id] = "skipped" if all(state in ("success", "skipped") for state in before_states) else "upstream_failed"
                 continue
-            try:
-                self.results[node.task_id] = node.function() if node.function else None
-                self.states[node.task_id] = "success"
-                if node.settings.get("branches"):
-                    chosen = self.results[node.task_id]
-                    names = {chosen} if isinstance(chosen, str) else set(chosen)
-                    below = {other.task_id for other in built if node in other.upstream}
-                    require(names <= below, f"{node.task_id} chose {sorted(names - below)}, which do not follow it")
-                    left_out |= below - names
-            except Skipped as error:
-                self.results[node.task_id] = f"{type(error).__name__}: {error}"
-                self.states[node.task_id] = "skipped"
-            except Exception as error:
-                self.results[node.task_id] = f"{type(error).__name__}: {error}"
-                self.states[node.task_id] = "failed"
+            tries = int(node.settings.get("retries", 0)) + 1
+            for attempt in range(1, tries + 1):
+                self.enter(node.task_id, attempt)
+                self.attempts[node.task_id] = attempt
+                try:
+                    self.results[node.task_id] = node.function() if node.function else None
+                    self.states[node.task_id] = "success"
+                    if node.settings.get("branches"):
+                        chosen = self.results[node.task_id]
+                        names = {chosen} if isinstance(chosen, str) else set(chosen)
+                        below = {other.task_id for other in built if node in other.upstream}
+                        require(names <= below, f"{node.task_id} chose {sorted(names - below)}, which do not follow it")
+                        left_out |= below - names
+                    break
+                except Skipped as error:
+                    self.results[node.task_id] = f"{type(error).__name__}: {error}"
+                    self.states[node.task_id] = "skipped"
+                    break
+                except Exception as error:
+                    self.results[node.task_id] = f"{type(error).__name__}: {error}"
+                    self.states[node.task_id] = "failed"
+                    if isinstance(error, FailedForGood):
+                        break
         return dict(self.states)
 
 
@@ -592,7 +605,7 @@ def world(rig: Rig, dag_id: str, params: dict[str, Any]) -> Iterator[World]:
     modules["airflow.timetables"] = ModuleType("airflow.timetables")
     modules["airflow.timetables.trigger"] = SimpleNamespace(CronTriggerTimetable=StockCronTimetable)
     modules["airflow.sdk.exceptions"] = ModuleType("airflow.sdk.exceptions")
-    modules["airflow.sdk.exceptions"].__dict__["AirflowSkipException"] = Skipped
+    modules["airflow.sdk.exceptions"].__dict__.update(AirflowSkipException=Skipped, AirflowFailException=FailedForGood)
     modules[TRIGGER_MODULE] = SimpleNamespace(TriggerDagRunOperator=lambda **settings: Operator(**settings))
     modules[PYTHON_OPERATORS] = SimpleNamespace(BranchPythonOperator=lambda **settings: Operator(**settings))
     modules[PYTHON_SENSORS] = SimpleNamespace(PythonSensor=lambda **settings: Operator(**settings))
@@ -665,7 +678,9 @@ def pool_only_when_configured() -> None:
             ):
                 runpy.run_path(str(ROOT / "dags" / dag_file))
             pools = {node.task_id: node.settings.get("pool") for node in built}
-            require(pools == {"preflight": None, "job": "host_jobs", "evidence": None, "gate": None}, f"{dag_file}: only the job task takes the pool: {pools}")
+            deploys = {"stable_deploy": "host_jobs"} if dag_file == "model_promotion_dag.py" else {}
+            wanted = {"preflight": None, "job": "host_jobs", "evidence": None, "gate": None, **deploys}
+            require(pools == wanted, f"{dag_file}: only the tasks that launch a job take the pool: {pools}")
         trigger = ModuleType("airflow.providers.standard.operators.trigger_dagrun")
         trigger.__dict__["TriggerDagRunOperator"] = SimpleNamespace(partial=lambda **_: SimpleNamespace(expand_kwargs=lambda *_: None))
         providers = {name: ModuleType(name) for name in ("airflow.providers", "airflow.providers.standard", "airflow.providers.standard.operators")}
@@ -1075,7 +1090,7 @@ def serving_request_is_closed_and_derived() -> None:
         derived = json.loads(rig.environment()["serve"]["SERVING_REQUEST"])
         require(
             derived
-            == {"hai_type": "HAI_1", "deploy_mode": "canary", "candidate_version": "4", "percent": 10, "canary_ttl_hours": 24, "research_run": SERVE_RESEARCH},
+            == {"hai_type": "HAI_1", "deploy_mode": "canary", "candidate_version": "4", "percent": 10, "canary_ttl_hours": 2, "research_run": SERVE_RESEARCH},
             f"the derived request is {derived}",
         )
     with world(rig, "serving_deploy_dag", {**SERVE_CANARY, "deploy_mode": "promote"}) as current:
@@ -1950,6 +1965,7 @@ COLLAPSED_FILES = (
     "serving_deploy_dag.py",
 )
 COLLAPSED_TASKS = ["preflight", "job", "evidence", "gate"]
+PROMOTION_TASKS = ["preflight", "job", "evidence", "stable_deploy", "gate"]  # the serve job that puts the version of the alias in front of the API
 PROMOTE_PARAMS = {"run_id": PROMOTE_RUN, "mode": "promote", "hai_type": "HAI_1", "model_version": "3", "mlflow": "aws"}
 
 
@@ -1964,7 +1980,8 @@ def task_graph(world_: World) -> dict[str, Any]:
 
 def collapsed_job_dags_are_one_chain() -> None:
     """The silver, gold, promotion and serving DAGs are one task per job: preflight (the gates, no launch), job (the one ECS task, in the pool),
-    evidence (the launch record says the job passed) and gate (runs after a failure, fails the DAG run unless the three passed, carries the asset)."""
+    evidence (the launch record says the job passed) and gate (runs after a failure, fails the DAG run unless the three passed, carries the asset). The
+    promotion DAG has one more job before its gate (``the_promotion_dag_deploys_what_the_alias_names``)."""
     graph = importlib.import_module("orchestration.graph")
     job_task = importlib.import_module("orchestration.airflow_steps").JOB_TASK
     require(COLLAPSED_TASKS[1] == job_task, f"the evidence step names the job task {job_task!r}, not {COLLAPSED_TASKS[1]!r} of the chain")
@@ -1976,21 +1993,21 @@ def collapsed_job_dags_are_one_chain() -> None:
         ("serving_deploy_dag", SERVE_FORM, "serve", SERVE_RUN, []),
     )
     for dag_id, params, job, run, assets in plan:
-        before = rig.tasks_started()
+        before, tasks = rig.tasks_started(), PROMOTION_TASKS if job == "promote" else COLLAPSED_TASKS
         with world(rig, dag_id, dict(params)) as current:
             states = current.run_dag(f"{dag_id}.py")
             nodes = {node.task_id: node for node in current.built}
-            require(list(nodes) == COLLAPSED_TASKS, f"{dag_id} is not preflight, job, evidence and gate: {list(nodes)}")
+            require(list(nodes) == tasks, f"{dag_id} is not {', '.join(tasks)}: {list(nodes)}")
             violations = graph.validate_transform_graph(task_graph(current), dag_id)
             require(not violations, f"{dag_id} breaks the graph rules: {violations}")
             require(nodes["gate"].settings.get("outlets") == assets, f"{dag_id}'s gate carries {nodes['gate'].settings.get('outlets')}, not {assets}")
-            require(all(not nodes[name].settings.get("outlets") for name in COLLAPSED_TASKS[:3]), f"{dag_id}: only the gate carries the asset")
+            require(all(not nodes[name].settings.get("outlets") for name in tasks[:-1]), f"{dag_id}: only the gate carries the asset")
             failed = {name: current.results[name] for name, state in states.items() if state != "success"}
             require(not failed and current.results["gate"] == "accepted", f"{dag_id} did not pass: {failed}")
             require(current.results["preflight"] == job, f"{dag_id}'s preflight named {current.results['preflight']}, not {job}")
             evidence = current.results["evidence"]
             require(evidence["job"] == job and evidence["run_id"] == run and evidence["task_arn"], f"{dag_id}'s evidence is {evidence}")
-        require(rig.tasks_started() == before + 1, f"{dag_id} started {rig.tasks_started() - before} tasks, not one")
+        require(rig.tasks_started() == before + len(tasks) - 3, f"{dag_id} started {rig.tasks_started() - before} tasks, not one for each job")
         require((rig.end(run, job) or {}).get("outcome") == "succeeded", f"{job} has no success record")
     rig = Rig()
     with world(rig, "silver_transform_dag", {**SILVER, "mode": "publish_fixture"}) as current:
@@ -2726,6 +2743,8 @@ def model_jobs_weigh_their_pool_slots() -> None:
                     runpy.run_path(str(ROOT / "dags" / dag_file))
                 slots = {node.task_id: node.settings.get("pool_slots") for node in built}
                 want = {"job": (WEIGHTS.get(dag_file, POOL_SLOTS))} if expected else {}
+                if expected and dag_file == "model_promotion_dag.py":
+                    want["stable_deploy"] = WEIGHTS["serving_deploy_dag.py"]  # the second job of the DAG is the serve job
                 require(
                     {name: value for name, value in slots.items() if value is not None} == want,
                     f"{dag_file} with {'' if expected else 'no '}slot settings has the pool slots {slots}, expected {want}",
@@ -3663,6 +3682,39 @@ def graph_rules_cover_the_model_drift_trigger() -> None:
         require(graph.validate_transform_graph(task_graph(current), "features_m1_dag") == [], "the shipped m1 DAG breaks the graph rules")
 
 
+def the_promotion_dag_deploys_what_the_alias_names() -> None:
+    """A promotion and a rollback each end with the serve job: a closed stable request under the DAG run's own run ID, so the API serves the version that the
+    alias names. A deployment that fails fails the DAG run by name, a promotion that fails deploys nothing, and a second run of the DAG run joins both jobs."""
+    for mode in ("promote", "rollback"):
+        rig = Rig()
+        for _ in range(2):
+            with world(rig, "model_promotion_dag", {**PROMOTE_PARAMS, "mode": mode}) as current:
+                states = current.run_dag("model_promotion_dag.py")
+            require(set(states.values()) == {"success"} and list(states) == PROMOTION_TASKS, f"{mode}: {states} {current.results}")
+            require(rig.tasks_started() == 2, f"{mode}: {rig.tasks_started()} tasks, not the promotion and the deployment")
+        moved, deployed = rig.environment(0), rig.environment(1)
+        require(json.loads(moved["promote"]["TRAINING_PARAMETERS"])["promotion_mode"] == mode, f"{mode}: the first job is {moved}")
+        request = json.loads(deployed["serve"]["SERVING_REQUEST"])
+        require(
+            request["hai_type"] == PROMOTE_PARAMS["hai_type"] and request["deploy_mode"] == "stable" and request["candidate_version"] is None,
+            f"{mode}: the deployment is {request}",
+        )
+        require((rig.end(PROMOTE_RUN, "serve") or {}).get("outcome") == "succeeded", f"{mode}: the deployment has no success record")
+        require(current.results["stable_deploy"]["job"] == "serve", f"{mode}: the evidence is of {current.results['stable_deploy']}")
+    rig = Rig()
+    rig.ecs.plan = {"serve": 1}
+    with world(rig, "model_promotion_dag", {**PROMOTE_PARAMS, "mode": "rollback"}) as current:
+        states = current.run_dag("model_promotion_dag.py")
+    require(states["evidence"] == "success" and states["stable_deploy"] == "failed" and states["gate"] == "failed", f"a failed deployment: {states}")
+    require("stable_deploy failed" in current.results["gate"], f"the gate does not name the deployment: {current.results['gate']}")
+    rig = Rig()
+    rig.ecs.plan = {"promote": 1}
+    with world(rig, "model_promotion_dag", dict(PROMOTE_PARAMS)) as current:
+        states = current.run_dag("model_promotion_dag.py")
+    require(states["stable_deploy"] == "upstream_failed" and states["gate"] == "failed", f"a failed promotion: {states}")
+    require(rig.tasks_started() == 1, "a promotion that failed deployed something")
+
+
 def promotion_and_serving_dags_run_end_to_end() -> None:
     rig = Rig()
     plan = (
@@ -3678,12 +3730,12 @@ def promotion_and_serving_dags_run_end_to_end() -> None:
             states = current.run_dag(file)
             failed = {name: state for name, state in states.items() if state != "success"}
             require(bool(states) and not failed and current.results["gate"] == "accepted", f"{dag_id} did not finish: {failed} {current.results}")
-    require(rig.tasks_started() == 2, f"one task per job was expected: {rig.tasks_started()} tasks")
+    require(rig.tasks_started() == 3, f"one task per job was expected: {rig.tasks_started()} tasks")
     for run, job in ((PROMOTE_RUN, "promote"), (SERVE_RUN, "serve")):
         require((rig.end(run, job) or {}).get("outcome") == "succeeded", f"{job} has no success record")
     with world(rig, "serving_deploy_dag", SERVE_FORM) as current:
         current.run_dag("serving_deploy_dag.py")
-    require(rig.tasks_started() == 2, "a second run of the same serving DAG run launched again")
+    require(rig.tasks_started() == 3, "a second run of the same serving DAG run launched again")
 
 
 def orchestration_imports(name: str) -> set[str]:
@@ -4580,6 +4632,7 @@ CASES: dict[str, Callable[[], None]] = {
     "promotion_and_serving_dags_run_end_to_end": promotion_and_serving_dags_run_end_to_end,
     "dags_run_with_their_form_defaults": dags_run_with_their_form_defaults,
     "collapsed_job_dags_are_one_chain": collapsed_job_dags_are_one_chain,
+    "the_promotion_dag_deploys_what_the_alias_names": the_promotion_dag_deploys_what_the_alias_names,
     "base_dag_takes_its_gold_run": base_dag_takes_its_gold_run,
     "features_job_names_its_feature_set": features_job_names_its_feature_set,
     "model_dags_are_one_chain_each": model_dags_are_one_chain_each,

@@ -78,7 +78,7 @@ LABEL_VALUES: dict[str, Callable[[str], bool]] = {
     "slot": lambda value: SLOT.fullmatch(value) is not None,
     "action": lambda value: value in ("promote", "rollback"),
     "decision": lambda value: value in ("promote", "hold"),
-    "verdict": lambda value: value in ("promoted", "promoted_not_rolled_out", "held", "rolled_back"),
+    "verdict": lambda value: value in ("promoted", "promoted_not_rolled_out", "promotion_unfinished", "promotion_failed", "held", "held_canary_not_ended"),
     "state": lambda value: (
         value
         in (

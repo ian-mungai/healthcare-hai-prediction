@@ -12,17 +12,17 @@ the time is the same, and refuses any other record under that key.
 
 The owner's resolution of an abandoned run (``promote_owner resolve``) writes the record of that run's generation for the version production names after
 the MLflow restart, before it closes the lease, and writes none when production names no version. The features job lists the lease generations first and
-refuses to load or release an online set while a generation is open or the newest closed generation has no record
+refuses to load or release an online set while a generation is open or the newest generation that closed as a promotion has no record
 (``scripts.features.feast_sets.unresolved_promotion``), until a completed promotion or resolution of the model writes one.
 """
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Mapping
 from typing import Any
 
+from orchestration.training_contract import json_object
 from scripts.training import promote_receipt
 from scripts.training.promote_receipt import ReceiptError
 
@@ -65,11 +65,8 @@ def build(hai_type: str, request: Mapping[str, Any], generation: int, tags: Mapp
 
 def parse(body: bytes, key: str) -> dict[str, Any]:
     """The stored record, or ReceiptError when the bytes are not a record."""
-    try:
-        record = json.loads(body)
-    except ValueError:
-        record = None
-    if not isinstance(record, dict) or set(record) != {*FIELDS, TIME}:
+    record = json_object(body)
+    if record is None or set(record) != {*FIELDS, TIME}:
         raise ReceiptError(f"{key} is not a Production record")
     return record
 
@@ -101,16 +98,10 @@ def store(client: Any, bucket: str, record: Mapping[str, Any]) -> str:
 def newest(client: Any, bucket: str, hai_type: str, model: str) -> dict[str, Any] | None:
     """The newest Production record of the infection type, or None when no promotion wrote one.
 
-    The listing decides which records exist. A key the promote action does not write, a record of another type or model, or a record whose generation is not
-    its key raises ReceiptError, so a damaged prefix never reads as an older Production state.
+    The listing decides which records exist. A listing that is not whole, a key the promote action does not write included, a record of another type or
+    model, or a record whose generation is not its key raises ReceiptError, so a damaged prefix never reads as an older Production state.
     """
-    prefix = prefix_of(hai_type)
-    generations: list[int] = []
-    for key in promote_receipt.list_keys(client, bucket, prefix):
-        match = KEY.fullmatch(key.removeprefix(prefix))
-        if match is None:
-            raise ReceiptError(f"{key} is not a Production record, so the Production model of {hai_type} cannot be read")
-        generations.append(int(match.group(1)))
+    generations = [int(name[1]) for name in promote_receipt.list_names(client, bucket, prefix_of(hai_type), KEY)]
     if not generations:
         return None
     key = key_of(hai_type, max(generations))

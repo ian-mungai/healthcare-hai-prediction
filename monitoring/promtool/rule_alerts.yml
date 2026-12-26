@@ -97,7 +97,7 @@ groups:
     labels:
       severity: warning
   - alert: PromotionRolledBack
-    expr: (max by (hai_type) (hai_promotion_notice{verdict="rolled_back"} and on (job, phase, model_set, job_type, outcome) (hai_job_finish_timestamp_seconds == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (hai_job_finish_timestamp_seconds))) > bool 0) > 0
+    expr: (max by (hai_type) (hai_promotion_executed{action="rollback"} * on (job, phase, model_set, job_type, outcome) group_left () ((time() - push_time_seconds) < bool 900))) > 0
     labels:
       severity: warning
   - alert: DriftTriggered

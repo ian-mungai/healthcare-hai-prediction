@@ -68,6 +68,7 @@ class Cluster:
         self.refused: set[tuple[str, str]] = set()  # child runs whose mapped trigger instance fails and creates nothing
         self.failed_decides: set[tuple[str, str]] = set()  # drift runs whose drift check passes and whose decision then fails
         self.silent: set[tuple[str, str, str]] = set()  # task instances that the listing of a run leaves out
+        self.no_request: set[str] = set()  # training runs whose research request is gone, so their trigger mapped none and is skipped
         self.returned: dict[tuple[str, str, str], Any] = {}  # the return value that a task left (its XCom)
         self.decisions: dict[tuple[str, str], Any] = {}  # what the decide task of a drift run left beside its return value (its second XCom)
         self.task_states: dict[tuple[str, str, str], list[str | None]] = {}
@@ -160,7 +161,7 @@ class Cluster:
         elif dag == "training_dag":
             parts = contract.run_id_parts(run)
             name = next(item for item, value in contract.MODEL_NAMES.items() if value == parts.qualifier)
-            if name in contract.RESEARCH_MODELS:
+            if name in contract.RESEARCH_MODELS and run not in self.no_request:
                 base = contract.compose_run_id("features", parts.hex, parts.attempt)
                 held = {**contract.DAG_PARAM_DEFAULTS[dag], **(self.runs[(dag, run)]["conf"] or {})}
                 (request,) = contract.research_requests(name, run, base, held["population"], held["hai_types"], held["mlflow"])

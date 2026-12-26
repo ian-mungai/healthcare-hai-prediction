@@ -25,6 +25,7 @@ from scripts.training.job_action_cases import (
     Fixture,
     Mapped,
     MlflowException,
+    judged,
     promoted,
     require,
     run_promotion,
@@ -530,10 +531,42 @@ def research_cases(cases: Any, folder: Path) -> None:
         require(research(folder / "retry_again", fixtures["m2"])[0] == 0, "the retry in a new task failed")
         require(len(tracking.active()) == runs and tracking.models[NAME]["aliases"] == aliases, "a retry added a run or moved an alias")
 
+    def chooses_only_among_versions_judged_against_production() -> None:
+        """A verdict against another version, or against the baseline while production names a version, makes no challenger, however good its error is. A
+        version with no whole result makes none either."""
+        tracking, fixtures = finished_models(folder / "judged")
+        versions = {item["tags"]["model"]: item for item in tracking.models[NAME]["versions"]}
+        tracking.create_model_version(NAME, "runs:/old/model", run_id="old", tags={})
+        old = tracking.models[NAME]["versions"][-1]["version"]
+        tracking.set_registered_model_alias(NAME, "production", old)
+        versions["m2"]["tags"].update(judged("pass", old))
+        versions["m4"]["tags"].update(judged("pass", "77"))
+        code, _, error, output = research(folder / "judged_research", fixtures["m2"])
+        require(code == 0, f"research failed: {error}")
+        promotion = json.loads((output / f"research_{HAI_TYPE}.json").read_text())["promotion"]
+        require({item["model"]: item["eligible"] for item in promotion["candidates"]} == {"m1": False, "m2": True, "m4": False}, f"{promotion['candidates']}")
+        require({item["model"]: item["champion"] for item in promotion["candidates"]} == {"m1": "none", "m2": old, "m4": "77"}, f"{promotion['candidates']}")
+        require(promotion["challenger"]["model"] == "m2" and promotion["production_version"] == old, f"challenger: {promotion['challenger']}")
+        for name, production, tags in (
+            ("unjudged", None, {"promotion_verdict": "pass", "promotion_result": "{"}),
+            ("pass_with_no_champion", None, judged("pass", "none")),
+            ("pass_baseline_with_a_champion", "1", judged("pass_baseline", "1")),
+        ):
+            tracking, fixtures = finished_models(folder / name)
+            if production is not None:
+                tracking.set_registered_model_alias(NAME, "production", production)
+            for item in tracking.models[NAME]["versions"]:
+                item["tags"].update(tags)
+            code, _, error, output = research(folder / f"{name}_research", fixtures["m2"])
+            require(code == 0, f"{name}: research failed: {error}")
+            promotion = json.loads((output / f"research_{HAI_TYPE}.json").read_text())["promotion"]
+            require(not any(item["eligible"] for item in promotion["candidates"]), f"{name}: a version is eligible: {promotion['candidates']}")
+            require(promotion["challenger"] is None and "challenger" not in tracking.models[NAME]["aliases"], f"{name}: a version was chosen: {promotion}")
+
     def sets_no_challenger_when_none_passes() -> None:
         tracking, fixtures = finished_models(folder / "none")
         for version in tracking.models[NAME]["versions"]:
-            version["tags"]["promotion_verdict"] = "fail:minimum_improvement"
+            version["tags"].update(judged("fail:minimum_improvement", "none"))
         code, _, error, output = research(folder / "none_research", fixtures["m2"])
         require(code == 0, f"research failed: {error}")
         document = json.loads((output / f"research_{HAI_TYPE}.json").read_text())
@@ -630,7 +663,7 @@ def research_cases(cases: Any, folder: Path) -> None:
         require(research(folder / "changed_first", fixtures["m2"])[0] == 0, "research failed")
         before = dict(tracking.models[NAME]["aliases"])
         challenger = next(item for item in tracking.models[NAME]["versions"] if item["version"] == before["challenger"])
-        challenger["tags"]["promotion_verdict"] = "fail:minimum_improvement"
+        challenger["tags"].update(judged("fail:minimum_improvement", "none"))
         code, _, error, _ = research(folder / "changed_second", fixtures["m2"])
         require(code == job.EXIT_FAILED and failure_of(error) == "mlflow_bundle_conflict", f"a changed record was accepted: {code} {error}")
         require(tracking.models[NAME]["aliases"] == before, f"the refused retry moved the alias: {before} to {tracking.models[NAME]['aliases']}")
@@ -722,6 +755,7 @@ def research_cases(cases: Any, folder: Path) -> None:
     cases.check("research_refuses_a_changed_record_before_any_alias_write", changed_record_is_refused_before_any_alias_write)
     cases.check("research_retry_adds_no_run_and_moves_no_alias", retry_changes_nothing)
     cases.check("research_sets_no_challenger_when_no_version_passed", sets_no_challenger_when_none_passes)
+    cases.check("research_chooses_only_among_versions_judged_against_production", chooses_only_among_versions_judged_against_production)
     cases.check("research_ignores_a_newer_run_with_another_run_id", partial(newer_run_of_another_id_does_not_count, (HAI_TYPE,)))
     cases.check("research_ignores_a_newer_run_that_covers_one_of_two_types", partial(newer_run_of_another_id_does_not_count, (HAI_TYPE, "HAI_2")))
     cases.check("research_names_the_approved_run_that_is_missing", names_the_approved_run_that_is_missing)

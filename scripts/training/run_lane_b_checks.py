@@ -172,7 +172,7 @@ def run_checks(output: Path) -> int:
         case(
             "record_keys_sit_under_the_research_run",
             [training_contract.record_key(kind, research, "HAI_3") for kind in training_contract.RECORD_KINDS]
-            == [f"research/{research}/{kind}_HAI_3.json" for kind in ("research", "replay", "canary", "notice")],
+            == [f"research/{research}/{kind}_HAI_3.json" for kind in ("research", "replay", "canary", "notice", "notice_final")],
         )
         for name, arguments in (("kind", ("report", research, "HAI_1")), ("type", ("canary", research, "HAI_9")), ("run", ("canary", "latest", "HAI_1"))):
             try:

@@ -432,6 +432,9 @@ REVIEWED_SHAPES = {
     ),
     "max BY (PUSHED) > bool NUMBER": "The largest result is above the limit when one result is.",
     f"max BY (PUSHED {of_the_newest_run(FINISHED)}) > bool NUMBER": "Only a newer run of the same job replaces a result.",
+    f"max BY (PUSHED * on ({JOB_KEYS}, outcome) group_left () ((time() - push_time_seconds) < bool NUMBER))": (
+        "Each push has its own age, compared before the maximum, and only a newer push of the same job replaces it."
+    ),
     f"(hai_drift_triggered == bool 1) {of_the_newest_run(FINISHED)}": "Each model is its own alert, and only a newer run of the same job replaces it.",
     f"(max by ({JOB_KEYS}, outcome) (PUSHED) > bool 0) {of_the_newest_run(FINISHED)}": "Each job is its own alert, and only its newer run replaces it.",
     f"(max by ({JOB_KEYS}, outcome, kind) (PUSHED) > bool 0) {of_the_newest_run(FINISHED)}": "Each job is its own alert, and only its newer run replaces it.",

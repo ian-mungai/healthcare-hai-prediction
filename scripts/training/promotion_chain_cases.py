@@ -17,6 +17,8 @@ from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
+from botocore.exceptions import ClientError, ReadTimeoutError
+
 from orchestration import training_contract
 from scripts.training import aws_run, aws_run_cases, promote_receipt, research_cases
 from scripts.training.auto_promotion_cases import DEPLOYMENT, STABLE, ModelApi, canary_side, replayed, sided_rows
@@ -25,6 +27,8 @@ from scripts.training.job_action_cases import HAI_TYPE, require, standins
 TOPIC = f"arn:aws:sns:us-west-2:{'1' * 12}:example_project_alerts_dev"  # a synthetic all-ones account, built so no real-looking ID sits in the file
 CHAIN_RUN = "promote_clabsi_1234abcd"
 RESEARCH_RUN = research_cases.RESEARCH_RUN
+OPEN_RUN = training_contract.chain_run_id(RESEARCH_RUN, HAI_TYPE, "notice")
+LAST_RUN = training_contract.chain_run_id(RESEARCH_RUN, HAI_TYPE, "notice_final")
 API_KEY = "synthetic-key_" * 2
 
 
@@ -57,8 +61,9 @@ def notice_parameters(outcome: str, **changes: Any) -> dict[str, Any]:
     return {**canary_parameters(**changes), "outcome": outcome}
 
 
-def phase(world: SimpleNamespace, name: str, parameters: dict[str, Any], **environment: str | None) -> tuple[int, str, str]:
+def phase(world: SimpleNamespace, name: str, parameters: dict[str, Any], run: str | None = None, **environment: str | None) -> tuple[int, str, str]:
     """Run one phase in a fresh workspace, as a new task of the run does: the code fetched, the container variables, the bucket and the client stand-ins."""
+    run = run or (LAST_RUN if name == "notify" else CHAIN_RUN)
     work = world.folder / f"work_{name}_{len(list(world.folder.glob(f'work_{name}_*')))}"
     work.mkdir(parents=True)
     _, sha = aws_run_cases.code_archive(work)
@@ -76,12 +81,19 @@ def phase(world: SimpleNamespace, name: str, parameters: dict[str, Any], **envir
         mock.patch.object(aws_run, "time", world.api),
         aws_run_cases.environment(**values),
     ):
-        return aws_run_cases.call(name, "--run", CHAIN_RUN, "--mode", "real", "--work", str(work))
+        return aws_run_cases.call(name, "--run", run, "--mode", "real", "--work", str(work))
 
 
 def stored(world: SimpleNamespace, kind: str) -> dict[str, Any] | None:
     body = world.bucket.objects.get(key_of(kind))
     return None if body is None else dict(json.loads(body))
+
+
+def forget_notices(world: SimpleNamespace) -> None:
+    """The world as before any owner notice."""
+    world.sent.clear()
+    for kind in ("notice", "notice_final"):
+        world.bucket.objects.pop(key_of(kind), None)
 
 
 def rows_by_side(world: SimpleNamespace) -> dict[str, int]:
@@ -120,7 +132,7 @@ def served_core(record: dict[str, Any], hospitals: int, before: Callable[[int, A
             candidate_version=version,
             percent=10,
             mode="canary",
-            canary_ttl_hours=24,
+            canary_ttl_hours=2,
             research_run=RESEARCH_RUN,
             now=int(w.wall.now),
             deployment_id=DEPLOYMENT,
@@ -422,6 +434,8 @@ def promotion_chain_cases(cases: Any, folder: Path) -> None:
                 world.bucket.objects[key_of("replay")] = json.dumps({**replayed(world.record), **value}).encode()
                 code, _, error = phase(world, "canary", canary_parameters())
                 require(code != 0 and name in error and stored(world, "canary") is None and not canary_tags(world), f"{value} was judged: {code} {error}")
+                shown = [item for item in change.values() if isinstance(item, str) and len(item) > 1 and item in error]
+                require(next(iter(change)) in error and not shown, f"the refusal names no field or shows a value of the report: {error}")
 
     def passes_against_the_service_core() -> None:
         """The whole phase over HTTP at the live limits: 600 of 640 rows, both sides, no rate limit answer and no request without 200."""
@@ -499,17 +513,34 @@ def promotion_chain_cases(cases: Any, folder: Path) -> None:
         cases.check(f"canary_check_refuses_{name}", case)
 
     def refuses_a_type_without_a_challenger() -> None:
+        """The research action stores a null in the field ``challenger`` of the object ``promotion`` for a type without a challenger. The phases refuse
+        that record, and every other value of ``promotion`` as a malformed one, by name and without a trace."""
         world = clean("none")
-        record = {**world.record, "promotion": {**world.record["promotion"], "challenger": None}}
-        world.bucket.objects[key_of("research")] = json.dumps(record).encode()
-        code, _, error = phase(world, "canary", canary_parameters())
-        require(code != 0 and "challenger" in error and stored(world, "canary") is None, f"a type without a challenger was checked: {code} {error}")
+        without = {**world.record["promotion"], "challenger": None}
+        for name, promotion, said in (
+            ("no challenger", without, "has no challenger"),
+            ("null", None, "names no promotion object"),
+            ("an array", [], "names no promotion object"),
+            ("text", "none", "names no promotion object"),
+            ("an empty object", {}, "names no promotion object"),
+            ("a challenger that is text", {**without, "challenger": "none"}, "not a promotable model and version"),
+        ):
+            world.bucket.objects[key_of("research")] = json.dumps({**world.record, "promotion": promotion}).encode()
+            for step, parameters in (("canary", canary_parameters()), ("notify", notice_parameters("held"))):
+                try:
+                    code, _, error = phase(world, step, parameters)
+                except Exception as raised:
+                    code, error = 0, f"the phase raised {type(raised).__name__}"
+                require(code != 0 and '"failure": "refused"' in error and said in error, f"{step}, promotion {name}: {code} {error}")
+                require(stored(world, "canary") is None and not world.sent, f"{step}, promotion {name}: a result was stored or a notice sent")
 
     def refuses_a_record_of_another_type() -> None:
         world = clean("other_type")
-        world.bucket.objects[key_of("research")] = json.dumps({**world.record, "hai_type": "HAI_2"}).encode()
-        code, _, error = phase(world, "canary", canary_parameters())
-        require(code != 0 and "HAI_2" in error and stored(world, "canary") is None, f"a record of another type was checked: {code} {error}")
+        for other in ("HAI_2", "HAI_2\nforged line"):
+            world.bucket.objects[key_of("research")] = json.dumps({**world.record, "hai_type": other}).encode()
+            code, _, error = phase(world, "canary", canary_parameters())
+            require(code != 0 and "hai_type" in error and stored(world, "canary") is None, f"a record of another type was checked: {code} {error}")
+            require("HAI_2" not in error and "forged" not in error, f"the refusal shows a value of the stored record: {error}")
 
     def notice_tells_the_owner_once() -> None:
         world = clean("notice")
@@ -520,10 +551,106 @@ def promotion_chain_cases(cases: Any, folder: Path) -> None:
         require(sent["TopicArn"] == TOPIC and sent["Subject"] == "Model promoted for CLABSI (HAI_1)" and HAI_TYPE == "HAI_1", f"notice: {sent}")
         challenger = world.record["promotion"]["challenger"]
         require(challenger["model"] in sent["Message"] and f"version {number}" in sent["Message"], f"the notice names no candidate: {sent['Message']}")
-        receipt = stored(world, "notice")
-        require(receipt is not None and receipt["outcome"] == "promoted" and receipt["message_id"] == "message-1", f"receipt: {receipt}")
+        receipt = {"schema": 2, "research_run": RESEARCH_RUN, "hai_type": HAI_TYPE, "outcome": "promoted", "final": True, "message_id": "message-1"}
+        require(stored(world, "notice_final") == receipt and stored(world, "notice") is None, f"receipt: {stored(world, 'notice_final')}")
         again = phase(world, "notify", notice_parameters("promoted"))
         require(again[0] == 0 and len(world.sent) == 1, f"a rerun sent the notice again: {again} {world.sent}")
+
+    def an_open_notice_is_followed_by_one_last_notice() -> None:
+        """The run decides whether a message is the last one, so the last one follows an open one with another outcome and with the same outcome too."""
+        world = clean("last_notice")
+        for outcome in ("promoted", "promoted_not_rolled_out", "held_canary_not_ended"):
+            forget_notices(world)
+            first = "promotion_unfinished" if outcome == "promoted" else outcome
+            for run, said, sent in ((OPEN_RUN, first, 1), (OPEN_RUN, first, 1), (LAST_RUN, outcome, 2), (LAST_RUN, outcome, 2), (OPEN_RUN, first, 2)):
+                code, _, error = phase(world, "notify", notice_parameters(said), run)
+                require(code == 0 and len(world.sent) == sent, f"{outcome}: {run} {said}: {code} {error} {world.sent}")
+            require(all("CLABSI (HAI_1)" in item["Message"] and f"version {number}" in item["Message"] for item in world.sent), f"notices: {world.sent}")
+            receipts = [stored(world, kind) or {} for kind in ("notice", "notice_final")]
+            found = [(item.get("schema"), item.get("outcome"), item.get("final")) for item in receipts]
+            require(found == [(2, first, False), (2, outcome, True)], f"{outcome}: the receipts are {receipts}")
+            follows = ["one more message" in item["Message"] for item in world.sent]
+            last = ["This is the last message" in item["Message"] for item in world.sent]
+            require(follows == [True, False] and last == [False, True], f"{outcome}: the messages do not say which one is the last: {world.sent}")
+
+    def no_notice_follows_the_last_one() -> None:
+        """The last message needs no open one before it. After it an open one is refused, and another outcome under the same run is a conflict."""
+        world = clean("nothing_after_the_last")
+        require(phase(world, "notify", notice_parameters("promotion_failed"))[0] == 0 and len(world.sent) == 1, "a last notice waits for an open one")
+        code, _, error = phase(world, "notify", notice_parameters("promoted_not_rolled_out"), OPEN_RUN)
+        require(code != 0 and "promotion_failed" in error and "last message" in error, f"an open notice followed the last one: {code} {error}")
+        code, _, error = phase(world, "notify", notice_parameters("promoted"))
+        require(code != 0 and "record_conflict" in error, f"the last notice changed its outcome: {code} {error}")
+        require(len(world.sent) == 1 and stored(world, "notice") is None, f"something was sent after the last notice: {world.sent}")
+
+    def an_open_notice_reads_the_receipts_last() -> None:
+        """The last notice is sent and stored while a late open run reads the canary result for its text. The open run finds that receipt and sends nothing."""
+        world = clean("late_open_notice")
+        require(phase(world, "canary", canary_parameters())[0] == 0, "the canary check failed")
+        last = {"schema": 2, "research_run": RESEARCH_RUN, "hai_type": HAI_TYPE, "outcome": "promoted", "final": True, "message_id": "m"}
+
+        def last_notice_ends(key: str) -> None:
+            if key == key_of("canary"):
+                world.bucket.objects[key_of("notice_final")] = json.dumps(last).encode()
+
+        world.bucket.read_hook = last_notice_ends
+        code, _, error = phase(world, "notify", notice_parameters("promoted_not_rolled_out"), OPEN_RUN)
+        require(stored(world, "notice_final") == last, "the open run did not read the canary result")
+        require(code != 0 and "no notice may follow the last message" in error, f"a late open notice was not refused: {code} {error}")
+        require(not world.sent and stored(world, "notice") is None, f"an open notice followed the last one: {world.sent}")
+
+    def receipts_of_before_are_read() -> None:
+        """A receipt of schema 1 is the first notice of its chain. It is the last one too when its outcome is promoted or held."""
+        world = clean("receipts_of_before")
+        for outcome, last in (("promoted", True), ("held", True), ("promoted_not_rolled_out", False), ("held_canary_not_ended", False)):
+            forget_notices(world)
+            world.bucket.objects[key_of("notice")] = json.dumps({"schema": 1, "outcome": outcome, "message_id": "m"}).encode()
+            code, _, error = phase(world, "notify", notice_parameters(outcome))
+            require((code != 0 and outcome in error) is last and len(world.sent) == (0 if last else 1), f"{outcome}: {code} {error} {world.sent}")
+
+    def a_malformed_receipt_is_refused() -> None:
+        world = clean("malformed_receipts")
+        good = {"schema": 2, "outcome": "promoted_not_rolled_out", "final": False, "message_id": "m"}
+        for kind, receipt in (
+            ("notice", {**good, "final": True}),
+            ("notice", {**good, "final": "false"}),
+            ("notice", {**good, "final": 0}),
+            ("notice", {**good, "final": None}),
+            ("notice", {**good, "schema": 3}),
+            ("notice", {**good, "schema": True}),
+            ("notice", {**good, "outcome": "approved"}),
+            ("notice", {"schema": 1, "outcome": "promoted_not_rolled_out", "final": False, "message_id": "m"}),
+            ("notice_final", good),
+            ("notice_final", {"schema": 1, "outcome": "promoted_not_rolled_out", "message_id": "m"}),
+            ("notice_final", {"schema": 1, "outcome": "promoted_not_rolled_out", "final": True, "message_id": "m"}),
+            ("notice", None),
+            ("notice_final", None),
+        ):
+            forget_notices(world)
+            world.bucket.objects[key_of(kind)] = json.dumps(receipt).encode()
+            for run in (OPEN_RUN, LAST_RUN):
+                code, _, error = phase(world, "notify", notice_parameters("promoted_not_rolled_out"), run)
+                require(code != 0 and "refused" in error and key_of(kind) in error, f"{kind} {receipt} was read: {code} {error}")
+            require(not world.sent, f"{kind} {receipt}: a notice was sent: {world.sent}")
+
+    def a_stored_null_is_not_an_absent_record() -> None:
+        """A stored JSON null is a malformed record and never an absent one, so no phase goes on as if nothing were stored under the key. So is a body
+        that the JSON parser gives up on: nesting too deep for it is no error of JSON, and it ends as the same refusal."""
+        for kind, name in (("research", "notify"), ("canary", "notify"), ("research", "canary"), ("replay", "canary")):
+            for form, body in (("null", b"null"), ("nested", b"[" * 200_000)):
+                world = fresh(f"{form}_{kind}_{name}")
+                world.bucket.objects[key_of(kind)] = body
+                parameters = notice_parameters("promoted_not_rolled_out") if name == "notify" else canary_parameters()
+                code, _, error = phase(world, name, parameters)
+                require(code != 0 and "refused" in error and f"{key_of(kind)} is not a JSON object" in error, f"{kind} {form} in {name}: {code} {error[:300]}")
+                require(not world.sent and not world.api.opened, f"{kind} {form} in {name}: a notice or a request was sent: {world.sent} {world.api.opened}")
+                require(world.bucket.objects[key_of(kind)] == body and stored(world, "notice_final") is None, f"{kind} {form} in {name}: a record was written")
+
+    def a_notice_run_is_the_run_of_its_type_and_research() -> None:
+        world = clean("other_runs")
+        for run in (CHAIN_RUN, training_contract.chain_run_id(RESEARCH_RUN, "HAI_2", "notice"), "notice_clabsi_1234abce"):
+            code, _, error = phase(world, "notify", notice_parameters("held"), run)
+            require(code != 0 and "refused" in error and not world.sent, f"{run} sent the notice of another chain: {code} {error} {world.sent}")
 
     def held_notice_names_the_failed_checks() -> None:
         world = clean("held_notice")
@@ -556,13 +683,66 @@ def promotion_chain_cases(cases: Any, folder: Path) -> None:
         world = clean("publish_failure")
 
         def refusing(**_: Any) -> dict[str, str]:
-            raise RuntimeError("the topic refused")
+            raise RuntimeError("synthetic: the topic refused")
 
-        world.publish = refusing
-        code, _, error = phase(world, "notify", notice_parameters("promoted"))
-        require(code != 0 and "publish_failed" in error and stored(world, "notice") is None, f"a failed publish left a receipt or no failure: {code} {error}")
+        def lost(**_: Any) -> dict[str, str]:
+            raise LookupError("synthetic: the answer could not be read")
+
+        for name, publish in (
+            ("empty_id", lambda **_: {"MessageId": ""}),
+            ("no_id", lambda **_: {}),
+            ("refused", refusing),
+            ("lost", lost),
+            ("null_id", lambda **_: {"MessageId": None}),
+            ("no_answer", lambda **_: None),
+        ):
+            world.publish = publish
+            code, _, error = phase(world, "notify", notice_parameters("promoted"))
+            require(
+                code != 0 and "publish_failed" in error and "is not confirmed" in error and stored(world, "notice_final") is None,
+                f"{name}: a publish without a message ID left a receipt or no true failure: {code} {error}",
+            )
+            require("synthetic" not in error and "Traceback" not in error, f"{name}: the failure shows text of the answer: {error}")
         world.publish = None
         require(phase(world, "notify", notice_parameters("promoted"))[0] == 0 and len(world.sent) == 1, "the retry of a failed notice did not send it")
+
+    def a_lost_reply_of_a_record_write_is_not_a_failed_write() -> None:
+        """The receipt lands and its reply is lost. Nobody knows then that it was not stored, so the failure says that the storage could not be confirmed,
+        and the next run finds the receipt and sends nothing."""
+        world = clean("lost_reply")
+        put = world.bucket.put_object
+
+        def landing(**arguments: Any) -> Any:
+            put(**arguments)
+            raise ReadTimeoutError(endpoint_url="https://synthetic.invalid")
+
+        with mock.patch.object(world.bucket, "put_object", landing):
+            code, _, error = phase(world, "notify", notice_parameters("promoted"))
+        require(
+            code != 0 and "record_upload_failed" in error and "could not be confirmed: ReadTimeoutError" in error and stored(world, "notice_final") is not None,
+            f"a lost reply of a write: {code} {error}",
+        )
+        require("was not stored" not in error and "synthetic" not in error, f"the failure says more than is known: {error}")
+        require(phase(world, "notify", notice_parameters("promoted"))[0] == 0 and len(world.sent) == 1, "the run after a lost reply sent a second notice")
+
+    def an_error_code_that_is_no_identifier_is_not_shown() -> None:
+        """A failed call of the bucket or of the topic is named by its error code. A code that is no short identifier is text of the network, and so is the
+        message of the error, so neither is shown."""
+        for code, shown in (("AccessDenied", "AccessDenied"), ("Slow\nforged", "ClientError")):
+            refusal = ClientError({"Error": {"Code": code, "Message": "forged text"}}, "Synthetic")
+            for call in ("get_object", "put_object", "publish"):
+                world, refusing = clean(f"code_{call}_{len(code)}"), mock.Mock(side_effect=refusal)
+                world.publish = refusing if call == "publish" else None
+                with contextlib.nullcontext() if call == "publish" else mock.patch.object(world.bucket, call, refusing):
+                    status, _, error = phase(world, "notify", notice_parameters("promoted"))
+                detail = json.loads(error.splitlines()[0])["detail"]
+                require(status != 0 and refusing.called and detail.endswith(shown) and "forged" not in error, f"{call} {code!r}: {status} {error}")
+            listing = SimpleNamespace(list_objects_v2=mock.Mock(side_effect=refusal))
+            try:
+                said = str(promote_receipt.records_of(listing, "bucket", CHAIN_RUN))
+            except promote_receipt.ReceiptError as error:
+                said = str(error)
+            require(said == f"promote/{CHAIN_RUN}/ cannot be listed: {shown}", f"a listing {code!r}: {said}")
 
     cases.check("canary_check_passes_a_clean_replay_and_tags_the_version", passes_a_clean_replay)
     cases.check("canary_check_holds_a_failed_replay_and_tags_nothing", holds_a_failed_replay)
@@ -594,7 +774,16 @@ def promotion_chain_cases(cases: Any, folder: Path) -> None:
     refuses("a_local_mlflow_lane", canary_parameters(mlflow="local"))
     refuses("a_missing_tracking_login", MLFLOW_TRACKING_PASSWORD=None)
     cases.check("owner_notice_goes_to_the_alerts_topic_once_and_stores_its_receipt", notice_tells_the_owner_once)
+    cases.check("owner_notice_that_is_open_is_followed_by_one_last_notice", an_open_notice_is_followed_by_one_last_notice)
+    cases.check("owner_notice_never_follows_the_last_one", no_notice_follows_the_last_one)
+    cases.check("owner_notice_reads_the_receipts_right_before_it_publishes", an_open_notice_reads_the_receipts_last)
+    cases.check("owner_notice_reads_the_receipts_of_before", receipts_of_before_are_read)
+    cases.check("owner_notice_refuses_a_malformed_receipt", a_malformed_receipt_is_refused)
+    cases.check("chain_phases_refuse_a_stored_null", a_stored_null_is_not_an_absent_record)
+    cases.check("chain_phases_show_no_text_of_the_network", an_error_code_that_is_no_identifier_is_not_shown)
+    cases.check("owner_notice_takes_only_the_run_of_its_own_chain", a_notice_run_is_the_run_of_its_type_and_research)
     cases.check("owner_notice_of_a_hold_names_the_failed_checks", held_notice_names_the_failed_checks)
     cases.check("owner_notice_goes_even_when_no_canary_result_was_stored", notice_without_a_stored_canary_still_goes)
     cases.check("owner_notice_refuses_a_bad_outcome_topic_or_type", notice_refusals)
     cases.check("owner_notice_that_failed_to_publish_leaves_no_receipt", failed_publish_leaves_no_receipt)
+    cases.check("chain_record_write_with_a_lost_reply_is_not_called_a_failed_write", a_lost_reply_of_a_record_write_is_not_a_failed_write)

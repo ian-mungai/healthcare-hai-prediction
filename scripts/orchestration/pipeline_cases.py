@@ -939,6 +939,20 @@ def a_run_that_does_not_say_whether_it_started_the_next_run_fails_its_route() ->
         require(f"m1 {step}" in message and "did not say whether" in message and key[2] in message, f"{step}: the failure names too little: {message}")
 
 
+def a_skipped_research_trigger_ends_only_the_route_of_a_model_that_starts_no_research() -> None:
+    """The training run of a model that research waits for shows a skipped ``trigger_research``, as it does when its research request is gone. Its route
+    fails: only a model outside the research group starts no research. The routes of those models end done in every passing case."""
+    base = stage_run("features")
+    training = contract.model_training_run_id(contract.model_drift_run_id(contract.model_features_run_id(base, "m1")), "m1")
+    cluster = Cluster()
+    cluster.no_request.add(training)
+    states, results, summary = whole(cluster)
+    message = str(results["await_downstream"])
+    require(summary["run"] == "failed" and states["await_downstream"] == "failed", f"the pipeline passed without the research of m1: {states} {message}")
+    require("m1 training" in message and "started no research" in message and "trigger_research is skipped" in message, f"the failure: {message}")
+    require(not [key for key in cluster.runs if key[0] == "research_dag" and "ols" in key[1]], f"a research run of m1 exists: {list(cluster.runs)}")
+
+
 def training_key(model: str) -> tuple[str, str]:
     return ("training_dag", contract.trained_run_id(stage_run("features"), model))
 
@@ -2875,6 +2889,9 @@ CASES: dict[str, Callable[[], None]] = {
     "every_wait_of_the_first_dag_ends_before_its_task_is_killed": every_wait_of_the_first_dag_ends_before_its_task_is_killed,
     "the_bronze_stage_waits_as_long_as_the_bronze_dag_may_run": the_bronze_stage_waits_as_long_as_the_bronze_dag_may_run,
     "a_run_that_does_not_say_whether_it_started_the_next_run_fails_its_route": a_run_that_does_not_say_whether_it_started_the_next_run_fails_its_route,
+    "a_skipped_research_trigger_ends_only_the_route_of_a_model_that_starts_no_research": (
+        a_skipped_research_trigger_ends_only_the_route_of_a_model_that_starts_no_research
+    ),
     "one_group_gate_trains_all_four_and_their_research_is_awaited": one_group_gate_trains_all_four_and_their_research_is_awaited,
     "a_promotion_route_requires_its_own_training_run": a_promotion_route_requires_its_own_training_run,
     "four_quiet_group_gates_end_the_routes_with_no_training": four_quiet_group_gates_end_the_routes_with_no_training,

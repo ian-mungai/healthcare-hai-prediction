@@ -10,6 +10,30 @@
         "arn:aws:s3:::${DATA_BUCKET_NAME}/metadata/dbt/gold/*/table_inputs.json",
         "arn:aws:s3:::${DATA_BUCKET_NAME}/metadata/dbt/features/*/table_inputs.json"
       ]
+    },
+    {
+      "Sid": "ListResearchRecordNames",
+      "Effect": "Allow",
+      "Action": "s3:ListBucket",
+      "Resource": "arn:aws:s3:::${DATA_BUCKET_NAME}",
+      "Condition": {
+        "StringLike": {
+          "s3:prefix": [
+            "research/research_????????/research_HAI_?.json",
+            "research/research_????????_?/research_HAI_?.json",
+            "research/research_????????_??/research_HAI_?.json",
+            "research/research_????????/canary_HAI_?.json",
+            "research/research_????????_?/canary_HAI_?.json",
+            "research/research_????????_??/canary_HAI_?.json",
+            "research/research_????????/notice_HAI_?.json",
+            "research/research_????????_?/notice_HAI_?.json",
+            "research/research_????????_??/notice_HAI_?.json",
+            "research/research_????????/notice_final_HAI_?.json",
+            "research/research_????????_?/notice_final_HAI_?.json",
+            "research/research_????????_??/notice_final_HAI_?.json"
+          ]
+        }
+      }
     }
   ]
 }

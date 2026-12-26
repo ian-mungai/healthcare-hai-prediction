@@ -19,21 +19,20 @@ cannot list, and a refused read is not evidence. A key is read only after the li
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping
 from typing import Any
 
-from botocore.exceptions import BotoCoreError, ClientError
-
-from scripts import data_key, s3_listing
+from orchestration import training_contract
+from orchestration.training_contract import NoAnswer, json_object, read_object, write_object
+from scripts import data_key
 
 PREFIX = "promote"
 RECORD = "promote.json"
 INTENT = "intent.json"
 ATTEMPT = "attempt.json"
 ABANDONED = "abandoned.json"
-MAX_PAGES = 50
-EXISTS = ("PreconditionFailed", "ConditionalRequestConflict")
-ABSENT = ("NoSuchKey", "NotFound", "404")
+RECORDS = re.compile("|".join(map(re.escape, (RECORD, INTENT, ATTEMPT, ABANDONED))))
 PROMOTION_FIELDS = ("schema", "run_id", "model", "version", "mode")
 
 
@@ -42,7 +41,7 @@ class ReceiptError(Exception):
 
 
 class Uncertain(ReceiptError):
-    """A write failed in transit, so the record may or may not be stored."""
+    """A write gave no checked answer, so the record may or may not be stored."""
 
 
 class RequestConflict(ReceiptError):
@@ -67,43 +66,28 @@ def s3_client() -> Any:
     return boto3.client("s3", config=Config(connect_timeout=5, read_timeout=15, retries={"max_attempts": 3, "mode": "standard"}))
 
 
-def code_of(error: ClientError) -> str:
-    """The S3 error code of a failed call."""
-    return str(error.response.get("Error", {}).get("Code", "ClientError"))
-
-
 def put_once(client: Any, bucket: str, key: str, body: bytes) -> bool:
-    """Create the object and return True, or return False when the key already holds one; raise Uncertain when the reply was lost."""
+    """Create the object and return True, or return False when the key already holds one. Every other end raises Uncertain: a refusal and a lost reply
+    look alike from here, so the text says only that the storage could not be confirmed."""
     try:
-        client.put_object(Bucket=bucket, Key=key, Body=body, IfNoneMatch="*", ContentType="application/json", **data_key.put_arguments())
-    except ClientError as error:
-        if code_of(error) in EXISTS:
-            return False
-        raise ReceiptError(f"{key} was not stored: {code_of(error)}") from None
-    except BotoCoreError as error:
-        raise Uncertain(f"{key} was not stored: {type(error).__name__}") from None
-    return True
+        return write_object(client, bucket, key, body, IfNoneMatch="*", **data_key.put_arguments())
+    except NoAnswer as error:
+        raise Uncertain(f"the storage of {key} could not be confirmed: {error.code}") from None
 
 
 def read(client: Any, bucket: str, key: str) -> bytes | None:
     """Return the stored bytes, or None when the key is absent. A refused read is never taken as absence."""
     try:
-        return bytes(client.get_object(Bucket=bucket, Key=key)["Body"].read())
-    except ClientError as error:
-        if code_of(error) in ABSENT:
-            return None
-        raise ReceiptError(f"{key} cannot be read: {code_of(error)}") from None
-    except BotoCoreError as error:
-        raise ReceiptError(f"{key} cannot be read: {type(error).__name__}") from None
+        answer = read_object(client, bucket, key)
+    except NoAnswer as error:
+        raise ReceiptError(f"{key} cannot be read: {error.code}") from None
+    return None if answer is None else answer["Body"]
 
 
 def parse_intent(stored: bytes, key: str) -> dict[str, Any]:
     """Return the stored intent, or raise ReceiptError when it is not an intent."""
-    try:
-        intent = json.loads(stored)
-    except ValueError:
-        intent = None
-    if not isinstance(intent, dict) or set(intent) != {*PROMOTION_FIELDS, "previous_version"} or not isinstance(intent["previous_version"], (str, type(None))):
+    intent = json_object(stored)
+    if intent is None or set(intent) != {*PROMOTION_FIELDS, "previous_version"} or not isinstance(intent["previous_version"], (str, type(None))):
         raise ReceiptError(f"{key} is not a promotion intent")
     return intent
 
@@ -146,33 +130,19 @@ def open_attempt(client: Any, bucket: str, run: str, request: Mapping[str, Any])
     return False
 
 
-def list_keys(client: Any, bucket: str, prefix: str) -> list[str]:
-    """Every key under the prefix, in listing order. Raises ReceiptError when the listing is refused, fails or never ends."""
-    keys: list[str] = []
-    token: str | None = None
-    seen: list[dict[str, str]] = []
-    for _ in range(MAX_PAGES):
-        arguments: dict[str, Any] = {"Bucket": bucket, "Prefix": prefix}
-        if token is not None:
-            arguments["ContinuationToken"] = token
-        try:
-            page = client.list_objects_v2(**arguments)
-        except ClientError as error:
-            raise ReceiptError(f"{prefix} cannot be listed: {code_of(error)}") from None
-        except BotoCoreError as error:
-            raise ReceiptError(f"{prefix} cannot be listed: {type(error).__name__}") from None
-        following = s3_listing.following(page, s3_listing.OBJECTS, lambda reason: ReceiptError(f"{prefix}: {reason}"), seen)
-        keys.extend(str(item["Key"]) for item in page.get("Contents", []))
-        if following is None:
-            return keys
-        token = following["ContinuationToken"]
-    raise ReceiptError(f"{prefix} lists more than {MAX_PAGES} pages")
+def list_names(client: Any, bucket: str, prefix: str, form: re.Pattern[str]) -> list[re.Match[str]]:
+    """The names under the prefix, in listing order, each as the match of ``form``, the form of the names that are written there. Raises ReceiptError when
+    the listing is refused, fails, never ends or holds a page or a key that is not whole (``training_contract.list_names``). The text names the prefix and
+    the cause, never a key."""
+    try:
+        return training_contract.list_names(client, bucket, prefix, form)
+    except NoAnswer as error:
+        raise ReceiptError(f"{prefix} cannot be listed: {error.code}") from None
 
 
 def records_of(client: Any, bucket: str, run: str) -> set[str]:
     """The names of the records the run has stored. A listing that fails raises ReceiptError, so no failure is read as an empty run."""
-    prefix = f"{PREFIX}/{run}/"
-    return {key.removeprefix(prefix) for key in list_keys(client, bucket, prefix)}
+    return {name[0] for name in list_names(client, bucket, f"{PREFIX}/{run}/", RECORDS)}
 
 
 def fetch(client: Any, bucket: str, key: str) -> bytes:

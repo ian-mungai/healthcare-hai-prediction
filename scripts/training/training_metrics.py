@@ -15,7 +15,7 @@ from scripts import metrics_push
 
 MODELS = ("m1", "m2", "m3", "m4", "m5", "m6")
 HAI_TYPES = tuple(f"HAI_{index}" for index in range(1, 7))
-VERDICTS = ("promoted", "promoted_not_rolled_out", "held", "rolled_back")
+VERDICTS = ("promoted", "promoted_not_rolled_out", "promotion_unfinished", "promotion_failed", "held", "held_canary_not_ended")
 
 
 def number(value: Any) -> float | None:

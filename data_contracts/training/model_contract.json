@@ -134,11 +134,13 @@
     "target_control",
     "feature_schema_sha256",
     "feature_list_sha256",
+    "feature_set",
+    "feature_set_schema_sha256",
     "source_run_id",
     "bundle_sha256",
+    "promotion_result",
     "promotion_verdict",
-    "comparison_sha256",
     "create_identity",
-    "was_production"
+    "promoted_run"
   ]
 }

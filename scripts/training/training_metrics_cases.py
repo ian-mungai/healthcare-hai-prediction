@@ -8,13 +8,24 @@ checks that each phase calls its function. No AWS service is contacted.
 
 from __future__ import annotations
 
+import importlib
+import re
 from collections.abc import Callable
 from pathlib import Path
 
+from orchestration import training_contract
 from scripts import metrics_push
 from scripts.training import training_metrics
 
+yaml = importlib.import_module("yaml")
 RUN = "training_elastic_net_0a1b2c3d"
+SERIES_OF_A_ROLLBACK = ("push_time_seconds", "hai_promotion_executed")
+ROLLBACK_SITUATIONS = {
+    "fires_for_15_minutes_after_each_rollback",
+    "a_promotion_stays_silent",
+    "a_promotion_soon_after_a_rollback_ends_the_alert",
+    "a_rollback_pushed_days_ago_stays_silent",
+}
 
 
 def pending() -> dict[tuple[str, tuple[tuple[str, str], ...]], float]:
@@ -104,7 +115,7 @@ def the_canary_decision_and_the_notice_verdict_are_closed_words(root: Path) -> d
     training_metrics.canary_decision("HAI_2", {"decision": "hold", "failed": ["replay_incomplete"]})
     training_metrics.canary_decision("HAI_9", {"decision": "hold"})
     training_metrics.canary_decision("HAI_3", {"decision": "<script>"})
-    for verdict in ("promoted", "promoted_not_rolled_out", "held", "rolled_back", "strange"):
+    for verdict in (*training_contract.PROMOTION_OUTCOMES, "strange"):
         training_metrics.notice_verdict("HAI_4", verdict)
     found = pending()
     return {
@@ -113,8 +124,8 @@ def the_canary_decision_and_the_notice_verdict_are_closed_words(root: Path) -> d
         "an unknown HAI type or decision word adds nothing": not any(
             dict(labels).get("hai_type") in {"HAI_9", "HAI_3"} for name, labels in found if name == "hai_canary_result"
         ),
-        "the four notice verdicts are series, a fifth is not": {dict(labels)["verdict"] for name, labels in found if name == "hai_promotion_notice"}
-        == {"promoted", "promoted_not_rolled_out", "held", "rolled_back"},
+        "every outcome of the contract is a series, another word is not": {dict(labels)["verdict"] for name, labels in found if name == "hai_promotion_notice"}
+        == set(training_contract.PROMOTION_OUTCOMES),
     }
 
 
@@ -130,6 +141,54 @@ def an_executed_promotion_or_rollback_names_its_mode_and_the_new_version(root: P
         "the version made Production is a number": found.get(key("hai_promotion_version", hai_type="HAI_5")) == 12
         and found.get(key("hai_promotion_version", hai_type="HAI_6")) == 3,
         "an unknown mode or a version that is not a number adds nothing": not any(dict(labels).get("action") == "weird" for _, labels in found),
+    }
+
+
+def the_rollback_alert_reads_a_series_that_a_rollback_writes(root: Path) -> dict[str, bool]:
+    """The alert query names one series. An executed rollback writes it, and an executed promotion and every owner notice do not."""
+    groups = yaml.safe_load((root / "monitoring/grafana/provisioning/alerting/rules_models.yml").read_text(encoding="utf-8"))["groups"]
+    rule = next(rule for group in groups for rule in group["rules"] if rule["uid"] == "promotion_rolled_back")
+    selectors = re.findall(r"\b(hai_\w+)\{([^}]*)\}", rule["data"][0]["model"]["expr"])
+    wanted = {(name, tuple(re.findall(r'(\w+)="([^"]*)"', labels))) for name, labels in selectors}
+
+    def written(action: Callable[[], None]) -> bool:
+        metrics_push.drain()
+        action()
+        return any(name == series and set(labels) <= set(found) for name, labels in wanted for series, found in pending())
+
+    def executed(mode: str) -> Callable[[], None]:
+        return lambda: training_metrics.promotion_executed({"hai_type": "HAI_6", "model_version": "3", "promotion_mode": mode, "mlflow": "aws"})
+
+    def notices() -> None:
+        for verdict in training_contract.PROMOTION_OUTCOMES:
+            training_metrics.notice_verdict("HAI_6", verdict)
+
+    return {
+        "the query names one series": len(wanted) == 1,
+        "an executed rollback writes that series": written(executed("rollback")),
+        "an executed promotion does not": not written(executed("promote")),
+        "no owner notice does": not written(notices),
+    }
+
+
+def the_rollback_alert_is_on_for_15_minutes(root: Path) -> dict[str, bool]:
+    """The alert reads the age of the push that reported the rollback. It joins the two series on the labels that the group of a promote task has, because the
+    push time carries no other label. The promtool fixture evaluates this exact query, and its series have the labels of that group."""
+    groups = yaml.safe_load((root / "monitoring/grafana/provisioning/alerting/rules_models.yml").read_text(encoding="utf-8"))["groups"]
+    query = next(rule for group in groups for rule in group["rules"] if rule["uid"] == "promotion_rolled_back")["data"][0]["model"]["expr"]
+    fixture = yaml.safe_load((root / "monitoring/promtool/model_alerts_test.yml").read_text(encoding="utf-8"))["tests"]
+    group = {"job", "phase", "outcome", *metrics_push.instance_of("promote", {"TRAINING_PARAMETERS": '{"hai_type": "HAI_1"}'})}
+    joins = [{name.strip() for name in labels.split(",")} for labels in re.findall(r"\bon \(([^)]*)\)", query)]
+    series = {str(item["series"]) for test in fixture for item in test["input_series"]}
+    labels = {name: {frozenset(re.findall(r'(\w+)="', item)) for item in series if item.startswith(f"{name}{{")} for name in SERIES_OF_A_ROLLBACK}
+    steps = [step for test in fixture for step in test["promql_expr_test"]]
+    return {
+        "the query compares the age of the push with 15 minutes": "(time() - push_time_seconds) < bool 900" in query,
+        "the query joins on every label of the group and on no label of the metric": len(joins) == 1 and group <= joins[0] and "hai_type" not in joins[0],
+        "each evaluation of the fixture is the query of the rule": bool(steps) and all(step["expr"] == query for step in steps),
+        "the fixture gives the push time the labels of the group only": labels["push_time_seconds"] == {frozenset(group)},
+        "the fixture gives the rollback the labels that the job pushes": labels["hai_promotion_executed"] == {frozenset(group | {"hai_type", "action"})},
+        "the fixture names the required situations": {str(test["name"]) for test in fixture} == ROLLBACK_SITUATIONS,
     }
 
 
@@ -176,6 +235,8 @@ CASES: dict[str, Callable[[Path], dict[str, bool]]] = {
     "training_a_research_record_without_a_production_version_adds_no_version": a_research_record_without_a_production_version_adds_no_version,
     "training_the_canary_decision_and_the_notice_verdict_are_closed_words": the_canary_decision_and_the_notice_verdict_are_closed_words,
     "training_an_executed_promotion_or_rollback_names_its_mode_and_the_new_version": an_executed_promotion_or_rollback_names_its_mode_and_the_new_version,
+    "training_the_rollback_alert_reads_a_series_that_a_rollback_writes": the_rollback_alert_reads_a_series_that_a_rollback_writes,
+    "training_the_rollback_alert_is_on_for_15_minutes": the_rollback_alert_is_on_for_15_minutes,
     "training_every_new_metric_is_in_the_push_catalog_with_closed_labels": every_new_metric_is_in_the_push_catalog_with_closed_labels,
     "training_each_phase_calls_its_function": each_phase_calls_its_function,
 }

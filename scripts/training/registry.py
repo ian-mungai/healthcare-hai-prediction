@@ -7,6 +7,9 @@ searches the versions for that identity and adopts the one it finds. When it fin
 
 from __future__ import annotations
 
+import hashlib
+import json
+import re
 import uuid
 from collections.abc import Mapping, Sequence
 from typing import Any, Protocol
@@ -16,6 +19,11 @@ from scripts.training.run_tracking import TrackingError
 
 PENDING = "pending_create."
 CHAMPION_ALIAS = "production"
+RESULT_TAG = "promotion_result"  # on a judged version: the whole result of its promotion check, one tag of canonical JSON (``result_text``)
+NO_CHAMPION = "none"
+VERSION_NUMBER = r"[1-9][0-9]{0,18}"
+RESULT_FORMS = {"verdict": r"[a-z][a-z0-9_:,]*", "champion": rf"{NO_CHAMPION}|{VERSION_NUMBER}", "comparison_sha256": r"[a-f0-9]{64}"}
+PASS_FORMS = {"pass": VERSION_NUMBER, "pass_baseline": NO_CHAMPION}  # the only champion of each passing verdict of ``promotion.REFERENCES``
 CHALLENGER_ALIAS = "challenger"
 
 
@@ -39,6 +47,36 @@ class RegistryStore(Protocol):
     def set_registered_model_tag(self, name: str, key: str, value: str) -> None: ...
 
     def delete_registered_model_tag(self, name: str, key: str) -> None: ...
+
+
+def contradicts(verdict: str, champion: str) -> bool:
+    """Whether a passing verdict stands beside a champion it cannot have: ``pass`` needs the version it beat and ``pass_baseline`` needs ``none``."""
+    return verdict in PASS_FORMS and not re.fullmatch(PASS_FORMS[verdict], champion)
+
+
+def result_text(verdict: str, champion: str | None, comparison: bytes) -> str:
+    """The result of a promotion check as its one tag holds it: the verdict, the version it was computed against and the hash of the comparison record. One tag
+    is written in one call, so a verdict never stands beside the champion of another check. A passing verdict with the wrong champion is refused."""
+    if contradicts(verdict, champion or NO_CHAMPION):
+        raise TrackingError("promotion_result_contradicts", f"the verdict {verdict} cannot stand beside the champion {champion or NO_CHAMPION}")
+    document = {"verdict": verdict, "champion": champion or NO_CHAMPION, "comparison_sha256": hashlib.sha256(comparison).hexdigest()}
+    return json.dumps(document, sort_keys=True, separators=(",", ":"))
+
+
+def result_of(version: Any) -> tuple[str, str] | None:
+    """The verdict of a version and the champion it was computed against, or None when the version holds no result that ``result_text`` writes."""
+    text = dict(getattr(version, "tags", {}) or {}).get(RESULT_TAG)
+    try:
+        document = json.loads(text) if isinstance(text, str) else None
+    except ValueError:
+        return None
+    if not isinstance(document, dict) or set(document) != set(RESULT_FORMS) or json.dumps(document, sort_keys=True, separators=(",", ":")) != text:
+        return None
+    if any(not isinstance(document[key], str) or not re.fullmatch(form, document[key]) for key, form in RESULT_FORMS.items()):
+        return None
+    if contradicts(document["verdict"], document["champion"]):
+        return None
+    return document["verdict"], document["champion"]
 
 
 def absent(error: Exception) -> bool:

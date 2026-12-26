@@ -563,7 +563,7 @@ def promote_cases() -> Iterator[Case]:
 # Project work (owner, Dec 8 2026): the project user reads the research records, which are public research results, so the lead need not use the administrator
 # profile. The read shares a statement with the promotion records. The listing comes from the whole-bucket ``s3:ListBucket``, as for the promotion records.
 RESEARCH_READ_STATEMENT = "ReadPromotionAndResearchRecords"
-RESEARCH_READ_KEYS = tuple(f"research/research_ea260ed0/{kind}_HAI_1.json" for kind in ("research", "replay", "canary", "notice"))
+RESEARCH_READ_KEYS = tuple(f"research/research_ea260ed0/{kind}_HAI_1.json" for kind in ("research", "replay", "canary", "notice", "notice_final"))
 RESEARCH_READ_OTHER_KEYS = ("researched/x.json", "research", "other/research/x.json", "unlisted/x.json")
 
 
@@ -590,7 +590,7 @@ TRAIN_TASK = "job_train_task"
 LAUNCH_TASK = "airflow_launch_task"
 RESEARCH_ROLES = (TRAIN_TASK, LAUNCH_TASK)
 RESEARCH_RUN = "research_ea260ed0"
-RESEARCH_KEYS = tuple(f"research/{RESEARCH_RUN}/{kind}_HAI_1.json" for kind in ("research", "replay", "canary", "notice"))
+RESEARCH_KEYS = tuple(f"research/{RESEARCH_RUN}/{kind}_HAI_1.json" for kind in ("research", "replay", "canary", "notice", "notice_final"))
 RESEARCH_OTHER_KEYS = ("researched/x.json", "research", "other/research/x.json", "promote/x.json", "lakehouse/gold/x.parquet", "unlisted/x.json")
 RESEARCH_REFUSED_ACTIONS = ("DeleteObject", "DeleteObjectVersion", "GetObjectVersion", "PutObjectTagging", "PutObjectAcl", "AbortMultipartUpload")
 NOTICE_REFUSED_ACTIONS = (

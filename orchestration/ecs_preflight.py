@@ -33,7 +33,7 @@ from orchestration.ecs_lineage import invocation_text
 from orchestration.ingestion_schedule import RETRY_FIRST_DAY, RETRY_KIND, RETRY_LAST_DAY, retry_run_id
 from orchestration.ingestion_schedule import RUN_ID_PATTERN as INGESTION_RUN_PATTERN
 from orchestration.interface import SubmissionRequest
-from orchestration.promotion_chain import RecordRefused, challenger_named, publication_base_problem, reservation, reservation_problem, stored_decision
+from orchestration.promotion_chain import RecordRefused, canary_held, challenger_named, publication_base_problem, reservation, reservation_problem
 from orchestration.training_contract import CODE_RUN as CODE_RUN_PATTERN
 from orchestration.training_contract import (
     FEATURE_DAGS,
@@ -65,7 +65,6 @@ from orchestration.training_contract import (
     serving_parameters_for,
     slot_peers,
     sorted_types,
-    stored_record_key,
     trained_run_id,
     training_chain_problem,
     training_family,
@@ -454,9 +453,7 @@ def serving_values(
         if named is None:
             raise TaskRefused(f"serving_candidate_refused: the research record of {closed['hai_type']} has no challenger to deploy")
         try:
-            held = read(stored_record_key("canary", research_run, closed["hai_type"])) is not None and (
-                stored_decision(read, research_run, closed["hai_type"], named[0], named[1]) == "hold"
-            )
+            held = canary_held(read, research_run, closed["hai_type"], *named)
         except (RecordRefused, ValueError) as error:
             raise TaskRefused(f"serving_canary_record_refused: {error}") from None
         if held:

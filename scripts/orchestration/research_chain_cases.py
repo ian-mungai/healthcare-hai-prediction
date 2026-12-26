@@ -7,9 +7,11 @@ fake buckets. The Airflow SDK and provider are stand-ins, so rerun the cases in 
 from __future__ import annotations
 
 import io
+import itertools
 import json
-from collections.abc import Callable, Mapping
-from functools import partial
+from collections.abc import Callable, Mapping, Sequence
+from datetime import timedelta
+from functools import cache, partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -22,13 +24,17 @@ from orchestration import airflow_steps, graph, promotion_chain, training_contra
 from orchestration.ecs_launch import LaunchRefused
 from orchestration.ecs_launch_operator import JobFailed
 from orchestration.interface import SubmissionRequest
+from scripts.infrastructure import policy_evaluator
 from scripts.orchestration import trigger_dag
 from scripts.orchestration.airflow_mode_cases import (
+    BUCKET,
     JOB_CAPS_MIB,
     POOL_ENVIRONMENT,
     RUN_KEY,
+    FailedForGood,
     FormRefused,
     Rig,
+    World,
     launch_spec,
     pop_other_launches,
     published,
@@ -38,6 +44,7 @@ from scripts.orchestration.airflow_mode_cases import (
     world,
 )
 from scripts.orchestration.ecs_adapter_cases import require
+from scripts.orchestration.ecs_fake import FakeS3, client_error
 from scripts.orchestration.ecs_launch_cases import refuses
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -239,7 +246,7 @@ def the_chain_of_a_later_attempt_runs_the_code_of_its_research_run() -> None:
     for index in range(before, rig.tasks_started()):
         named = code_runs_of(SimpleNamespace(environment=rig.environment(index)))
         require(named == {second}, f"task {index - before} ran the code of {named}, not of its research run {second}")
-    for step in ("canary_deploy", "canary", "promote", "release", "stable_deploy", "notice"):
+    for step in ("canary_deploy", "canary", "promote", "release", "stable_deploy", "notice_final"):
         run = training_contract.chain_run_id(second, "HAI_1", step)
         bound = json.loads(rig.stage.objects[RUN_KEY.format(run=run, name="code_run.json")])
         require(bound == {"code_run": second}, f"{step} of attempt 2 is bound to {bound}, not to the code of its research run")
@@ -291,9 +298,108 @@ def stage_records(
             objects[training_contract.record_key("canary", research, hai_type)] = canary_record(hai_type, canary, challenger=challenger, research=research)
 
 
+Passes = tuple[list[str], list[str]]  # the failures of the task ``chain`` and those of the first pass of the task ``close``
+CLEAN: Passes = ([], [])
+
+
+def reported(found: Passes, chain: Sequence[str], close: Sequence[str]) -> bool:
+    """Whether each of the two passes reports exactly the failures that hold these words, in their order. A failure that the records hold is reported by both,
+    so a case names the failures of each pass."""
+    return all(len(lines) == len(words) and all(map(str.__contains__, lines, words)) for lines, words in zip(found, (chain, close), strict=True))
+
+
+def run_chain(
+    research: str,
+    hai_types: Sequence[str],
+    launch: promotion_chain.Launch,
+    read: promotion_chain.Read,
+    ends: dict[str, str] | None = None,
+) -> Passes:
+    """Run the two passes of the chain, as the tasks ``chain`` and ``close`` do, and return the failures of each. ``ends`` holds the end record that each
+    launch leaves under its run: a launch that raised ``StepFailed`` ended failed, and a run that has an end record launches nothing again."""
+    recorded = {} if ends is None else ends
+
+    def launched(template: str, run: str, parameters: dict[str, Any]) -> None:
+        if run in recorded:
+            if recorded[run] != "succeeded":
+                raise promotion_chain.StepFailed(f"{template} {run} ended {recorded[run]}")
+            return
+        try:
+            launch(template, run, parameters)
+        except promotion_chain.StepFailed:
+            recorded[run] = "failed"
+            raise
+        recorded[run] = "succeeded"
+
+    steps = promotion_chain.Steps(launched, read, lambda template, run: recorded.get(run))
+    return promotion_chain.advance(research, hai_types, steps), promotion_chain.close(research, hai_types, steps)[0]
+
+
+class Killed(BaseException):
+    """The Airflow task that runs a pass was killed."""
+
+
+# The policy documents of the Airflow launch role that name a listing of the data bucket or the research records.
+LAUNCH_ROLE_POLICIES = ("airflow_launch_code_runs", "airflow_launch_lineage", "airflow_launch_research_records")
+# The records of a research run that the scheduler reads: the chain and the serve preflight read them through ``airflow_steps.object_reader``.
+READ_KINDS = ("research", "canary", *training_contract.NOTICE_KINDS)
+
+
+@cache
+def launch_role_documents() -> tuple[dict[str, Any], ...]:
+    """The policy documents of the Airflow launch role that decide a listing or a read of a research record, as Terraform renders them for the bucket of the
+    cases."""
+    folder = ROOT / "infra/iam/owner_policies"
+    return tuple(json.loads((folder / f"{name}.json").read_text().replace("${DATA_BUCKET_NAME}", BUCKET)) for name in LAUNCH_ROLE_POLICIES)
+
+
+def launch_role_may(action: str, resource: str, **context: tuple[str, ...]) -> bool:
+    """Whether the documents of the launch role allow ``action`` on the S3 ``resource`` (a bucket, or a bucket and a key) with these condition keys."""
+    return policy_evaluator.decide(launch_role_documents(), policy_evaluator.Request(action, f"arn:aws:s3:::{resource}", context)).allowed
+
+
+class LaunchRoleBucket(FakeS3):
+    """The records of the chain as S3 answers the Airflow launch role for them, decided by the policy documents of that role. It assumes only what AWS
+    documents. A listing is decided by ``s3:ListBucket`` with the prefix that the call sends as ``s3:prefix``, the one call that has this key
+    (https://docs.aws.amazon.com/AmazonS3/latest/userguide/amazon-s3-policy-keys.html). A read is decided by ``s3:GetObject`` on the key, and the read of an
+    absent key answers ``AccessDenied`` always: AWS states that answer for a role that may not list the bucket and states none for a role whose list grant
+    names prefixes (https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html, Permissions), so the stand-in gives the one answer that no reader may
+    take for an absent record. ``objects`` is the store of the case, read as it is at each call."""
+
+    def __init__(self, objects: dict[str, bytes]) -> None:
+        super().__init__()
+        self.objects = objects
+        self.listed: list[str] = []
+
+    def list_objects_v2(self, **arguments: Any) -> dict[str, Any]:
+        context = {"s3:prefix": (arguments["Prefix"],)} if "Prefix" in arguments else {}
+        if not launch_role_may("s3:ListBucket", arguments["Bucket"], **context):
+            raise client_error("AccessDenied", "ListObjectsV2")
+        self.listed.append(arguments["Prefix"])
+        return super().list_objects_v2(**arguments)
+
+    def get_object(self, **arguments: Any) -> dict[str, Any]:
+        bucket, key = arguments["Bucket"], arguments["Key"]
+        if key not in self.objects or not launch_role_may("s3:GetObject", f"{bucket}/{key}"):
+            raise client_error("AccessDenied", "GetObject")
+        return super().get_object(**arguments)
+
+
+def launch_role_reader(objects: dict[str, bytes]) -> promotion_chain.Read:
+    """The reader of the chain in production (``airflow_steps.object_reader``) over the records as the launch role may read them."""
+    return airflow_steps.object_reader(LaunchRoleBucket(objects), BUCKET)
+
+
 class Recorder:
-    """Stand-ins for the two things the chain calls: a launch of a step (the release of a held online load is one, in the features family) and a read of a
-    stored record."""
+    """Stand-ins for the three things the chain calls: a launch of a step (the release of a held online load is one, in the features family), a read of a
+    stored record and a read of the end record of a launch. The canary result of a type is stored when its check runs, as the canary phase stores it, and the
+    receipt of a notice when its job has published, whether its launch then ends with success or as failed. It has no family gate: it launches a notice beside
+    a job of the family ``promote`` that still runs, which the real launcher refuses (``the_last_notice_starts_only_after_the_open_one_stopped``).
+
+    ``failing`` names the steps whose job fails, before it stored anything. ``lost`` names the steps whose reply is lost and how their job goes on:
+    ``succeeded`` or ``failed`` (it ended so, with its record stored) or ``running`` (it has no end record). ``killed`` names the step during whose launch
+    the task is killed, with the same ends, or ``before`` when nothing was launched. ``refused`` names the steps whose launch is refused before its claim,
+    with the words of the refusal: no job runs and the run gets no end record."""
 
     def __init__(
         self,
@@ -306,25 +412,101 @@ class Recorder:
         stage_records(self.objects, challengers, canary, production)
         self.reads: list[str] = []
         self.calls: list[tuple[Any, ...]] = []
+        self.ends: dict[str, str] = {}
         self.types = tuple(challengers)
         self.failing = failing
-        self.pending: dict[str, bytes] = {}
+        self.lost: dict[str, str] = {}
+        self.killed: dict[str, str] = {}
+        self.refused: dict[str, str] = {}
+        self.unreadable: set[str] = set()
+        results = {training_contract.record_key("canary", RESEARCH, hai_type) for hai_type in challengers}
+        self.pending = {key: self.objects.pop(key) for key in results & set(self.objects)}
 
     def launch(self, step: str, run: str, training: dict[str, Any]) -> None:
+        """Launch the job of a run once. A run that has an end record launches nothing: its outcome is reported again."""
+        if run in self.ends:
+            if self.ends[run] != "succeeded":
+                raise promotion_chain.StepFailed(f"{step} {run} ended {self.ends[run]}")
+            return
+        name = f"serve_{training['deploy_mode']}" if step == "serve_deploy" else step
+        if self.killed.get(name) == "before":
+            raise Killed
+        if name in self.refused:
+            raise promotion_chain.StepFailed(self.refused[name])
         self.calls.append((step, training["hai_type"], run, training))
         if (step, training["hai_type"]) in self.failing:
+            self.ends[run] = "failed"
             raise promotion_chain.StepFailed(f"{step} of {training['hai_type']} failed")
+        end = self.lost.get(name) or self.killed.get(name) or "succeeded"
+        if end != "running":
+            self.ends[run] = end
+        if step == "canary_check" and end != "running":
+            key = training_contract.record_key("canary", RESEARCH, training["hai_type"])
+            self.objects.update({key: self.pending.pop(key)} if key in self.pending else {})
+        if step == "owner_notice" and end != "running":
+            kind = training_contract.run_id_parts(run).name
+            receipt = {"schema": 2, "outcome": training["outcome"], "final": kind == "notice_final"}
+            self.objects[training_contract.record_key(kind, RESEARCH, training["hai_type"])] = json.dumps(receipt).encode()
+        if name in self.killed:
+            raise Killed
+        if name in self.lost:
+            raise promotion_chain.StepFailed(f"the reply of {name} is lost")
 
     def read(self, key: str) -> bytes | None:
         self.reads.append(key)
-        return self.objects.get(key)
+        if key in self.unreadable:
+            raise promotion_chain.RecordUnreadable(f"{key} cannot be read: SlowDown")
+        return launch_role_reader(self.objects)(key)
+
+    def ended(self, template: str, run: str) -> str | None:
+        if run in self.unreadable:
+            raise promotion_chain.StepFailed(f"the launch record of {run} cannot be read")
+        return self.ends.get(run)
 
     def steps(self) -> list[tuple[str, str]]:
         """What the chain called, in order: a serve deploy is named by its mode (``serve_canary``, ``serve_stable``)."""
         return [(f"serve_{call[3]['deploy_mode']}" if call[0] == "serve_deploy" else call[0], call[1]) for call in self.calls]
 
-    def run(self, hai_types: tuple[str, ...] | None = None) -> list[str]:
-        return promotion_chain.run_types(RESEARCH, self.types if hai_types is None else hai_types, launch=self.launch, read=self.read)
+    def names(self) -> list[str]:
+        return [name for name, _ in self.steps()]
+
+    def advance(self) -> list[str]:
+        """The task ``chain``."""
+        return promotion_chain.advance(RESEARCH, self.types, promotion_chain.Steps(self.launch, self.read, self.ended))
+
+    def run(self, hai_types: tuple[str, ...] | None = None) -> Passes:
+        """The task ``chain`` and the first pass of the task ``close``, which runs after a killed ``chain`` task too: the failures of each."""
+        types, steps = self.types if hai_types is None else hai_types, promotion_chain.Steps(self.launch, self.read, self.ended)
+        try:
+            failures = promotion_chain.advance(RESEARCH, types, steps)
+        except Killed:
+            failures = ["the chain task was killed"]
+        return failures, promotion_chain.close(RESEARCH, types, steps)[0]
+
+    def finish(self) -> tuple[list[str], list[str]]:
+        """One attempt of the task ``close``: its failures and the types whose chain has not ended."""
+        return promotion_chain.finish(RESEARCH, self.types, promotion_chain.Steps(self.launch, self.read, self.ended))
+
+    def outcome(self) -> str:
+        """The outcome of the last notice."""
+        return str([call[3]["outcome"] for call in self.calls if call[0] == "owner_notice"][-1])
+
+    def told(self) -> list[tuple[str, str]]:
+        """Every notice sent, in order, as (the step of its run, its outcome)."""
+        return [(training_contract.run_id_parts(call[2]).name, call[3]["outcome"]) for call in self.calls if call[0] == "owner_notice"]
+
+    def end(self, step: str, outcome: str = "succeeded") -> None:
+        """The job of a step that still ran ends."""
+        self.ends[training_contract.chain_run_id(RESEARCH, "HAI_1", step)] = outcome
+
+    def forget_faults(self) -> None:
+        """What a later run of the DAG finds: no lost reply and no kill, and the jobs that still ran have ended with success."""
+        self.lost, self.killed, self.refused, self.unreadable = {}, {}, {}, set()
+        self.failing = ()
+
+
+CANARY_STEPS = ["serve_canary", "canary_check"]
+WHOLE_CHAIN = [*CANARY_STEPS, "promote", "release_online", "serve_stable", "owner_notice"]
 
 
 def a_challenger_is_deployed_promoted_rolled_out_and_announced() -> None:
@@ -332,7 +514,7 @@ def a_challenger_is_deployed_promoted_rolled_out_and_announced() -> None:
     and the parameters of its own. Both deploys are closed requests: the type and the mode, with no version and no share. The release is a launch of the
     features family's release phase for the model and the features run it trained on, and the chain reads no hold record."""
     recorder = Recorder({"HAI_1": CHALLENGER, "HAI_2": None})
-    require(recorder.run() == [], "a clean chain reported a failure")
+    require(recorder.run() == CLEAN, "a clean chain reported a failure")
     expected = [
         ("serve_canary", "HAI_1"),
         ("canary_check", "HAI_1"),
@@ -356,23 +538,47 @@ def a_challenger_is_deployed_promoted_rolled_out_and_announced() -> None:
     require(not [key for key in recorder.reads if "online_hold" in key], f"the chain read a hold record: {recorder.reads}")
 
 
-def a_held_canary_promotes_nothing_deploys_nothing_more_and_tells_the_owner() -> None:
+def a_held_canary_ends_with_the_stable_deployment_and_tells_the_owner() -> None:
+    """A stored hold ends the canary at once: the chain deploys the Production version alone, promotes nothing and says held. A second run launches nothing. A
+    stable deployment that fails is a failure, and the notice says that the canary did not end."""
     recorder = Recorder({"HAI_1": CHALLENGER}, canary="hold")
-    require(recorder.run() == [], "a held canary is a result, not a failure")
-    expected = [("serve_canary", "HAI_1"), ("canary_check", "HAI_1"), ("owner_notice", "HAI_1")]
+    require(recorder.run() == CLEAN, "a held canary is a result, not a failure")
+    expected = [("serve_canary", "HAI_1"), ("canary_check", "HAI_1"), ("serve_stable", "HAI_1"), ("owner_notice", "HAI_1")]
     require(recorder.steps() == expected, f"steps: {recorder.steps()}")
+    stable = recorder.calls[2]
+    require(stable[2] == training_contract.chain_run_id(RESEARCH, "HAI_1", "stable_deploy"), f"the stable deploy run: {stable[2]}")
+    require(stable[3] == {"hai_type": "HAI_1", "deploy_mode": "stable"}, f"the stable deploy names more than the type and the mode: {stable[3]}")
     require(recorder.calls[-1][3]["outcome"] == "held", f"notice: {recorder.calls[-1]}")
+    recorder.calls.clear()
+    require(recorder.run() == CLEAN and recorder.calls == [], f"a retry of a held chain launched again: {recorder.steps()}")
+
+    failed = Recorder({"HAI_1": CHALLENGER}, canary="hold")
+    failed.objects.update(failed.pending)
+    failed.failing = (("serve_deploy", "HAI_1"),)
+    failures = failed.run()
+    require(reported(failures, [], ["stable deploy"]), f"a failed stable deployment was not reported: {failures}")
+    require(failed.calls[-1][3]["outcome"] == "held_canary_not_ended", f"the notice after a failed stable deployment: {failed.calls[-1]}")
 
 
 def a_canary_result_of_another_candidate_is_a_hold_and_a_failure() -> None:
-    for changes in ({"version": "5"}, {"model": "m4"}, {"hai_type": "HAI_2"}, {"research_run": training_contract.research_run_id("features_b45e0002")}):
+    for changes in (
+        {"version": "5"},
+        {"model": "m4"},
+        {"hai_type": "HAI_2"},
+        {"research_run": training_contract.research_run_id("features_b45e0002")},
+        {"version": "forged\nHAI_1 promotion: done"},
+        {"decision": "forged"},
+    ):
         recorder = Recorder({"HAI_1": CHALLENGER})
-        recorder.objects[training_contract.record_key("canary", RESEARCH, "HAI_1")] = canary_record("HAI_1", "promote", changes=changes)
+        recorder.pending[training_contract.record_key("canary", RESEARCH, "HAI_1")] = canary_record("HAI_1", "promote", changes=changes)
         failures = recorder.run()
-        require(len(failures) == 1 and "canary" in failures[0], f"a canary result of another candidate was not reported: {changes} {failures}")
+        require(reported(failures, ["canary check"], ["canary check"]), f"a canary result of another candidate was not reported: {changes} {failures}")
+        shown = [line for lines in failures for line in lines]
+        require(all(name in line for name in changes for line in shown), f"the failure does not name the field that differs: {changes} {failures}")
+        require(not any("forged" in line or "HAI_2" in line or "m4" in line for line in shown), f"a value of the record is shown: {changes} {failures}")
         require(
-            ("promote", "HAI_1") not in recorder.steps() and recorder.calls[-1][3]["outcome"] == "held" and ("serve_stable", "HAI_1") not in recorder.steps(),
-            f"it promoted, rolled out or did not tell the owner: {changes} {recorder.steps()}",
+            recorder.names() == [*CANARY_STEPS, "serve_stable", "owner_notice"] and recorder.outcome() == "held",
+            f"it promoted, left the canary or did not tell the owner: {changes} {recorder.steps()}",
         )
 
 
@@ -380,42 +586,499 @@ def a_missing_or_unreadable_canary_result_holds() -> None:
     for name, value in (("missing", None), ("not_json", b"{"), ("not_an_object", b"[]"), ("unknown_decision", canary_record("HAI_1", "approve"))):
         recorder = Recorder({"HAI_1": CHALLENGER}, canary=None)
         if value is not None:
-            recorder.objects[training_contract.record_key("canary", RESEARCH, "HAI_1")] = value
+            recorder.pending[training_contract.record_key("canary", RESEARCH, "HAI_1")] = value
         failures = recorder.run()
-        require(len(failures) == 1 and ("promote", "HAI_1") not in recorder.steps(), f"{name}: failures {failures}, steps {recorder.steps()}")
-        require(recorder.calls[-1][3]["outcome"] == "held", f"{name}: the owner was not told the hold")
+        require(
+            reported(failures, ["canary check"], ["canary check"]) and ("promote", "HAI_1") not in recorder.steps(),
+            f"{name}: failures {failures}, steps {recorder.steps()}",
+        )
+        require(
+            recorder.names() == [*CANARY_STEPS, "serve_stable", "owner_notice"] and recorder.outcome() == "held",
+            f"{name}: the check ended with no usable result and the canary was not ended: {recorder.steps()} {recorder.outcome()}",
+        )
 
 
 def one_type_failing_stops_only_its_chain() -> None:
     both = {"HAI_1": CHALLENGER, "HAI_2": {**CHALLENGER, "model": "m4", "version": "7"}}
     complete = ["serve_canary", "canary_check", "promote", "release_online", "serve_stable", "owner_notice"]
-    for step in ("serve_canary", "canary_check", "promote", "owner_notice"):
+    for step, chain, close in (
+        ("serve_canary", ["HAI_1 canary deploy"], ["HAI_1 canary deploy", "HAI_1 stable deploy"]),
+        ("canary_check", ["HAI_1 canary check"], ["HAI_1 canary check"]),
+        ("promote", ["HAI_1 promotion"], ["HAI_1 promotion"]),
+        ("owner_notice", [], ["HAI_1 owner notice"]),
+    ):
         failing = (("serve_deploy", "HAI_1"),) if step.startswith("serve") else ((step, "HAI_1"),)
         recorder = Recorder(both, failing=failing)
         failures = recorder.run()
-        require(bool(failures) and all("HAI_1" in failure for failure in failures), f"{step}: failures {failures}")
+        require(reported(failures, chain, close), f"{step}: failures {failures}")
         other = [name for name, hai_type in recorder.steps() if hai_type == "HAI_2"]
         require(other == complete, f"HAI_2 did not complete after HAI_1 failed at {step}: {other}")
-    unresolved = Recorder(both, failing=(("promote", "HAI_1"),))
-    unresolved.run()
-    steps = unresolved.steps()
-    require(("owner_notice", "HAI_1") not in steps and ("release_online", "HAI_1") not in steps, "a failed promotion was announced or released")
-    require(("serve_stable", "HAI_1") not in steps, "a failed promotion was rolled out")
-    unannounced = Recorder(both, failing=(("canary_check", "HAI_1"),))
-    unannounced.run()
-    require(
-        ("promote", "HAI_1") not in unannounced.steps() and ("owner_notice", "HAI_1") in unannounced.steps(),
-        "a failed canary was promoted or not announced as held",
-    )
-    undeployed = Recorder(both, failing=(("serve_deploy", "HAI_1"),))
+    failed = Recorder({"HAI_1": CHALLENGER}, failing=(("promote", "HAI_1"),))
+    require(reported(failures := failed.run(), ["promotion"], ["promotion"]), f"a failed promotion was not reported once by each pass: {failures}")
+    require(failed.names() == [*CANARY_STEPS, "promote", "serve_stable", "owner_notice"], f"a failed promotion did not end the canary: {failed.steps()}")
+    require(failed.outcome() == "promotion_failed", f"the notice after a failed promotion: {failed.outcome()}")
+    unchecked = Recorder({"HAI_1": CHALLENGER}, failing=(("canary_check", "HAI_1"),))
+    failures = unchecked.run()
+    require(reported(failures, ["canary check"], ["canary check"]), f"a failed check was not reported once by each pass: {failures}")
+    require(unchecked.names() == [*CANARY_STEPS, "serve_stable", "owner_notice"] and unchecked.outcome() == "held", f"a failed check: {unchecked.steps()}")
+
+    class Undeployed(Recorder):
+        def launch(self, step: str, run: str, training: dict[str, Any]) -> None:
+            self.failing = (("serve_deploy", "HAI_1"),) if training.get("deploy_mode") == "canary" else ()
+            super().launch(step, run, training)
+
+    undeployed = Undeployed({"HAI_1": CHALLENGER})
     failures = undeployed.run()
+    require(reported(failures, ["canary deploy"], ["canary deploy"]), f"a failed canary deploy was not reported once by each pass: {failures}")
+    require(undeployed.names() == ["serve_canary", "serve_stable", "owner_notice"], f"a failed canary deploy: {undeployed.steps()}")
+    require(undeployed.outcome() == "held", f"a failed canary deploy was not announced: {undeployed.outcome()}")
+
+
+def a_lost_reply_of_the_check_never_leaves_the_canary() -> None:
+    """The stored decision counts, not the reply: a lost reply of an ended check goes on with a stored promote, ends the canary after a stored hold and, with
+    nothing stored, ends it too, because an ended check never runs again. A check that still runs may yet store its result, so nothing is deployed."""
+    unjudged = ["canary check: the check stored no result"]
+    for decision, end, steps, outcome, chain, close in (
+        ("hold", "succeeded", [*CANARY_STEPS, "serve_stable", "owner_notice"], "held", [], []),
+        ("hold", "failed", [*CANARY_STEPS, "serve_stable", "owner_notice"], "held", [], []),
+        ("promote", "succeeded", WHOLE_CHAIN, "promoted", [], []),
+        ("promote", "failed", WHOLE_CHAIN, "promoted", [], []),
+        (None, "succeeded", [*CANARY_STEPS, "serve_stable", "owner_notice"], "held", unjudged, unjudged),
+        ("promote", "running", [*CANARY_STEPS, "owner_notice"], "held_canary_not_ended", ["canary check"], []),
+    ):
+        recorder = Recorder({"HAI_1": CHALLENGER}, canary=decision)
+        recorder.lost = {"canary_check": end}
+        failures = recorder.run()
+        require(recorder.names() == steps and recorder.outcome() == outcome, f"{decision} {end}: {recorder.steps()} {recorder.outcome()}")
+        require(reported(failures, chain, close), f"{decision} {end}: failures {failures}")
+
+
+def a_lost_reply_of_the_promotion_is_read_from_its_end_record() -> None:
+    """A promotion whose reply is lost and that ended goes on to the rollout. One that still runs is announced as unfinished and deploys nothing. When it has
+    ended, a later run releases, rolls out and launches no second promotion."""
+    ended = Recorder({"HAI_1": CHALLENGER})
+    ended.lost = {"promote": "succeeded"}
+    require(ended.run() == CLEAN and ended.names() == WHOLE_CHAIN and ended.outcome() == "promoted", f"a lost reply stopped the chain: {ended.steps()}")
+    running = Recorder({"HAI_1": CHALLENGER})
+    running.lost = {"promote": "running"}
+    failures = running.run()
+    require(reported(failures, ["promotion"], []), f"a promotion that still runs was not reported once: {failures}")
+    require(running.names() == [*CANARY_STEPS, "promote", "owner_notice"], f"it deployed while the promotion runs: {running.steps()}")
+    require(running.outcome() == "promotion_unfinished", f"the notice: {running.outcome()}")
+    running.forget_faults()
+    running.ends[training_contract.chain_run_id(RESEARCH, "HAI_1", "promote")] = "succeeded"
+    running.calls.clear()
+    running.run()
+    require(running.names()[:2] == ["release_online", "serve_stable"] and "promote" not in running.names(), f"the later run: {running.steps()}")
+
+
+def an_unfinished_promotion_gets_exactly_one_more_notice_when_it_ends() -> None:
+    """The owner is told of an unfinished promotion once, however often the chain runs, and once more when the chain has ended, whatever the end is."""
+    for end, failing, outcome in (
+        ("succeeded", (), "promoted"),
+        ("failed", (), "promotion_failed"),
+        ("succeeded", (("release_online", "HAI_1"),), "promoted_not_rolled_out"),
+        ("succeeded", (("serve_deploy", "HAI_1"),), "promoted_not_rolled_out"),
+    ):
+        recorder = Recorder({"HAI_1": CHALLENGER})
+        recorder.lost = {"promote": "running"}
+        recorder.run()
+        recorder.run()
+        require(recorder.told() == [("notice", "promotion_unfinished")], f"{end}: while the promotion ran: {recorder.told()}")
+        recorder.forget_faults()
+        recorder.failing = failing
+        recorder.end("promote", end)
+        recorder.run()
+        recorder.run()
+        require(recorder.told() == [("notice", "promotion_unfinished"), ("notice_final", outcome)], f"{end} {failing}: {recorder.told()}")
+        final = [call[2] for call in recorder.calls if call[0] == "owner_notice"][-1]
+        require(final == training_contract.chain_run_id(RESEARCH, "HAI_1", "notice_final"), f"the run of the last notice: {final}")
+    stopped = Recorder({"HAI_1": CHALLENGER}, failing=(("release_online", "HAI_1"),))
+    for _ in range(2):
+        failures = stopped.run()
+        require(stopped.told() == [("notice_final", "promoted_not_rolled_out")], f"a chain that has ended was announced otherwise: {stopped.told()}")
+        require(reported(failures, ["release"], ["release"]), f"the same outcome is no failure of the notice: {failures}")
+
+
+def the_last_notice_is_sent_when_the_outcome_keeps_its_name() -> None:
+    """A stable deployment that has not ended and one that ended as failed have the same outcome. The owner is told again when no step can change it."""
+    for canary, outcome in (("promote", "promoted_not_rolled_out"), ("hold", "held_canary_not_ended")):
+        recorder = Recorder({"HAI_1": CHALLENGER}, canary=canary)
+        recorder.lost = {"serve_stable": "running"}
+        recorder.run()
+        recorder.run()
+        require(recorder.told() == [("notice", outcome)], f"{outcome}: while the deployment ran: {recorder.told()}")
+        recorder.forget_faults()
+        recorder.end("stable_deploy", "failed")
+        recorder.run()
+        recorder.run()
+        require(recorder.told() == [("notice", outcome), ("notice_final", outcome)], f"{outcome}: after the deployment failed: {recorder.told()}")
+
+
+FAILED_OPEN_NOTICE = "HAI_1 owner notice: the notice before the last one failed: its launch ended failed"
+
+
+def the_last_notice_does_not_wait_for_the_receipt_of_the_open_one() -> None:
+    """A notice whose launch failed is never launched again. An open one that failed does not hold back the last one, and every pass over the ended chain
+    reports it once. A last one that failed is reported by every pass and publishes nothing more."""
+    recorder = Recorder({"HAI_1": CHALLENGER}, failing=(("owner_notice", "HAI_1"),))
+    recorder.lost = {"promote": "running"}
+    for _ in range(2):
+        failures = recorder.run()
+        require(reported(failures, ["promotion"], ["owner notice"]), f"the failed open notice was not reported once while the chain could change: {failures}")
+    recorder.forget_faults()
+    recorder.end("promote")
+    for _ in range(2):
+        failures = recorder.run()
+        require(failures == ([], [FAILED_OPEN_NOTICE]), f"the ended chain does not report the failed open notice: {failures}")
+    require(recorder.told() == [("notice", "promotion_unfinished"), ("notice_final", "promoted")], f"after a failed open notice: {recorder.told()}")
+    failed = Recorder({"HAI_1": CHALLENGER}, failing=(("owner_notice", "HAI_1"),))
+    for _ in range(3):
+        failures = failed.run()
+        require(reported(failures, [], ["owner notice"]), f"a failed last notice was not reported: {failures}")
+    require(failed.told() == [("notice_final", "promoted")], f"a failed last notice was launched again: {failed.told()}")
+
+
+def a_second_open_outcome_sends_nothing() -> None:
+    """The one further notice is kept for the end: while the chain can still change, another open outcome is no message.
+    The receipt says that the first one was sent, also when its launch has no end record."""
+    recorder = Recorder({"HAI_1": CHALLENGER})
+    recorder.lost = {"promote": "running"}
+    recorder.run()
+    recorder.forget_faults()
+    recorder.end("promote")
+    recorder.lost = {"serve_stable": "running"}
+    del recorder.ends[training_contract.chain_run_id(RESEARCH, "HAI_1", "notice")]
+    recorder.run()
+    require(recorder.told() == [("notice", "promotion_unfinished")], f"a second open outcome was sent: {recorder.told()}")
+    recorder.forget_faults()
+    recorder.end("stable_deploy")
+    require(recorder.run() == CLEAN and recorder.told()[1:] == [("notice_final", "promoted")], f"the end was not sent: {recorder.told()}")
+
+    waiting = Recorder({"HAI_1": CHALLENGER}, canary="hold")
+    waiting.lost = {"canary_check": "running"}
+    waiting.run()
+    waiting.forget_faults()
+    waiting.objects.update(waiting.pending)
+    waiting.end("canary")
+    waiting.run()
+    require(waiting.told() == [("notice", "held_canary_not_ended"), ("notice_final", "held")], f"a hold after an unfinished check: {waiting.told()}")
+
+
+def a_final_notice_is_never_followed() -> None:
+    """After the receipt of the last notice nothing is sent, whatever the chain finds later. A receipt of schema 1 is the last one when its outcome is
+    promoted or held. A receipt that cannot be read or is malformed sends nothing either, and it does not stop the task ``chain``, which reads no notice."""
+    first, last = (training_contract.record_key(kind, RESEARCH, "HAI_1") for kind in ("notice", "notice_final"))
+    final = [(last, {"schema": 2, "outcome": outcome, "final": True}) for outcome in training_contract.PROMOTION_OUTCOMES]
+    for key, receipt in (*final, *((first, {"schema": 1, "outcome": outcome}) for outcome in ("promoted", "held"))):
+        for lost in ({}, {"promote": "running"}):
+            recorder = Recorder({"HAI_1": CHALLENGER})
+            recorder.objects[key] = json.dumps(receipt).encode()
+            recorder.lost = dict(lost)
+            recorder.run()
+            require(recorder.told() == [], f"{key} {receipt} {lost}: {recorder.told()}")
+    opened = Recorder({"HAI_1": CHALLENGER})
+    opened.objects[first] = b'{"outcome": "promoted_not_rolled_out", "schema": 1}'
+    require(opened.run() == CLEAN and opened.told() == [("notice_final", "promoted")], f"an open receipt of schema 1: {opened.told()}")
+    good = {"schema": 2, "outcome": "promoted_not_rolled_out", "final": False}
+    malformed = [
+        b"{",
+        b"[]",
+        b"null",
+        b"{}",
+        *(json.dumps({**good, **change}).encode() for change in ({"outcome": "approved"}, {"final": True}, {"final": 0}, {"schema": 3}, {"schema": 1})),
+    ]
+    malformed_last = [
+        b"null",
+        *(json.dumps(body).encode() for body in (good, {"schema": 1, "outcome": "promoted"}, {"schema": 1, "outcome": "held", "final": True})),
+    ]
+    for key, body in (*((first, body) for body in malformed), *((last, body) for body in malformed_last)):
+        recorder = Recorder({"HAI_1": CHALLENGER})
+        recorder.objects[key] = body
+        failures = recorder.run()
+        require(recorder.told() == [] and reported(failures, [], [key]), f"{key} {body!r}: {failures} {recorder.told()}")
+    for key in (first, last):
+        recorder = Recorder({"HAI_1": CHALLENGER})
+        recorder.unreadable = {key}
+        failures = recorder.run()
+        require(recorder.told() == [] and reported(failures, [], ["cannot be read"]), f"an unreadable receipt: {failures} {recorder.told()}")
+        require(recorder.names() == WHOLE_CHAIN[:-1], f"an unreadable receipt stopped the steps of the chain, which read no notice: {recorder.steps()}")
+
+
+def a_failed_promotion_of_a_first_champion_deploys_what_production_names() -> None:
+    recorder = Recorder({"HAI_1": CHALLENGER}, production=None, failing=(("promote", "HAI_1"),))
+    failures = recorder.run()
+    require(reported(failures, ["promotion"], ["promotion"]), f"failures: {failures}")
+    require(recorder.names() == ["promote", "serve_stable", "owner_notice"] and recorder.outcome() == "promotion_failed", f"steps: {recorder.steps()}")
+    waiting = Recorder({"HAI_1": CHALLENGER}, production=None)
+    waiting.killed = {"promote": "before"}
+    waiting.run()
+    require(waiting.names() == ["owner_notice"] and waiting.outcome() == "promotion_unfinished", f"a first champion whose task was killed: {waiting.steps()}")
+
+
+def a_killed_chain_task_is_closed_by_the_close_task() -> None:
+    """The close pass runs after a killed chain task and reads what is stored. An ended check decides, a check that was not launched or still runs leaves the
+    canary to its expiry, and a second run finishes the chain and launches no step twice. A check that ended with no result is a failure that the close pass
+    reports from the records, though the task that launched it was killed."""
+    for decision, end, steps, outcome, found in (
+        ("promote", "before", ["serve_canary", "owner_notice"], "held_canary_not_ended", []),
+        ("promote", "running", [*CANARY_STEPS, "owner_notice"], "held_canary_not_ended", []),
+        ("promote", "succeeded", [*CANARY_STEPS, "owner_notice"], "promotion_unfinished", []),
+        ("hold", "succeeded", [*CANARY_STEPS, "serve_stable", "owner_notice"], "held", []),
+        (None, "failed", [*CANARY_STEPS, "serve_stable", "owner_notice"], "held", ["HAI_1 canary check: the check stored no result"]),
+    ):
+        recorder = Recorder({"HAI_1": CHALLENGER}, canary=decision)
+        recorder.killed = {"canary_check": end}
+        failures = recorder.run()
+        require(recorder.names() == steps and recorder.outcome() == outcome, f"{decision} {end}: {recorder.steps()} {recorder.outcome()}")
+        require(failures == (["the chain task was killed"], found), f"{decision} {end}: the close pass found {failures}")
+    recorder = Recorder({"HAI_1": CHALLENGER})
+    recorder.killed = {"canary_check": "succeeded"}
+    recorder.run()
+    recorder.forget_faults()
+    recorder.run()
+    launched = [name for name in recorder.names() if name != "owner_notice"]
+    require(launched == WHOLE_CHAIN[:-1], f"a second run did not finish the chain with one launch of each step: {launched}")
+
+
+def one_attempt_of_the_close_task_ends_a_chain_that_was_killed() -> None:
+    """The task ``chain`` was killed during a step and that job ends later. One attempt of the task ``close`` sends the open notice, goes on with the steps that
+    are left and sends exactly one last notice. Another attempt launches nothing. An open notice that cannot be sent does not stop the last one, and each
+    attempt reports it."""
+    for step, opened in (("canary_deploy", "held_canary_not_ended"), ("canary", "held_canary_not_ended"), ("promote", "promotion_unfinished")):
+        for refused in (False, True):
+            name = {"canary_deploy": "serve_canary", "canary": "canary_check", "promote": "promote"}[step]
+            recorder = Recorder({"HAI_1": CHALLENGER})
+            recorder.killed = {name: "running"}
+            try:
+                promotion_chain.advance(RESEARCH, recorder.types, promotion_chain.Steps(recorder.launch, recorder.read, recorder.ended))
+            except Killed:
+                recorder.forget_faults()
+            if refused:
+                recorder.end("notice", "failed")
+            ended: tuple[list[str], list[str]] = ([FAILED_OPEN_NOTICE] * refused, [])
+            require((found := recorder.finish()) == ended, f"{step}: an attempt ended the chain with {found}, not {ended}")
+            told = [("notice", opened)] * (not refused) + [("notice_final", "promoted")]
+            require(recorder.told() == told, f"{step}: the owner was told {recorder.told()}, not {told}")
+            require(recorder.names()[-2] == "serve_stable", f"{step}: the rollout did not run before the last notice: {recorder.steps()}")
+            recorder.calls.clear()
+            require((found := recorder.finish()) == ended and recorder.calls == [], f"{step}: another attempt launched {recorder.steps()} and found {found}")
+
+
+def a_failed_open_notice_is_reported_by_the_attempt_that_ends_the_chain() -> None:
+    """The open notice fails in an attempt that leaves the promotion running, and that attempt reports it once. The later attempt sends the last notice, and
+    its failure names the open one, so the task ``close`` fails for good and is not repeated."""
+    recorder = Recorder({"HAI_1": CHALLENGER}, failing=(("owner_notice", "HAI_1"),))
+    recorder.lost = {"promote": "running"}
+    promotion_chain.advance(RESEARCH, recorder.types, promotion_chain.Steps(recorder.launch, recorder.read, recorder.ended))
+    failures, unfinished = recorder.finish()
+    told = [failure for failure in failures if "owner notice" in failure]
+    require(unfinished == ["HAI_1"] and len(told) == 1, f"the first attempt: {failures} {unfinished}")
+    recorder.forget_faults()
+    recorder.end("promote")
+    for attempt in (2, 3):
+        found = recorder.finish()
+        require(found == ([FAILED_OPEN_NOTICE], []), f"attempt {attempt} found {found}")
+    require(recorder.told() == [("notice", "promotion_unfinished"), ("notice_final", "promoted")], f"the owner was told {recorder.told()}")
+
+
+def an_attempt_names_each_type_that_has_not_ended() -> None:
+    """A promotion that still runs after an attempt leaves its type unfinished, with the reason and without a last notice. The chain of the other type ends. A
+    last notice whose own launch has no end record is not done either. A later attempt joins that launch, and it is not sent twice."""
+    recorder = Recorder({"HAI_1": CHALLENGER, "HAI_2": {**CHALLENGER, "model": "m4", "version": "7"}})
+    recorder.lost = {"promote": "running"}
+    recorder.ends[training_contract.chain_run_id(RESEARCH, "HAI_2", "promote")] = "succeeded"
+    promotion_chain.advance(RESEARCH, recorder.types, promotion_chain.Steps(recorder.launch, recorder.read, recorder.ended))
+    for attempt in (1, 2):
+        failures, unfinished = recorder.finish()
+        require(unfinished == ["HAI_1"], f"attempt {attempt}: unfinished {unfinished}")
+        require(len(failures) == 1 and "HAI_1 promotion" in failures[0], f"attempt {attempt}: failures {failures}")
+    said = [(call[3]["hai_type"], call[3]["outcome"]) for call in recorder.calls if call[0] == "owner_notice"]
+    require(sorted(said) == [("HAI_1", "promotion_unfinished"), ("HAI_2", "promoted")], f"the owner was told {said}")
+    recorder.forget_faults()
+    recorder.end("promote")
+    recorder.lost = {"owner_notice": "running"}
+    failures, unfinished = recorder.finish()
+    require(unfinished == ["HAI_1"] and "HAI_1 owner notice" in str(failures), f"a last notice with no end was done: {unfinished} {failures}")
+    last = [call[2] for call in recorder.calls if call[0] == "owner_notice" and call[3]["outcome"] == "promoted" and call[3]["hai_type"] == "HAI_1"]
+    require(set(last) == {training_contract.chain_run_id(RESEARCH, "HAI_1", "notice_final")}, f"the last notice has another run: {last}")
+    recorder.end("notice_final")
+    recorder.calls.clear()
+    require(recorder.finish() == ([], []) and recorder.calls == [], f"the ended chain launched {recorder.steps()}")
+
+
+def what_cannot_change_is_not_waited_for() -> None:
+    """A failure that every later attempt would find again leaves nothing unfinished: a malformed research record or receipt and a last notice whose launch
+    failed. What cannot be read now is unfinished, because a later attempt may read it, and a read that works again leaves no failure behind."""
+    research, first = (training_contract.record_key(kind, RESEARCH, "HAI_1") for kind in ("research", "notice"))
+    check = training_contract.chain_run_id(RESEARCH, "HAI_1", "canary")
+    for key in (research, first):
+        recorder = Recorder({"HAI_1": CHALLENGER})
+        recorder.objects[key] = b"{"
+        failures, unfinished = recorder.finish()
+        require(len(failures) == 1 and unfinished == [], f"malformed {key}: {failures} {unfinished}")
+    failed = Recorder({"HAI_1": CHALLENGER}, failing=(("owner_notice", "HAI_1"),))
+    promotion_chain.advance(RESEARCH, failed.types, promotion_chain.Steps(failed.launch, failed.read, failed.ended))
+    for _ in range(2):
+        failures, unfinished = failed.finish()
+        require(len(failures) == 1 and "owner notice" in failures[0] and unfinished == [], f"a failed last notice: {failures} {unfinished}")
+    require(len(failed.told()) == 1, f"a failed last notice was sent again: {failed.told()}")
+    for fault in (research, first, check):
+        recorder = Recorder({"HAI_1": CHALLENGER})
+        recorder.unreadable = {fault}
+        failures, unfinished = recorder.finish()
+        unread = [failure for failure in failures if "cannot be read" in failure]
+        require(unfinished == ["HAI_1"] and len(unread) == len(failures) > 0, f"{fault}: {failures} {unfinished}")
+        require(not recorder.told(), f"{fault}: the owner was told {recorder.told()}")
+        recorder.forget_faults()
+        require(recorder.finish() == ([], []), f"{fault}: the later attempt did not end the chain")
+    require(Recorder({"HAI_1": None}).finish() == ([], []), "a type without a challenger is waited for")
+
+
+def a_record_that_cannot_be_read_now_ends_nothing() -> None:
+    """A read that fails is not an absent record: the canary may have passed, so nothing is deployed or promoted, the failure is named and a later run goes
+    on with what is stored. The same holds for a launch record that cannot be read."""
+    for fault in (training_contract.record_key("canary", RESEARCH, "HAI_1"), training_contract.chain_run_id(RESEARCH, "HAI_1", "canary")):
+        recorder = Recorder({"HAI_1": CHALLENGER})
+        recorder.killed = {"promote": "before"}
+        recorder.run()
+        recorder.forget_faults()
+        recorder.calls.clear()
+        recorder.unreadable = {fault}
+        failures = recorder.run()
+        require(reported(failures, ["cannot be read"], ["cannot be read"]), f"{fault}: failures {failures}")
+        require(recorder.calls == [], f"{fault}: something was launched on an unknown state: {recorder.steps()}")
+        recorder.forget_faults()
+        recorder.run()
+        require(recorder.names()[:3] == ["promote", "release_online", "serve_stable"], f"{fault}: the later run: {recorder.steps()}")
+
+
+def refused_listing(read: promotion_chain.Read, key: str, why: str) -> None:
+    """The read of ``key`` ends in the refusal of its listing, whether the key is stored or not."""
+    try:
+        found = read(key)
+    except promotion_chain.RecordUnreadable as error:
+        require(str(error) == f"{key} cannot be listed: AccessDenied", f"{why}: {error}")
+    else:
+        raise AssertionError(f"{why}: the launch role may not list {key!r} and it was read as {found!r}")
+
+
+def a_record_is_read_only_after_a_listing_of_its_exact_key_names_it() -> None:
+    """With the policy documents of the launch role, the reader of the chain lists the exact key of a record and reads the record only when the listing
+    names it. Every record that the scheduler reads is absent before it is stored and read once it is, for a research run ID of each length. A key that only
+    begins with the key of the record is not the record. The read of an absent key answers 403 here, so a reader that does not list first reads nothing."""
+    objects: dict[str, bytes] = {}
+    bucket = LaunchRoleBucket(objects)
+    read = airflow_steps.object_reader(bucket, BUCKET)
+    runs = (RESEARCH, *(training_contract.research_run_id(BASE, attempt) for attempt in (2, 9, 10, 99)))
+    require(sorted({len(run) for run in runs}) == [17, 19, 20], f"the research run IDs of the case do not have the three lengths of the form: {runs}")
+    for run, kind, hai_type in itertools.product(runs, READ_KINDS, training_contract.HAI_TYPES):
+        key = training_contract.record_key(kind, run, hai_type)
+        require(read(key) is None, f"{key} is not stored and was not read as absent")
+        objects[f"{key}.tmp"], objects[f"{key}/part"] = b"longer", b"deeper"
+        require(read(key) is None, f"{key} is not stored, two longer keys begin with it and it was not read as absent")
+        require(bucket.reads == [], f"an object was read for {key}, which is not stored: {bucket.reads}")
+        objects[key] = b"{}"
+        require(read(key) == b"{}" and bucket.reads == [key], f"{key} is stored and was not read once: {bucket.reads}")
+        require(bucket.listed[-3:] == [key, key, key], f"the reader did not list exactly {key}: {bucket.listed[-3:]}")
+        bucket.reads.clear()
+
+
+def the_launch_role_lists_only_the_names_of_the_records_that_it_reads() -> None:
+    """The list grant names the records that the scheduler reads, by their exact names. A listing that S3 refuses is a failure of the read that names the
+    key, and never an absent record: another kind, a deeper folder, a longer and a shorter name, a run ID of another length, a folder and another bucket,
+    stored or not. A key of a read kind that the role may list and not get is a failure of the read."""
+    objects: dict[str, bytes] = {}
+    read, folder = launch_role_reader(objects), f"research/{RESEARCH}/"
+    stored = training_contract.record_key("canary", RESEARCH, "HAI_1")
+    others = {
+        "the replay report, a kind that the scheduler does not read": training_contract.record_key("replay", RESEARCH, "HAI_1"),
+        "another kind": f"{folder}report_HAI_1.json",
+        "a kind that ends like a read kind": f"{folder}my_canary_HAI_1.json",
+        "a deeper folder": f"{folder}deeper/canary_HAI_1.json",
+        "folders in the place of the run": "research/a/b/c/d/canary_HAI_1.json",
+        "a longer name": f"{stored}.tmp",
+        "a longer type": f"{folder}canary_HAI_12.json",
+        "a shorter name": f"{folder}canary_HAI_.json",
+        "a name without a type": f"{folder}canary.json",
+        "a run ID with seven digits": f"research/{RESEARCH[:-1]}/canary_HAI_1.json",
+        "a run ID with a three digit attempt": f"research/{RESEARCH}_100/canary_HAI_1.json",
+        "a run ID of the stamp form": "research/20261101T000000Z-abcdef01/canary_HAI_1.json",
+        "a research run of one model": f"research/{training_contract.research_run_id(BASE).replace('research_', 'research_ols_')}/canary_HAI_1.json",
+        "the folder of the run": folder,
+        "the folder of the records": "research/",
+        "a record name outside research": f"promote/{RESEARCH}/canary_HAI_1.json",
+        "a record name under another folder": f"other/{stored}",
+        "a name alone": "canary_HAI_1.json",
+        "no name": "",
+    }
+    for why, key in others.items():
+        require(not launch_role_may("s3:ListBucket", BUCKET, **{"s3:prefix": (key,)}), f"{why}: the launch role may list with the prefix {key!r}")
+        refused_listing(read, key, f"{why}, not stored")
+        if key and not key.endswith("/"):
+            objects[key] = b"{}"
+            refused_listing(read, key, f"{why}, stored")
+    require(not launch_role_may("s3:ListBucket", BUCKET), "the launch role may list the bucket without a prefix")
+    require(not launch_role_may("s3:ListBucket", f"{BUCKET}-other", **{"s3:prefix": (stored,)}), "the launch role may list a record name in another bucket")
+    objects[stored] = b"{}"
+    refused_listing(airflow_steps.object_reader(LaunchRoleBucket(objects), f"{BUCKET}-other"), stored, "another bucket")
+    require(read(stored) == b"{}", f"{stored} is stored in the bucket of the role and was not read")
+    same_length = f"research/{RESEARCH[:-2]}/x/canary_HAI_1.json"
+    require(len(same_length) == len(stored), "the name with a folder in the place of two digits is not as long as the name of a record")
     require(
-        ("canary_check", "HAI_1") not in undeployed.steps() and ("promote", "HAI_1") not in undeployed.steps(),
-        "a canary that did not deploy was checked or promoted",
+        launch_role_may("s3:ListBucket", BUCKET, **{"s3:prefix": (same_length,)}),
+        "a ? of the grant stands for any one character, and a name of the length of a record with other characters in the place of its digits is refused",
     )
-    require(any("canary deploy" in failure for failure in failures), f"a failed canary deploy was not reported: {failures}")
-    notice = [call for call in undeployed.calls if call[0] == "owner_notice" and call[1] == "HAI_1"]
-    require(len(notice) == 1 and notice[0][3]["outcome"] == "held", f"a canary that did not deploy was not announced as held: {notice}")
+    for kind in training_contract.RECORD_KINDS:
+        key = training_contract.record_key(kind, RESEARCH, "HAI_6")
+        allowed = launch_role_may("s3:ListBucket", BUCKET, **{"s3:prefix": (key,)})
+        require(allowed == (kind in READ_KINDS), f"the launch role {'may' if allowed else 'may not'} list the name of the {kind} record")
+
+
+def an_unreadable_record_shows_no_text_of_the_network() -> None:
+    """The reader of the data bucket names the key, the call that failed (the listing or the read) and the error code. A code that is no short identifier is
+    text of the network, so the type of the error stands in its place, in the failure of the chain too. A read that S3 refuses after the listing named the
+    key is a failure: no code of a refused read is an absent record."""
+    key = training_contract.record_key("research", RESEARCH, "HAI_1")
+    codes = (("SlowDown", "SlowDown"), ("AccessDenied", "AccessDenied"), ("Slow\nHAI_1 promotion: done", "ClientError"), ("", "ClientError"))
+    for (code, shown), (operation, verb) in itertools.product((*codes, ("A" * 65, "ClientError")), (("ListObjectsV2", "listed"), ("GetObject", "read"))):
+
+        def refuse(code: str = code, operation: str = operation, **_: Any) -> Any:
+            raise ClientError({"Error": {"Code": code}}, operation)
+
+        def named(**arguments: Any) -> dict[str, Any]:
+            return {"KeyCount": 1, "IsTruncated": False, "Contents": [{"Key": arguments["Prefix"]}]}
+
+        store = SimpleNamespace(list_objects_v2=refuse if operation == "ListObjectsV2" else named, get_object=refuse)
+        recorder = Recorder({"HAI_1": CHALLENGER})
+        steps = promotion_chain.Steps(recorder.launch, airflow_steps.object_reader(store, "bucket"), recorder.ended)
+        failures, unfinished = promotion_chain.finish(RESEARCH, ("HAI_1",), steps)
+        wanted = [f"HAI_1 research record: {key} cannot be {verb}: {shown}"]
+        require(failures == wanted and unfinished == ["HAI_1"], f"{operation} {code!r}: {failures} {unfinished}")
+
+
+def a_check_that_ends_during_the_close_pass_keeps_its_result() -> None:
+    """The end record is read before the canary result: the other order could read no result, then the end of the check that stored it in between, and would
+    end a canary that passed."""
+    recorder = Recorder({"HAI_1": CHALLENGER})
+    recorder.lost = {"canary_check": "running"}
+    result, check = training_contract.record_key("canary", RESEARCH, "HAI_1"), training_contract.chain_run_id(RESEARCH, "HAI_1", "canary")
+    steps = promotion_chain.Steps(recorder.launch, recorder.read, recorder.ended)
+    promotion_chain.advance(RESEARCH, ("HAI_1",), steps)
+    recorder.calls.clear()
+
+    def finish() -> None:
+        recorder.objects.update({result: recorder.pending.pop(result)} if result in recorder.pending else {})
+        recorder.ends[check] = "succeeded"
+
+    def read(key: str) -> bytes | None:
+        body = recorder.read(key)
+        if key == result:
+            finish()
+        return body
+
+    promotion_chain.close(RESEARCH, ("HAI_1",), promotion_chain.Steps(recorder.launch, read, recorder.ended))
+    require(recorder.names() == ["owner_notice"], f"a canary that passed was ended: {recorder.steps()}")
 
 
 def a_failed_release_or_rollout_is_announced_as_not_rolled_out() -> None:
@@ -424,7 +1087,7 @@ def a_failed_release_or_rollout_is_announced_as_not_rolled_out() -> None:
     recorder = Recorder({"HAI_1": CHALLENGER}, failing=(("release_online", "HAI_1"),))
     failures = recorder.run()
     require(
-        len(failures) == 1 and "HAI_1 release:" in failures[0] and "release_online of HAI_1 failed" in failures[0],
+        failures == (["HAI_1 release: its launch ended failed"],) * 2,
         f"a failed release was not reported: {failures}",
     )
     require(("serve_stable", "HAI_1") not in recorder.steps(), "the rollout ran after a failed release")
@@ -432,14 +1095,225 @@ def a_failed_release_or_rollout_is_announced_as_not_rolled_out() -> None:
 
     class Stopping(Recorder):
         def launch(self, step: str, run: str, training: dict[str, Any]) -> None:
+            self.failing = (("serve_deploy", "HAI_1"),) if training.get("deploy_mode") == "stable" else ()
             super().launch(step, run, training)
-            if step == "serve_deploy" and training["deploy_mode"] == "stable":
-                raise promotion_chain.StepFailed("the stable deployment failed")
 
     stopped = Stopping({"HAI_1": CHALLENGER})
     failures = stopped.run()
-    require(len(failures) == 1 and "rollout" in failures[0], f"a failed rollout was not reported: {failures}")
+    require(reported(failures, ["rollout"], ["rollout"]), f"a failed rollout was not reported: {failures}")
     require(stopped.calls[-1][3]["outcome"] == "promoted_not_rolled_out", f"the notice after a failed rollout: {stopped.calls[-1]}")
+
+
+LAST_NOTICE_FAILED = "HAI_1 owner notice: the last notice failed: its launch ended failed"
+OTHER_CHALLENGER = {**CHALLENGER, "model": "m4", "version": "7"}
+
+
+def a_failure_for_good_is_reported_by_every_attempt() -> None:
+    """A launch that ended as failed is a failure of every later attempt of the task ``close``, and none of them launches anything: the last notice that
+    stored its receipt before its launch failed, the promotion, the release and the rollout."""
+    for name, failing, lost, wanted in (
+        ("the last notice", (), {"owner_notice": "failed"}, LAST_NOTICE_FAILED),
+        ("the promotion", (("promote", "HAI_1"),), {}, "HAI_1 promotion: its launch ended failed"),
+        ("the release", (("release_online", "HAI_1"),), {}, "HAI_1 release: its launch ended failed"),
+        ("the rollout", (), {"serve_stable": "failed"}, "HAI_1 rollout: its launch ended failed"),
+    ):
+        recorder = Recorder({"HAI_1": CHALLENGER}, failing=failing)
+        recorder.lost = {step: end for step, end in lost.items() if step != "owner_notice"}
+        recorder.advance()
+        recorder.lost = dict(lost)
+        for attempt in (1, 2, 3):
+            require((found := recorder.finish()) == ([wanted], []), f"{name}: attempt {attempt} found {found}, not {wanted} alone and nothing unfinished")
+            require(attempt == 1 or recorder.calls == [], f"{name}: attempt {attempt} launched {recorder.steps()}")
+            recorder.forget_faults()
+            recorder.calls.clear()
+
+
+def a_failure_of_one_type_outlasts_the_wait_for_another_type() -> None:
+    """The last notice of one type stores its receipt and its launch fails, while the research record of another type cannot be read. The attempt reports both
+    and waits for the other type. The later attempts read that record, end that chain and still report the failed notice, so the task ``close`` fails."""
+    recorder = Recorder({"HAI_1": CHALLENGER, "HAI_2": OTHER_CHALLENGER})
+    recorder.unreadable = {training_contract.record_key("research", RESEARCH, "HAI_2")}
+    recorder.advance()
+    recorder.lost = {"owner_notice": "failed"}
+    failures, unfinished = recorder.finish()
+    unread = [failure for failure in failures if failure.startswith("HAI_2 research record") and "cannot be read" in failure]
+    require(unfinished == ["HAI_2"] and LAST_NOTICE_FAILED in failures and len(unread) == 1 == len(failures) - 1, f"the first attempt: {failures} {unfinished}")
+    recorder.forget_faults()
+    for attempt in (2, 3):
+        require((found := recorder.finish()) == ([LAST_NOTICE_FAILED], []), f"attempt {attempt} found {found}, not the failed last notice of HAI_1")
+    said = sorted((call[1], *told) for call, told in zip([call for call in recorder.calls if call[0] == "owner_notice"], recorder.told(), strict=True))
+    wanted = [("HAI_1", "notice_final", "promoted"), ("HAI_2", "notice", "held_canary_not_ended"), ("HAI_2", "notice_final", "promoted")]
+    require(said == wanted, f"the owner was told {said}")
+
+
+def a_refused_stable_deployment_is_still_to_do() -> None:
+    """The launcher refuses the stable deployment before its claim, so that deployment has no end record and may still run: after a failed promotion and after
+    a hold alike, the chain has not ended. Each attempt names the refusal and the type, the owner has the open notice alone, and the attempt that deploys
+    sends the last notice. The failed promotion is reported by every attempt."""
+    for canary, failing, opened, outcome, kept in (
+        ("promote", (("promote", "HAI_1"),), "promotion_failed", "promotion_failed", ["HAI_1 promotion: its launch ended failed"]),
+        ("hold", (), "held_canary_not_ended", "held", []),
+    ):
+        recorder = Recorder({"HAI_1": CHALLENGER}, canary=canary, failing=failing)
+        recorder.advance()
+        recorder.refused = {"serve_stable": "FamilyBusy"}
+        for attempt in (1, 2):
+            found = recorder.finish()
+            require(found == ([*kept, "HAI_1 stable deploy: FamilyBusy"], ["HAI_1"]), f"{canary}: attempt {attempt} found {found}")
+        require(recorder.told() == [("notice", opened)], f"{canary}: the owner was told {recorder.told()} before the canary ended")
+        recorder.forget_faults()
+        require((found := recorder.finish()) == (kept, []), f"{canary}: the attempt that deploys found {found}")
+        require(recorder.told() == [("notice", opened), ("notice_final", outcome)], f"{canary}: the owner was told {recorder.told()}")
+        require(recorder.names()[-2] == "serve_stable", f"{canary}: the stable deployment did not run before the last notice: {recorder.steps()}")
+
+
+REFUSAL = "FamilyBusy: another job of the family runs"
+CHAIN_RUNS = {step: training_contract.chain_run_id(RESEARCH, "HAI_1", step) for step in training_contract.CHAIN_STEPS}
+CHAIN_STEP_OF = {run: step for step, run in CHAIN_RUNS.items()}
+CHAIN_KEYS = {kind: training_contract.record_key(kind, RESEARCH, "HAI_1") for kind in ("research", "canary", *training_contract.NOTICE_KINDS)}
+STORED_CANARY = {"promote": canary_record("HAI_1", "promote"), "hold": canary_record("HAI_1", "hold"), "malformed": b"{"}
+STORED_RECEIPTS: dict[str, dict[str, bytes]] = {
+    "nothing": {},
+    "open": {"notice": b'{"schema": 2, "outcome": "promotion_unfinished", "final": false}'},
+    "last": {"notice_final": b'{"schema": 2, "outcome": "promoted", "final": true}'},
+    "open_and_last": {
+        "notice": b'{"schema": 2, "outcome": "promotion_unfinished", "final": false}',
+        "notice_final": b'{"schema": 2, "outcome": "promoted", "final": true}',
+    },
+    "malformed": {"notice_final": b"null"},
+}
+LAUNCHERS = ("refused", "passes", "fails", "fails_late", "deployment_refused")
+FAILED_STEP_NAMES = {
+    "canary_deploy": ("HAI_1 canary deploy:",),
+    "canary": ("HAI_1 canary check:",),
+    "promote": ("HAI_1 promotion:",),
+    "release": ("HAI_1 release:",),
+    "stable_deploy": ("HAI_1 rollout:", "HAI_1 stable deploy:"),
+    "notice": ("the notice before the last one failed",),
+    "notice_final": ("the last notice failed",),
+}
+
+
+class Stored:
+    """What is stored for the chain of HAI_1, and a launcher that treats every launch of one attempt in one way: ``passes`` (the job stores what it stores
+    and ends with success), ``fails`` (it stores nothing and ends as failed), ``fails_late`` (it stores what a passed job stores and ends as failed),
+    ``refused`` (no job runs and the run gets no end record) or ``deployment_refused`` (a serve deployment is refused and every other launch passes)."""
+
+    def __init__(self, ends: Mapping[str, str | None], objects: Mapping[str, bytes], launcher: str) -> None:
+        self.ends = {CHAIN_RUNS[step]: end for step, end in ends.items() if end is not None}
+        self.objects, self.launcher = dict(objects), launcher
+        self.launched: list[str] = []
+        self.refused: list[str] = []
+        self.again: list[str] = []
+
+    def launch(self, template: str, run: str, parameters: dict[str, Any]) -> None:
+        step = CHAIN_STEP_OF[run]
+        if run in self.ends:
+            self.again.append(step)
+            return
+        self.launched.append(step)
+        how = self.launcher if self.launcher != "deployment_refused" else "refused" if template == "serve_deploy" else "passes"
+        if how == "refused":
+            self.refused.append(step)
+            raise promotion_chain.StepFailed(REFUSAL)
+        if how != "fails" and step == "canary":
+            self.objects.setdefault(CHAIN_KEYS["canary"], STORED_CANARY["promote"])
+        if how != "fails" and step in training_contract.NOTICE_KINDS:
+            self.objects[CHAIN_KEYS[step]] = json.dumps({"schema": 2, "outcome": parameters["outcome"], "final": step == "notice_final"}).encode()
+        self.ends[run] = "succeeded" if how == "passes" else "failed"
+        if how != "passes":
+            raise promotion_chain.StepFailed(f"JobFailed: {template} ended as failed")
+
+    def attempt(self, launcher: str) -> tuple[list[str], list[str]]:
+        """One attempt of the task ``close``."""
+        self.launcher, self.launched, self.refused = launcher, [], []
+        steps = promotion_chain.Steps(self.launch, launch_role_reader(self.objects), lambda template, run: self.ends.get(run))
+        return promotion_chain.finish(RESEARCH, ("HAI_1",), steps)
+
+    def unreported(self, failures: Sequence[str]) -> list[str]:
+        """The steps whose stored end is failed, and the malformed records, that ``failures`` do not name. A canary step that failed is no failure when the
+        check stored a decision. A check that ended with no decision is one, and so is a malformed result beside a canary deployment that ended failed."""
+        result = self.objects.get(CHAIN_KEYS["canary"])
+        decided = result in (STORED_CANARY["promote"], STORED_CANARY["hold"])
+        undeployed = self.ends.get(CHAIN_RUNS["canary_deploy"]) == "failed"
+        missing = []
+        for step, names in FAILED_STEP_NAMES.items():
+            ended = self.ends.get(CHAIN_RUNS[step])
+            unusable = step == "canary" and not decided and (ended is not None or (undeployed and result is not None))
+            if (ended == "failed" and not (decided and step.startswith("canary"))) or unusable:
+                missing += [step] * (not any(name in failure for name in names for failure in failures))
+        if self.objects.get(CHAIN_KEYS["notice_final"]) == b"null":
+            missing += ["the malformed receipt"] * (not any(CHAIN_KEYS["notice_final"] in failure for failure in failures))
+        return missing
+
+
+RESEARCH_RECORDS = {"later": research_record("HAI_1", CHALLENGER), "first": research_record("HAI_1", CHALLENGER, production=None)}
+
+
+def stored_states() -> list[tuple[str, dict[str, str | None], dict[str, bytes], str]]:
+    """Every combination of what can be stored for the chain of one type: the end of each launch (none, succeeded or failed), the canary result and the
+    receipts of the notices. A first champion has no canary and no release, so its chain has the other four launches alone. Each state has a name."""
+    found = []
+    for production, steps, canaries in (
+        ("later", training_contract.CHAIN_STEPS, ("nothing", *STORED_CANARY)),
+        ("first", ("promote", "stable_deploy", *training_contract.NOTICE_KINDS), ("nothing",)),
+    ):
+        for ends in itertools.product((None, "succeeded", "failed"), repeat=len(steps)):
+            for canary, receipts in itertools.product(canaries, STORED_RECEIPTS):
+                objects = {CHAIN_KEYS["research"]: RESEARCH_RECORDS[production]}
+                objects.update({CHAIN_KEYS[kind]: body for kind, body in STORED_RECEIPTS[receipts].items()})
+                if canary in STORED_CANARY:
+                    objects[CHAIN_KEYS["canary"]] = STORED_CANARY[canary]
+                name = f"{production} promotion, ends {dict(zip(steps, ends, strict=True))}, canary result {canary}, receipts {receipts}"
+                found.append((name, dict(zip(steps, ends, strict=True)), objects, receipts))
+    return found
+
+
+def two_attempts(ends: Mapping[str, str | None], objects: Mapping[str, bytes], receipts: str, launcher: str) -> tuple[dict[str, Any], bool]:
+    """Run an attempt of the task ``close`` from a stored state with a launcher and a second attempt that can launch nothing. Return what the two attempts
+    broke, by the name of the rule, each with its evidence, and whether the first attempt launched anything."""
+    store = Stored(ends, objects, launcher)
+    first = store.attempt(launcher)
+    launched, refused = list(store.launched), {"owner notice" if step in training_contract.NOTICE_KINDS else step for step in store.refused}
+    named = len([line for line in first[0] if REFUSAL in line]) == len(refused) and first[1] == ["HAI_1"]
+    found = {
+        "a stored failure is not reported": store.unreported(first[0]),
+        "a launch that has ended was launched again": store.again,
+        "a notice followed the last one or a malformed receipt": [
+            step for step in launched if step in training_contract.NOTICE_KINDS and receipts not in ("nothing", "open")
+        ],
+        "a refused launch is not named or its chain has ended": [first] * (bool(refused) and not named),
+        "every launch ended and the chain has not": [first] * (not refused and bool(first[1])),
+        "a chain ended without its stable deployment, and no failed release stopped it": [first]
+        * (not first[1] and CHAIN_RUNS["stable_deploy"] not in store.ends and store.ends.get(CHAIN_RUNS["release"]) != "failed"),
+    }
+    second = store.attempt("refused")
+    found["a second attempt that changed no record reports something else"] = [first, second] * (second != first)
+    found["an ended chain launched again"] = store.launched * (not first[1])
+    return {rule: evidence for rule, evidence in found.items() if evidence}, bool(launched)
+
+
+def no_attempt_reports_less_than_the_stored_records_hold() -> None:
+    """From every stored state of one type's chain and with every launcher, an attempt of the task ``close`` and a second one that can launch nothing:
+
+    - every launch whose end record says failed, and every malformed record, is named by the attempt, whoever launched it and whenever;
+    - the second attempt, which changes no record, reports exactly what the first did;
+    - a refused launch has no end record, so the attempt names the refusal and the type has not ended; with no refusal the chain ends in one attempt;
+    - a chain ends only with an end record of its stable deployment, which ends the canary, or after a release that ended as failed;
+    - a launch that has an end record is never launched again, nothing is sent after a last notice or beside a malformed receipt, and an ended chain launches
+      nothing.
+
+    A state from which the first launcher launches nothing is the same with every launcher, so the others are left out. A stored state that the tables of
+    the chain have no row for raises, which fails the case."""
+    broken: dict[str, list[str]] = {}
+    for name, ends, objects, receipts in stored_states():
+        for launcher in LAUNCHERS:
+            found, launched = two_attempts(ends, objects, receipts, launcher)
+            for rule, evidence in found.items():
+                broken.setdefault(rule, []).append(f"{name}, launcher {launcher}: {evidence}")
+            if not launched:
+                break
+    require(not broken, "; ".join(f"{rule} in {len(lines)} runs, first in: {lines[0]}" for rule, lines in broken.items()))
 
 
 def launched_tasks(rig: Rig, start: int = 0) -> list[tuple[str, str]]:
@@ -467,6 +1341,7 @@ def one_types_binding_failure_stops_only_its_chain() -> None:
         rig = Rig()
         rig.stage_runs(RESEARCH)
         stage_records(rig.stage.objects, both)
+        rig.stage.objects.pop(training_contract.record_key("canary", RESEARCH, "HAI_1"))
         original = rig.stage.put_object
         key = rig.preflight.code_runs.key(first)
 
@@ -477,18 +1352,22 @@ def one_types_binding_failure_stops_only_its_chain() -> None:
 
         with world(rig, "research_dag", dag_params()) as current, mock.patch.object(rig.stage, "put_object", side_effect=put):
             current.enter("chain")
-            error = refuses(RuntimeError, lambda: airflow_steps.research_chain_step(request_for("research", RESEARCH, RESEARCH_PARAMS), current.context))
+            request = request_for("research", RESEARCH, RESEARCH_PARAMS)
+            error = refuses(RuntimeError, partial(airflow_steps.research_chain_step, request, current.context))
+            current.enter("close")
+            waits = refuses(RuntimeError, partial(airflow_steps.research_close_step, request, current.context))
+        require("the promotion of HAI_1 has not ended" in str(waits), f"{code}: the close step does not name the type that waits alone: {waits}")
         require("HAI_1 canary deploy" in str(error) and code in str(error), f"{code}: the failure does not name the type, the step and the cause: {error}")
         phases = launched_tasks(rig)
         require(
             phases
             == [
-                ("HAI_1", "notify"),
                 ("HAI_2", "serve_canary"),
                 ("HAI_2", "canary"),
                 ("HAI_2", "promote"),
                 ("m4", "release"),
                 ("HAI_2", "serve_stable"),
+                ("HAI_1", "notify"),
                 ("HAI_2", "notify"),
             ],
             f"{code}: HAI_1 was not held and announced, or HAI_2 did not run in full: {phases}",
@@ -496,43 +1375,56 @@ def one_types_binding_failure_stops_only_its_chain() -> None:
 
 
 def bad_research_records_are_failures_and_launch_nothing() -> None:
-    for name, mutate in (
-        ("missing", lambda objects: objects.pop(training_contract.record_key("research", RESEARCH, "HAI_1"))),
-        ("not_json", lambda objects: objects.__setitem__(training_contract.record_key("research", RESEARCH, "HAI_1"), b"{")),
-        (
-            "ineligible_model",
-            lambda objects: objects.__setitem__(
-                training_contract.record_key("research", RESEARCH, "HAI_1"), research_record("HAI_1", {**CHALLENGER, "model": "m3"})
-            ),
-        ),
-        (
-            "no_version",
-            lambda objects: objects.__setitem__(training_contract.record_key("research", RESEARCH, "HAI_1"), research_record("HAI_1", {"model": "m2"})),
-        ),
-        (
-            "another_type",
-            lambda objects: objects.__setitem__(training_contract.record_key("research", RESEARCH, "HAI_1"), research_record("HAI_2", CHALLENGER)),
-        ),
-    ):
+    """A research record that is absent, is no record of the type or names no promotable challenger is a failure of both passes, and nothing is launched.
+    Only the null that the research action stores in the field ``challenger`` means a type without a challenger: a ``promotion`` that is no object, or
+    that lacks the field, is a malformed record and never a type with nothing to promote."""
+    key, whole = training_contract.record_key("research", RESEARCH, "HAI_1"), json.loads(research_record("HAI_1", CHALLENGER))
+    bodies: dict[str, bytes | None] = {
+        "missing": None,
+        "not_json": b"{",
+        "ineligible_model": research_record("HAI_1", {**CHALLENGER, "model": "m3"}),
+        "no_version": research_record("HAI_1", {"model": "m2"}),
+        "another_type": research_record("HAI_2", CHALLENGER),
+        "a_line_break_in_the_type": research_record("HAI_2\nHAI_1 promotion: forged", CHALLENGER),
+        "no_promotion": research_record("HAI_1", CHALLENGER, drop=("promotion",)),
+        **{
+            f"promotion_{name}": json.dumps({**whole, "promotion": value}).encode()
+            for name, value in (
+                ("null", None),
+                ("array", []),
+                ("text", "none"),
+                ("empty", {}),
+                ("with_a_text_challenger", {**whole["promotion"], "challenger": "none"}),
+            )
+        },
+    }
+    for name, body in bodies.items():
         recorder = Recorder({"HAI_1": CHALLENGER})
-        mutate(recorder.objects)
+        if body is None:
+            del recorder.objects[key]
+        else:
+            recorder.objects[key] = body
         failures = recorder.run(("HAI_1",))
-        require(len(failures) == 1 and not recorder.calls, f"{name}: failures {failures}, calls {recorder.calls}")
+        require(reported(failures, ["research record"], ["research record"]) and not recorder.calls, f"{name}: failures {failures}, calls {recorder.calls}")
+        require(failures[0] == failures[1], f"{name}: the two passes report other texts: {failures}")
+        require(not any("HAI_2" in line or "forged" in line or "\n" in line for line in failures[0]), f"{name}: a value of the record is shown: {failures}")
+    recorder = Recorder({"HAI_1": None})
+    require(recorder.run(("HAI_1",)) == CLEAN and not recorder.calls, "a type whose record names no challenger got a chain or a failure")
 
 
-def the_chain_is_the_same_for_a_retry() -> None:
-    first, second = Recorder({"HAI_1": CHALLENGER}), Recorder({"HAI_1": CHALLENGER})
-    first.run()
-    second.run()
-    second.run()
-    require(second.calls[: len(first.calls)] == first.calls == second.calls[len(first.calls) :], "a retry named other runs or parameters than the first pass")
+def a_second_run_of_the_chain_launches_nothing() -> None:
+    for production in ("1", None):
+        recorder = Recorder({"HAI_1": CHALLENGER}, production=production)
+        require(recorder.run() == CLEAN, "a clean chain failed")
+        recorder.calls.clear()
+        require(recorder.run() == CLEAN and recorder.calls == [], f"a second run launched {recorder.steps()}")
 
 
 def a_first_champion_skips_the_canary_and_is_promoted_and_rolled_out() -> None:
     """With no Production model in the research record, the chain launches no canary deploy and no canary check, reads no canary result, promotes the
     challenger, launches no release (a first deploy has no hold), rolls out stable-only and announces it."""
     recorder = Recorder({"HAI_1": CHALLENGER, "HAI_2": None}, production=None)
-    require(recorder.run() == [], "a clean first-champion chain reported a failure")
+    require(recorder.run() == CLEAN, "a clean first-champion chain reported a failure")
     expected = [("promote", "HAI_1"), ("serve_stable", "HAI_1"), ("owner_notice", "HAI_1")]
     require(recorder.steps() == expected, f"steps: {recorder.steps()}")
     require(not [key for key in recorder.reads if "canary_" in key], f"the first champion read a canary result: {recorder.reads}")
@@ -543,7 +1435,7 @@ def a_first_champion_skips_the_canary_and_is_promoted_and_rolled_out() -> None:
     require(notice[3] == {**chain_parameters("owner_notice"), "outcome": "promoted"}, f"notice: {notice[3]}")
     both = Recorder({"HAI_1": CHALLENGER, "HAI_2": {**CHALLENGER, "model": "m4", "version": "7"}}, production=None)
     require(
-        both.run() == [] and [name for name, hai_type in both.steps() if hai_type == "HAI_2"] == ["promote", "serve_stable", "owner_notice"], "HAI_2 differs"
+        both.run() == CLEAN and [name for name, hai_type in both.steps() if hai_type == "HAI_2"] == ["promote", "serve_stable", "owner_notice"], "HAI_2 differs"
     )
 
 
@@ -552,7 +1444,7 @@ def a_first_champion_does_not_need_a_canary_result_a_later_promotion_does() -> N
     later = Recorder({"HAI_1": CHALLENGER}, canary=None, production="1")
     failures = later.run()
     require(
-        len(failures) == 1 and ("promote", "HAI_1") not in later.steps() and later.calls[-1][3]["outcome"] == "held",
+        reported(failures, ["canary check"], ["canary check"]) and ("promote", "HAI_1") not in later.steps() and later.outcome() == "held",
         f"a later promotion went on: {later.steps()}",
     )
     unknown = Recorder({"HAI_1": CHALLENGER}, canary=None)
@@ -564,9 +1456,9 @@ def a_first_champion_does_not_need_a_canary_result_a_later_promotion_does() -> N
     )
     keyless = Recorder({"HAI_1": CHALLENGER})
     keyless.objects[training_contract.record_key("research", RESEARCH, "HAI_1")] = research_record("HAI_1", CHALLENGER, drop=("production_version",))
-    require(keyless.run() == [] and ("release_online", "HAI_1") in keyless.steps(), f"a record without the key skipped the release: {keyless.steps()}")
+    require(keyless.run() == CLEAN and ("release_online", "HAI_1") in keyless.steps(), f"a record without the key skipped the release: {keyless.steps()}")
     passed = Recorder({"HAI_1": CHALLENGER}, production="1")
-    require(passed.run() == [], "a later promotion with a passed canary failed")
+    require(passed.run() == CLEAN, "a later promotion with a passed canary failed")
     expected = [
         ("serve_canary", "HAI_1"),
         ("canary_check", "HAI_1"),
@@ -586,21 +1478,17 @@ def a_production_model_gets_a_release_launch_and_a_first_champion_none() -> None
     require(derived != FEATURES_RUNS["m2"], "the fixture's real features run equals the derived run")
     real = Recorder({"HAI_1": CHALLENGER})
     real.objects[f"lakehouse/layer_runs/features/{derived}/online_hold.json"] = b"{}"
-    require(real.run() == [] and ("release_online", "HAI_1") in real.steps(), f"the release was not launched: {real.steps()}")
+    require(real.run() == CLEAN and ("release_online", "HAI_1") in real.steps(), f"the release was not launched: {real.steps()}")
     release = [call for call in real.calls if call[0] == "release_online"]
     require(len(release) == 1 and release[0][3]["features_run"] == FEATURES_RUNS["m2"], f"the release named another run: {release}")
     require(not [key for key in real.reads if "online_hold" in key], f"the chain read a hold key: {real.reads}")
     steps = real.steps()
     require(steps.index(("promote", "HAI_1")) < steps.index(("release_online", "HAI_1")) < steps.index(("serve_stable", "HAI_1")), f"release order: {steps}")
     first = Recorder({"HAI_1": CHALLENGER}, production=None, failing=(("release_online", "HAI_1"),))
-    require(first.run() == [], "a first champion was stopped by a release it never launches")
+    require(first.run() == CLEAN, "a first champion was stopped by a release it never launches")
     require(first.steps() == [("promote", "HAI_1"), ("serve_stable", "HAI_1"), ("owner_notice", "HAI_1")], f"steps: {first.steps()}")
     require(not [key for key in first.reads if "online_hold" in key], f"a first champion read a hold: {first.reads}")
-    again = Recorder({"HAI_1": CHALLENGER})
-    again.run()
-    again.run()
-    runs = [call[2] for call in again.calls if call[0] == "release_online"]
-    require(len(runs) == 2 and runs[0] == runs[1] == training_contract.chain_run_id(RESEARCH, "HAI_1", "release"), f"a retry names another release run: {runs}")
+    require(release[0][2] == training_contract.chain_run_id(RESEARCH, "HAI_1", "release"), f"the release has another run: {release}")
 
 
 def research_records_without_a_real_features_run_are_refused() -> None:
@@ -612,7 +1500,8 @@ def research_records_without_a_real_features_run_are_refused() -> None:
         recorder = Recorder({"HAI_1": CHALLENGER})
         recorder.objects[training_contract.record_key("research", RESEARCH, "HAI_1")] = record
         failures = recorder.run(("HAI_1",))
-        require(len(failures) == 1 and not recorder.calls, f"{name}: failures {failures}, calls {recorder.calls}")
+        require(reported(failures, ["research record"], ["research record"]) and not recorder.calls, f"{name}: failures {failures}, calls {recorder.calls}")
+        require(failures[0] == failures[1], f"{name}: the two passes report other texts: {failures}")
 
 
 OTHER_BASE = "features_b45e0002"
@@ -661,7 +1550,8 @@ def staged_for_the_dag(rig: Rig, canary: str | None = "promote", production: str
 
 
 def research_dag_form_and_graph() -> None:
-    """The form needs the research run and the base run, the DAG is ready, research, chain and gate in that order, and research and chain take the pool."""
+    """The form needs the research run and the base run, the DAG is ready, research, chain, close and gate in that order, and the
+    launching tasks take the pool."""
     rig = Rig()
     with world(rig, "research_dag", dag_params()) as current:
         with mock.patch.dict("os.environ", {"HAI_LAUNCH_POOL": "host_jobs"}, clear=True):
@@ -673,7 +1563,8 @@ def research_dag_form_and_graph() -> None:
         "ready": (set(), None, None),
         "research": ({"ready"}, None, "host_jobs"),
         "chain": ({"research"}, None, "host_jobs"),
-        "gate": ({"chain"}, "all_done", None),
+        "close": ({"chain"}, "all_done", "host_jobs"),
+        "gate": ({"close"}, "all_done", None),
     }
     require(graph == expected, f"the research DAG is {graph}")
     for name, value in (("run_id", None), ("base_run", None), ("base_run", "latest"), ("run_id", "x")):
@@ -687,11 +1578,10 @@ def research_dag_form_and_graph() -> None:
 def research_dag_tasks_hold_the_pool_slots_of_the_jobs_they_launch() -> None:
     """With the deployment's slot settings each launching task of the research DAG holds the slots of the largest job it can launch, so the pool never admits a
     job beside it that leaves that job no room. The chain launches the canary, the promotion, the release phase of the features job, the rollout and the
-    notice; the release needs the whole job room. The other tasks launch nothing and hold no slot. A deployment with no slot setting names no slots."""
-    steps = {
-        "research": ("research",),
-        "chain": ("serve_deploy", "canary_check", "promote", "release_online", "owner_notice"),
-    }
+    notice, and the close task what is left of them; the release needs the whole job room. The other tasks launch nothing and hold no slot. A deployment with no
+    slot setting names no slots."""
+    chain = ("serve_deploy", "canary_check", "promote", "release_online", "owner_notice")
+    steps = {"research": ("research",), "chain": chain, "close": chain}
     for cap in JOB_CAPS_MIB:
         environment = {**POOL_ENVIRONMENT, "HAI_LAUNCH_HOST_JOB_CAP_MIB": str(cap)}
         with world(Rig(), "research_dag", dag_params()) as current, mock.patch.dict("os.environ", environment, clear=True):
@@ -699,12 +1589,135 @@ def research_dag_tasks_hold_the_pool_slots_of_the_jobs_they_launch() -> None:
             held = {node.task_id: node.settings.get("pool_slots") for node in current.built}
             families = {task: {airflow_steps.job_of(step, "research_dag") for step in names} for task, names in steps.items()}
             needed = {task: max(current.runtime.pool_slots_of(family) for family in found) for task, found in families.items()}
-        require(families == {"research": {"promote"}, "chain": {"serve", "promote", "features"}}, f"the tasks launch the families {families}")
-        require(needed == {"research": 16, "chain": 48} or cap != 21616, f"the jobs need the slots {needed}")
+        launched = {"serve", "promote", "features"}
+        require(families == {"research": {"promote"}, "chain": launched, "close": launched}, f"the tasks launch the families {families}")
+        require(needed == {"research": 16, "chain": 48, "close": 48} or cap != 21616, f"the jobs need the slots {needed}")
         require(held == {"ready": None, **needed, "gate": None}, f"at a job cap of {cap} MiB the tasks hold {held} slots and launch jobs of {needed}")
     with world(Rig(), "research_dag", dag_params()) as current, mock.patch.dict("os.environ", {"HAI_LAUNCH_POOL": "host_jobs"}, clear=True):
         current.run_dag("research_dag.py")
         require(not any("pool_slots" in node.settings for node in current.built), "a deployment with no slot setting names slots")
+
+
+def the_close_task_repeats_only_while_a_chain_has_not_ended() -> None:
+    """The task ``close`` repeats for at least the longest life of a canary. A chain that has not ended raises an ordinary error, so Airflow runs the task
+    again, and the error names the type. A failure with every chain ended fails the task for good. No other task of the DAG repeats."""
+    with world(Rig(), "research_dag", dag_params()) as current:
+        current.build_dag("research_dag.py")
+        nodes = {node.task_id: node for node in current.built}
+        hours = json.loads((ROOT / "config/orchestration/ecs_broker_jobs.json").read_text())["jobs"]["serve"]["canary_ttl_hours"]
+        close: Any = nodes["close"]
+        repeats, delay = close.settings["retries"], close.settings.get("retry_delay", timedelta(0))
+        require((repeats, delay) == (6, timedelta(minutes=20)), f"the task close repeats {repeats} times, {delay} apart")
+        require(repeats * delay >= timedelta(hours=hours), f"the repeats of the task close end after {repeats * delay}, before a canary of {hours} hours")
+        others = {name: node.settings["retries"] for name, node in nodes.items() if name != "close" and node.settings["retries"]}
+        require(not others, f"other tasks repeat: {others}")
+        for found, error, text in (
+            ((["HAI_2 owner notice: no"], ["HAI_1"]), RuntimeError, "the promotion of HAI_1 has not ended: HAI_2 owner notice: no"),
+            (([], ["HAI_1", "HAI_3"]), RuntimeError, "the promotion of HAI_1, HAI_3 has not ended"),
+            ((["HAI_1 owner notice: no"], []), FailedForGood, "the promotion chain did not close: HAI_1 owner notice: no"),
+        ):
+            current.states["research"] = "success"
+            current.enter("close")
+            with mock.patch.object(promotion_chain, "finish", lambda *_, found=found: found):
+                raised = refuses(Exception, close.function)
+            require(type(raised) is error and str(raised) == text, f"{found}: {type(raised).__name__}: {raised}")
+
+
+def the_close_task_ends_the_chain_on_a_later_attempt() -> None:
+    """The binding of the promotion is refused until the second attempt of the task ``close``: that attempt promotes, rolls out and sends the last notice, and
+    the DAG run fails because its task ``chain`` failed. A binding that is refused for ever fails the last attempt by the name of the type, and the owner has
+    the open notice alone."""
+    refused_run = training_contract.chain_run_id(RESEARCH, "HAI_1", "promote")
+    begun = [("", "research"), ("HAI_1", "serve_canary"), ("HAI_1", "canary"), ("HAI_1", "notify")]
+    rest = [("HAI_1", "promote"), ("m2", "release"), ("HAI_1", "serve_stable"), ("HAI_1", "notify")]
+    for refusals, attempts, ended, tasks in ((2, 2, "success", begun + rest), (99, 7, "failed", begun)):
+        rig = Rig()
+        for model in training_contract.RESEARCH_MODELS:
+            trained(rig, model)
+        staged_for_the_dag(rig)
+        before = rig.tasks_started()
+        original, left = rig.stage.put_object, [None] * refusals
+
+        def put(original: Callable[..., Any] = original, left: list[None] = left, key: str = rig.preflight.code_runs.key(refused_run), **arguments: Any) -> Any:
+            if arguments["Key"] == key and left:
+                left.pop()
+                raise ClientError({"Error": {"Code": "AccessDenied"}}, "PutObject")
+            return original(**arguments)
+
+        with world(rig, "research_dag", dag_params()) as current, mock.patch.object(rig.stage, "put_object", side_effect=put):
+            states = current.run_dag("research_dag.py")
+            said, tried = str(current.results["close"]), current.attempts["close"]
+        expected = {"ready": "success", "research": "success", "chain": "failed", "close": ended, "gate": "failed"}
+        require(states == expected and tried == attempts, f"{refusals} refusals: {states}, close ran {tried} times and said {said}")
+        found = launched_tasks(rig, before)
+        require(found == tasks, f"{refusals} refusals: tasks {found}")
+        require(ended == "success" or "the promotion of HAI_1 has not ended" in said, f"the last attempt does not name the type: {said}")
+
+
+def open_notice_left_running(rig: Rig, current: World) -> tuple[promotion_chain.Steps, str]:
+    """A promoted type whose rollout was refused, so the task ``close`` sent the open notice and was killed while that task runs. The rollout then passed.
+    Return what the chain calls and the ARN of the task of the open notice, which nobody follows and which runs until the case ends it."""
+    stage_records(rig.stage.objects, {"HAI_1": CHALLENGER})
+    current.enter("close")
+    steps = airflow_steps.chain_steps(request_for("research", RESEARCH, RESEARCH_PARAMS), current.context)
+    original, rollout = rig.stage.put_object, rig.preflight.code_runs.key(training_contract.chain_run_id(RESEARCH, "HAI_1", "stable_deploy"))
+
+    def put(**arguments: Any) -> Any:
+        if arguments["Key"] == rollout:
+            raise ClientError({"Error": {"Code": "SlowDown"}}, "PutObject")
+        return original(**arguments)
+
+    with mock.patch.object(rig.stage, "put_object", side_effect=put):
+        failures = promotion_chain.advance(RESEARCH, ("HAI_1",), steps)
+    require(len(failures) == 1 and "rollout" in failures[0], f"the rollout alone was not refused: {failures}")
+    rig.ecs.hold = True
+
+    def killed(_: float) -> None:
+        raise Killed
+
+    rig.time.on_sleep = killed
+    refuses(Killed, partial(promotion_chain.close, RESEARCH, ("HAI_1",), steps))
+    (arn,) = [arn for arn, task in rig.ecs.tasks.items() if task["lastStatus"] != "STOPPED"]
+
+    def the_other_tasks_end(_: float) -> None:
+        for other, task in rig.ecs.tasks.items():
+            if other != arn and task["lastStatus"] != "STOPPED":
+                rig.ecs.finish(other)
+
+    rig.time.on_sleep = the_other_tasks_end
+    require(promotion_chain.advance(RESEARCH, ("HAI_1",), steps) == [], "the rollout did not pass beside the open notice")
+    return steps, arn
+
+
+def the_last_notice_starts_only_after_the_open_one_stopped() -> None:
+    """Both notices launch in one family, so the real launcher refuses the last one before its claim while the task of the open one has not stopped. When that
+    task has stopped, the launch of the last one records the end of the open one first and then starts its one task. An open notice whose task failed is
+    reported by that same attempt, which is the last one."""
+    for code, end, failures in ((0, "succeeded", []), (1, "failed", [FAILED_OPEN_NOTICE])):
+        the_open_notice_stops_with(code, end, failures)
+
+
+def the_open_notice_stops_with(code: int, end: str, wanted: list[str]) -> None:
+    rig = Rig()
+    rig.stage_runs(RESEARCH)
+    runs = {step: training_contract.chain_run_id(RESEARCH, "HAI_1", step) for step in ("notice", "notice_final")}
+    with world(rig, "research_dag", dag_params()) as current:
+        steps, arn = open_notice_left_running(rig, current)
+        started = rig.tasks_started()
+        failures, unfinished = promotion_chain.finish(RESEARCH, ("HAI_1",), steps)
+        require(unfinished == ["HAI_1"] and len(failures) == 1, f"while the open notice runs: {failures} {unfinished}")
+        require(all(part in failures[0] for part in ("owner notice", "FamilyBusy", "has not stopped", arn)), f"the refusal names no running task: {failures}")
+        claim = rig.launcher.store.run_record(runs["notice_final"], "promote", "claim")
+        require(rig.tasks_started() == started and claim is None, f"the last notice started or was claimed beside the open one: {claim}")
+        require(rig.end(runs["notice"], "promote") is None, "the open notice has an end while its task runs")
+        rig.ecs.finish(arn, {"promote": code})
+        found = promotion_chain.finish(RESEARCH, ("HAI_1",), steps)
+    require(found == (wanted, []), f"after the open notice stopped: {found}")
+    ends = {step: (rig.end(run, "promote") or {}).get("outcome") for step, run in runs.items()}
+    require(ends == {"notice": end, "notice_final": "succeeded"}, f"the ends of the notices: {ends}")
+    require(launched_tasks(rig, started) == [("HAI_1", "notify")], f"tasks after the open notice: {launched_tasks(rig, started)}")
+    said = json.loads(rig.environment(started)["promote"]["TRAINING_PARAMETERS"])["outcome"]
+    require(said == "promoted", f"the last notice said {said}")
 
 
 def research_dag_skips_until_the_three_promotion_models_trained() -> None:
@@ -719,7 +1732,9 @@ def research_dag_skips_until_the_three_promotion_models_trained() -> None:
         staged_for_the_dag(rig)
         with world(rig, "research_dag", dag_params()) as current:
             states = current.run_dag("research_dag.py")
-        require(states == {"ready": "skipped", "research": "skipped", "chain": "skipped", "gate": "success"}, f"{models} on {base}: {states}")
+        require(
+            states == {"ready": "skipped", "research": "skipped", "chain": "skipped", "close": "skipped", "gate": "success"}, f"{models} on {base}: {states}"
+        )
         require(current.results["gate"] == "skipped", f"{models} on {base}: the gate said {current.results['gate']}")
         require(rig.tasks_started() == before and len(rig.records.objects) == records, f"{models} on {base}: the skipped DAG launched or recorded something")
         require(
@@ -751,7 +1766,7 @@ def research_dag_waits_while_m6_is_missing() -> None:
         staged_for_the_dag(rig)
         with world(rig, "research_dag", dag_params()) as current:
             states = current.run_dag("research_dag.py")
-        require(states == {"ready": "skipped", "research": "skipped", "chain": "skipped", "gate": "success"}, f"{label}: {states}")
+        require(states == {"ready": "skipped", "research": "skipped", "chain": "skipped", "close": "skipped", "gate": "success"}, f"{label}: {states}")
         require(current.results["gate"] == "skipped", f"{label}: the gate said {current.results['gate']}")
         require("m6" in str(current.results["ready"]), f"{label}: the skip does not name m6: {current.results['ready']}")
         require(rig.tasks_started() == before and len(rig.records.objects) == records, f"{label}: the waiting DAG launched or recorded something")
@@ -984,7 +1999,9 @@ def refused_scope(rig: Rig, label: str, params: Mapping[str, Any], named: list[s
     before, records = rig.tasks_started(), len(rig.records.objects)
     with world(rig, "research_dag", dict(params)) as current:
         states = current.run_dag("research_dag.py")
-    require(states == {"ready": "failed", "research": "upstream_failed", "chain": "upstream_failed", "gate": "failed"}, f"{label}: {states}")
+    require(
+        states == {"ready": "failed", "research": "upstream_failed", "chain": "upstream_failed", "close": "skipped", "gate": "failed"}, f"{label}: {states}"
+    )
     reason = str(current.results["ready"])
     require("research_scope_differs" in reason, f"{label}: the refusal is not named: {reason}")
     differing = reason.split("the scope of this request: ", 1)[-1]
@@ -1210,7 +2227,9 @@ def research_skips_a_base_whose_publication_records_another_base() -> None:
                 states = current.run_dag("research_dag.py")
             reason = str(current.results["ready"])
             require(
-                states == {"ready": "skipped", "research": "skipped", "chain": "skipped", "gate": "success"} and features in reason and named in reason,
+                states == {"ready": "skipped", "research": "skipped", "chain": "skipped", "close": "skipped", "gate": "success"}
+                and features in reason
+                and named in reason,
                 f"{model} {label}: research on a base with that publication: {states} {reason}",
             )
             require(not launched_tasks(rig, before), f"{model} {label}: research or a promotion step launched: {launched_tasks(rig, before)}")
@@ -1325,7 +2344,7 @@ def research_dag_runs_the_chain_for_the_challenger() -> None:
         ("HAI_1", "notify"),
     ]
     require(launched_tasks(rig, before) == expected, f"tasks: {launched_tasks(rig, before)}")
-    steps = ("canary_deploy", "canary", "promote", "release", "stable_deploy", "notice")
+    steps = ("canary_deploy", "canary", "promote", "release", "stable_deploy", "notice_final")
     runs = [training_contract.chain_run_id(RESEARCH, "HAI_1", step) for step in steps]
     environments = [rig.environment(before + index) for index in range(7)]
     require(
@@ -1335,7 +2354,7 @@ def research_dag_runs_the_chain_for_the_challenger() -> None:
     canary_request = json.loads(environments[1]["serve"]["SERVING_REQUEST"])
     require(
         canary_request
-        == {"hai_type": "HAI_1", "deploy_mode": "canary", "candidate_version": "4", "percent": 10, "canary_ttl_hours": 24, "research_run": RESEARCH},
+        == {"hai_type": "HAI_1", "deploy_mode": "canary", "candidate_version": "4", "percent": 10, "canary_ttl_hours": 2, "research_run": RESEARCH},
         f"the derived canary request: {canary_request}",
     )
     release = environments[4]
@@ -1383,7 +2402,8 @@ def research_dag_promotes_a_first_champion_without_a_canary() -> None:
 
 def research_dag_fails_closed_when_the_release_task_is_refused() -> None:
     """A Production model launches the release phase after the promotion. When the phase refuses (the feast container exits 1, as online_release does for a
-    refused release), the promotion stands, no rollout runs, the notice says the promotion did not roll out and the DAG run fails naming the release."""
+    refused release), the promotion stands, no rollout runs, the notice says the promotion did not roll out and the DAG run fails naming the release: the
+    task ``chain`` that launched it, and the task ``close`` that reads its end record."""
     rig = Rig()
     for model in training_contract.RESEARCH_MODELS:
         trained(rig, model)
@@ -1392,8 +2412,9 @@ def research_dag_fails_closed_when_the_release_task_is_refused() -> None:
     before = rig.tasks_started()
     with world(rig, "research_dag", dag_params()) as current:
         states = current.run_dag("research_dag.py")
-    require(states["chain"] == "failed" and states["gate"] == "failed", f"states: {states}")
-    require("HAI_1 release" in str(current.results["chain"]), f"the failure does not name the release step: {current.results['chain']}")
+    require(states["chain"] == "failed" and states["close"] == "failed" and states["gate"] == "failed", f"states: {states}")
+    for task in ("chain", "close"):
+        require("HAI_1 release" in str(current.results[task]), f"the failure of {task} does not name the release step: {current.results[task]}")
     require(not [entry for entry in rig.stage.log if "online_hold" in entry], f"the DAG read a hold key: {rig.stage.log}")
     end = rig.end(training_contract.chain_run_id(RESEARCH, "HAI_1", "release"), "features")
     require(end is not None and end["outcome"] == "failed", f"the refused release left {end}")
@@ -1454,11 +2475,12 @@ def research_dag_refuses_the_local_lane_before_anything_runs() -> None:
 
 
 def graph_rules_cover_the_research_dag() -> None:
-    """The graph rules accept the shipped research DAG (ready, research, chain, then the gate that runs after a failure) and refuse a missing, extra or
+    """The graph rules accept the shipped research DAG (ready, research, chain, then close and the gate, which run after
+    a failure) and refuse a missing, extra or
     misplaced task, a gate that does not run after a failure and a tail after the gate."""
     require("research_dag" in graph.GRAPH_DAGS, "the research DAG is not graph-checked")
     reference = graph.reference_graph("research_dag")
-    require(set(reference) == {"ready", "research", "chain", "gate"}, f"the reference graph holds {sorted(reference)}")
+    require(set(reference) == {"ready", "research", "chain", "close", "gate"}, f"the reference graph holds {sorted(reference)}")
     require(graph.validate_transform_graph(reference, "research_dag") == [], "the reference graph of the research DAG is refused")
 
     def rules(broken: dict[str, Any]) -> set[str]:
@@ -1468,7 +2490,10 @@ def graph_rules_cover_the_research_dag() -> None:
     require("unexpected_task" in rules({**reference, "extra": graph.TaskNode(frozenset({"chain"}))}), "a research DAG with an extra task was accepted")
     require("upstream" in rules({**reference, "chain": graph.TaskNode(frozenset({"ready"}))}), "a chain that does not follow research was accepted")
     require(
-        "trigger_rule" in rules({**reference, "gate": graph.TaskNode(frozenset({"chain"}), "all_success")}), "a gate that stops after a failure was accepted"
+        "trigger_rule" in rules({**reference, "gate": graph.TaskNode(frozenset({"close"}), "all_success")}), "a gate that stops after a failure was accepted"
+    )
+    require(
+        "trigger_rule" in rules({**reference, "close": graph.TaskNode(frozenset({"chain"}), "all_success")}), "a close that stops after a failure was accepted"
     )
     require("leaf" in rules({**reference, "tail": graph.TaskNode(frozenset({"gate"}))}), "a tail task after the gate was accepted")
     rig = Rig()
@@ -1556,19 +2581,44 @@ CASES: dict[str, Callable[[], None]] = {
     "stored_types_in_another_order_bind_the_same_scope": stored_types_in_another_order_bind_the_same_scope,
     "a_decision_stops_reserving_at_a_conflict_written_in_the_meantime": a_decision_stops_reserving_at_a_conflict_written_in_the_meantime,
     "a_challenger_is_deployed_promoted_rolled_out_and_announced": a_challenger_is_deployed_promoted_rolled_out_and_announced,
-    "a_held_canary_promotes_nothing_deploys_nothing_more_and_tells_the_owner": a_held_canary_promotes_nothing_deploys_nothing_more_and_tells_the_owner,
+    "a_held_canary_ends_with_the_stable_deployment_and_tells_the_owner": a_held_canary_ends_with_the_stable_deployment_and_tells_the_owner,
     "a_canary_result_of_another_candidate_is_a_hold_and_a_failure": a_canary_result_of_another_candidate_is_a_hold_and_a_failure,
     "a_missing_or_unreadable_canary_result_holds": a_missing_or_unreadable_canary_result_holds,
     "one_type_failing_stops_only_its_chain": one_type_failing_stops_only_its_chain,
     "a_failed_release_or_rollout_is_announced_as_not_rolled_out": a_failed_release_or_rollout_is_announced_as_not_rolled_out,
     "one_types_binding_failure_stops_only_its_chain": one_types_binding_failure_stops_only_its_chain,
     "bad_research_records_are_failures_and_launch_nothing": bad_research_records_are_failures_and_launch_nothing,
-    "the_chain_is_the_same_for_a_retry": the_chain_is_the_same_for_a_retry,
     "research_dag_tasks_hold_the_pool_slots_of_the_jobs_they_launch": research_dag_tasks_hold_the_pool_slots_of_the_jobs_they_launch,
+    "a_second_run_of_the_chain_launches_nothing": a_second_run_of_the_chain_launches_nothing,
+    "a_lost_reply_of_the_check_never_leaves_the_canary": a_lost_reply_of_the_check_never_leaves_the_canary,
+    "a_lost_reply_of_the_promotion_is_read_from_its_end_record": a_lost_reply_of_the_promotion_is_read_from_its_end_record,
+    "an_unfinished_promotion_gets_exactly_one_more_notice_when_it_ends": an_unfinished_promotion_gets_exactly_one_more_notice_when_it_ends,
+    "the_last_notice_is_sent_when_the_outcome_keeps_its_name": the_last_notice_is_sent_when_the_outcome_keeps_its_name,
+    "the_last_notice_does_not_wait_for_the_receipt_of_the_open_one": the_last_notice_does_not_wait_for_the_receipt_of_the_open_one,
+    "a_second_open_outcome_sends_nothing": a_second_open_outcome_sends_nothing,
+    "a_final_notice_is_never_followed": a_final_notice_is_never_followed,
+    "a_failed_promotion_of_a_first_champion_deploys_what_production_names": a_failed_promotion_of_a_first_champion_deploys_what_production_names,
+    "a_killed_chain_task_is_closed_by_the_close_task": a_killed_chain_task_is_closed_by_the_close_task,
+    "one_attempt_of_the_close_task_ends_a_chain_that_was_killed": one_attempt_of_the_close_task_ends_a_chain_that_was_killed,
+    "a_failed_open_notice_is_reported_by_the_attempt_that_ends_the_chain": a_failed_open_notice_is_reported_by_the_attempt_that_ends_the_chain,
+    "an_attempt_names_each_type_that_has_not_ended": an_attempt_names_each_type_that_has_not_ended,
+    "what_cannot_change_is_not_waited_for": what_cannot_change_is_not_waited_for,
+    "a_record_that_cannot_be_read_now_ends_nothing": a_record_that_cannot_be_read_now_ends_nothing,
+    "a_failure_for_good_is_reported_by_every_attempt": a_failure_for_good_is_reported_by_every_attempt,
+    "a_failure_of_one_type_outlasts_the_wait_for_another_type": a_failure_of_one_type_outlasts_the_wait_for_another_type,
+    "a_refused_stable_deployment_is_still_to_do": a_refused_stable_deployment_is_still_to_do,
+    "no_attempt_reports_less_than_the_stored_records_hold": no_attempt_reports_less_than_the_stored_records_hold,
+    "a_record_is_read_only_after_a_listing_of_its_exact_key_names_it": a_record_is_read_only_after_a_listing_of_its_exact_key_names_it,
+    "the_launch_role_lists_only_the_names_of_the_records_that_it_reads": the_launch_role_lists_only_the_names_of_the_records_that_it_reads,
+    "an_unreadable_record_shows_no_text_of_the_network": an_unreadable_record_shows_no_text_of_the_network,
+    "a_check_that_ends_during_the_close_pass_keeps_its_result": a_check_that_ends_during_the_close_pass_keeps_its_result,
     "research_dag_form_and_graph": research_dag_form_and_graph,
     "graph_rules_cover_the_research_dag": graph_rules_cover_the_research_dag,
     "each_promotion_model_starts_the_research_on_its_base": each_promotion_model_starts_the_research_on_its_base,
     "training_dag_starts_the_research_after_its_release": training_dag_starts_the_research_after_its_release,
+    "the_close_task_repeats_only_while_a_chain_has_not_ended": the_close_task_repeats_only_while_a_chain_has_not_ended,
+    "the_close_task_ends_the_chain_on_a_later_attempt": the_close_task_ends_the_chain_on_a_later_attempt,
+    "the_last_notice_starts_only_after_the_open_one_stopped": the_last_notice_starts_only_after_the_open_one_stopped,
     "research_dag_skips_until_the_three_promotion_models_trained": research_dag_skips_until_the_three_promotion_models_trained,
     "research_dag_waits_while_m6_is_missing": research_dag_waits_while_m6_is_missing,
     "research_runs_once_m6_ends_last_and_a_later_run_joins": research_runs_once_m6_ends_last_and_a_later_run_joins,

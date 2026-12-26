@@ -97,7 +97,8 @@
       "evidence",
       "gate",
       "job",
-      "preflight"
+      "preflight",
+      "stable_deploy"
     ],
     "pipeline_dag": [
       "await_downstream",
@@ -112,6 +113,7 @@
     ],
     "research_dag": [
       "chain",
+      "close",
       "gate",
       "ready",
       "research"

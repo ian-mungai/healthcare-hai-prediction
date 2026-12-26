@@ -188,8 +188,16 @@ resource "aws_iam_role_policy" "airflow_launch_records" {
 
 # The lineage of a layer job rebuilds its dataset versions from the run's pin file, its pin claim and its output record
 # (orchestration/ecs_lineage.py). The launch jobs policy already reads those under lakehouse/layer_runs/ (ReadLayerRunRecords), so this policy adds only the
-# per-table inputs record of the dbt copy under metadata/dbt/. No write and no listing. It is a customer managed policy: the inline policies of the role share
-# one 10240 character quota, which the job families fill.
+# per-table inputs record of the dbt copy under metadata/dbt/, with no write. It is a customer managed policy: the inline policies of the role share one 10240
+# character quota, which the job families fill.
+# For the same reason it holds the one list grant of the research records (ListResearchRecordNames). The chain of the research DAG and the serve preflight
+# read a record that may not be stored yet: the canary result and the notice receipts. The reader lists the exact key first and reads only a key that the
+# listing names (orchestration/airflow_steps.py, object_reader), so it never rests on what S3 answers for the read of an absent key. The grant names each
+# key that the reader lists and no folder: research/<run>/<kind>_HAI_<n>.json for a research run ID of each of its three lengths (no attempt, one digit, two
+# digits) and the four kinds that the scheduler reads. A ? stands for exactly one character, so a longer name, a deeper folder and another kind are
+# refused as the prefix of a listing. A name of the same length with another character in the place of a ? is accepted. The answer to an accepted prefix also
+# names the longer keys that begin with it. The role gets no object under any of them except under research/.
+# The name and the description of the policy stay as they were applied: IAM replaces a managed policy to change either of them.
 # Owner apply order for the move, once, on a stack where the lineage statements are still inline:
 #   1. Apply with -target=aws_iam_role_policy_attachment.airflow_launch_lineage_read. It creates the managed policy and attaches it; the inline policies stay.
 #   2. Read the attachment back: aws iam list-attached-role-policies --role-name <project>_airflow_launch_task_<environment> must list <project>_airflow_launch_lineage_<environment>. Stop if it does not.
@@ -261,7 +269,8 @@ resource "aws_iam_role_policy" "airflow_launch_code_runs" {
 
 # The research DAG's chain step runs in the Airflow scheduler and reads the records that the research and canary phases of the promote task store under
 # research/ (the research record of each type and the canary result), to decide which types have a challenger and which passed their canary. A launch role that
-# may start the promote family gets the get action only, as the drift records do: no list, no write and no other prefix.
+# may start the promote family gets the get action here, with no write and no other prefix. The list grant on the names of these records is in the managed
+# policy of the role (airflow_launch_lineage_read, above).
 resource "aws_iam_role_policy" "airflow_launch_research_records" {
   count = var.airflow_launch_prepared && contains(var.airflow_launch_families, "promote") ? 1 : 0
 

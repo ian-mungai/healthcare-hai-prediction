@@ -112,6 +112,7 @@ INLINE_TYPE = "aws_iam_role_policy"
 JOBS_POLICY = "aws_iam_role_policy.airflow_launch_jobs[0]"
 OLD_INLINE = "aws_iam_role_policy.airflow_launch_lineage[0]"
 MANAGED = "aws_iam_policy.airflow_launch_lineage_read"
+LINEAGE_STATEMENT = "ReadLayerRunLineageRecords"  # the one statement of the managed policy that was inline before the move
 ATTACHMENT = "aws_iam_role_policy_attachment.airflow_launch_lineage_read"
 LAUNCH_INLINE = tuple(
     f"aws_iam_role_policy.airflow_launch_{name}" for name in ("jobs", "records", "code_runs", "requests", "bronze_record", "research_records", "drift_records")
@@ -304,12 +305,17 @@ def characters(document: str) -> int:
 def applied_before_the_move(stack: Path, families: list[str], path: Path) -> dict[str, int]:
     """Write the state of the launch role as it was applied before the move and return the characters of each of its inline policies.
 
-    The documents are the stack's own for the families without source_objects; the lineage statements come from their template, as an inline policy."""
+    The documents are the stack's own for the families without source_objects; the lineage statement comes from its template, as an inline policy.
+    The other statements of that template came after the move, so no inline policy ever held them."""
     planned = launch_plan(stack, families, (*LAUNCH_INLINE, MANAGED), None)
     after = {change["address"]: change["change"]["after"] for change in planned if change["change"]["after"]}
     role = after["aws_iam_role.airflow_launch_task[0]"]
     policies = {address: values["policy"] for address, values in after.items() if address.startswith(f"{INLINE_TYPE}.airflow_launch_")}
-    policies[OLD_INLINE] = after[f"{MANAGED}[0]"]["policy"]
+    managed = json.loads(after[f"{MANAGED}[0]"]["policy"])
+    lineage = [statement for statement in managed["Statement"] if statement["Sid"] == LINEAGE_STATEMENT]
+    if len(lineage) != 1:
+        raise ValueError(f"the managed lineage policy must hold {LINEAGE_STATEMENT} once")
+    policies[OLD_INLINE] = json.dumps({**managed, "Statement": lineage})
     provider = 'provider["registry.terraform.io/hashicorp/aws"]'
     # The role is applied and unchanged by the move. Without its computed values the plan would update it, and that update alone would order the jobs policy
     # after the deletion.

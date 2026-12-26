@@ -7,31 +7,80 @@ base run is the chain of its features, drift and training run IDs (``training_co
 claim of that launch (``launch_claim``) records the scope it trained, the base run and the features run included, which readiness compares with the research
 request. The drift decision reads the same claims.
 
-The chain (``run_types``) reads the research record of each type from the data bucket. A type with no challenger has no chain. A type with a challenger runs
-its steps, each launched once under a run of its own (``training_contract.chain_run_id``), so a retry joins what ran:
+The chain reads the research record of each type from the data bucket. A type with no challenger has no chain. A type with a challenger runs its steps, each
+launched once under a run of its own (``training_contract.chain_run_id``):
 
 1. ``canary_deploy`` asks the serve family to deploy the challenger beside the Production model. The request is closed: the infection type and the mode canary.
    The serve preflight derives the version from the type's research record and the share and the lifetime from the job table. The deployment record
    carries the canary's expiry, and the model API serves the canary only before it.
-2. ``canary_check`` replays the challenger's offline rows against the model API, stores the report, judges it and stores its result. No person takes part.
-   The chain reads that result and goes on only for ``promote``.
+2. ``canary`` replays the challenger's offline rows against the model API, stores the report, judges it and stores its result. No person takes part.
 3. ``promote`` moves the Production alias to the challenger's version. The promote action refuses a version without a passed canary result, unless the
    registry has no Production version.
-4. ``release_online`` launches the release phase of the features family for the promoted model's set and the features run the model trained on. The phase
+4. ``release`` launches the release phase of the features family for the promoted model's set and the features run the model trained on. The phase
    (``scripts.features.online_release``) reads its own hold record (``online_hold.json``) and ends ``released`` (it loaded the held online data, once),
    ``already_released`` or ``not_held`` (the run loaded itself online, so there is nothing to release), all of which pass, or it refuses by name and the launch
    fails. It runs only after the promotion, and only when the research record names a Production version or none of the key (see the first champion below).
-   The chain reads no hold record: the Airflow launch role reads only ``research/*`` and may not list, and the features writer role may read the hold.
+   The chain reads no hold record: the Airflow launch role reads only the records under ``research/``, and the features writer role may read the hold.
 5. ``stable_deploy`` asks the serve family for a stable-only deployment (the mode stable): the serve job writes the Production version alone and reads the
-   active deployment back, so the API refreshes to the promoted version and the canary share ends. It runs only after a promotion and its release. A hold, a
-   failed check or a failed canary deploy deploys nothing more: the canary stops getting traffic at its expiry, with no later step.
-6. ``owner_notice`` tells the owner what happened: ``promoted`` only when the promotion and the rollout both ended, ``promoted_not_rolled_out`` when the
-   promotion stands but the release or the rollout failed, and ``held`` after a hold, a failed canary deploy or check, or a canary result that does not name
-   this candidate.
+   active deployment back, so the API refreshes to that version and the canary share ends.
+6. ``notice_final`` tells the owner what happened when the chain has ended. ``notice`` tells the owner once before that, only when the chain has not ended.
+
+A reply is never state. A step passed when the end record of its one launch says succeeded, whatever the launch call returned or raised, and the decision of the
+canary is the stored result, read after the check. So a lost reply, a killed task and a second run all go on from what is stored, and no step runs twice. An
+ended launch is terminal: a step that failed stays failed for the chain, and trying again needs a new research run.
+
+Every pass reads the stored records into one state (``Chain.state``) and decides everything from it, through two tables. ``POSITIONS`` gives, for the ends of
+the launches and the canary result, the outcome that the owner is told and the one step that is still to do. ``NOTICES`` gives the notice that is still to
+send. A stored state without a row is an error, never a guess. A pass launches what is to do and what it may launch, reads the state again after each launch
+and reports from the last state it read:
+
+- what failed for good: each launch whose end record says failed (but a canary step whose check stored a decision), a canary with no usable result, a refused
+  release binding and a malformed receipt. The records hold these, so every later pass and attempt reports them again, in the same words;
+- what is still to do. A chain with nothing to do is done. A step that is still to do after its launch has no record of why: the launcher refused it before
+  its claim, its reply is lost while its job runs, or its launch record cannot be read. The pass names it with what the launch said, and a later attempt
+  launches or joins it again. This is the one thing that a pass reports and no record holds, and it is reported only while the step is still to do.
+
+A record that cannot be read now may say anything: the pass names it, launches nothing more for that type and leaves the chain to a later attempt.
+
+Two passes read that state:
+
+- ``advance`` (the task ``chain``) launches the forward steps: the canary deployment and check, and after a stored ``promote`` the promotion, the release and
+  the rollout. It reads and sends no notice.
+- ``close`` (in the task ``close``, which also runs after a failed or killed ``chain`` task) ends the canary and tells the owner:
+
+  - a stored ``hold``, or a canary deployment or check that ended with no usable result: the stable deployment, which ends the canary at once, and ``held``.
+    ``held_canary_not_ended`` while that deployment has not passed;
+  - a canary step that has no end record: nothing is deployed, because the check may yet pass. ``held_canary_not_ended``, and the expiry of the canary is
+    the bound;
+  - a stored ``promote`` and a promotion with no end record: nothing is deployed, because the alias may yet move. ``promotion_unfinished``;
+  - a promotion that ended failed: the stable deployment of the version that the alias names now, and ``promotion_failed``;
+  - a promotion that passed: ``promoted`` when the rollout passed too, else ``promoted_not_rolled_out``.
+
+  A stable deployment is still to do until its launch has an end record: one that the launcher refused is launched again by a later attempt.
+
+The state of the chain decides which notice is sent, not the name of the outcome: a rollout that has not ended and one that failed are both
+``promoted_not_rolled_out``. While a step is still to do the owner gets one open notice, and another open outcome sends nothing. When none is, the owner gets
+the last notice, with or without an open one before it, and nothing follows it. A notice whose launch ended is never launched again, and one that ended failed
+is a failure for good, whether it stored its receipt or not.
+
+Both notices launch in the family ``promote``. The launcher starts the last one only after the launch of the open one has ended: while that task runs, or its
+end is not known, it refuses the last one before its claim, and the type stays unfinished for a later attempt. The promotion and the canary check are of that
+family too, so the launcher refuses the open notice while the task of one of them runs. The ``Recorder`` of the cases has no such family gate, so its cases
+show an open notice beside a promotion that still runs.
+
+The task ``close`` follows a chain that has not ended by itself, so nobody has to run the DAG again (``finish``). Each attempt closes every chain, goes on
+with the forward steps for the types that are not done and closes those once more. While a type is not done, the task raises an error that Airflow retries:
+``CLOSE_RETRIES`` times, ``CLOSE_RETRY_DELAY`` apart, which is as long as the longest canary lives. The last attempt fails and names the types, and the
+failed DAG run is the signal: the owner gets no further notice. When every chain is done and one holds a failure for good, the task fails and is not
+retried, also for a failure that the task ``chain`` reported before: every attempt would find it again.
+
+One run of ``stable_deploy`` is enough for a chain: a hold, a check with no result, a failed promotion and the rollout exclude each other for good, because the
+canary result and an end record are written once. When ``close`` itself is killed, its next attempt goes on from what is stored, and the expiry of the canary
+is the bound.
 
 First champion: when the research record names no Production version (``promotion.production_version`` is None), the type
-has nothing to run a canary beside. Steps 1 and 2 are skipped, so the chain promotes a challenger whose verdict is ``pass`` or ``pass_baseline`` (research
-chooses only such a challenger) and goes on with the release check, the rollout and the notice. This is a one-time exception to the canary rule for the first
+has nothing to run a canary beside. Steps 1 and 2 are skipped, so the chain promotes a challenger whose verdict is ``pass_baseline`` (research chooses
+only such a challenger) and goes on with the rollout and the notice. This is a one-time exception to the canary rule for the first
 champion only. A record without the key, or one that names a version, keeps the canary.
 
 The first champion also skips the release: a first deploy has no hold record, because ``feature_sets.online_action``
@@ -46,30 +95,31 @@ in its closed parameters (``training_contract.release_parameters_for``), so a re
 The release binding is checked first: a challenger (not a first champion) whose recorded features run is of the stamp form of before the run ID redesign could
 not be released, so the chain deploys nothing and promotes nothing for it, reports the refusal and tells the owner the challenger is held.
 
-One type failing never stops another type's chain. A failed promotion is not announced, because the Production alias may have moved: the failure is the signal,
-and the owner resolves it with the promotion tooling. A failed release or rollout leaves the promotion standing, is announced as such and is reported as a
-failure; a release the phase refuses fails by name and stops the rollout. ``run_types`` returns every failure; the caller fails the DAG task with them.
+One type failing never stops another type's chain. Each pass returns every failure of every type, and its caller fails the DAG task with them.
 """
 
 from __future__ import annotations
 
-import json
 import re
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass, field
+from functools import cached_property
 from typing import Any, Protocol
 
 from orchestration.training_contract import (
     BASE_RUN,
-    PROMOTION_MODELS,
+    NOTICE_KINDS,
     RESEARCH_MODELS,
     RUN_ID,
     STORED_RUN,
     chain_run_id,
+    json_object,
     model_features_run_id,
     model_label,
     model_text,
+    notice_receipt,
     release_parameters_for,
+    research_challenger,
     setting_differences,
     stored_record_key,
     trained_run_id,
@@ -77,6 +127,73 @@ from orchestration.training_contract import (
 
 Launch = Callable[[str, str, dict[str, Any]], None]
 Read = Callable[[str], bytes | None]
+Ended = Callable[[str, str], str | None]
+SUCCEEDED, FAILED = "succeeded", "failed"
+NO_RESULT = "no_result"  # the canary deployment or its check ended and left no usable result, so none will come
+STEP_TEMPLATES = {
+    "canary_deploy": "serve_deploy",
+    "canary": "canary_check",
+    "promote": "promote",
+    "release": "release_online",
+    "stable_deploy": "serve_deploy",
+    "notice": "owner_notice",
+    "notice_final": "owner_notice",
+}
+# What a chain may still have to do, by the name that a failure gives it, and the step that it launches. The stable deployment has two names: the rollout of a
+# promotion, and the deployment that ends a canary. ``advance`` launches the forward ones, and ``close`` the others and the owner notice (``NOTICES``).
+TO_DO = {
+    "canary deploy": "canary_deploy",
+    "canary check": "canary",
+    "promotion": "promote",
+    "release": "release",
+    "rollout": "stable_deploy",
+    "stable deploy": "stable_deploy",
+}
+FORWARD = ("canary deploy", "canary check", "promotion", "release", "rollout")
+CLOSING = ("stable deploy", "owner notice")
+ANY = "any"
+# Where the chain of one type stands. The columns are what is stored: the ends of the launches of the canary deployment and of the canary check, what the canary
+# came to (``promote``, ``hold``, which a canary without a usable result is too, or None while it may still get one) and the ends of the launches of the
+# promotion, the release and the stable deployment. A first champion has a canary that passed and came to ``promote`` and a release that passed. The first row
+# that matches gives the outcome that the owner is told and the step that is still to do. A row without a step is an end: no step can change the outcome any
+# more.
+POSITIONS: tuple[tuple[tuple[str | None, ...], str, str | None], ...] = (
+    ((None, ANY, None, ANY, ANY, ANY), "held_canary_not_ended", "canary deploy"),
+    ((SUCCEEDED, ANY, None, ANY, ANY, ANY), "held_canary_not_ended", "canary check"),
+    ((ANY, ANY, "hold", ANY, ANY, None), "held_canary_not_ended", "stable deploy"),
+    ((ANY, ANY, "hold", ANY, ANY, SUCCEEDED), "held", None),
+    ((ANY, ANY, "hold", ANY, ANY, FAILED), "held_canary_not_ended", None),
+    ((None, ANY, "promote", None, ANY, ANY), "promotion_unfinished", "canary deploy"),
+    ((SUCCEEDED, None, "promote", None, ANY, ANY), "promotion_unfinished", "canary check"),
+    ((ANY, ANY, "promote", None, ANY, ANY), "promotion_unfinished", "promotion"),
+    ((ANY, ANY, "promote", FAILED, ANY, None), "promotion_failed", "stable deploy"),
+    ((ANY, ANY, "promote", FAILED, ANY, ANY), "promotion_failed", None),
+    ((ANY, ANY, "promote", SUCCEEDED, ANY, SUCCEEDED), "promoted", None),
+    ((ANY, ANY, "promote", SUCCEEDED, ANY, FAILED), "promoted_not_rolled_out", None),
+    ((ANY, ANY, "promote", SUCCEEDED, FAILED, None), "promoted_not_rolled_out", None),
+    ((ANY, ANY, "promote", SUCCEEDED, None, None), "promoted_not_rolled_out", "release"),
+    ((ANY, ANY, "promote", SUCCEEDED, SUCCEEDED, None), "promoted_not_rolled_out", "rollout"),
+)
+OPEN, LAST, MALFORMED = "open", "last", "malformed"
+NOTICE_NAMES = {"notice": "the notice before the last one", "notice_final": "the last notice"}
+# What the owner is told next. The columns: whether the chain is at an end, what the receipts say (``LAST``: a notice was the last one, ``OPEN``: only an open
+# one was sent, ``MALFORMED``, None: nothing) and the ends of the launches of the open notice and of the last one. The first row that matches gives the notice
+# to launch, or None. A launch that has an end record is never launched again, and nothing follows a last notice or a malformed receipt.
+NOTICES: tuple[tuple[tuple[str | bool | None, ...], str | None], ...] = (
+    ((ANY, MALFORMED, ANY, ANY), None),
+    ((ANY, LAST, ANY, ANY), None),
+    ((True, ANY, ANY, None), "notice_final"),
+    ((False, None, None, None), "notice"),
+    ((ANY, ANY, ANY, ANY), None),
+)
+
+
+def row_of(table: Sequence[tuple[Any, ...]], stored: tuple[Any, ...]) -> tuple[Any, ...]:
+    """What the first row of ``table`` that matches the stored state gives. A state without a row is an error of the table and is never guessed."""
+    for wanted, *given in table:
+        if all(cell in (ANY, found) for cell, found in zip(wanted, stored, strict=True)):
+            return tuple(given)
+    raise LookupError(f"the promotion chain has no row for the stored state {stored}")
 
 
 class StepFailed(RuntimeError):
@@ -85,6 +202,10 @@ class StepFailed(RuntimeError):
 
 class RecordRefused(ValueError):
     """A stored record cannot be used for the chain; the message names the record and why."""
+
+
+class RecordUnreadable(RecordRefused):
+    """A stored record could not be read now. It may exist, so nothing may be concluded from it."""
 
 
 class RunStore(Protocol):
@@ -148,13 +269,18 @@ def reservation_problem(found: Mapping[str, Any] | None, run_id: str, scope: Map
     return f"the training run {run_id} of {model} is reserved by drift run {shown} for other settings ({', '.join(differs)})"
 
 
+def launch_end(store: RunStore, run_id: str, family: str) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """The claim of the run's one launch in the host ``family`` and the end record of the attempt it names, each None when it is not there."""
+    claim = launch_claim(store, run_id, family)
+    if claim is None:
+        return None, None
+    return claim, {record["event"]: record for record in store.records(run_id, family, [claim["attempt"]])}.get("end")
+
+
 def trained_claim(store: RunStore, run_id: str, family: str) -> dict[str, Any] | None:
     """The claim of the run's training launch in its model's host ``family`` (``launch_claim``) when the attempt it names ended with every acceptance check
     passed, else None (no launch, or one that failed, timed out, was cancelled or has not ended)."""
-    claim = launch_claim(store, run_id, family)
-    if claim is None:
-        return None
-    end = {record["event"]: record for record in store.records(run_id, family, [claim["attempt"]])}.get("end")
+    claim, end = launch_end(store, run_id, family)
     return claim if end is not None and end.get("outcome") == "succeeded" else None
 
 
@@ -204,16 +330,13 @@ def trained_claims(store: RunStore, base_run: str, family_of_model: Callable[[st
     return {model: trained_claim(store, trained_run_id(base_run, model), family_of_model(model)) for model in RESEARCH_MODELS}
 
 
-def parse(read: Read, key: str) -> dict[str, Any]:
-    """Read a stored record that must be a JSON object."""
+def stored_object(read: Read, key: str) -> dict[str, Any] | None:
+    """Read a stored record, which must be a JSON object, or None when the key is absent."""
     body = read(key)
     if body is None:
-        raise RecordRefused(f"{key} is not stored")
-    try:
-        document = json.loads(body)
-    except ValueError:
-        raise RecordRefused(f"{key} is not JSON") from None
-    if not isinstance(document, dict):
+        return None
+    document = json_object(body)
+    if document is None:
         raise RecordRefused(f"{key} is not a JSON object")
     return document
 
@@ -221,23 +344,22 @@ def parse(read: Read, key: str) -> dict[str, Any]:
 def research_document(read: Read, research_run: str, hai_type: str) -> tuple[str, dict[str, Any]]:
     """The key and the document of the type's research record, which must be a record of that type."""
     key = stored_record_key("research", research_run, hai_type)
-    document = parse(read, key)
+    document = stored_object(read, key)
+    if document is None:
+        raise RecordRefused(f"{key} is not stored")
     if document.get("hai_type") != hai_type:
-        raise RecordRefused(f"{key} is a record of {document.get('hai_type')}")
+        raise RecordRefused(f"{key} is a record of another type: its hai_type is not {hai_type}")
     return key, document
 
 
 def named_in(key: str, document: Mapping[str, Any]) -> tuple[str, str] | None:
-    """The model and version of the challenger in a research record, or None for a type without one. A record that does not name a promotable candidate is
-    refused."""
-    promotion = document.get("promotion")
-    challenger = promotion.get("challenger") if isinstance(promotion, dict) else None
-    if challenger is None:
-        return None
-    model, version = (challenger.get("model"), challenger.get("version")) if isinstance(challenger, dict) else (None, None)
-    if model not in PROMOTION_MODELS or not isinstance(version, str) or not version:
-        raise RecordRefused(f"{key} names a challenger that is not a promotable model and version")
-    return str(model), version
+    """The model and version of the challenger in a research record, or None for a type without one. A record that says neither is refused
+    (``training_contract.research_challenger``)."""
+    try:
+        challenger = research_challenger(document)
+    except ValueError as error:
+        raise RecordRefused(f"{key} {error}") from None
+    return None if challenger is None else (challenger["model"], challenger["version"])
 
 
 def challenger_named(read: Read, research_run: str, hai_type: str) -> tuple[str, str] | None:
@@ -272,100 +394,219 @@ def challenger_of(read: Read, research_run: str, hai_type: str) -> Challenger | 
     return Challenger(hai_type, named[0], named[1], features_run, "production_version" in promotion and promotion["production_version"] is None)
 
 
-def canary_decision(read: Read, research_run: str, challenger: Challenger) -> str:
-    """The stored decision of the type's canary check, which must name this research run, type, model and version."""
-    return stored_decision(read, research_run, challenger.hai_type, challenger.model, challenger.version)
+def canary_held(read: Read, research_run: str, hai_type: str, model: str, version: str) -> bool:
+    """True when the canary check of the candidate has stored the decision hold. False when it has stored nothing yet or the decision promote."""
+    return stored_decision(read, research_run, hai_type, model, version) == "hold"
 
 
-def stored_decision(read: Read, research_run: str, hai_type: str, model: str, version: str) -> str:
-    """The stored decision, promote or hold, of the canary check of one research run, type, model and version."""
+def stored_decision(read: Read, research_run: str, hai_type: str, model: str, version: str) -> str | None:
+    """The stored decision, promote or hold, of the canary check of one research run, type, model and version, or None when nothing is stored."""
     key = stored_record_key("canary", research_run, hai_type)
-    document = parse(read, key)
+    document = stored_object(read, key)
+    if document is None:
+        return None
     expected = {"research_run": research_run, "hai_type": hai_type, "model": model, "version": version}
-    other = {name: document.get(name) for name in expected if document.get(name) != expected[name]}
+    other = [name for name in expected if document.get(name) != expected[name]]
     if other:
-        raise RecordRefused(f"{key} is of another candidate: {other}")
+        raise RecordRefused(f"{key} is of another candidate: it differs in {', '.join(other)}")
     if document.get("decision") not in ("promote", "hold"):
-        raise RecordRefused(f"{key} holds the decision {document.get('decision')!r}, not promote or hold")
+        raise RecordRefused(f"{key} holds a decision that is not promote or hold")
     return str(document["decision"])
 
 
 @dataclass(frozen=True)
 class Steps:
-    """What the chain calls: a launch of one step under a run and a read of a stored record."""
+    """What the chain calls: a launch of one step under a run, a read of a stored record, and the end of a launch (``ended``): ``succeeded`` or ``failed`` from
+    the end record of the run's one launch, or None when it has none."""
 
     launch: Launch
     read: Read
+    ended: Ended
 
 
-def type_chain(challenger: Challenger, research_run: str, steps: Steps, failures: list[str]) -> None:
-    """Run one type's chain and append what failed to ``failures``."""
-    hai_type = challenger.hai_type
+@dataclass(frozen=True)
+class State:
+    """What the stored records of one chain say now: the outcome that the owner is told, what is still to do (the name that a failure gives a step and the
+    step: at most one step of the chain and one notice) and what failed for good. A chain with nothing to do is done: no later attempt changes it."""
 
-    def step(name: str, action: Callable[[], None]) -> bool:
+    outcome: str
+    todo: dict[str, str]
+    failed: list[str]
+
+
+@dataclass(frozen=True)
+class Chain:
+    """The chain of one type's challenger after a research run, for one attempt of a task. ``replies`` holds what the last launch of each step said in this
+    attempt. It is reported only for a step that the records still show as to do."""
+
+    challenger: Challenger
+    research_run: str
+    steps: Steps
+    replies: dict[str, str] = field(default_factory=dict)
+
+    @cached_property
+    def runs(self) -> dict[str, str]:
+        """The run of the one launch of each step."""
+        return {step: chain_run_id(self.research_run, self.challenger.hai_type, step) for step in STEP_TEMPLATES}
+
+    def ended(self, step: str) -> str | None:
+        return self.steps.ended(STEP_TEMPLATES[step], self.runs[step])
+
+    def request(self, step: str, outcome: str) -> dict[str, Any]:
+        """The closed parameters of a step's launch. A notice says ``outcome``."""
+        hai_type = self.challenger.hai_type
+        if step in ("canary_deploy", "stable_deploy"):
+            return {"hai_type": hai_type, "deploy_mode": step.removesuffix("_deploy")}
+        if step == "promote":
+            return {"hai_type": hai_type, "model_version": self.challenger.version, "promotion_mode": "promote", "mlflow": "aws"}
+        if step == "release":
+            return dict(self.release_request())
+        return {"research_run": self.research_run, "hai_type": hai_type, "mlflow": "aws", **({} if step == "canary" else {"outcome": outcome})}
+
+    def launch(self, step: str, outcome: str) -> str:
+        """Launch a step under the run of its own and return what the launch said. Only the end record of the launch says whether the step passed."""
         try:
-            action()
-        except (StepFailed, RecordRefused) as error:
-            failures.append(f"{hai_type} {name}: {error}")
-            return False
-        return True
+            self.steps.launch(STEP_TEMPLATES[step], self.runs[step], self.request(step, outcome))
+        except StepFailed as error:
+            return str(error)
+        return "its launch has no end record"
 
-    def run_of(name: str) -> str:
-        return chain_run_id(research_run, hai_type, name)
+    def release_request(self) -> dict[str, str]:
+        return {"hai_type": self.challenger.hai_type, "model": self.challenger.model, "features_run": self.challenger.features_run}
 
-    def serve(mode: str, name: str) -> Callable[[], None]:
-        return lambda: steps.launch("serve_deploy", run_of(name), {"hai_type": hai_type, "deploy_mode": mode})
-
-    outcome = "held"
-    decision: list[str] = []
-
-    def release_request() -> dict[str, str]:
-        return {"hai_type": hai_type, "model": challenger.model, "features_run": challenger.features_run}
-
-    # The research record is history and may name a features run of the stamp form, which the release takes no more (a request takes the run ID form alone).
-    # The release binding is checked before any deployment or promotion, so a challenger that could not be released is held and nothing is deployed or moved.
-    release_refused = None
-    if not challenger.first_champion:
+    def release_refused(self) -> str | None:
+        """Why the challenger's features run could not be released, or None. The research record is history and may name a features run of the stamp form, which
+        the release takes no more (a request takes the run ID form alone). A first champion launches no release."""
+        if self.challenger.first_champion:
+            return None
         try:
-            release_parameters_for(release_request())
+            release_parameters_for(self.release_request())
         except ValueError as error:
-            release_refused = error
-            failures.append(f"{hai_type} release binding: {error} ({challenger.features_run}); nothing was deployed or promoted")
+            return f"{error} ({self.challenger.features_run}); nothing was deployed or promoted"
+        return None
 
-    def canary() -> None:
-        steps.launch("canary_check", run_of("canary"), {"research_run": research_run, "hai_type": hai_type, "mlflow": "aws"})
-        decision.append(canary_decision(steps.read, research_run, challenger))
+    def canary(self, ends: Mapping[str, str | None]) -> tuple[str | None, str | None]:
+        """What the canary came to, and why a stored result cannot be used: ``promote`` or ``hold`` as stored, ``NO_RESULT``, or None while a step has no end
+        record. A record that cannot be read now raises ``StepFailed``. The end records in ``ends`` were read before the result: a check that ends between the
+        two reads then has no end here, never an end without its result."""
+        challenger = self.challenger
+        decision, reason = None, None
+        try:
+            decision = stored_decision(self.steps.read, self.research_run, challenger.hai_type, challenger.model, challenger.version)
+        except RecordUnreadable as error:
+            raise StepFailed(str(error)) from None
+        except RecordRefused as error:
+            reason = str(error)
+        return decision or (NO_RESULT if ends["canary_deploy"] == FAILED or ends["canary"] is not None else None), reason
 
-    if challenger.first_champion:
-        decision.append("promote")
-    elif release_refused is None and step("canary deploy", serve("canary", "canary_deploy")):
-        step("canary check", canary)
+    def position(self) -> tuple[str, str | None, list[str]]:
+        """Where the chain stands by what is stored (``POSITIONS``): the outcome, what is still to do and what failed for good. A launch that ended failed is
+        a failure for good, except a canary step whose check stored a decision: the stored decision counts."""
+        if (refused := self.release_refused()) is not None:
+            return "held", None, [f"release binding: {refused}"]
+        first = self.challenger.first_champion
+        ends = {step: SUCCEEDED if first and step not in ("promote", "stable_deploy") else self.ended(step) for step in dict.fromkeys(TO_DO.values())}
+        decision, reason = ("promote", None) if first else self.canary(ends)
+        failed = []
+        if decision == NO_RESULT and ends["canary_deploy"] == FAILED:
+            failed.append("canary deploy: its launch ended failed")
+        if decision == NO_RESULT and (ends["canary"] is not None or reason is not None):
+            failed.append(f"canary check: {reason or 'the check stored no result'}")
+        stored = (ends["canary_deploy"], ends["canary"], "hold" if decision == NO_RESULT else decision, ends["promote"], ends["release"], ends["stable_deploy"])
+        outcome, name = row_of(POSITIONS, stored)
+        deployment = "rollout" if ends["promote"] == SUCCEEDED else "stable deploy"
+        ended = {"promotion": ends["promote"], "release": ends["release"], deployment: ends["stable_deploy"]}
+        return outcome, name, failed + [f"{launch}: its launch ended failed" for launch, end in ended.items() if end == FAILED]
 
-    def release() -> None:
-        if challenger.first_champion:
-            return
-        steps.launch("release_online", run_of("release"), release_request())
+    def sent(self) -> list[bool]:
+        """Whether each notice with a receipt was the last one of the chain. A malformed receipt is refused."""
+        found = []
+        for kind in NOTICE_KINDS:
+            key = stored_record_key(kind, self.research_run, self.challenger.hai_type)
+            document = stored_object(self.steps.read, key)
+            try:
+                found += [] if document is None else [notice_receipt(kind, document)[1]]
+            except ValueError as error:
+                raise RecordRefused(f"{key} {error}") from None
+        return found
 
-    if decision == ["promote"]:
-        promotion = {"hai_type": hai_type, "model_version": challenger.version, "promotion_mode": "promote", "mlflow": "aws"}
-        if not step("promotion", lambda: steps.launch("promote", run_of("promote"), promotion)):
-            return
-        released = step("release", release)
-        outcome = "promoted" if released and step("rollout", serve("stable", "stable_deploy")) else "promoted_not_rolled_out"
-    notice = {"research_run": research_run, "hai_type": hai_type, "outcome": outcome, "mlflow": "aws"}
-    step("owner notice", lambda: steps.launch("owner_notice", run_of("notice"), notice))
+    def notices(self, ended: bool) -> tuple[str | None, list[str]]:
+        """What the owner is told next by what is stored (``NOTICES``), for a chain that is at an end or not: the notice to launch, or None, and what failed
+        for good. A notice whose launch ended failed stays a failure, whatever its receipt and the other notice say."""
+        ends = {kind: self.ended(kind) for kind in NOTICE_KINDS}
+        failed = [f"owner notice: {NOTICE_NAMES[kind]} failed: its launch ended failed" for kind in NOTICE_KINDS if ends[kind] == FAILED]
+        try:
+            sent = self.sent()
+            told = LAST if any(sent) else OPEN if sent else None
+        except RecordUnreadable as error:
+            raise StepFailed(str(error)) from None
+        except RecordRefused as error:
+            told, failed = MALFORMED, [f"owner notice: {error}", *failed]
+        return row_of(NOTICES, (ended, told, ends["notice"], ends["notice_final"]))[0], failed
+
+    def state(self, notices: bool) -> State:
+        """Read what is stored. The task ``chain`` reads no notice: it launches none and reports none."""
+        outcome, name, failed = self.position()
+        todo = {} if name is None else {name: TO_DO[name]}
+        if not notices:
+            return State(outcome, todo, failed)
+        notice, more = self.notices(name is None)
+        return State(outcome, todo if notice is None else {**todo, "owner notice": notice}, failed + more)
+
+    def settle(self, allowed: Collection[str]) -> tuple[list[str], bool]:
+        """One pass. Launch the steps that the stored records ask for and that the pass may launch, each one once, and read the records again after each
+        launch. Return what failed and whether the chain is done, both read from the records after the last launch. A step that the records still show as to
+        do after its launch has no record of why: it is named with what its launch said in this attempt. A record that cannot be read now ends the pass, and
+        the chain stays open for a later attempt."""
+        tried: set[str] = set()
+        try:
+            while True:
+                state = self.state("owner notice" in allowed)
+                name = next((name for name in state.todo if name in allowed and name not in tried), None)
+                if name is None:
+                    return [*state.failed, *(f"{name}: {self.replies[name]}" for name in state.todo if name in self.replies)], not state.todo
+                tried.add(name)
+                self.replies[name] = self.launch(state.todo[name], state.outcome)
+        except StepFailed as error:
+            return [f"stored state: {error}"], False
 
 
-def run_types(research_run: str, hai_types: Sequence[str], *, launch: Launch, read: Read) -> list[str]:
-    """Run the chain of each listed type that has a challenger and return every failure, in order. The types run one after the other, each isolated."""
-    failures: list[str] = []
-    steps = Steps(launch, read)
+def attempt(research_run: str, hai_types: Sequence[str], steps: Steps, passes: Sequence[Collection[str]]) -> tuple[list[str], list[str]]:
+    """Run the passes over the chain of each listed type that has a challenger, each type isolated: the first pass for every type, then the others for each type
+    that has something left to do. Return every failure and the types that a later attempt may still end, both in the order of the types, as the last pass of
+    each type read them from the stored records (``Chain.settle``). A malformed research record stays as it is, and one that cannot be read now is left for a
+    later attempt."""
+    found: dict[str, tuple[list[str], bool]] = {}
+    chains: dict[str, Chain] = {}
     for hai_type in hai_types:
         try:
-            challenger = challenger_of(read, research_run, hai_type)
+            challenger = challenger_of(steps.read, research_run, hai_type)
         except RecordRefused as error:
-            failures.append(f"{hai_type} research record: {error}")
+            found[hai_type] = [f"research record: {error}"], not isinstance(error, RecordUnreadable)
             continue
         if challenger is not None:
-            type_chain(challenger, research_run, steps, failures)
-    return failures
+            chains[hai_type] = Chain(challenger, research_run, steps)
+            found[hai_type] = chains[hai_type].settle(passes[0])
+    for hai_type, chain in chains.items():
+        for later in passes[1:] if not found[hai_type][1] else ():
+            found[hai_type] = chain.settle(later)
+    return [f"{hai_type} {line}" for hai_type, (lines, _) in found.items() for line in lines], [hai_type for hai_type, (_, done) in found.items() if not done]
+
+
+def advance(research_run: str, hai_types: Sequence[str], steps: Steps) -> list[str]:
+    """Launch the forward steps of every listed type's chain that the records allow, and return every failure of the steps of the chain that the records hold
+    after that."""
+    return attempt(research_run, hai_types, steps, [FORWARD])[0]
+
+
+def close(research_run: str, hai_types: Sequence[str], steps: Steps) -> tuple[list[str], list[str]]:
+    """End every listed type's chain (the canary and the owner notice) by what is stored, and return every failure that the records hold after that and the
+    types whose chain has not ended."""
+    return attempt(research_run, hai_types, steps, [CLOSING])
+
+
+def finish(research_run: str, hai_types: Sequence[str], steps: Steps) -> tuple[list[str], list[str]]:
+    """One attempt of the task ``close``: close every listed type's chain, then go on with each one that has not ended (the forward pass joins a launch that
+    still runs and launches what is left) and close it once more. Every type is closed first, so no canary and no notice waits for the steps of another type.
+    Return the failures and the types whose chain still has not ended, as the last pass of each type read them from the stored records."""
+    return attempt(research_run, hai_types, steps, [CLOSING, FORWARD, CLOSING])

@@ -264,20 +264,23 @@ def bounded(comparison: Callable[[], dict[str, Any]]) -> dict[str, Any]:
         raise JobFailure("research_rows_differ", str(error)) from None
 
 
-def candidate_of(store: Any, name: str, model: str, parent: Any) -> dict[str, Any]:
-    """Describe the version a model's run registered: the verdict of its promotion check, its holdout RMSE and the MLflow run it came from."""
+def candidate_of(store: Any, name: str, model: str, parent: Any, production: str | None) -> dict[str, Any]:
+    """Describe the version a model's run registered: the verdict of its promotion check, the version it was judged against (``champion``), its holdout RMSE
+    and the MLflow run it came from. It is eligible only when it passed against the version that production names now (``production``)."""
     versions = [item for item in registry.versions_of(store, name) if item.run_id == parent.info.run_id]
     rmse = parent.data.metrics.get(f"comparison_rmse.{MODEL_SLOT[model]}")
     if len(versions) != 1:
-        return {"model": model, "version": None, "verdict": "missing_version", "rmse": rmse, "eligible": False, "source_run": parent.info.run_id}
-    verdict = str(versions[0].tags.get("promotion_verdict", "none"))
+        missing = {"version": None, "verdict": "missing_version", "champion": None}
+        return {"model": model, **missing, "rmse": rmse, "eligible": False, "source_run": parent.info.run_id}
+    verdict, champion = registry.result_of(versions[0]) or ("none", None)
     return {
         "model": model,
         "version": str(versions[0].version),
         "source_run": parent.info.run_id,
         "verdict": verdict,
+        "champion": champion,
         "rmse": rmse,
-        "eligible": verdict in promotion.REFERENCES.values() and rmse is not None,
+        "eligible": verdict in promotion.REFERENCES.values() and champion == (production or registry.NO_CHAMPION) and rmse is not None,
     }
 
 
@@ -312,8 +315,9 @@ def research_type(store: Any, parameters: Mapping[str, Any], hai_type: str, run:
             lambda: research_tests.rq4_regularized_compare(regularized["reduced"], regularized["full"], settings, seed, Deadline.after(allowance))
         )
     name = contract["registered_models"][hai_type]
-    production = registry.champion(store, name)
-    candidates = [candidate_of(store, name, model, parents[model]) for model in NEEDED]
+    champion = registry.champion(store, name)
+    production = None if champion is None else str(champion.version)
+    candidates = [candidate_of(store, name, model, parents[model], production) for model in NEEDED]
     if len({parents[model].data.metrics.get("comparison_holdout_rows") for model in NEEDED}) != 1:
         raise JobFailure("research_holdouts_differ", f"the {hai_type} runs of {', '.join(NEEDED)} scored holdouts of other sizes")
     holdouts = {model: holdout_of(store, parents[model], model) for model in NEEDED}
@@ -336,7 +340,7 @@ def research_type(store: Any, parameters: Mapping[str, Any], hai_type: str, run:
         "seen_only_comparison": seen_only,
         "promotion": {
             "registered_model": name,
-            "production_version": None if production is None else str(production.version),
+            "production_version": production,
             "candidates": candidates,
             "challenger": None if winner is None else {key: winner[key] for key in ("model", "version", "verdict", "source_run")},
             "challenger_predictions": None if winner is None else holdouts[winner["model"]][1],

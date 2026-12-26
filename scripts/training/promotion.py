@@ -10,7 +10,9 @@ With no champion, the reference is the intercept + CMI baseline fitted on the tr
 reference column of the same rows, and only conditions 1 and 2 apply: there is no production model whose hospital groups could regress. A pass is
 ``pass_baseline``, which makes a version promotable only while no champion exists.
 
-The rule reads comparison rows only. The promotion check and the promote action call the same function on the same written rows.
+The rule reads comparison rows only. The promotion check applies it in memory and again to the rows it wrote, and tags the version with one result:
+the verdict, the champion of the comparison and the hash of the comparison record (``registry.result_text``). The promote action does not apply the rule
+again: it reads that tag and refuses a verdict against another champion.
 """
 
 from __future__ import annotations

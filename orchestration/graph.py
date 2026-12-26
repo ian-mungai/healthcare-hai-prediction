@@ -6,10 +6,11 @@ against plain graphs and inside the pinned Airflow image against real DAG object
 Rules: no setup or teardown task; ``release_run`` is the only leaf; no cycle; exactly the section 5 tasks; each work
 task's upstream set follows the section 5 order with the default ``all_success`` rule; ``run_record``,
 ``catalog_release``, ``final_gate`` and ``release_run`` have the section 5 trigger rules and upstream sets. The DAGs of one job (``COLLAPSED_DAGS``) are
-the four tasks preflight, job, evidence and gate, the gate is the only leaf and it runs after a failure.
+the four tasks preflight, job, evidence and gate, the gate is the only leaf and it runs after a failure. A DAG of ``DEPLOYS`` has one more task between the
+evidence and the gate: the job that deploys what the first job changed.
 A DAG of ``TRIGGERS`` adds one trigger task per DAG it starts (the base DAG its six model DAGs, a model DAG the drift check of its set), each behind the gate
 only, and those tasks are its leaves instead of the gate.
-The research DAG (``RESEARCH_DAGS``) is ready, research, chain and the gate, which runs after a failure too and is its only leaf.
+The research DAG (``RESEARCH_DAGS``) is ready, research, chain, close and the gate. Close and the gate run after a failure too, and the gate is its only leaf.
 The first DAG and the bronze DAG (``FIRST_CHAINS``) are each one chain of their own tasks, in the order of the dict: the last task is the only leaf, every task
 follows only the one before it, and every task runs under ``all_success`` but the first DAG's gate, which runs after a failure too.
 """
@@ -29,6 +30,7 @@ from orchestration.training_contract import (
     MODEL_LABELS,
     MODELS,
     RESEARCH_MODELS,
+    STABLE_DEPLOY_TASK,
     TRAINING_SLOTS,
     TRAINING_STEPS,
     features_dag_display_name,
@@ -94,6 +96,8 @@ COLLAPSED_UPSTREAM = {
     "evidence": frozenset({"job"}),
     "gate": frozenset({"evidence"}),
 }
+# The one-job DAGs whose gate also waits for a deployment that follows the evidence of the first job (``dag_runtime.build_job_chain``).
+DEPLOYS = {"model_promotion_dag": STABLE_DEPLOY_TASK}
 PIPELINE_CHAINS = {
     "training_dag": TRAINING_STEPS,
 }
@@ -106,9 +110,16 @@ CHAIN_TRIGGERS = {"training_dag": ("research_request", "trigger_research")}
 # The pipeline chains that also start the catalog after their release: one more leaf, directly behind the release, that nothing follows.
 CHAIN_STARTS = {"training_dag": "start_metadata"}
 # The research DAG: ready (skips until m1, m2, m4 and m6 have trained on the base run), research (the one job), chain (the promotion chain of each type with a
-# challenger) and the gate, which runs after a failure too and is the only leaf.
+# challenger), close (ends each chain by what is stored) and the gate. Close and the gate run after a failure too, and the gate is the only leaf.
 RESEARCH_DAGS = frozenset({"research_dag"})
-RESEARCH_UPSTREAM = {"ready": frozenset(), "research": frozenset({"ready"}), "chain": frozenset({"research"}), "gate": frozenset({"chain"})}
+RESEARCH_UPSTREAM = {
+    "ready": frozenset(),
+    "research": frozenset({"ready"}),
+    "chain": frozenset({"research"}),
+    "close": frozenset({"chain"}),
+    "gate": frozenset({"close"}),
+}
+RESEARCH_RULES = {"close": "all_done", "gate": "all_done"}
 # The first DAG (check, ingestion, the code binding, bronze, silver, gold, the features base, the wait for every model's route, then the gate that runs after a
 # failure too) and the bronze DAG (stage, inventory, load): one chain each, which the last task ends. The first DAG's name is a literal here, as in
 # its file; a case keeps it equal to ``training_contract.PIPELINE_DAG``.
@@ -129,9 +140,11 @@ def requirements(dag_id: str) -> tuple[dict[str, frozenset[str]], dict[str, str]
         chain = FIRST_CHAINS[dag_id]
         return {name: frozenset({chain[index - 1]} if index else ()) for index, name in enumerate(chain)}, FIRST_RULES[dag_id]
     if dag_id in RESEARCH_DAGS:
-        return RESEARCH_UPSTREAM, {"gate": "all_done"}
+        return RESEARCH_UPSTREAM, RESEARCH_RULES
     if dag_id in COLLAPSED_DAGS:
-        return {**COLLAPSED_UPSTREAM, **{name: frozenset({"gate"}) for name in TRIGGERS.get(dag_id, ())}}, {"gate": "all_done"}
+        deploy = DEPLOYS.get(dag_id)
+        deployed = {} if deploy is None else {deploy: COLLAPSED_UPSTREAM["gate"], "gate": frozenset({deploy})}
+        return {**COLLAPSED_UPSTREAM, **deployed, **{name: frozenset({"gate"}) for name in TRIGGERS.get(dag_id, ())}}, {"gate": "all_done"}
     chain = PIPELINE_CHAINS[dag_id]
     upstream = {chain[0]: frozenset(), **{name: frozenset({chain[index - 1]}) for index, name in enumerate(chain) if index}}
     upstream.update({"catalog_release": frozenset(chain), "final_gate": frozenset((*chain, "catalog_release")), "release_run": frozenset({"final_gate"})})

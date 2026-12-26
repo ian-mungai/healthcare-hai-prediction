@@ -1,4 +1,8 @@
-"""Promote or restore an explicitly approved model version through the direct ECS launch library."""
+"""Promote or restore an explicitly approved model version through the direct ECS launch library, then deploy it.
+
+The promote job moves the Production alias. The task ``stable_deploy`` then deploys the version that the alias names, alone, so that the model API serves it.
+The DAG run fails when either job fails.
+"""
 
 from __future__ import annotations
 
@@ -22,4 +26,4 @@ with DAG(
     },
     default_args={"retries": 0},
 ) as dag:
-    build_job_chain("promote", family="promote")
+    build_job_chain("promote", family="promote", deploys=True)

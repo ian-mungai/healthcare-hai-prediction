@@ -9,8 +9,9 @@ environment), the launch library and ``BrokerlessEcsRunTaskOperator`` on the rea
 
 Only the cloud is replaced. ``aws_http_bridge.AwsBridge`` serves the existing fakes (``Rig`` of ``airflow_mode_cases``: the fake ECS with the host task
 definition revisions, the Logs, SSM and S3 objects of the staged inputs and the launch records) on loopback, and ``AWS_ENDPOINT_URL`` points every boto3
-client at it, with fake credentials. Three more substitutions, each named in the report: the free space of the scratch volume (the host volume is not in the
-container), a staged input that is not there yet is waited for one second instead of ten minutes, and the fake task ends at its first status read.
+client at it, with fake credentials. Four more substitutions, each named in the report: the free space of the scratch volume (the host volume is not in the
+container), a staged input that is not there yet is waited for one second instead of ten minutes, a task that Airflow retries waits one second for its next
+attempt, and the fake task ends at its first status read.
 
 ``main`` prints one line ``REAL_IMAGE_DAGS <json>`` with one entry per scenario. A scenario fails with the first expectation it breaks, and the others still
 run, so one run lists every fault. ``scripts/orchestration/run_real_image_dags_e2e.py`` records the report.
@@ -31,7 +32,7 @@ import time
 import traceback
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Literal, TypedDict
@@ -45,6 +46,7 @@ SUBSTITUTIONS = (
     "the bridge checks the SigV4 credential scope and the request rules of the bundled service models, not the signature, IAM policy or quotas",
     "the free space of the scratch volume: shutil.disk_usage answers 400 GiB, because the host's scratch volume is not in the container",
     "airflow_steps.UNAVAILABLE_SECONDS is 1 second: a staged input that is not there yet is waited for one second, not ten minutes",
+    "the wait between two attempts of a task that Airflow retries is 1 second, not the delay the DAG names; the number of retries is the DAG's",
     "the layer acceptance report (orchestration/layer_report.py): its listing, closing evidence and acceptance functions are replaced by the stand-ins of the "
     "airflow_mode_cases rig, because they read the S3 object versions and the ECS hosts, which the bridge does not model, and the staged code archive, which "
     "the rig does not stage",
@@ -214,6 +216,7 @@ class Observer:
         "reserve_training_runs",
         "publication_problems",
         "research_chain_step",
+        "research_close_step",
     )
 
     def __init__(self) -> None:
@@ -338,6 +341,7 @@ def run_step(bag: Any, rig: Any, step: Step, scratch: str) -> dict[str, Any]:
     observer = Observer()
     dag = bag.get_dag(step.dag_id)
     require(dag is not None, f"{step.dag_id} is not in the DAG folder")
+    repeating = [task for task in dag.tasks if task.retries]
     with make_bridge(rig) as bridge, contextlib.ExitStack() as served:
         environment = launch_environment(rig, bridge.endpoint, scratch) | dict(step.environment)
         if step.prepare is not None:
@@ -378,7 +382,10 @@ def run_step(bag: Any, rig: Any, step: Step, scratch: str) -> dict[str, Any]:
             ),
             observer.watching(),
             planted(step.plant),
+            contextlib.ExitStack() as delays,
         ):
+            for task in repeating:  # the retries stay as shipped, and the wait between two attempts is a second
+                delays.enter_context(mock.patch.object(task, "retry_delay", timedelta(seconds=1)))
             run = dag.test(run_conf=dict(step.params))
         states = states_of(run)
         run_state = str(getattr(run.state, "value", run.state))
@@ -881,12 +888,23 @@ def cases_catalog() -> dict[str, Scenario]:
         "deploy_mode": "canary",
         "candidate_version": challenger["version"],
         "percent": 10,
-        "canary_ttl_hours": 24,  # the lifetime the job table fixes: the serve job gives the canary an expiry after it
+        "canary_ttl_hours": 2,  # the lifetime the job table fixes: the serve job gives the canary an expiry after it
         "research_run": c.SERVE_RESEARCH,
     }
 
     def job_states(*, failed: tuple[str, ...] = ()) -> dict[str, str]:
         return {name: "failed" if name in failed else DONE_STATE for name in chain}
+
+    def promoted_and_deployed(rig: Any, facts: dict[str, Any]) -> None:
+        """The promotion and then the stable deployment, each in its own family and under the run of the DAG run, both with a success record."""
+        families = [rig.bound[family(job)] for job in ("promote", "serve")]
+        require(facts["task_definitions"] == families, f"the promotion DAG sent {facts['task_definitions']}, not {families}")
+        deployed = rig.environment(rig.tasks_started() - 1)
+        serving_request_is(stable_request)(deployed)
+        serving_request_is_bound(rig, c.PROMOTE_RUN, deployed)
+        for job in ("promote", "serve"):
+            end = rig.end(c.PROMOTE_RUN, job)
+            require(end is not None and end["outcome"] == "succeeded", f"{job} of {c.PROMOTE_RUN} has no success record: {end}")
 
     bound: dict[str, dict[str, bytes]] = {}
 
@@ -1267,7 +1285,13 @@ def cases_catalog() -> dict[str, Scenario]:
             # The quiet run above reserves nothing, so the training run is started as a drift run that trains starts it: its decision reserves the run first.
             # A training run that names no base run starts neither the research nor the catalog; the automatic route names its base (drift DAG).
             training_step(train_params, skipped=("trigger_research", "start_metadata"), prepare=reserved(train_params)),
-            Step("model_promotion_dag", dict(c.PROMOTE_PARAMS), 1, family("promote"), job_states()),
+            Step(
+                "model_promotion_dag",
+                dict(c.PROMOTE_PARAMS),
+                2,
+                states={**job_states(), training.STABLE_DEPLOY_TASK: DONE_STATE},
+                check=promoted_and_deployed,
+            ),
             Step("serving_deploy_dag", dict(c.SERVE_FORM), 1, family("serve"), job_states(), sent=serving_request_is(stable_request)),
             Step("drift_live_check_dag", dict(c.LIVE_PARAMS), 1, family("drift"), job_states(), prepare=lambda rig: rig.stage_runs(c.LIVE_RUN)),
             Step("ingestion_dag", {"run_id": c.PUBLISHER_RUN, "mode": "real"}, 1, family("publisher"), job_states()),
@@ -1334,7 +1358,7 @@ def cases_catalog() -> dict[str, Scenario]:
         first = rig.tasks_started() - facts["run_task_calls"]
         environments = [rig.environment(first + index) for index in range(4)]
         found = [item["serve"] if "serve" in item else item["promote"] for item in environments]
-        runs = [research, *(training.chain_run_id(research, "HAI_1", step) for step in ("promote", "stable_deploy", "notice"))]
+        runs = [research, *(training.chain_run_id(research, "HAI_1", step) for step in ("promote", "stable_deploy", "notice_final"))]
         require([item["RUN_ID"] for item in found] == runs, f"the chain ran under {[item['RUN_ID'] for item in found]}, not {runs}")
         phases = [item.get("PHASE") for item in found]
         require(phases == ["research", "promote", None, "notify"], f"the chain ran the phases {phases}")
@@ -1382,7 +1406,7 @@ def cases_catalog() -> dict[str, Scenario]:
         found = [item["serve"] if "serve" in item else item["feast"] if "feast" in item else item["promote"] for item in environments]
         runs = [
             research,
-            *(training.chain_run_id(research, "HAI_1", step) for step in ("canary_deploy", "canary", "promote", "release", "stable_deploy", "notice")),
+            *(training.chain_run_id(research, "HAI_1", step) for step in ("canary_deploy", "canary", "promote", "release", "stable_deploy", "notice_final")),
         ]
         require([item["RUN_ID"] for item in found] == runs, f"the chain ran under {[item['RUN_ID'] for item in found]}, not {runs}")
         require([item.get("PHASE") for item in found] == ["research", None, "canary", "promote", None, None, "notify"], f"the chain ran {found}")
@@ -1407,6 +1431,43 @@ def cases_catalog() -> dict[str, Scenario]:
         notice = json.loads(found[5]["TRAINING_PARAMETERS"])
         require(notice["outcome"] == "promoted_not_rolled_out", f"the owner was told {notice['outcome']}")
 
+    def promotion_refused(times: int) -> Callable[[Any], None]:
+        """Refuse the next ``times`` writes that bind the promotion's run to its code, so the promotion does not start and its chain has not ended."""
+        key = c.RUN_KEY.format(run=training.chain_run_id(research, "HAI_1", "promote"), name="code_run.json")
+
+        def prepare(rig: Any) -> None:
+            from botocore.exceptions import ClientError
+
+            stage_research(rig)
+            vars(rig.stage).pop("put_object", None)
+            write, left = rig.stage.put_object, [None] * times
+
+            def put_object(**arguments: Any) -> Any:
+                if arguments["Key"] == key and left:
+                    left.pop()
+                    raise ClientError({"Error": {"Code": "AccessDenied", "Message": "refused by the case"}}, "PutObject")
+                return write(**arguments)
+
+            rig.stage.put_object = put_object
+
+        return prepare
+
+    def malformed_last_receipt(rig: Any) -> None:
+        rig.stage.objects[training.record_key("notice_final", research, "HAI_1")] = b"{"
+
+    def close_attempts(attempts: int, error: str, outcomes: Sequence[str]) -> Callable[[Any, dict[str, Any]], None]:
+        """``attempts`` attempts of the task ``close`` failed, each with ``error``, and the run sent the owner notices ``outcomes``."""
+
+        def check(rig: Any, facts: dict[str, Any]) -> None:
+            failed = [text for text in facts["errors"] if text.startswith("research_close_step:")]
+            require(len(failed) == attempts and all(error in text for text in failed), f"{len(failed)} attempts of the task close failed: {failed}")
+            first = rig.tasks_started() - facts["run_task_calls"]
+            tasks = [rig.environment(first + index).get("promote", {}) for index in range(facts["run_task_calls"])]
+            told = [json.loads(task["TRAINING_PARAMETERS"])["outcome"] for task in tasks if task.get("PHASE") == "notify"]
+            require(told == list(outcomes), f"the owner was told {told}, not {list(outcomes)}")
+
+        return check
+
     def research_started(rig: Any) -> None:
         found = triggered_confs("research_dag", research_trigger_run(trigger_run))
         require(found == [research_conf(trigger_base, trigger_types)], f"the training run started the research runs {found}")
@@ -1416,11 +1477,12 @@ def cases_catalog() -> dict[str, Scenario]:
 
     trigger_base, trigger_types = c.SERVE_BASE, list(c.TRAIN_PARAMS["hai_types"])
     trigger_run = training.trained_run_id(trigger_base, "m4")
-    waiting = {"ready": "skipped", "research": "skipped", "chain": "skipped", "gate": DONE_STATE}
+    waiting = {"ready": "skipped", "research": "skipped", "chain": "skipped", "close": "skipped", "gate": DONE_STATE}
 
     def release_refused(starts: int, **changes: Any) -> Step:
-        """A research run with a Production model whose release phase refuses: the chain fails closed by name (the run fails at the chain and the gate)."""
-        states = {"ready": DONE_STATE, "research": DONE_STATE, "chain": "failed", "gate": "failed"}
+        """A research run with a Production model whose release phase refuses: the chain fails closed by name (the run fails at the chain, at the task
+        close, which reads the end record of the release, and at the gate) and tells the owner."""
+        states = {"ready": DONE_STATE, "research": DONE_STATE, "chain": "failed", "close": "failed", "gate": "failed"}
         return Step("research_dag", research_params, starts, states=states, run_state="failed", reason="HAI_1 release:", **changes)
 
     research_cases = (
@@ -1454,6 +1516,44 @@ def cases_catalog() -> dict[str, Scenario]:
             make_rig,
         ),
         Scenario(
+            "research_dag_repeats_its_close_task_until_the_promotion_has_ended",
+            (
+                bind_step,
+                *(trained(model) for model in training.RESEARCH_MODELS),
+                # The promotion never starts: every retry of the task close is used, and the last attempt names the type. The owner has the open notice alone.
+                Step(
+                    "research_dag",
+                    research_params,
+                    4,
+                    states={"ready": DONE_STATE, "research": DONE_STATE, "chain": "failed", "close": "failed", "gate": "failed"},
+                    run_state="failed",
+                    prepare=promotion_refused(99),
+                    check=close_attempts(training.CLOSE_RETRIES + 1, "RuntimeError: the promotion of HAI_1 has not ended", ["promotion_unfinished"]),
+                ),
+                # The promotion starts on the second attempt of the task close, which ends the chain and sends the last notice.
+                Step(
+                    "research_dag",
+                    research_params,
+                    4,
+                    states={"ready": DONE_STATE, "research": DONE_STATE, "chain": "failed", "close": DONE_STATE, "gate": "failed"},
+                    run_state="failed",
+                    prepare=promotion_refused(2),
+                    check=close_attempts(1, "RuntimeError: the promotion of HAI_1 has not ended", ["promoted"]),
+                ),
+                # A failure that every attempt would find again: the task close fails on its first attempt and does not repeat.
+                Step(
+                    "research_dag",
+                    research_params,
+                    0,
+                    states={"ready": DONE_STATE, "research": DONE_STATE, "chain": DONE_STATE, "close": "failed", "gate": "failed"},
+                    run_state="failed",
+                    prepare=malformed_last_receipt,
+                    check=close_attempts(1, "ChainFailed: the promotion chain did not close: HAI_1 owner notice", []),
+                ),
+            ),
+            make_rig,
+        ),
+        Scenario(
             "training_dag_starts_the_research_for_its_base",
             (
                 training_step(
@@ -1479,7 +1579,7 @@ def cases_catalog() -> dict[str, Scenario]:
                     "research_dag",
                     {**research_params, "mlflow": "local"},
                     0,
-                    states={"ready": "failed", "research": "upstream_failed", "chain": "upstream_failed", "gate": "failed"},
+                    states={"ready": "failed", "research": "upstream_failed", "chain": "upstream_failed", "close": "skipped", "gate": "failed"},
                     run_state="failed",
                 ),
             ),

@@ -107,12 +107,12 @@ def bronze_notice(files: list[str], skipped: list[dict[str, str]]) -> dict[str, 
     return bucket.published[0]
 
 
-def promotion_notice(outcome: str, **arguments: Any) -> dict[str, str]:
-    """The notice of one promotion outcome for the first infection type."""
+def promotion_notice(outcome: str, final: bool = True, **arguments: Any) -> dict[str, str]:
+    """The notice of one promotion outcome for the first infection type, the last one of its chain unless ``final`` is false."""
     bucket = Bucket()
     record = {"promotion": {"challenger": {"model": "m2", "version": 4}, "production_version": "3"}}
     detail = auto_promotion.notice_detail(record, {"failed": ["within_time_limit"]}, outcome)
-    auto_promotion.notify(bucket, TOPIC, "HAI_1", outcome, detail, **arguments)
+    auto_promotion.notify(bucket, TOPIC, "HAI_1", outcome, detail, final=final, **arguments)
     return bucket.published[0]
 
 
@@ -145,9 +145,10 @@ def test_a_notice_of_both_kinds_says_both_in_the_subject_and_the_body() -> None:
     check("a__1__x" in body and TABLE in body, body)
 
 
+@pytest.mark.parametrize("final", [True, False], ids=["last", "open"])
 @pytest.mark.parametrize("outcome", training_contract.PROMOTION_OUTCOMES)
-def test_every_promotion_notice_has_the_shape_and_the_names_of_the_type(outcome: str) -> None:
-    sent = promotion_notice(outcome, run=RESEARCH)
+def test_every_promotion_notice_has_the_shape_and_the_names_of_the_type(outcome: str, final: bool) -> None:
+    sent = promotion_notice(outcome, final, run=RESEARCH)
     subject, body = sent["Subject"], sent["Message"]
     check(sent["TopicArn"] == TOPIC, "the topic changed")
     check(not problems_with(subject, body), f"{problems_with(subject, body)}\n{subject}\n{body}")
@@ -156,10 +157,11 @@ def test_every_promotion_notice_has_the_shape_and_the_names_of_the_type(outcome:
     check(stamped_within_a_minute(body), f"the time is not the time of the send:\n{body}")
 
 
-def test_the_subjects_of_the_four_outcomes_differ_and_say_what_happened() -> None:
+def test_the_subjects_of_the_outcomes_differ_and_say_what_happened() -> None:
     subjects = {outcome: promotion_notice(outcome)["Subject"] for outcome in training_contract.PROMOTION_OUTCOMES}
-    check(len(set(subjects.values())) == 4, f"{subjects}")
-    check("not rolled out" in subjects["promoted_not_rolled_out"] and "rolled back" in subjects["rolled_back"], f"{subjects}")
+    check(len(set(subjects.values())) == len(training_contract.PROMOTION_OUTCOMES), f"{subjects}")
+    check("not finished" in subjects["promotion_unfinished"] and "failed" in subjects["promotion_failed"], f"{subjects}")
+    check("not rolled out" in subjects["promoted_not_rolled_out"] and "canary not ended" in subjects["held_canary_not_ended"], f"{subjects}")
     check("held" in subjects["held"] and "rolled" not in subjects["promoted"], f"{subjects}")
 
 
@@ -250,7 +252,7 @@ def test_every_python_subject_follows_the_subject_rule(outcome: str) -> None:
 
 def test_a_long_promotion_detail_is_cut_before_it_is_rendered_and_the_body_stays_under_the_cap() -> None:
     bucket = Bucket()
-    auto_promotion.notify(bucket, TOPIC, "HAI_1", "held", "x" * 262_144, run=RESEARCH)
+    auto_promotion.notify(bucket, TOPIC, "HAI_1", "held", "x" * 262_144, run=RESEARCH, final=True)
     body = bucket.published[0]["Message"]
     check(len(body.encode()) <= BODY_LIMIT, f"the body has {len(body.encode())} bytes")
     check(len(body.encode()) < 5_000, "the detail kept more than its 1000 characters")
@@ -267,16 +269,7 @@ def test_a_separator_in_a_file_or_table_name_adds_no_line_and_no_block_header() 
     check("prefix What happened: Where to look: FAKE end" in body, "the name was not kept as one line")
 
 
-ROLLED_BACK_RECORD = {"promotion": {"challenger": {"model": "m2", "version": 4}, "production_version": "3"}}
-
-
-@pytest.mark.parametrize("canary", [{"failed": []}, {"failed": ["within_time_limit"]}, None])
-def test_a_rollback_says_it_was_reversed_whatever_the_canary_said(canary: dict[str, Any] | None) -> None:
-    text = auto_promotion.notice_detail(ROLLED_BACK_RECORD, canary, "rolled_back")
-    check("reversed" in text and "promotion record" in text and "Elastic Net (m2) version 4" in text, text)
-    check("stays a challenger" not in text and "canary passed" not in text and "canary failed" not in text, f"a hold reason in a rollback: {text}")
-    body = promotion_notice("rolled_back")["Message"]
-    check("stays a challenger" not in body and "was rolled back." in body, body)
+CHALLENGER_RECORD = {"promotion": {"challenger": {"model": "m2", "version": 4}, "production_version": "3"}}
 
 
 def canary_check_keys() -> set[str]:
@@ -317,10 +310,10 @@ def test_every_canary_check_key_has_a_display_name_and_every_name_has_a_key() ->
 
 @pytest.mark.parametrize("key", sorted(canary_check_keys()))
 def test_a_held_notice_shows_each_failed_check_by_its_name_with_the_key_beside_it(key: str) -> None:
-    text = auto_promotion.notice_detail(ROLLED_BACK_RECORD, {"failed": [key]}, "held")
+    text = auto_promotion.notice_detail(CHALLENGER_RECORD, {"failed": [key]}, "held")
     check(f"{auto_promotion.CHECK_NAMES[key]} ({key})" in text, text)
     check(not re.search(rf"(?<!\(){key}\b", text), f"the key stands without its name: {text}")
-    two = auto_promotion.notice_detail(ROLLED_BACK_RECORD, {"failed": [key, "canary_version"]}, "held")
+    two = auto_promotion.notice_detail(CHALLENGER_RECORD, {"failed": [key, "canary_version"]}, "held")
     check(two.count("(") >= 2, two)
 
 

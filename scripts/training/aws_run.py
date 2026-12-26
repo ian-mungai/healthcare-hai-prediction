@@ -25,7 +25,8 @@ The task definition chains three containers on one shared ``/workspace``. A fetc
   the registry version with the result on a pass and stores ``canary_<type>.json`` once. A replay that stopped or failed a check is a stored hold, not a
   failed phase. ``TRAINING_PARAMETERS`` names the research run and the type (``training_contract.chain_parameters_for``).
 - ``notify`` (training image, a separate task of the promote family): publishes the outcome of one type's challenger to the alerts topic
-  ``ALERTS_TOPIC_ARN`` and stores ``notice_<type>.json`` once. It moves no alias and tags nothing.
+  ``ALERTS_TOPIC_ARN``. The run ``notice`` of a chain that can still change stores ``notice_<type>.json`` once. The run ``notice_final`` sends the last notice
+  and stores ``notice_final_<type>.json`` once. The phase moves no alias and tags nothing.
 - ``promote`` (training image, a separate task): records the code identity and the promotion parameters, then runs the ``promote`` action. It moves the
   ``production`` alias of one registered model to the version the parameters name. The rule and the canary decide first (``auto_promotion``). Before the
   alias moves, the action takes the lease of the model (``promote/models/<model>/lease-<generation>.json``, one run at a time, create-only) and stores the
@@ -58,8 +59,6 @@ import urllib.parse
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
-
-from botocore.exceptions import BotoCoreError, ClientError
 
 from orchestration import code_digest, mlflow_service, training_contract
 from scripts import phase_failure, resource_peaks
@@ -317,16 +316,17 @@ def sns_client() -> Any:
 
 
 def chain_record(client: Any, destination: str, kind: str, parameters: dict[str, Any]) -> dict[str, Any] | None:
-    """Read one stored record of the type after the research run, or None when it is not stored; a record that is not a JSON object is refused."""
+    """Read one stored record of the type after the research run, or None when it is not stored. A stored record that is not a JSON object is refused, a
+    stored null too: only an absent key is no record."""
     key = training_contract.stored_record_key(kind, parameters["research_run"], parameters["hai_type"])
     try:
         body = promote_receipt.read(client, destination, key)
-        document = None if body is None else json.loads(body)
     except promote_receipt.ReceiptError as error:
         raise RunRefused(str(error)) from None
-    except ValueError:
-        raise RunRefused(f"{key} is not JSON") from None
-    if document is not None and not isinstance(document, dict):
+    if body is None:
+        return None
+    document = training_contract.json_object(body)
+    if document is None:
         raise RunRefused(f"{key} is not a JSON object")
     return document
 
@@ -337,9 +337,12 @@ def research_record(client: Any, destination: str, parameters: dict[str, Any]) -
     if record is None:
         raise RunRefused(f"the research record of {parameters['hai_type']} is not stored for the research run {parameters['research_run']}")
     if record.get("hai_type") != parameters["hai_type"]:
-        raise RunRefused(f"the research record is of {record.get('hai_type')}, not of {parameters['hai_type']}")
-    challenger = (record.get("promotion") or {}).get("challenger")
-    if not isinstance(challenger, dict) or not challenger.get("model") or not challenger.get("version"):
+        raise RunRefused(f"the research record is of another type: its hai_type is not {parameters['hai_type']}")
+    try:
+        challenger = training_contract.research_challenger(record)
+    except ValueError as error:
+        raise RunRefused(f"the research record of {parameters['hai_type']} {error}") from None
+    if challenger is None:
         raise RunRefused(f"the research record of {parameters['hai_type']} has no challenger")
     return record
 
@@ -439,7 +442,8 @@ def canary(work: Path, run: str, mode: str) -> list[dict[str, Any]]:
     try:
         decision: dict[str, Any] = auto_promotion.record_canary(store, record, report, parameters["research_run"])
     except (auto_promotion.CandidateRefused, ValueError, KeyError) as error:
-        raise RunRefused(f"the canary of {parameters['hai_type']} names no single candidate: {error}") from None
+        cause = error if isinstance(error, auto_promotion.CandidateRefused) else type(error).__name__
+        raise RunRefused(f"the canary of {parameters['hai_type']} names no single candidate: {cause}") from None
     result = auto_promotion.canary_result(parameters["research_run"], record, report, decision)
     store_chain_record(client, destination, "canary", "canary", parameters, result)
     training_metrics.canary_decision(parameters["hai_type"], decision)
@@ -448,41 +452,73 @@ def canary(work: Path, run: str, mode: str) -> list[dict[str, Any]]:
     return [step]
 
 
+def notice_kind(run: str, parameters: dict[str, Any]) -> str:
+    """The kind of the receipt that this run stores, which is the chain step its run ID names: ``notice``, or ``notice_final`` for the last one."""
+    kind = training_contract.run_id_parts(run).name
+    if kind not in training_contract.NOTICE_KINDS or run != training_contract.chain_run_id(parameters["research_run"], parameters["hai_type"], kind):
+        raise RunRefused(f"{run} is not a notice run of {parameters['hai_type']} after {parameters['research_run']}")
+    return kind
+
+
+def notice_receipts(client: Any, destination: str, parameters: dict[str, Any]) -> dict[str, tuple[str, bool]]:
+    """The outcome of each notice of the chain that has a receipt and whether it was the last one, by kind; a malformed receipt is refused."""
+    found: dict[str, tuple[str, bool]] = {}
+    for kind in training_contract.NOTICE_KINDS:
+        document = chain_record(client, destination, kind, parameters)
+        try:
+            found |= {} if document is None else {kind: training_contract.notice_receipt(kind, document)}
+        except ValueError as error:
+            key = training_contract.stored_record_key(kind, parameters["research_run"], parameters["hai_type"])
+            raise RunRefused(f"the receipt {key} {error}") from None
+    return found
+
+
 def notify(work: Path, run: str, mode: str) -> list[dict[str, Any]]:
-    """Tell the owner through the alerts topic what became of the type's challenger, once.
+    """Tell the owner through the alerts topic what became of the type's challenger, once for each of the two notice runs of its chain.
+
+    The run decides whether its notice is the last one (``notice_kind``), not the outcome. Nothing follows the last one, and it waits for no earlier notice.
+    The receipts are read last, right before the publish, so a late open notice is refused whenever the receipt of the last one is stored by then.
 
     The receipt is stored after the publish, create-only, so a rerun finds it and publishes nothing. A task that dies between the publish and the receipt
-    publishes the notice again on its retry: the notice is at-least-once, and the receipt holds the message ID of the one that was stored.
+    leaves a notice without a receipt. Its launch ended failed and is never launched again, and the chain reports it. Inside one publish call the client may
+    send its request twice.
     """
     auto_promotion = importlib.import_module("scripts.training.auto_promotion")
     parameters, destination = chain_phase(work, run, "owner_notice")
+    kind = notice_kind(run, parameters)
     topic = required("ALERTS_TOPIC_ARN")
     if not TOPIC.fullmatch(topic):
         raise RunRefused("ALERTS_TOPIC_ARN is not an SNS topic ARN")
     client = promote_receipt.s3_client()
     record = research_record(client, destination, parameters)
-    receipt = chain_record(client, destination, "notice", parameters)
-    if receipt is not None:
-        if receipt.get("outcome") != parameters["outcome"]:
-            raise StepFailed("notify", EXIT_FAILED, "record_conflict", f"the owner was told {receipt.get('outcome')}, not {parameters['outcome']}")
+    detail = auto_promotion.notice_detail(record, chain_record(client, destination, "canary", parameters), parameters["outcome"])
+    receipts, final = notice_receipts(client, destination, parameters), kind == "notice_final"
+    last = [outcome for outcome, ended in receipts.values() if ended]
+    if kind in receipts:
+        told, _ = receipts[kind]
+        if told != parameters["outcome"]:
+            raise StepFailed("notify", EXIT_FAILED, "record_conflict", f"the owner was told {told}, not {parameters['outcome']}")
         step = {"step": "notify", "code": 0, "resumed": True}
+    elif last:
+        raise RunRefused(f"no notice may follow the last message, which said {last[0]}")
     else:
-        detail = auto_promotion.notice_detail(record, chain_record(client, destination, "canary", parameters), parameters["outcome"])
         try:
-            message_id = auto_promotion.notify(sns_client(), topic, parameters["hai_type"], parameters["outcome"], detail, parameters["research_run"])
-        except (RuntimeError, OSError, ValueError, ClientError, BotoCoreError) as error:
-            raise StepFailed("notify", EXIT_FAILED, "publish_failed", f"{type(error).__name__}: {error}") from None
+            said = (parameters["hai_type"], parameters["outcome"], detail, parameters["research_run"])
+            message_id = auto_promotion.notify(sns_client(), topic, *said, final=final)
+        except training_contract.NoAnswer as error:
+            raise StepFailed("notify", EXIT_FAILED, "publish_failed", f"the delivery of the notice is not confirmed: {error.code}") from None
         store_chain_record(
             client,
             destination,
             "notify",
-            "notice",
+            kind,
             parameters,
             {
-                "schema": 1,
+                "schema": 2,
                 "research_run": parameters["research_run"],
                 "hai_type": parameters["hai_type"],
                 "outcome": parameters["outcome"],
+                "final": final,
                 "message_id": message_id,
             },
         )

@@ -1,12 +1,14 @@
 """The promote action: move the ``production`` alias of one registered model to the requested version, or back to an earlier one.
 
 No approval record is read: the rule and the canary checks decide (``auto_promotion``). This action changes the registry only for the one version the
-request names. A forward promotion needs a version whose promotion check passed. A rollback needs a version that was in production before, which the version
-tag ``promoted_run`` shows. Setting the alias to the version it already names changes nothing, so a repeat in a new task is safe.
+request names. A forward promotion needs a version whose promotion check passed against the version that production names now. A rollback needs a version that
+was in production before, which the version tag ``promoted_run`` shows. Setting the alias to the version it already names changes nothing, so a repeat in a
+new task is safe.
 
 One run at a time moves a model. The action takes the lease of the model (``promote_lease``) before it stores the intent, keeps it through the alias move and
 any recovery, and ``aws_run.publish_receipt`` closes it once the receipt is durable. A second run for the same model is refused with ``promotion_busy`` and
 never touches the registry, whatever its timing. Only the holder observes production, so the version it records as ``previous_version`` is the true one.
+A holder that fails before it sent its alias request, for any reason, closes its lease as void, so the next run can take the model (``void_unsent``).
 
 Before the alias moves, the action stores the intent of the run in the data bucket (``promote_receipt``). A retry in a new task finds its own lease, reads that
 intent and so keeps the version production held before the first attempt. A retry that finds the receipt of the run returns it and changes nothing, whatever
@@ -32,6 +34,7 @@ predicts nothing. A version that fails it is refused by name before the lease, t
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import tempfile
@@ -42,11 +45,10 @@ from typing import Any
 
 from orchestration import training_contract
 from scripts import model_code
-from scripts.training import job_actions, job_inputs, production_record, promote_lease, promote_receipt, registry, run_tracking
+from scripts.training import job_actions, job_inputs, production_record, promote_lease, promote_receipt, promotion, registry, run_tracking
 from scripts.training.job_failure import JobFailure
 
 PROMOTED_TAG = "promoted_run"
-VERDICT_TAG = "promotion_verdict"
 RECORD = "promote.json"
 CANARY_TAGS = ("canary_verdict", "canary_version", "canary_run")
 # The reason of a broken data rule, for a rule that is not its own reason (the rules of the self-check parts are: ``self_check_keys`` and the rest).
@@ -79,26 +81,35 @@ def check_canary(version: Any, number: str) -> None:
 def check_version(version: Any, mode: str, number: str, current: str | None) -> None:
     """Refuse a forward promotion of an unpassed version and a rollback to a version that never ran in production.
 
-    A version that passed against the intercept + CMI baseline (``pass_baseline``) can become only the first champion: once production names another
-    version, a new version must pass against that champion. A forward promotion also needs the passed canary result that the canary phase tags on the
-    version (``auto_promotion.record_canary``), bound to the version number and its model run. The one exception is the first champion: while production
-    names no version, a version with the verdict ``pass`` or ``pass_baseline`` moves production with no canary result, because no canary can run beside a
-    Production model that does not exist. Production naming this version already (a retry after the alias moved) is accepted without a canary result, since
-    the retry moves no alias.
+    The verdict and the version it was computed against are one result, which the promotion check tags on the version (``registry.RESULT_TAG``). A version
+    without a whole result was not judged. A verdict holds only against that version: when production names another one now, the version needs a new check. A
+    version judged against the intercept + CMI baseline names no champion, so it can become only the first one. A forward promotion also needs the passed
+    canary result that the canary phase tags on the version (``auto_promotion.record_canary``), bound to the version number and its model run. The one
+    exception is the first champion: while production names no version, a version moves production with no canary result, because no canary can run beside a
+    Production model that does not exist. Production naming this version already (a retry after the alias moved) is accepted whatever the champion of its
+    verdict and without a canary result, since the retry moves no alias.
     """
-    tags = dict(getattr(version, "tags", {}) or {})
-    verdict = tags.get(VERDICT_TAG, "none")
-    if mode == "promote" and verdict == "pass_baseline" and current not in (None, number):
-        raise JobFailure(
-            "version_not_promotable",
-            f"version {number} passed against the baseline only, and production already names version {current}; it must pass against that champion",
-        )
-    if mode == "promote" and verdict not in ("pass", "pass_baseline"):
+    if mode == "rollback":
+        if PROMOTED_TAG not in dict(getattr(version, "tags", {}) or {}):
+            raise JobFailure("rollback_target_never_promoted", f"version {number} was never in production")
+        return
+    result = registry.result_of(version)
+    if result is None:
+        raise JobFailure("version_not_promotable", f"version {number} has no whole promotion result, so it was not judged; it needs a new promotion check")
+    verdict, champion = result
+    if verdict not in promotion.REFERENCES.values():
         raise JobFailure("version_not_promotable", f"version {number} has the verdict {verdict}, not pass")
-    if mode == "promote" and current not in (None, number):
+    if current == number:
+        return
+    if champion != (current or registry.NO_CHAMPION):
+        judged = "the baseline" if champion == registry.NO_CHAMPION else f"version {champion}"
+        named = "no version" if current is None else f"version {current}"
+        raise JobFailure(
+            "verdict_of_another_champion",
+            f"the verdict of version {number} was computed against {judged}, and production names {named}; it needs a new promotion check",
+        )
+    if current is not None:
         check_canary(version, number)
-    if mode == "rollback" and PROMOTED_TAG not in tags:
-        raise JobFailure("rollback_target_never_promoted", f"version {number} was never in production")
 
 
 # The bounded single-file fetch of a run's file (a name here so that a case can replace the transport).
@@ -260,6 +271,15 @@ def inspect(store: Any, request: Mapping[str, Any]) -> str | None:
     return observed
 
 
+def void_unsent(client: Any, bucket: str, request: Mapping[str, Any], lease: promote_lease.Lease) -> None:
+    """Close the lease of a run that failed as void when its records show that it never sent an alias request, so it does not block the model. The attempt
+    record is stored before the request, so a listing without it (and without a receipt) is that proof. The lease stays held when the records cannot be
+    listed or the close cannot be stored: a retry of the run resumes it."""
+    with contextlib.suppress(promote_receipt.ReceiptError):
+        if not promote_receipt.records_of(client, bucket, str(request["run_id"])) & {promote_receipt.ATTEMPT, promote_receipt.RECORD}:
+            promote_lease.close(client, bucket, lease, promote_lease.VOID)
+
+
 def start_attempt(client: Any, bucket: str, request: Mapping[str, Any], observed: str | None) -> None:
     """Record that the alias request is about to be sent, or fail closed when an earlier attempt of the run may already have sent it."""
     run = str(request["run_id"])
@@ -323,8 +343,12 @@ def run(context: Any, record: Mapping[str, Any]) -> None:
                 inspect(store, request)
                 check_model_data(target_of(store, request), job_inputs.ROOT)
                 lease = hold(client, bucket, request)
-                observed = inspect(store, request)
-                receipt = reconcile(client, bucket, store, request, settle(client, bucket, request, observed), observed)
+                try:
+                    observed = inspect(store, request)
+                    receipt = reconcile(client, bucket, store, request, settle(client, bucket, request, observed), observed)
+                except Exception:
+                    void_unsent(client, bucket, request, lease)
+                    raise
                 record_production(client, bucket, store, parameters["hai_type"], request, lease)
             except (JobFailure, ImportError):
                 raise

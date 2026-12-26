@@ -280,12 +280,15 @@ def test_every_group_training_step_follows_the_reserved_flow_and_readies_its_res
                 problem = runtime.research_scope_problem(wanted, claims) if all(claims.values()) else f"no passed launch of {claims}"
                 check(problem is None, f"{name}: research readiness refuses: {problem}")
                 check(not chain.base_publication_problems(rig.preflight.store, wanted["base_run"]), f"{name}: the base is not published for research")
-    check(checked == 17, f"{checked} group training steps were checked, not 17")
+    check(checked == 21, f"{checked} group training steps were checked, not 21")
 
 
 class StandInBag:
     """The DagBag of a step without Airflow: ``test`` runs the shipped DAG file over the stand-in scheduler (``airflow_mode_cases.World``) and answers with the
-    run and task states that ``real_image_dags.run_step`` reads. A mapped trigger with no request ends skipped, as in Airflow."""
+    run and task states that ``real_image_dags.run_step`` reads. A mapped trigger with no request ends skipped, as in Airflow. It names no task that repeats,
+    because ``run_step`` shortens the wait between two attempts and this scheduler has none."""
+
+    tasks: tuple[Any, ...] = ()
 
     def __init__(self, world: Any) -> None:
         self.world = world
@@ -376,18 +379,21 @@ def test_the_research_scenario_without_m6_trains_the_promotion_models_and_waits(
     trained = [step for step in steps if step.dag_id == "training_dag"]
     (research,) = [step for step in steps if step.dag_id == "research_dag"]
     check([step.params["model"] for step in trained] == list(contract.PROMOTION_MODELS), "the scenario does not train exactly m1, m2 and m4")
-    check(research.starts == 0 and research.states == {"ready": "skipped", "research": "skipped", "chain": "skipped", "gate": "success"}, f"{research}")
+    check(
+        research.starts == 0 and research.states == {"ready": "skipped", "research": "skipped", "chain": "skipped", "close": "skipped", "gate": "success"},
+        f"{research}",
+    )
 
 
-def _chain_steps(objects: dict[str, bytes], research: str) -> tuple[list[str], list[dict[str, Any]], list[str]]:
-    """The failures, the launch parameters and the steps of the promotion chain over the staged records, with the launches recorded."""
-    chain = importlib.import_module("orchestration.promotion_chain")
+def _chain_steps(objects: dict[str, bytes], research: str) -> tuple[tuple[list[str], list[str]], list[dict[str, Any]], list[str]]:
+    """The failures of each of the two passes, the launch parameters and the steps of the promotion chain over the staged records."""
+    chain = importlib.import_module("scripts.orchestration.research_chain_cases")
     launched: list[tuple[str, dict[str, Any]]] = []
 
     def launch(step: str, run: str, parameters: dict[str, Any]) -> None:
         launched.append((step, parameters))
 
-    failures = chain.run_types(research, ["HAI_1", "HAI_2"], launch=launch, read=objects.get)
+    failures = chain.run_chain(research, ["HAI_1", "HAI_2"], launch, objects.get)
     return failures, [parameters for _, parameters in launched], [step for step, _ in launched]
 
 
@@ -396,11 +402,13 @@ def test_the_staged_research_records_drive_the_chain_through_the_promotion() -> 
     challenger = {"model": "m2", "version": "4", "verdict": "pass", "source_run": "mlrun4"}
     for decision, expected in (
         ("promote", ["serve_deploy", "canary_check", "promote", "release_online", "serve_deploy", "owner_notice"]),
-        ("hold", ["serve_deploy", "canary_check", "owner_notice"]),
+        ("hold", ["serve_deploy", "owner_notice"]),
     ):
         objects = real_image_dags.research_objects(cases.SERVE_BASE, cases.SERVE_RESEARCH, {"HAI_1": challenger, "HAI_2": None}, decision)
         failures, parameters, steps = _chain_steps(objects, cases.SERVE_RESEARCH)
-        check(not failures and steps == expected, f"{decision}: failures {failures}, steps {steps}")
+        check(failures == ([], []) and steps == expected, f"{decision}: failures {failures}, steps {steps}")
+        modes = [sent["deploy_mode"] for sent in parameters if "deploy_mode" in sent]
+        check(modes == (["canary", "stable"] if decision == "promote" else ["stable"]), f"{decision}: the deployments are {modes}")
         check(parameters[-1]["outcome"] == ("promoted" if decision == "promote" else "held"), f"{decision}: the notice says {parameters[-1]}")
 
 
@@ -411,9 +419,9 @@ def test_a_held_canary_is_refused_by_the_serve_preflight() -> None:
     promoted = real_image_dags.research_objects(cases.SERVE_BASE, cases.SERVE_RESEARCH, {"HAI_1": challenger}, "promote")
     request = {"hai_type": "HAI_1", "deploy_mode": "canary"}
     with pytest.raises(Exception, match="serving_canary_held"):
-        preflight.serving_values(request, cases.SERVE_RESEARCH, 10, held.get, 24)
-    values = preflight.serving_values(request, cases.SERVE_RESEARCH, 10, promoted.get, 24)
-    check(json.loads(values["SERVING_REQUEST"])["canary_ttl_hours"] == 24, f"the canary request has no lifetime: {values}")
+        preflight.serving_values(request, cases.SERVE_RESEARCH, 10, held.get, 2)
+    values = preflight.serving_values(request, cases.SERVE_RESEARCH, 10, promoted.get, 2)
+    check(json.loads(values["SERVING_REQUEST"])["canary_ttl_hours"] == 2, f"the canary request has no lifetime: {values}")
 
 
 BOUND_MODULES = ("orchestration/promotion_chain.py", "orchestration/ecs_preflight.py", "orchestration/training_contract.py")
@@ -484,7 +492,10 @@ def test_the_release_phase_runs_for_real_and_a_refusal_fails_closed() -> None:
     research = [step for step in refused.steps if step.dag_id == "research_dag"]
     check(len(research) == 1 and research[0].starts == 6 and research[0].run_state == "failed", f"the refused-release step: {research}")
     check(research[0].plan == {"feast": 1} and research[0].reason == "HAI_1 release:", f"the release is not refused by name: {research[0]}")
-    check(research[0].states == {"ready": "success", "research": "success", "chain": "failed", "gate": "failed"}, f"its states: {research[0].states}")
+    check(
+        research[0].states == {"ready": "success", "research": "success", "chain": "failed", "close": "failed", "gate": "failed"},
+        f"its states: {research[0].states}",
+    )
     check(not [item for item in real_image_dags.SUBSTITUTIONS if "release" in item and "recorder" in item], "a substitution still replaces the release")
     check(not hasattr(real_image_dags.Step, "release_recorded"), "a step can still replace the release with a recorder")
 

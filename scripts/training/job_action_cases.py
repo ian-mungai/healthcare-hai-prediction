@@ -485,6 +485,12 @@ def tracking_client_errors() -> Iterator[None]:
         yield
 
 
+def judged(verdict: str, champion: str, digest: str = "c" * 64) -> dict[str, str]:
+    """The tags a promotion check leaves on the version it judged: the result (canonical JSON, one tag) and the verdict that is shown beside it."""
+    result = {"champion": champion, "comparison_sha256": digest, "verdict": verdict}
+    return {"promotion_result": json.dumps(result, sort_keys=True, separators=(",", ":")), "promotion_verdict": verdict}
+
+
 class FileTracking:
     """A stand-in for the MLflow client: the calls the log_run action makes, with MLflow's rules for parameters, tags and run lookup."""
 
@@ -1915,23 +1921,36 @@ def promotion_check_cases(cases: Any, folder: Path) -> None:
         store = fixture.tracking
         version = store.models[name]["versions"][0]
         require(version["version"] == "1" and version["tags"]["promotion_verdict"] == "pass_baseline", f"version: {version}")
+        digest = hashlib.sha256((fixture.out / f"comparison_{HAI_TYPE}.json").read_bytes()).hexdigest()
+        want = judged("pass_baseline", "none", digest)["promotion_result"]
+        require(version["tags"].get("promotion_result") == want, f"the result of a verdict against the baseline: {version['tags']}")
         require(
             store.models[name]["aliases"] == {},
             f"the promotion check set an alias; the research action chooses the challenger: {store.models[name]['aliases']}",
         )
         require(
             set(version["tags"])
-            >= {
+            == {
                 "hai_type",
+                "model",
+                "base_run",
                 "target_control",
                 "feature_schema_sha256",
                 "feature_list_sha256",
+                "feature_set",
+                "feature_set_schema_sha256",
                 "source_run_id",
                 "bundle_sha256",
                 "create_identity",
-                "comparison_sha256",
+                "promotion_result",
+                "promotion_verdict",
             },
             f"tags: {sorted(version['tags'])}",
+        )
+        listed = json.loads((REAL / "data_contracts/training/model_contract.json").read_text())["version_tags"]
+        require(
+            set(listed) == {*version["tags"], promote.PROMOTED_TAG},
+            f"the contract lists other version tags than the check and the promotion write: {listed}",
         )
         require(store.models[name]["tags"] == {}, "the pending marker was left behind")
         document = output_of(fixture, f"comparison_{HAI_TYPE}.json")
@@ -1941,10 +1960,6 @@ def promotion_check_cases(cases: Any, folder: Path) -> None:
             and document["reference"] == "baseline"
             and document["verdict"]["verdict"] == "pass_baseline",
             f"comparison: {document}",
-        )
-        require(
-            version["tags"]["comparison_sha256"] == hashlib.sha256((fixture.out / f"comparison_{HAI_TYPE}.json").read_bytes()).hexdigest(),
-            "the comparison hash tag differs",
         )
         table = read_parquet(fixture.out / f"comparison_{HAI_TYPE}.parquet")
         expected, observed = baseline_of(fixture)
@@ -1984,6 +1999,55 @@ def promotion_check_cases(cases: Any, folder: Path) -> None:
         require(store.models[name]["versions"][1]["tags"]["promotion_verdict"] == "pass", f"tags: {store.models[name]['versions'][1]['tags']}")
         document = output_of(fixture, f"comparison_{HAI_TYPE}.json")
         require(document["champion_version"] == "1" and document["challenger_version"] == "2", f"comparison: {document}")
+        digest = hashlib.sha256((fixture.out / f"comparison_{HAI_TYPE}.json").read_bytes()).hexdigest()
+        tags = store.models[name]["versions"][1]["tags"]
+        require(
+            tags.get("promotion_result") == judged("pass", "1", digest)["promotion_result"], f"the version does not record the champion of its verdict: {tags}"
+        )
+
+    def a_check_that_stops_after_the_result_leaves_one_whole_result() -> None:
+        """The verdict, its champion and the comparison are one tag, so a check that stops at any tag write leaves the old result or the new one, never a
+        new verdict beside an older champion."""
+        for stop in (1, 2):
+            fixture = promoted(folder / f"stopped_{stop}", Predictor(LABEL, constant=3.0))
+            store, written = fixture.tracking, 0
+            write = store.set_model_version_tag
+
+            def stopping(model: str, version: str, key: str, value: str, stop: int = stop, write: Any = write) -> None:
+                nonlocal written
+                written += key.startswith("promotion_")
+                if written == stop and key.startswith("promotion_"):
+                    raise ConnectionError("synthetic: the check stopped")
+                write(model, version, key, value)
+
+            with mock.patch.object(store, "set_model_version_tag", stopping):
+                code, _, _ = run_promotion(fixture)
+            tags = store.models[name]["versions"][1]["tags"]
+            require(code != 0, f"the check did not stop at tag write {stop}")
+            result = json.loads(tags["promotion_result"]) if "promotion_result" in tags else None
+            require(("promotion_verdict" not in tags) or result is not None, f"stop {stop}: a verdict is shown without its result: {tags}")
+            require(stop == 1 or (result is not None and (result["verdict"], result["champion"]) == ("pass", "1")), f"stop {stop}: {tags}")
+
+    def only_the_two_passing_pairs_are_written_and_read() -> None:
+        """``pass`` belongs to a champion's version and ``pass_baseline`` to no champion. A check whose rule gives the other pair fails and tags no result, and
+        a stored result that holds it reads as none."""
+        for reference, verdict, champion in (("baseline", "pass", None), ("champion", "pass_baseline", Predictor(LABEL, constant=3.0))):
+            fixture = promoted(folder / f"wrong_pair_{verdict}", champion)
+            fixture.candidate = Predictor(LABEL, offset=0.0)
+            with mock.patch.dict(promotion.REFERENCES, {reference: verdict}):
+                code, _, error = run_promotion(fixture)
+            require(code == job.EXIT_FAILED and failure_of(error) == "promotion_result_contradicts", f"{verdict} against the {reference}: {code} {error}")
+            tags = fixture.tracking.models[name]["versions"][-1]["tags"]
+            require(not any(key.startswith("promotion_") for key in tags), f"{verdict} against the {reference} was tagged: {tags}")
+        champions = {"champion": ("1", "42", "9" * 19), "baseline": ("none",)}
+        require(set(champions) == set(promotion.REFERENCES), f"a reference without its champions: {promotion.REFERENCES}")
+        for reference, verdict in promotion.REFERENCES.items():
+            for champion_kind, values in champions.items():
+                for value in values:
+                    read = registry.result_of(SimpleNamespace(tags=judged(verdict, value)))
+                    wanted = (verdict, value) if champion_kind == reference else None
+                    require(read == wanted, f"{verdict} with the champion {value} reads as {read}")
+        require(set(registry.PASS_FORMS) == set(promotion.REFERENCES.values()), f"the passing verdicts differ: {registry.PASS_FORMS} {promotion.REFERENCES}")
 
     def worse_challenger() -> None:
         fixture = promoted(folder / "worse", Predictor(LABEL, offset=0.01))
@@ -2137,6 +2201,9 @@ def promotion_check_cases(cases: Any, folder: Path) -> None:
         require(
             fixture.tracking.models[name]["versions"][1]["tags"]["promotion_verdict"] == "not_comparable", "the version did not get the verdict not_comparable"
         )
+        digest = hashlib.sha256((fixture.out / f"comparison_{HAI_TYPE}.json").read_bytes()).hexdigest()
+        result = fixture.tracking.models[name]["versions"][1]["tags"].get("promotion_result")
+        require(result == judged("not_comparable", "1", digest)["promotion_result"], f"the result of a champion that cannot be scored: {result}")
         document = output_of(fixture, f"comparison_{HAI_TYPE}.json")
         require(
             document["verdict"] == {"verdict": "not_comparable", "failed": ["champion_features"]} and "unknown_column" in document["reason"],
@@ -2471,6 +2538,8 @@ def promotion_check_cases(cases: Any, folder: Path) -> None:
     cases.check("job_promotion_check_champion_rule_unchanged", champion_rule_unchanged)
     cases.check("job_promotion_check_unfitted_baseline_keeps_no_champion", baseline_not_estimable)
     cases.check("job_promotion_check_tags_a_passing_version_and_sets_no_alias", better_challenger)
+    cases.check("job_promotion_check_that_stops_leaves_one_whole_result", a_check_that_stops_after_the_result_leaves_one_whole_result)
+    cases.check("job_promotion_check_writes_and_reads_only_the_two_passing_pairs", only_the_two_passing_pairs_are_written_and_read)
     cases.check("job_promotion_check_fails_worse_challenger_without_alias", worse_challenger)
     cases.check("job_promotion_check_never_moves_production", production_untouched)
     cases.check("job_promotion_check_refuses_sensitivity_population", sensitivity_population)

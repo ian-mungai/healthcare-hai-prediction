@@ -10,9 +10,11 @@ the readiness check fails by name (``research_scope_differs``) and neither resea
 other and only the request differs, the message says to correct the request. The request sorts its HAI types, so two requests that name the same types in
 another order are one research job. Then one research task
 launches in the promote family and the chain task runs, for each infection type with a challenger, the canary check, the promotion, the release of the model
-set's held online load and the owner notice (``orchestration/promotion_chain.py``). No step needs the owner's approval. A second run for the same base joins the
-launches of the first and starts nothing again. A run whose research failed does not start again: its launch is terminal, so the form's ``research_attempt``
-starts the same base's research as a run of its own.
+set's held online load and the rollout. The close task follows it, also after a failure or a kill: it ends the canary of a type that was not promoted and
+sends the owner notice (``orchestration/promotion_chain.py``). While a promotion has not ended, the close task runs again by itself, up to six times with 20
+minutes between, and goes on with it, so nobody has to do anything for the last notice. No step needs the owner's approval. A second run for the same base
+joins the launches of the first and starts nothing again. A run whose research failed does not start again: its launch is terminal, so the
+form's ``research_attempt`` starts the same base's research as a run of its own.
 
 Accepted trade-off (owner rule 36, Dec 10 2026): research and promotion wait for m6 (Fixed effects). The fixed-effects model trains with
 m1 (OLS baseline), m2 (Elastic Net) and m4 (Gradient boosting) as one drift training group on the union of the types their gates pick (owner rule 38), so

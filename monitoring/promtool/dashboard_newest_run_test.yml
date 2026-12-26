@@ -243,7 +243,7 @@ tests:
     values: 1+0x10
   - series: push_time_seconds{job="promote",phase="notify",job_type="HAI_1",outcome="interrupted"}
     values: 200+0x10
-  - series: hai_promotion_notice{job="promote",phase="notify",job_type="HAI_1",outcome="interrupted",hai_type="HAI_1",verdict="rolled_back"}
+  - series: hai_promotion_notice{job="promote",phase="notify",job_type="HAI_1",outcome="interrupted",hai_type="HAI_1",verdict="held_canary_not_ended"}
     values: 1+0x10
   - series: push_time_seconds{job="promote",phase="notify",job_type="HAI_2",outcome="succeeded"}
     values: 100+0x10
@@ -257,7 +257,7 @@ tests:
   - expr: max by (hai_type, verdict) (hai_promotion_notice and on (job, phase, model_set, job_type, outcome) ((push_time_seconds{outcome!="running"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!="running"})) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) (push_time_seconds{outcome!="running"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{outcome!="running"})) == 1)))
     eval_time: 2m
     exp_samples:
-    - labels: '{hai_type="HAI_1", verdict="rolled_back"}'
+    - labels: '{hai_type="HAI_1", verdict="held_canary_not_ended"}'
       value: 1
   - expr: max by (job_type, outcome) (((push_time_seconds{job="promote",phase="notify",outcome!="running"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{job="promote",phase="notify",outcome!="running"})) and on (job, phase, model_set, job_type) (count by (job, phase, model_set, job_type) (push_time_seconds{job="promote",phase="notify",outcome!="running"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (push_time_seconds{job="promote",phase="notify",outcome!="running"})) == 1)) * 0 + 1)
     eval_time: 2m

@@ -342,6 +342,19 @@ class FakeS3:
             self.objects[arguments["Key"]] = self.after_read.pop(arguments["Key"])
         return {"Body": _Body(body)}
 
+    def list_objects_v2(self, **arguments: Any) -> dict[str, Any]:
+        """The keys under a prefix in key order, ``MaxKeys`` (at most 1000) at a time, with the count of the page, as S3 lists them. A page that names no
+        key has no ``Contents``."""
+        keys = sorted(key for key in self.objects if key.startswith(arguments.get("Prefix", "")))
+        start = int(arguments.get("ContinuationToken", "0"))
+        page = keys[start : start + min(int(arguments.get("MaxKeys", 1000)), 1000)]
+        reply: dict[str, Any] = {"KeyCount": len(page), "IsTruncated": start + len(page) < len(keys)}
+        if page:
+            reply["Contents"] = [{"Key": key} for key in page]
+        if reply["IsTruncated"]:
+            reply["NextContinuationToken"] = str(start + len(page))
+        return reply
+
 
 class _Body:
     """A response body that streams its bytes once, as a ``StreamingBody`` does: each read continues where the last one stopped."""

@@ -55,6 +55,7 @@ VALID = [
     f"release_mrsa_{HEX}_2",
     f"canary_cauti_{HEX}",
     f"notice_ssi_hysterectomy_{HEX}",
+    f"notice_final_ssi_hysterectomy_{HEX}_2",
 ]
 INVALID = [
     f"ingestion_retry_{HEX}_1",

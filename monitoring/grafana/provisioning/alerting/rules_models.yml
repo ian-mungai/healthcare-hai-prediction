@@ -1,4 +1,6 @@
-# Model alert, from the verdict that the notify phase pushes after it tells the owner.
+# Model alert, from the action that the promote phase pushes after its receipt is stored. The Pushgateway keeps that push, so the alert reads its age: it is on
+# for 15 minutes after each rollback. A promotion of the type in that time replaces the push, which ends the alert. The tests of the query are in
+# monitoring/promtool/model_alerts_test.yml.
 # The notification policy (policies.yml) sends every alert to the one contact point (contact_points.yml), so no rule names a receiver.
 apiVersion: 1
 
@@ -17,7 +19,7 @@ groups:
             datasourceUid: hai_prometheus
             model:
               refId: A
-              expr: 'max by (hai_type) (hai_promotion_notice{verdict="rolled_back"} and on (job, phase, model_set, job_type, outcome) (hai_job_finish_timestamp_seconds == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (hai_job_finish_timestamp_seconds))) > bool 0'
+              expr: 'max by (hai_type) (hai_promotion_executed{action="rollback"} * on (job, phase, model_set, job_type, outcome) group_left () ((time() - push_time_seconds) < bool 900))'
               instant: true
               intervalMs: 1000
               maxDataPoints: 43200
@@ -42,11 +44,11 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: A promotion of a challenger was rolled back, so the Production model of the type may have changed.
+          summary: A rollback moved the Production model of the type back to an earlier version.
           headline: 'Model promotion was rolled back'
-          recovered: 'No rolled-back promotion is reported for this type now.'
+          recovered: 'No rolled-back promotion was reported for this type in the last 15 minutes.'
           resolved_affects: 'The rollback itself is not undone.'
           resolved_next: 'Open the HAI models dashboard and check the Production model of this type.'
-          affects: 'The Production model of this infection type may have changed.'
-          next_step: 'Open the HAI models dashboard to see the Production model. Read the research run in Airflow.'
+          affects: 'The Production model of this infection type is an earlier version.'
+          next_step: 'Open the HAI models dashboard to see the Production model. Check in Airflow that the run of model_promotion_dag succeeded.'
           dashboard: 'HAI models'
