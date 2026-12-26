@@ -3143,10 +3143,10 @@ def failures_that_a_case_must_show(work: Path) -> dict[str, bool]:
             raise OSError("the folders could not be listed")
         return listings.pop()
 
-    def outcome(name: str, **patches: Any) -> dict[str, bool]:
+    def outcome(name: str, within: Path = work, **patches: Any) -> dict[str, bool]:
         shutil.rmtree(folder / "stub", ignore_errors=True)
         with mock.patch.multiple(sys.modules[__name__], **patches):
-            return run_all(work, {name})[name]
+            return run_all(within, {name})[name]
 
     for name in ("a_failed_import_never_persists_a_value", "a_failed_cleanup_publishes_nothing"):
         checks = outcome(name, scene=without_terraform, reviewed=lambda item: ("", ""), run_apply=failing)
@@ -3189,7 +3189,8 @@ def failures_that_a_case_must_show(work: Path) -> dict[str, bool]:
         and entries[4].endswith(" <value> (5 of 6)")
     )
     results["a failed cleanup step with a long text: its entry keeps 300 characters of the error"] = entries[5].count("z") == 300 - len("OSError: ")
-    checks = outcome("the_proof_survives_sigterm_outside_the_apply", PROOF_CHILD=PROOF_THAT_ENDS_EARLY)
+    # The real case makes the same folder below ``work``, so this run of it gets a place of its own.
+    checks = outcome("the_proof_survives_sigterm_outside_the_apply", within=work / "ends_early", PROOF_CHILD=PROOF_THAT_ENDS_EARLY)
     results["a proof that ends before the signal fails its case by name"] = [check for check, ok in checks.items() if not ok] == [
         "the proof was running when the signal came"
     ]

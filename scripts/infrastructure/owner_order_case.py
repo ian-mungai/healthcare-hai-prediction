@@ -1,10 +1,10 @@
 """The owner order of the state move and the steps of the data key cutover up to the review of the key plan, as ``docs/terraform_state_migration.md`` gives
 them, for the state migration E2E.
 
-A scratch copy of this checkout runs the committed sheets, wrapper, renderers and IAM preparation with real Terraform and the pinned AWS provider against
-loopback stand-ins (S3, STS, IAM, the SSM parameter and the EC2 offerings that the IAM plan reads). Nothing reaches AWS. The storage, IAM and jobs roots are
-the real ones. The platform, services and alerts roots keep their real variables and renders and hold one built-in resource with the outputs that other
-renders read.
+A scratch copy of this checkout runs the committed sheets, wrapper and renderers with real Terraform and the pinned AWS provider against loopback stand-ins
+(S3, STS, IAM, the SSM parameter and the EC2 offerings that the IAM plan reads). Nothing reaches AWS. It starts with the committed IAM preparation without the
+services on the data key, because the guide adds them in a later step. The storage, IAM and jobs roots are the real ones. The platform, services and alerts
+roots keep their real variables and renders and hold one built-in resource with the outputs that other renders read.
 
 The storage state is the one that the live deployment holds: the bucket with its separate logging bucket and the tags of the applied configuration, no state
 protection and no data key. Every plan runs
@@ -169,6 +169,9 @@ class OwnerCheckout:
         ignored = shutil.ignore_patterns("__pycache__", ".terraform", "*.tfstate*", "*.auto.tfvars*", "backend.tf")
         for name in ("scripts", "infra", "config", "data_contracts"):
             shutil.copytree(ROOT / name, root / name, ignore=ignored)
+        # The order starts with no service on the key: a service joins the preparation file after the applied stage that the record names.
+        preparation = root / "config/aws/iam_preparation.json"
+        preparation.write_text(json.dumps({**json.loads(preparation.read_text(encoding="utf-8")), "data_key_services": []}, indent=2) + "\n", encoding="utf-8")
         (root / ".env").write_text(
             f"AWS_REGION=us-west-2\nAWS_PROFILE={PROJECT_PROFILE}\nAWS_ACCOUNT_ID={ACCOUNT}\nPROJECT_NAME={PROJECT}\nS3_BUCKET={BUCKET}\nENVIRONMENT=dev\n",
             encoding="utf-8",

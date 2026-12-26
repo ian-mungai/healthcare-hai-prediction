@@ -274,7 +274,7 @@ MUTANTS = (
     Mutant(
         "a task list with a row that is no object is a wrong answer",
         RUNTIME,
-        " and all(isinstance(row, dict) for row in rows)",
+        " or not all(isinstance(row, dict) for row in rows)",
         "",
     ),
     Mutant("a routes' wait that ends names the open routes", RUNTIME, '" if still else ""', '" if False else ""'),

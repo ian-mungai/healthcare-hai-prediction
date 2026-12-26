@@ -95,8 +95,8 @@ def terraform(arguments: list[str], cwd: Path, extra_environment: Mapping[str, s
 
 
 def prepare(source: Path, destination: Path, plugin_directory: Path | None) -> None:
-    """Copy the stack without its tests or local state, add the offline provider and variables, and initialize it."""
-    shutil.copytree(source, destination, ignore=shutil.ignore_patterns(".terraform", "tests", "*.tfstate*", "*.tfplan", "ci.tfvars.json"))
+    """Copy the stack without its state bucket, tests or local state, add the offline provider and variables, and initialize it."""
+    shutil.copytree(source, destination, ignore=shutil.ignore_patterns(".terraform", "backend.tf", "tests", "*.tfstate*", "*.tfplan", "ci.tfvars.json"))
     (destination / "provider_override.tf").write_text(OFFLINE_PROVIDER, encoding="utf-8")
     (destination / "inputs.auto.tfvars.json").write_text(json.dumps(variables(), indent=2) + "\n", encoding="utf-8")
     arguments = ["init", "-backend=false", "-input=false", "-no-color"]

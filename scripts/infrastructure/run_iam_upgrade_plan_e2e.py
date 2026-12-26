@@ -131,7 +131,7 @@ def prepare(work: Path, plugin_directory: Path | None, planted: bool, without_de
     """The IAM stack with the offline provider and inputs, beside the config folders and the key role table it reads, initialized. ``planted`` changes the
     policy description and ``without_dependency`` takes out the line that makes the launch role's jobs policy wait for the old lineage policy's deletion."""
     stack = work / "infra" / "iam"
-    shutil.copytree(STACK, stack, ignore=shutil.ignore_patterns(".terraform", "tests", "*.tfstate*", "*.tfplan", "ci.tfvars.json"))
+    shutil.copytree(STACK, stack, ignore=shutil.ignore_patterns(".terraform", "backend.tf", "tests", "*.tfstate*", "*.tfplan", "ci.tfvars.json"))
     for folder in ("config", "data_contracts"):
         (work / folder).symlink_to(ROOT / folder, target_is_directory=True)
     (work / "infra" / "kms_key_roles.json").symlink_to(ROOT / "infra" / "kms_key_roles.json")

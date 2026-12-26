@@ -240,7 +240,7 @@ def init_arguments(stack: Path, providers: Path) -> list[str]:
 
 def prepare_offline_platform(tmp_path: Path, endpoint: str, extra_vars: dict[str, Any] | None = None) -> Path:
     stack = tmp_path / "platform"
-    shutil.copytree(PLATFORM_STACK, stack, ignore=shutil.ignore_patterns(".terraform", "tests", "*.tfstate*", "*.tfplan", "*.auto.tfvars.json"))
+    shutil.copytree(PLATFORM_STACK, stack, ignore=shutil.ignore_patterns(".terraform", "backend.tf", "tests", "*.tfstate*", "*.tfplan", "*.auto.tfvars.json"))
     services_dir = tmp_path / "services"
     services_dir.mkdir(exist_ok=True)
     shutil.copy2(REPO_ROOT / "infra" / "services" / "images.json", services_dir / "images.json")

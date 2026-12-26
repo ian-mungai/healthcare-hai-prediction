@@ -547,8 +547,9 @@ def requests_of(call: Call) -> list[Request]:
 def state_statements(repository: Path = REPO_ROOT) -> tuple[dict[str, Any], ...]:
     """The state statements of the bucket policy, as Terraform evaluates ``local.state_statements`` of the storage stack with the state prefix on."""
     with temporary_workspace("state_statements_") as work:
-        # kms.tf reads the two key tables beside it.
-        for path in [*(repository / "infra").glob("*.tf"), *(repository / "infra").glob("kms_key_*.json"), repository / "infra/.terraform.lock.hcl"]:
+        # kms.tf reads the two key tables beside it. The state of this copy is a local file, so the state bucket of backend.tf stays out.
+        sources = [path for path in (repository / "infra").glob("*.tf") if path.name != "backend.tf"]
+        for path in [*sources, *(repository / "infra").glob("kms_key_*.json"), repository / "infra/.terraform.lock.hcl"]:
             (work / path.name).write_bytes(path.read_bytes())
         terraform.initialize(work)
         instances = [{"schema_version": 0, "attributes": {"id": B, "bucket": B, "arn": f"arn:aws:s3:::{B}"}}]

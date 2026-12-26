@@ -1132,11 +1132,14 @@
      "source_not_null_bronze_cms_cc__d80d00601736a05b2d48e2e5cc7c272d"
     ],
     "compared_to_national": [
-     "int_cc_complications_deaths_windows"
+     "assert_validation_values_cast",
+     "int_cc_complications_deaths_windows",
+     "int_validation_window_holds"
     ],
     "denominator": [
      "assert_validation_values_cast",
-     "int_cc_complications_deaths_windows"
+     "int_cc_complications_deaths_windows",
+     "int_validation_window_holds"
     ],
     "end_date": [
      "assert_validation_values_cast",
@@ -1149,16 +1152,19 @@
      "int_validation_window_holds"
     ],
     "footnote": [
+     "assert_validation_values_cast",
      "int_cc_complications_deaths_windows",
      "int_validation_window_holds"
     ],
     "higher_estimate": [
      "assert_validation_values_cast",
-     "int_cc_complications_deaths_windows"
+     "int_cc_complications_deaths_windows",
+     "int_validation_window_holds"
     ],
     "lower_estimate": [
      "assert_validation_values_cast",
-     "int_cc_complications_deaths_windows"
+     "int_cc_complications_deaths_windows",
+     "int_validation_window_holds"
     ],
     "measure_end_date": [
      "assert_validation_values_cast",
@@ -1171,6 +1177,7 @@
      "int_validation_window_holds"
     ],
     "measure_name": [
+     "assert_validation_values_cast",
      "int_cc_complications_deaths_windows",
      "int_validation_window_holds"
     ],
@@ -1351,16 +1358,24 @@
      "int_cc_window_holds"
     ],
     "hcahps_answer_description": [
-     "int_cc_hcahps_windows"
+     "assert_window_holds_lineage",
+     "int_cc_hcahps_windows",
+     "int_cc_window_holds"
     ],
     "hcahps_answer_percent": [
-     "int_cc_hcahps_windows"
+     "assert_window_holds_lineage",
+     "int_cc_hcahps_windows",
+     "int_cc_window_holds"
     ],
     "hcahps_answer_percent_footnote": [
-     "int_cc_hcahps_windows"
+     "assert_window_holds_lineage",
+     "int_cc_hcahps_windows",
+     "int_cc_window_holds"
     ],
     "hcahps_linear_mean_value": [
-     "int_cc_hcahps_windows"
+     "assert_window_holds_lineage",
+     "int_cc_hcahps_windows",
+     "int_cc_window_holds"
     ],
     "hcahps_measure_id": [
      "assert_window_holds_lineage",
@@ -1383,16 +1398,24 @@
      "int_cc_window_holds"
     ],
     "number_of_completed_surveys": [
-     "int_cc_hcahps_windows"
+     "assert_window_holds_lineage",
+     "int_cc_hcahps_windows",
+     "int_cc_window_holds"
     ],
     "number_of_completed_surveys_footnote": [
-     "int_cc_hcahps_windows"
+     "assert_window_holds_lineage",
+     "int_cc_hcahps_windows",
+     "int_cc_window_holds"
     ],
     "patient_survey_star_rating": [
-     "int_cc_hcahps_windows"
+     "assert_window_holds_lineage",
+     "int_cc_hcahps_windows",
+     "int_cc_window_holds"
     ],
     "patient_survey_star_rating_footnote": [
-     "int_cc_hcahps_windows"
+     "assert_window_holds_lineage",
+     "int_cc_hcahps_windows",
+     "int_cc_window_holds"
     ],
     "provider_id": [
      "assert_window_holds_lineage",
@@ -1405,10 +1428,14 @@
      "int_cc_window_holds"
     ],
     "survey_response_rate_percent": [
-     "int_cc_hcahps_windows"
+     "assert_window_holds_lineage",
+     "int_cc_hcahps_windows",
+     "int_cc_window_holds"
     ],
     "survey_response_rate_percent_footnote": [
-     "int_cc_hcahps_windows"
+     "assert_window_holds_lineage",
+     "int_cc_hcahps_windows",
+     "int_cc_window_holds"
     ]
    }
   },
@@ -1504,11 +1531,13 @@
     ],
     "excess_readmission_ratio": [
      "assert_validation_values_cast",
-     "int_cc_hrrp_windows"
+     "int_cc_hrrp_windows",
+     "int_validation_window_holds"
     ],
     "expected_readmission_rate": [
      "assert_validation_values_cast",
-     "int_cc_hrrp_windows"
+     "int_cc_hrrp_windows",
+     "int_validation_window_holds"
     ],
     "facility_id": [
      "assert_validation_values_cast",
@@ -1516,6 +1545,7 @@
      "int_validation_window_holds"
     ],
     "footnote": [
+     "assert_validation_values_cast",
      "int_cc_hrrp_windows",
      "int_validation_window_holds"
     ],
@@ -1526,15 +1556,18 @@
     ],
     "number_of_discharges": [
      "assert_validation_values_cast",
-     "int_cc_hrrp_windows"
+     "int_cc_hrrp_windows",
+     "int_validation_window_holds"
     ],
     "number_of_readmissions": [
      "assert_validation_values_cast",
-     "int_cc_hrrp_windows"
+     "int_cc_hrrp_windows",
+     "int_validation_window_holds"
     ],
     "predicted_readmission_rate": [
      "assert_validation_values_cast",
-     "int_cc_hrrp_windows"
+     "int_cc_hrrp_windows",
+     "int_validation_window_holds"
     ],
     "start_date": [
      "assert_validation_values_cast",
@@ -1700,7 +1733,9 @@
      "int_cc_window_holds"
     ],
     "sample": [
-     "int_cc_maternal_windows"
+     "assert_window_holds_lineage",
+     "int_cc_maternal_windows",
+     "int_cc_window_holds"
     ],
     "score": [
      "assert_window_holds_lineage",
@@ -1741,7 +1776,9 @@
      "source_not_null_bronze_cms_cc__fb022473f17602026f83fbf6170656ad"
     ],
     "condition": [
-     "int_cc_timely_effective_windows"
+     "assert_window_holds_lineage",
+     "int_cc_timely_effective_windows",
+     "int_cc_window_holds"
     ],
     "end_date": [
      "assert_window_holds_lineage",
@@ -1784,7 +1821,9 @@
      "int_cc_window_holds"
     ],
     "sample": [
-     "int_cc_timely_effective_windows"
+     "assert_window_holds_lineage",
+     "int_cc_timely_effective_windows",
+     "int_cc_window_holds"
     ],
     "score": [
      "assert_window_holds_lineage",
@@ -1824,11 +1863,14 @@
      "source_not_null_bronze_cms_cc__66fdb8de4ceda3cb18675530ff944436"
     ],
     "compared_to_national": [
-     "int_cc_unplanned_visits_windows"
+     "assert_validation_values_cast",
+     "int_cc_unplanned_visits_windows",
+     "int_validation_window_holds"
     ],
     "denominator": [
      "assert_validation_values_cast",
-     "int_cc_unplanned_visits_windows"
+     "int_cc_unplanned_visits_windows",
+     "int_validation_window_holds"
     ],
     "end_date": [
      "assert_validation_values_cast",
@@ -1841,16 +1883,19 @@
      "int_validation_window_holds"
     ],
     "footnote": [
+     "assert_validation_values_cast",
      "int_cc_unplanned_visits_windows",
      "int_validation_window_holds"
     ],
     "higher_estimate": [
      "assert_validation_values_cast",
-     "int_cc_unplanned_visits_windows"
+     "int_cc_unplanned_visits_windows",
+     "int_validation_window_holds"
     ],
     "lower_estimate": [
      "assert_validation_values_cast",
-     "int_cc_unplanned_visits_windows"
+     "int_cc_unplanned_visits_windows",
+     "int_validation_window_holds"
     ],
     "measure_end_date": [
      "assert_validation_values_cast",
@@ -1863,6 +1908,7 @@
      "int_validation_window_holds"
     ],
     "measure_name": [
+     "assert_validation_values_cast",
      "int_cc_unplanned_visits_windows",
      "int_validation_window_holds"
     ],
@@ -1872,10 +1918,14 @@
      "int_validation_window_holds"
     ],
     "number_of_patients": [
-     "int_cc_unplanned_visits_windows"
+     "assert_validation_values_cast",
+     "int_cc_unplanned_visits_windows",
+     "int_validation_window_holds"
     ],
     "number_of_patients_returned": [
-     "int_cc_unplanned_visits_windows"
+     "assert_validation_values_cast",
+     "int_cc_unplanned_visits_windows",
+     "int_validation_window_holds"
     ],
     "provider_id": [
      "assert_validation_values_cast",
@@ -2076,7 +2126,9 @@
      "source_not_null_bronze_cms_hai_hospital__row_number"
     ],
     "compared_to_national": [
-     "int_hai_hospital_windows"
+     "assert_window_holds_lineage",
+     "int_hai_hospital_windows",
+     "int_hai_window_holds"
     ],
     "end_date": [
      "assert_window_holds_lineage",

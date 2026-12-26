@@ -133,7 +133,7 @@ def prepare_platform_stack(
     extra_environment: Mapping[str, str] | None = None,
 ) -> Path:
     stack = work / "infra" / "platform"
-    shutil.copytree(PLATFORM_STACK, stack, ignore=shutil.ignore_patterns(".terraform", "tests", "*.tfstate*", "*.tfplan", "*.auto.tfvars.json"))
+    shutil.copytree(PLATFORM_STACK, stack, ignore=shutil.ignore_patterns(".terraform", "backend.tf", "tests", "*.tfstate*", "*.tfplan", "*.auto.tfvars.json"))
     services_dir = work / "infra" / "services"
     services_dir.mkdir(parents=True, exist_ok=True)
     shutil.copy2(REPO_ROOT / "infra" / "services" / "images.json", services_dir / "images.json")
@@ -155,7 +155,7 @@ def prepare_platform_stack(
 
 def prepare_iam_stack(work: Path, extra_vars: Mapping[str, Any] | None = None) -> Path:
     stack = work / "infra" / "iam"
-    shutil.copytree(IAM_STACK, stack, ignore=shutil.ignore_patterns(".terraform", "tests", "*.tfstate*", "*.tfplan", "*.auto.tfvars.json"))
+    shutil.copytree(IAM_STACK, stack, ignore=shutil.ignore_patterns(".terraform", "backend.tf", "tests", "*.tfstate*", "*.tfplan", "*.auto.tfvars.json"))
     shutil.copy2(REPO_ROOT / "infra" / "kms_key_roles.json", work / "infra" / "kms_key_roles.json")
     for folder in ("config", "data_contracts"):
         (work / folder).symlink_to(REPO_ROOT / folder, target_is_directory=True)
@@ -181,7 +181,7 @@ def prepare_iam_stack(work: Path, extra_vars: Mapping[str, Any] | None = None) -
 
 def prepare_alerts_stack(work: Path, alerts_topic_arn: str, alert_email: str = "owner@example.org") -> Path:
     stack = work / "infra" / "alerts"
-    shutil.copytree(ALERTS_STACK, stack, ignore=shutil.ignore_patterns(".terraform", "tests", "*.tfstate*", "*.tfplan", "*.auto.tfvars.json"))
+    shutil.copytree(ALERTS_STACK, stack, ignore=shutil.ignore_patterns(".terraform", "backend.tf", "tests", "*.tfstate*", "*.tfplan", "*.auto.tfvars.json"))
     (stack / "provider_override.tf").write_text(OFFLINE_PROVIDER, encoding="utf-8")
     values = {
         "aws_profile": PROFILE,

@@ -53,8 +53,9 @@ project is touched. The cases are:
   rules as no change) and the pending record stays pending;
 - the read-back compares each of the two live state lifecycle rules whole with the same expected rule: a changed expiration, version window, filter, status
   or transition of either rule, a missing rule and a repeated one are refused and the pending record stays pending;
-- the owner order and the first steps of the data key cutover, as the guide writes them (``owner_order_case``): the committed sheets, wrapper, renderers and
-  IAM preparation in a copy of this checkout, with the real storage, iam and jobs stacks and the pinned AWS provider, up to the review of the key plan;
+- the owner order and the first steps of the data key cutover, as the guide writes them (``owner_order_case``): the committed sheets, wrapper and
+  renderers and the committed IAM preparation without the services on the data key, in a copy of this checkout, with the real storage, iam and jobs stacks and
+  the pinned AWS provider, up to the review of the key plan;
 - the IAM stand-in of that case: each call that the service refuses in a role plan and each operation or list filter that the stand-in does not model is
   refused and stores nothing, each accepted call reads back whole, probes generated from the installed IAM model (each member of each modelled operation
   below its min, above its max, outside its pattern or enum, missing when required, given twice, given in another form, and an unknown member, at every
@@ -4898,7 +4899,8 @@ def dependency_roots_and_workspaces(template: Path, work: Path, problems: list[s
 
 
 def owner_order_before_the_data_key(template: Path, work: Path, problems: list[str]) -> None:
-    """The owner order of the guide up to the review of the key plan, with the committed sheets, wrapper, renderers and preparation (``owner_order_case``)."""
+    """The owner order of the guide up to the review of the key plan, with the committed sheets, wrapper and renderers and the
+    committed preparation without the services on the data key (``owner_order_case``)."""
     del template
     owner_order(work, problems)
 
