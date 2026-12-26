@@ -31,6 +31,7 @@ from orchestration.airflow_steps import UNAVAILABLE_SECONDS
 from orchestration.ecs_launch import FIT_WAIT_SECONDS, STOP_WAIT_SECONDS
 from orchestration.ecs_preflight import load_tables
 from orchestration.training_contract import RUN_ID as RUN_ID_PATTERN
+from scripts.orchestration.airflow_api_fake import STATE_MODULES
 from scripts.orchestration.ecs_adapter_cases import require
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -134,6 +135,7 @@ def load_dag(file: str) -> dict[str, Any]:
         "airflow.providers.standard.sensors": SimpleNamespace(),
         "airflow.providers.standard.sensors.python": SimpleNamespace(PythonSensor=Sensor),
         "airflow.sdk.exceptions": SimpleNamespace(AirflowSkipException=Skipped),
+        **STATE_MODULES,
     }
     previous = sys.modules.pop("orchestration.dag_runtime", None)
     try:
@@ -374,7 +376,13 @@ def metadata_start_posts_the_dag_run_through_the_api_with_a_signed_token() -> No
 
 def metadata_start_treats_an_existing_run_as_done() -> None:
     run = contract.metadata_run_for_base(BASE_RUN)
-    record = {"dag_id": "metadata_ingest_dag", "dag_run_id": run, "state": "success", "conf": {"run_id": run, "features_run": BASE_RUN}}  # mode defaulted
+    record = {
+        "dag_id": "metadata_ingest_dag",
+        "dag_run_id": run,
+        "state": "success",
+        "queued_at": None,
+        "conf": {"run_id": run, "features_run": BASE_RUN},
+    }  # mode defaulted
     with Airflow(status=409, record=record) as api:
         result, lines, _ = start_metadata(api.port)
     require(
@@ -384,17 +392,18 @@ def metadata_start_treats_an_existing_run_as_done() -> None:
 
 def metadata_start_refuses_a_run_of_another_base_without_failing_training() -> None:
     """The catalog run that exists must be the run of this base run: one started with another features run is not reused. The start returns the refusal and
-    logs it at error level, and never raises, as every other failure of the catalog start (the training result does not depend on the catalog)."""
+    logs it at error level, and never raises, as every other failure of the catalog start (the training result does not depend on the catalog). The refusal
+    ends with the name of the setting and gives no value."""
     run = contract.metadata_run_for_base(BASE_RUN)
-    for label, conf in (
-        ("another features run", {"run_id": run, "features_run": OTHER_BASE_RUN, "mode": "real"}),
-        ("another run", {"run_id": contract.metadata_run_for_base(OTHER_BASE_RUN), "features_run": BASE_RUN, "mode": "real"}),
-        ("no settings", None),
+    for label, conf, problem in (
+        ("another features run", {"run_id": run, "features_run": OTHER_BASE_RUN, "mode": "real"}, "features_run: another value"),
+        ("another run", {"run_id": contract.metadata_run_for_base(OTHER_BASE_RUN), "features_run": BASE_RUN, "mode": "real"}, "run_id: another value"),
+        ("no settings", None, "features_run: missing; run_id: missing"),
     ):
-        record = {"dag_id": "metadata_ingest_dag", "dag_run_id": run, "state": "success", "conf": conf}
+        record = {"dag_id": "metadata_ingest_dag", "dag_run_id": run, "state": "success", "queued_at": None, "conf": conf}
         with Airflow(status=409, record=record) as api:
             result, lines, _ = start_metadata(api.port)
-        require(result.startswith("catalog start refused") and run in result and "expected" in result and "found" in result, f"{label}: {result}")
+        require(result.startswith("catalog start refused") and run in result and result.endswith(f"this training run's: {problem}"), f"{label}: {result}")
         require(any("other settings" in line for line in lines), f"{label}: the refusal did not reach the task log: {lines}")
 
 

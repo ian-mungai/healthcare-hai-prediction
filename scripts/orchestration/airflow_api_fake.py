@@ -1,6 +1,6 @@
 """The Airflow REST API of one pipeline run, in memory, and a loopback server that serves it to the DAG runtime's own signed requests. ``Cluster`` stands in for
 the five Airflow 3 routes that ``orchestration/dag_runtime.py`` calls (create a DAG run, read a DAG run, read a DAG, list the task instances of a run, read
-the return value of a task). It keeps each run's state, moves it from queued to running to its end over fake clock ticks, never starts a run of a paused DAG
+a value that a task left). It keeps each run's state, moves it from queued to running to its end over fake clock ticks, never starts a run of a paused DAG
 and, when a run succeeds, creates the runs that the shipped DAGs create after it (the features base to the six model features runs, a model features run to
 its drift run, a drift run to its training run when its gate trains, the training run of m1, m2, m4 or m6 (``RESEARCH_MODELS``) to its research run). Those
 four models are the drift training group and train together: the drift run that ends last of m1, m2, m4 and m6 on a base starts all four training runs when
@@ -9,8 +9,9 @@ their runs binds other settings; otherwise it reserves the four runs (``reservat
 with its settings when it starts running, as the launch store holds it, unless its launch preflight refuses it: a run of the group trains only with the
 settings of its reservation, and one with none or with other settings fails without a claim. Settings are compared as
 ``training_contract.reservation_scope``, so the same HAI types in another order are the same settings. Airflow run settings are never read for the decision.
-The ``decide`` task of a drift run leaves its requests as its return value, and its trigger has one instance for each in that order. A trigger passes on the
-types its training run holds. ``ApiServer`` serves one ``Cluster`` on the loopback port that the runtime reads from ``AIRFLOW_API_PORT`` and refuses a
+The ``decide`` task of a drift run leaves its requests as its return value, and its trigger has one instance for each in that order. Beside it, it leaves its
+decision: ``waited`` when a check of the group had not passed yet, else ``decided``, with the number of requests. A trigger passes on the types its training
+run holds. ``ApiServer`` serves one ``Cluster`` on the loopback port that the runtime reads from ``AIRFLOW_API_PORT`` and refuses a
 request whose bearer token is not an HS512 token signed with the session's JWT secret for the Airflow audience, so the runtime's real request code runs. The
 offline cases (``pipeline_cases.py``) and the real-image DAG runs (``real_image_dags.py``) both use it. The real API server, the scheduler and the host pool
 are not run.
@@ -27,6 +28,7 @@ import threading
 import time
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import ModuleType
 from typing import Any
 
 from orchestration import training_contract as contract
@@ -35,6 +37,21 @@ AUDIENCE = "apache-airflow"
 RUNAWAY_SLEEPS = 20000  # the longest wait of the first DAG is 30 hours of 60-second polls (1800): a wait past this has no end
 MODEL_OF_DAG = dict(contract.FEATURE_DAGS.items())
 DAG_OF_MODEL = {model: dag for dag, model in MODEL_OF_DAG.items()}
+
+
+class State:
+    """The states of a task instance and of a DAG run as ``airflow.utils.state.State`` of Airflow 3.4.1 groups them, for the hosts that hold no Airflow. The
+    real-image DAG runs compare the groups with Airflow's own (``real_image_dags.py``)."""
+
+    finished = frozenset({"success", "failed", "skipped", "upstream_failed", "removed"})
+    unfinished = frozenset({None, "scheduled", "queued", "running", "restarting", "up_for_retry", "up_for_reschedule", "deferred", "awaiting_input"})
+    dag_states = ("queued", "success", "running", "failed")
+
+
+# The mapped tasks of the shipped DAGs (each a trigger with ``expand_kwargs``): their instances have map indexes from 0. Every other task has the one index -1.
+MAPPED = ("trigger_training", "trigger_research")
+STATE_MODULES = {"airflow.utils.state": ModuleType("airflow.utils.state")}  # what the stand-ins of the Airflow SDK put beside it for ``dag_runtime``
+vars(STATE_MODULES["airflow.utils.state"])["State"] = State
 
 
 class Cluster:
@@ -52,7 +69,8 @@ class Cluster:
         self.failed_decides: set[tuple[str, str]] = set()  # drift runs whose drift check passes and whose decision then fails
         self.silent: set[tuple[str, str, str]] = set()  # task instances that the listing of a run leaves out
         self.returned: dict[tuple[str, str, str], Any] = {}  # the return value that a task left (its XCom)
-        self.task_states: dict[tuple[str, str, str], list[str]] = {}
+        self.decisions: dict[tuple[str, str], Any] = {}  # what the decide task of a drift run left beside its return value (its second XCom)
+        self.task_states: dict[tuple[str, str, str], list[str | None]] = {}
         self.unmapped: set[tuple[str, str, str]] = set()  # trigger tasks that mapped no request: Airflow keeps one skipped instance with map index -1
         self.log: list[tuple[Any, ...]] = []
         self.calls: list[tuple[str, str]] = []
@@ -96,7 +114,7 @@ class Cluster:
     def create(self, dag: str, run: str, by: str, conf: dict[str, Any] | None = None) -> bool:
         if (dag, run) in self.runs:
             return False
-        self.runs[(dag, run)] = {"state": "queued", "left": self.slow.get((dag, run), self.ticks), "conf": conf}
+        self.runs[(dag, run)] = {"state": "queued", "queued_at": f"synthetic {self.now}", "left": self.slow.get((dag, run), self.ticks), "conf": conf}
         self.log.append(("create", dag, run, by, self.sleeps))
         if self.on_create is not None:
             self.on_create(dag, run)
@@ -127,7 +145,7 @@ class Cluster:
                 self.fail_decide(dag, run)
                 return
             if not trained or set(trained) <= self.no_training:
-                self.decided(dag, run, [])
+                self.decided(dag, run, [], {"outcome": "decided" if trained else "waited", "requests": 0})
                 self.skip_unmapped(dag, run, "trigger_training")
                 return
             confs = [{**contract.route_run_conf("training", base, item)[0], "hai_types": list(self.trained_types)} for item in trained]
@@ -137,7 +155,7 @@ class Cluster:
             if name in contract.RESEARCH_MODELS:
                 for conf in confs:
                     self.reservations.setdefault(conf["run_id"], self.scope_of(conf))
-            self.decided(dag, run, [{"trigger_run_id": conf["run_id"], "conf": conf} for conf in confs])
+            self.decided(dag, run, [{"trigger_run_id": conf["run_id"], "conf": conf} for conf in confs], {"outcome": "decided", "requests": len(confs)})
             self.trigger(dag, run, "trigger_training", "training_dag", [(conf["run_id"], conf) for conf in confs])
         elif dag == "training_dag":
             parts = contract.run_id_parts(run)
@@ -154,7 +172,7 @@ class Cluster:
         """A mapped ``TriggerDagRunOperator`` (``skip_when_already_exists``) with one instance for each request: an instance succeeds when it created its child
         run and ends skipped when the child run exists already, as the Airflow task runner ends it for ``DAGRUN_ALREADY_EXISTS``. An instance of a ``refused``
         child fails and creates nothing; the others still run, and the parent run then ends failed."""
-        states = []
+        states: list[str | None] = []
         for child, conf in children:
             if (child_dag, child) in self.refused:
                 states.append("failed")
@@ -164,10 +182,12 @@ class Cluster:
         if "failed" in states:
             self.runs[(dag, run)]["state"] = "failed"
 
-    def decided(self, dag: str, run: str, requests: list[dict[str, Any]]) -> None:
-        """A ``decide`` task that succeeded: its return value is the list of requests its trigger is mapped over, one instance for each in this order."""
+    def decided(self, dag: str, run: str, requests: list[dict[str, Any]], decision: Any) -> None:
+        """A ``decide`` task that succeeded: its return value is the list of requests its trigger is mapped over, one instance for each in this order, and it
+        left ``decision`` beside it."""
         self.task_states[(dag, run, "decide")] = ["success"]
         self.returned[(dag, run, "decide")] = requests
+        self.decisions[(dag, run)] = decision
 
     def fail_decide(self, dag: str, run: str) -> None:
         """A drift run whose ``decide`` task failed: no trigger instance runs and the DAG run ends failed."""
@@ -209,10 +229,13 @@ class Cluster:
     # The five routes.
     def __call__(self, method: str, path: str, body: dict[str, Any] | None = None) -> tuple[int, Any]:
         self.calls.append((method, path))
-        value = re.fullmatch(r"/api/v2/dags/([A-Za-z0-9_]+)/dagRuns/([A-Za-z0-9_]+)/taskInstances/([A-Za-z0-9_]+)/xcomEntries/return_value", path)
+        value = re.fullmatch(r"/api/v2/dags/([A-Za-z0-9_]+)/dagRuns/([A-Za-z0-9_]+)/taskInstances/decide/xcomEntries/(return_value|decision)", path)
         if value is not None:
-            key = (value[1], value[2], value[3])
-            return (200, {"key": "return_value", "value": self.returned[key]}) if method == "GET" and key in self.returned else (404, {})
+            dag, run, key = value.groups()
+            left = self.returned.get((dag, run, "decide")) if key == "return_value" else self.decisions.get((dag, run))
+            if method != "GET" or left is None:
+                return 404, {}
+            return 200, {"key": key, "value": json.dumps(left)}
         route = re.fullmatch(r"/api/v2/dags/([A-Za-z0-9_]+)(?:/dagRuns(?:/([A-Za-z0-9_]+)(?:/(taskInstances))?)?)?(?:\?.*)?", path)
         if route is None:
             return 404, {}
@@ -229,14 +252,28 @@ class Cluster:
         if (dag, run) not in self.runs:
             return 404, {}
         if listing:
-            rows = [
-                {"task_id": task, "state": state, "map_index": -1 if (d, r, task) in self.unmapped else index - 1}
-                for (d, r, task), states in self.task_states.items()
-                if (d, r) == (dag, run) and (d, r, task) not in self.silent
-                for index, state in enumerate(states, 1)
-            ]
+            rows = self.listed_tasks(dag, run)
             return 200, {"task_instances": rows, "total_entries": len(rows)}
-        return 200, {"dag_id": dag, "dag_run_id": run, "state": self.runs[(dag, run)]["state"], "conf": self.runs[(dag, run)]["conf"]}
+        return 200, {"dag_id": dag, "dag_run_id": run, **{name: self.runs[(dag, run)][name] for name in ("state", "queued_at", "conf")}}
+
+    def listed_tasks(self, dag: str, run: str) -> list[dict[str, Any]]:
+        """The task instances of a run. Airflow makes them with the run, so a listing is never empty: the three tasks of a drift run, or the gate of any other
+        run, are there from the start. Until the run records another, ``drift_run`` and a gate have the state of their run and the tasks after ``drift_run``
+        wait for it, or could not run once the run failed. A plain task, and a mapped one that is not expanded or mapped no request, has the map index -1. The
+        instances of an expansion have the indexes from 0."""
+        states: dict[str, list[str | None]] = {task: list(held) for (d, r, task), held in self.task_states.items() if (d, r) == (dag, run)}
+        state = self.runs[(dag, run)]["state"]
+        expanded = {task for task in states if task in MAPPED and (dag, run, task) not in self.unmapped}
+        states.setdefault("drift_run" if dag == "drift_monitoring_dag" else "final_gate", [None if state == "queued" else state])
+        if dag == "drift_monitoring_dag":
+            for task in ("decide", "trigger_training"):
+                states.setdefault(task, ["upstream_failed" if state == "failed" else None])
+        return [
+            {"task_id": task, "state": state, "map_index": index if task in expanded else -1}
+            for task, held in states.items()
+            if (dag, run, task) not in self.silent
+            for index, state in enumerate(held)
+        ]
 
     def created_by(self, by: str) -> list[tuple[str, str]]:
         return [(item[1], item[2]) for item in self.log if item[0] == "create" and item[3] == by]

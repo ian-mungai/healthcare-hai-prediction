@@ -7,6 +7,11 @@ a task's fixed template through ``orchestration/airflow_steps.py``, where a job 
 seal, release, the gates) launches nothing. The training job is launched by the launch task of the run's slot, which alone takes the host pool, so two
 trainings run side by side (``build_slot_launches``).
 There is no other path: the DAGs hold no broker client.
+
+The readers of the Airflow API below trust the form of this project's own Airflow's answers and decide only on which runs and tasks exist, on their states and
+on when a run was queued last, which tells that somebody cleared it. Four limits follow. A value of ``decide`` that somebody edits by hand in Airflow is
+followed without a warning. A run that was deleted before it saved its marker reads as not started. Another program that answers on Airflow's port is
+believed. A later Airflow that changes the form of an answer makes the task fail visibly, because a reader takes no default for a field that is missing.
 """
 
 from __future__ import annotations
@@ -23,12 +28,14 @@ import os
 import re
 import time
 from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, NamedTuple, TypedDict
 
 from airflow.sdk import Asset, TriggerRule, get_current_context, task
+from airflow.utils.state import State
 
 from orchestration.ingestion_schedule import RETRY_KIND, pipeline_after_retry, resolve_kind, resolve_retry, resolve_run_id, retry_run_id
 from orchestration.interface import SubmissionRequest
@@ -42,10 +49,12 @@ from orchestration.training_contract import (
     LAUNCH_STEP,
     MODELS,
     PIPELINE_DAG,
+    PIPELINE_RUN,
     PIPELINE_STAGE_DAGS,
     RESEARCH_MODELS,
     SCOPE_KEYS,
     TRAINING_SLOTS,
+    compose_run_id,
     drift_attempt_of,
     features_trigger_task,
     launch_task,
@@ -57,6 +66,7 @@ from orchestration.training_contract import (
     parameters_for,
     research_dag_run_id,
     route_run_conf,
+    run_id_parts,
     serving_parameters_for,
     setting_differences,
     sorted_types,
@@ -107,7 +117,6 @@ JOB_CAP_SETTING = "HAI_LAUNCH_HOST_JOB_CAP_MIB"
 MODEL_SET_PARENT = "features"
 HOST_TABLE = Path(__file__).resolve().parents[1] / "config/orchestration/host_jobs.json"
 
-
 TRIGGER_TIMEOUT_SECONDS = 10
 # The poll of a wait on another DAG's run, the time a run that a DAG must have created may take to appear, and the clock and the wait that these read (the
 # cases replace both, so that a wait of hours takes no time).
@@ -115,6 +124,8 @@ POLL_SECONDS = 60
 CREATION_GRACE = timedelta(minutes=10)
 # The failed reads of the Airflow API in a row, one poll apart, that a wait on another DAG's run outlives: longer than a restart of the API server.
 READ_FAILURES = 10
+# How long after the limit of the routes' wait its last reading may still start on a route. The rest of the margin of the task is for the calls of one route.
+LAST_READING = timedelta(minutes=10)
 CLOCK: Callable[[], float] = time.monotonic
 SLEEP: Callable[[float], None] = time.sleep
 
@@ -123,16 +134,27 @@ class ChildRunFailed(RuntimeError):
     """A DAG run that a pipeline waits for failed, is paused, never appeared or did not end in time: the message names the DAG, the run and the cause."""
 
 
-class LimitReached(Exception):
-    """The limit of a wait passed before its next API call, so the call was not made."""
-
-
 class ApiUnavailable(RuntimeError):
     """The Airflow API answered with a server error, which says nothing about what was asked: a later identical call can succeed."""
 
 
 # A call with no answer, a cut one or a server error. Any other answer that cannot be used is a wrong answer, and no wait outlives it.
 READ_FAILED = (OSError, http.client.HTTPException, ApiUnavailable)
+
+
+class NothingLeft(RuntimeError):
+    """A task did not leave the value that a reader asked for."""
+
+
+# The command that activates every DAG of the pipeline and creates no run.
+ACTIVATE = f".venv/bin/python -m scripts.orchestration.trigger_dag --dag {PIPELINE_DAG} --activate --wait-seconds 60"
+
+
+def to_clear(*runs: tuple[str, str]) -> str:
+    """The words of every repair for the DAG runs (DAG and run ID) that a person must clear: whole runs, never single tasks. A run that is cleared whole goes
+    its normal way again and finds what exists, so the clears need no order."""
+    *first, last = (f"{dag_id} run {run_id}" for dag_id, run_id in runs)
+    return f"clear every task of {', of '.join(first)}{' and of ' if first else ''}{last}"
 
 
 def _b64(data: bytes) -> str:
@@ -180,9 +202,8 @@ def unusable(status: int, asked: str) -> RuntimeError:
 
 def patient[Result](deadline: float, step: Callable[[], Result]) -> Result:
     """What ``step`` returns, one step of a wait that ends at ``deadline``. A step whose API call failed (``READ_FAILED``) runs again after one poll, so it must
-    be safe to repeat. More than ``READ_FAILURES`` failures in a row, or one at the deadline, end the wait. A wrong answer ends it at once. A step that checks
-    the deadline itself before a call raises ``LimitReached``, which names the failure before it when there was one."""
-    failures, cause = 0, ""
+    be safe to repeat. More than ``READ_FAILURES`` failures in a row, or one at the deadline, end the wait. A wrong answer ends it at once."""
+    failures = 0
     while True:
         try:
             return step()
@@ -191,12 +212,43 @@ def patient[Result](deadline: float, step: Callable[[], Result]) -> Result:
             cause = f"the Airflow API could not be read {failures} times in a row ({type(error).__name__}: {error})"
             if failures > READ_FAILURES or CLOCK() >= deadline:
                 raise ChildRunFailed(cause) from None
-        except LimitReached:
-            if cause:
-                raise ChildRunFailed(cause) from None
-            raise
         LOG.warning("%s: the wait goes on", cause)
         SLEEP(POLL_SECONDS)
+
+
+class RunRecord(TypedDict):
+    """What a reader takes from Airflow's answer about a DAG run: its state, when it was put in the queue last (Airflow sets this again at every clear, so it
+    tells a run that was cleared and ended in the same state) and the settings it was started with (empty when it names none)."""
+
+    state: str
+    queued_at: str | None
+    conf: dict[str, Any]
+
+
+class TaskRow(TypedDict):
+    """What a reader takes from Airflow's answer about one task instance. A plain task, and a mapped one that is not expanded, has the map index -1."""
+
+    task_id: str
+    map_index: int
+    state: str | None
+
+
+def record_of[Record](status: int, asked: str, build: Callable[[], Record]) -> Record:
+    """The record that ``build`` makes of the answer to ``asked`` by indexing it. A refusal and a server error raise (``unusable``).
+    An answer that lacks a field of the record, or holds a state that Airflow does not have, ends in the one error below."""
+    if status != 200:
+        raise unusable(status, f"the {asked}")
+    try:
+        return build()
+    except (AttributeError, LookupError, TypeError, ValueError) as error:
+        raise RuntimeError(f"the Airflow API answered {status} to the {asked} in a form that this reader does not know ({type(error).__name__})") from None
+
+
+def known_state(state: Any, states: Collection[Any]) -> Any:
+    """``state`` when it is one of ``states``: Airflow's own list, or the outcomes of ``decide``."""
+    if state not in states:
+        raise ValueError("no known state")
+    return state
 
 
 def create_dag_run(dag_id: str, dag_run_id_value: str, conf: dict[str, str]) -> bool:
@@ -209,22 +261,20 @@ def create_dag_run(dag_id: str, dag_run_id_value: str, conf: dict[str, str]) -> 
     return True
 
 
-def dag_run(dag_id: str, run_id: str) -> dict[str, Any] | None:
-    """The record of a DAG run (its state and the settings it was started with), or None when Airflow holds no such run. A record of another run raises."""
+def dag_run(dag_id: str, run_id: str) -> RunRecord | None:
+    """The record of a DAG run, or None when Airflow holds no such run. A record of another run raises."""
     status, answer = airflow_call("GET", f"/api/v2/dags/{dag_id}/dagRuns/{run_id}")
     if status == 404:
         return None
-    if status != 200 or not isinstance(answer, dict) or not isinstance(answer.get("state"), str):
-        raise unusable(status, f"the read of {dag_id} run {run_id}")
-    if answer.get("dag_id", dag_id) != dag_id or answer.get("dag_run_id", run_id) != run_id:
-        raise RuntimeError(f"the Airflow API answered with the run {answer.get('dag_id')} {answer.get('dag_run_id')} to the read of {dag_id} run {run_id}")
-    return answer
+    asked = f"read of {dag_id} run {run_id}"
 
+    def build() -> RunRecord:
+        if (found := (answer.get("dag_id", dag_id), answer.get("dag_run_id", run_id))) != (dag_id, run_id):
+            raise RuntimeError(f"the Airflow API answered with the run {found[0]} {found[1]} to the {asked}")
+        state, queued_at, conf = (answer[name] for name in ("state", "queued_at", "conf"))
+        return RunRecord(state=known_state(state, State.dag_states), queued_at=queued_at, conf=conf or {})
 
-def dag_run_state(dag_id: str, run_id: str) -> str | None:
-    """The state of a DAG run (``queued``, ``running``, ``success`` or ``failed``), or None when Airflow holds no such run."""
-    record = dag_run(dag_id, run_id)
-    return None if record is None else str(record["state"])
+    return record_of(status, asked, build)
 
 
 # When OpenLineage is active, a TriggerDagRunOperator can add this setting to the conf of the run it starts (apache-airflow-providers-standard 1.21.0,
@@ -236,7 +286,9 @@ def conf_problem(expected: Mapping[str, Any], found: Any, defaults: Mapping[str,
     """Every way the settings a run was started with (``found``, as Airflow stores them: only what was named) differ from the settings it would have been
     started with (``expected``), or None when they are the same. A parameter the form defaults takes its default when neither names it, so a run started by
     hand with the defaults left out is the same run. A parameter that is not in ``expected`` and not defaulted, and a parameter that ``expected`` names and the
-    run lacks, are differences too. ``free`` parameters are not compared: their values come from data the caller does not read, and the form checks them.
+    run lacks, are differences too. A difference names the parameter and no value, neither the found one nor the expected one, and never a name that only the
+    run's settings hold.
+    ``free`` parameters are not compared: their values come from data the caller does not read, and the form checks them.
     The provider's lineage setting (``LINEAGE_CONF_KEY``) is not compared either: runs that a trigger task started carry it. Every other one is compared, the
     HAI types as sorted lists, so the same types in another order are the same settings."""
     named = found if isinstance(found, dict) else {}
@@ -246,11 +298,11 @@ def conf_problem(expected: Mapping[str, Any], found: Any, defaults: Mapping[str,
         if name in free or name == LINEAGE_CONF_KEY:
             continue
         if name not in seen:
-            problems.append(f"{name}: expected {wanted[name]!r}, found none")
+            problems.append(f"{name}: missing")
         elif name not in wanted:
-            problems.append(f"{name}: expected none (the pipeline sets no such parameter), found {seen[name]!r}")
+            problems.append("a parameter that the pipeline does not set")
         elif seen[name] != wanted[name]:
-            problems.append(f"{name}: expected {wanted[name]!r}, found {seen[name]!r}")
+            problems.append(f"{name}: another value")
     return "; ".join(problems) or None
 
 
@@ -259,86 +311,134 @@ def dag_is_paused(dag_id: str) -> bool:
     status, answer = airflow_call("GET", f"/api/v2/dags/{dag_id}")
     if status == 404:
         raise RuntimeError(f"{dag_id} is not registered in Airflow (its file is not parsed or was removed)")
-    if status != 200 or not isinstance(answer, dict) or not isinstance(answer.get("is_paused"), bool):
-        raise unusable(status, f"the read of {dag_id}")
-    return bool(answer["is_paused"])
+    return record_of(status, f"read of {dag_id}", lambda: bool(answer["is_paused"]))
 
 
-OPEN_TASK_STATES = frozenset({"queued", "running", "scheduled", "deferred", "up_for_retry", "up_for_reschedule", "restarting"})
-
-
-def task_instances(dag_id: str, run_id: str, task_id: str) -> list[dict[str, Any]]:
-    """The task instances of one task of a DAG run (a mapped task has one for each mapped request). An incomplete or refused listing raises."""
+def listed_tasks(dag_id: str, run_id: str) -> list[TaskRow]:
+    """Every task instance of a DAG run. Airflow makes the instances of a run's tasks with the run, so an empty listing says that somebody deleted them. It
+    raises, as an incomplete listing does."""
     status, answer = airflow_call("GET", f"/api/v2/dags/{dag_id}/dagRuns/{run_id}/taskInstances?limit=100")
-    rows = answer.get("task_instances") if isinstance(answer, dict) else None
-    total = answer.get("total_entries") if isinstance(answer, dict) else None
-    usable = status == 200 and isinstance(total, int) and not isinstance(total, bool)
-    if not usable or not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
-        raise unusable(status, f"the task list of {dag_id} run {run_id}")
+
+    def build() -> tuple[int, list[TaskRow]]:
+        states = State.finished | State.unfinished
+        rows = [TaskRow(task_id=row["task_id"], map_index=row["map_index"], state=known_state(row["state"], states)) for row in answer["task_instances"]]
+        return answer["total_entries"], rows
+
+    total, rows = record_of(status, f"task list of {dag_id} run {run_id}", build)
     if total != len(rows):
         raise RuntimeError(f"the task list of {dag_id} run {run_id} is incomplete: {len(rows)} of {total}")
-    return [row for row in rows if row.get("task_id") == task_id]
+    if not rows:
+        raise RuntimeError(f"the task list of {dag_id} run {run_id} is empty: it does not say what the run did")
+    return rows
 
 
-def skipped_indexes(rows: Sequence[Mapping[str, Any]], dag_id: str, run_id: str, task_id: str) -> list[int]:
-    """The map indexes of the skipped instances in ``rows``. One that does not give its map index raises: a duplicate trigger could not be told from none."""
-    indexes = [row.get("map_index") for row in rows if row.get("state") == "skipped"]
-    if any(not isinstance(index, int) or isinstance(index, bool) for index in indexes):
-        raise RuntimeError(
-            f"the task list of {dag_id} run {run_id} does not give the map index of a skipped {task_id}: a duplicate trigger cannot be told from none"
-        )
-    return [index for index in indexes if isinstance(index, int)]
+def task_instances(dag_id: str, run_id: str, task_id: str) -> list[TaskRow]:
+    """The task instances of one task of a DAG run (a mapped task has one for each mapped request), and none when the run has no such task."""
+    return [row for row in listed_tasks(dag_id, run_id) if row["task_id"] == task_id]
 
 
-def triggered_requests(drift_run: str, check: Callable[[], None]) -> dict[str, dict[str, Any]]:
-    """The settings of each training run that the ``trigger_training`` task of a drift run created, or found already there, by run ID. The task is mapped
+@dataclass(frozen=True)
+class NoRun:
+    """Airflow holds no such DAG run."""
+
+
+@dataclass(frozen=True)
+class OpenTask:
+    """The DAG run exists and its task is in a state that Airflow counts as unfinished (None: it is not scheduled yet)."""
+
+    state: str | None
+
+
+@dataclass(frozen=True)
+class EndedTask:
+    """The task of the DAG run ended in this state."""
+
+    state: str
+
+
+def single_task(dag_id: str, run_id: str, task_id: str) -> OpenTask | EndedTask:
+    """What a task of a DAG run that exists did. It is not mapped, so every such run has it once. A listing without exactly one row of the task raises: it is
+    never an answer that the task has not finished."""
+    states = [row["state"] for row in listed_tasks(dag_id, run_id) if row["task_id"] == task_id]
+    if len(states) != 1:
+        raise RuntimeError(f"the task list of {dag_id} run {run_id} holds {len(states)} rows of the task {task_id}, which a run has exactly once")
+    state = states[0]
+    return OpenTask(state) if state is None or state in State.unfinished else EndedTask(state)
+
+
+# What ``decide`` of a drift run did, with the words for a person. It leaves this beside its return value, because an empty list of requests says neither that
+# it waited nor that it decided for no training.
+DECISION_KEY = "decision"
+OUTCOMES = {
+    "waited": "waited for a drift check of the group that had not passed",
+    "over": "was over, because a drift check of the group ended without a pass or the run is a later attempt",
+    "decided": "decided",
+}
+
+
+class Decision(TypedDict):
+    """What the ``decide`` task of a drift run did, for the drift training group or for a model that trains alone, and how many trainings it asked for."""
+
+    outcome: Literal["waited", "over", "decided"]
+    requests: int
+
+
+def left_by_decide[Left](drift_run: str, key: str, build: Callable[[Any], Left]) -> Left:
+    """What ``build`` makes of the value that the ``decide`` task of a drift run left under ``key``. A value that is not there raises ``NothingLeft``."""
+    status, answer = airflow_call("GET", f"/api/v2/dags/{DRIFT_DAG}/dagRuns/{drift_run}/taskInstances/decide/xcomEntries/{key}")
+    asked = f"read of the {key.replace('_', ' ')} of decide in {DRIFT_DAG} run {drift_run}"
+    if status == 404:
+        raise NothingLeft(f"the Airflow API answered 404 to the {asked}")
+    return record_of(status, asked, lambda: build(json.loads(answer["value"]) if isinstance(answer["value"], str) else answer["value"]))
+
+
+def drift_decision(drift_run: str) -> Decision | None:
+    """What the ``decide`` task of a drift run left about its decision. None when it left nothing: an earlier version of the task decided, or somebody set its
+    state by hand."""
+    try:
+        return left_by_decide(drift_run, DECISION_KEY, lambda left: Decision(outcome=known_state(left["outcome"], OUTCOMES), requests=left["requests"]))
+    except NothingLeft:
+        return None
+
+
+def triggered_requests(drift_run: str) -> dict[str, list[str]]:
+    """The HAI types of each training run that the ``trigger_training`` task of a drift run created, or found already there, by run ID. The task is mapped
     over the requests that ``decide`` returned, so an instance that succeeded, or was skipped with a map index of 0 or more (a duplicate), names the request at
     that index. A drift run whose ``decide`` failed, or that mapped no request, has none and its return value is not read. A return value that cannot be read
-    or does not hold the request of an instance raises, so no run is followed unchecked. ``check`` runs before the second call and may end the read."""
+    or does not hold the request of an instance raises, so no run is followed unchecked."""
     rows = task_instances(DRIFT_DAG, drift_run, "trigger_training")
-    done = [int(row["map_index"]) for row in rows if row.get("state") == "success" and isinstance(row.get("map_index"), int)]
-    indexes = sorted(index for index in (*done, *skipped_indexes(rows, DRIFT_DAG, drift_run, "trigger_training")) if index >= 0)
+    indexes = sorted(row["map_index"] for row in rows if row["state"] in ("success", "skipped") and row["map_index"] >= 0)
     if not indexes:
         return {}
-    name = f"the return value of decide in {DRIFT_DAG} run {drift_run}"
-    check()
-    status, answer = airflow_call("GET", f"/api/v2/dags/{DRIFT_DAG}/dagRuns/{drift_run}/taskInstances/decide/xcomEntries/return_value")
-    if status != 200 or not isinstance(answer, dict):
-        raise unusable(status, f"the read of {name}")
-    requests = answer.get("value")
-    try:
-        requests = json.loads(requests) if isinstance(requests, str) else requests
-        if not isinstance(requests, list):
-            raise TypeError("the value is not a list of requests")
-        found = {str(requests[index]["trigger_run_id"]): dict(requests[index]["conf"]) for index in indexes}
-        if not all(isinstance(conf.get("hai_types"), list) for conf in found.values()):
-            raise ValueError("a request names no HAI types")
-    except (ValueError, KeyError, IndexError, TypeError) as error:
-        raise RuntimeError(f"{name} does not hold the training requests of its triggers ({type(error).__name__})") from None
-    return found
+    return left_by_decide(
+        drift_run, "return_value", lambda requests: {requests[index]["trigger_run_id"]: requests[index]["conf"]["hai_types"] for index in indexes}
+    )
 
 
 def task_outcome(dag_id: str, run_id: str, task_id: str) -> str | None:
     """What a task of a DAG run did, from its task instances (a mapped task has one for each mapped request): ``failed`` when any failed, ``running`` while
     any is open, ``success`` when any succeeded and none failed. Otherwise every instance was skipped, and the map index says why: a mapped request that
     was skipped (map index 0 or more) is a trigger that found its child run already there (``skip_when_already_exists``), so ``duplicate``; the one
-    instance of a task that mapped no request (map index -1) is ``skipped``. None when the run has no such task. An incomplete listing, or a skipped
-    instance that does not give its map index, raises."""
+    instance of a task that mapped no request (map index -1) is ``skipped``. None when the run has no such task. A listing that ``listed_tasks``
+    refuses, or a task that was removed from the DAG, raises."""
     mine = task_instances(dag_id, run_id, task_id)
-    states = [row.get("state") for row in mine]
+    states = [row["state"] for row in mine]
     if not states:
         return None
     if any(state in ("failed", "upstream_failed") for state in states):
         return "failed"
-    if any(state is None or state in OPEN_TASK_STATES for state in states):
+    if any(state in State.unfinished for state in states):
         return "running"
     if "success" in states:
         return "success"
-    return "duplicate" if any(index >= 0 for index in skipped_indexes(mine, dag_id, run_id, task_id)) else "skipped"
+    if "skipped" not in states:
+        raise RuntimeError(f"the task {task_id} of {dag_id} run {run_id} was removed from the DAG, so the run does not say what it did")
+    return "duplicate" if any(row["state"] == "skipped" and row["map_index"] >= 0 for row in mine) else "skipped"
 
 
-def require_active(dag_ids: Sequence[str]) -> str:
-    """Refuse unless every DAG is registered and not paused, and name each one that is not: a run created under a paused DAG waits for ever."""
+def require_active(dag_ids: Sequence[str], again: str) -> str:
+    """Refuse unless every DAG is registered and not paused, and name each one that is not: a run created under a paused DAG waits for ever. ``again`` says
+    which run to clear once they are active (``to_clear``). The command that activates them refuses a DAG that Airflow does not list yet."""
     problems = []
     for dag_id in dag_ids:
         try:
@@ -347,7 +447,11 @@ def require_active(dag_ids: Sequence[str]) -> str:
         except RuntimeError as error:
             problems.append(str(error))
     if problems:
-        raise ChildRunFailed("the pipeline cannot run: " + "; ".join(problems) + ". Activate them: trigger_dag --dag pipeline_dag unpauses the whole inventory")
+        raise ChildRunFailed(
+            "the pipeline cannot run: "
+            + "; ".join(problems)
+            + f". Put back each file that is missing and wait until Airflow lists its DAG. Then activate the DAGs ({ACTIVATE}) and {again}"
+        )
     return f"{len(dag_ids)} DAGs are registered and active"
 
 
@@ -355,10 +459,9 @@ def join_child(dag_id: str, run_id: str, conf: dict[str, str], limit: timedelta)
     """Start one child DAG run and wait for its own outcome, or join the run that already exists under the same ID: the one place a pipeline waits for a stage.
 
     A run that exists is joined only when it was started with the settings this pipeline would start it with (``conf``, the form's defaults filled in): another
-    logical run, producer run, mode or other parameter fails here, naming the DAG, the run, the parameter and both values, before any wait. A run that exists is
-    never created again, reset or cleared. A run that succeeded is adopted, a running one is waited for and a failed one fails here, so the pipeline never goes
-    on past a failed stage. A paused DAG fails at once (its run would never start). A failed API call does not end the wait (``patient``): a creation whose
-    answer was lost finds its own run when it is asked for again. The wait ends at ``limit``.
+    logical run, producer run, mode or other parameter fails here, naming the DAG, the run and the parameter and no value, before any wait. A run that
+    exists is never created again, reset or cleared. A run that succeeded is adopted, a running one is waited for and a failed one fails here,
+    so the pipeline never goes on past a failed stage. A paused DAG fails at once (its run would never start). The wait ends at ``limit``.
     """
     deadline = CLOCK() + limit.total_seconds()
     read = partial(patient, deadline, partial(dag_run, dag_id, run_id))
@@ -374,7 +477,7 @@ def join_child(dag_id: str, run_id: str, conf: dict[str, str], limit: timedelta)
     while True:
         state = None if record is None else str(record["state"])
         if record is not None and not checked:
-            problem = conf_problem(conf, record.get("conf"), DAG_PARAM_DEFAULTS.get(dag_id))
+            problem = conf_problem(conf, record["conf"], DAG_PARAM_DEFAULTS.get(dag_id))
             if problem is not None:
                 raise ChildRunFailed(f"{dag_id} run {run_id} exists but was started with other settings than this pipeline's, so it is not reused: {problem}")
             checked = True
@@ -395,6 +498,20 @@ def join_child(dag_id: str, run_id: str, conf: dict[str, str], limit: timedelta)
 STARTED = ("success", "duplicate")
 
 
+class Absence(NamedTuple):
+    """For how many seconds the polls found a run missing without a break, and when the last one did."""
+
+    seconds: float
+    last: float
+
+
+def still_missing(before: Absence | None) -> Absence:
+    """The absence of a run that was not found now. The time since the last read that missed it counts as it passed, but as two polls at most: an outage of the
+    API between them says nothing about the run."""
+    now = CLOCK()
+    return Absence(0.0, now) if before is None else Absence(before.seconds + min(now - before.last, 2 * POLL_SECONDS), now)
+
+
 class ModelRoute:
     """One model's route after the features base: its features run, the drift run it starts, the training run the drift gate may start and, for a model research
     waits for (``RESEARCH_MODELS``), the research run that training starts. Each run is created by the DAG before it, so a route only reads them. Those
@@ -403,27 +520,32 @@ class ModelRoute:
     those drift runs created it or found it there, and holds it to the HAI types that ``decide`` asked for; the research run is held to the same types. A drift
     run that fails after its drift check passed can still have started training runs, by its own triggers that succeeded or by another group drift run: the
     route then follows its own and ends failed. When no trigger created or found it (a failed ``decide`` triggers nothing), the route fails at once, and a run
-    that exists under its ID is not followed."""
+    that exists under its ID is not followed. A route ends well without a training run only when a drift run decided for all its peers with no request
+    (``Decision``). What the drift runs decided is read only when none of their triggers created or found a training run, so a pipeline whose training runs
+    exist is repeated without it. A route lives for one poll: it reads each of its runs anew, in order, and holds nothing that an earlier poll read, so a
+    run that somebody cleared is waited for. What it says of a drift run comes from several reads, so it holds only while the record of the run is the one
+    that it read before them (``reads``). A failure that a clear repairs names the drift runs to clear whole (``clear``)."""
 
-    def __init__(self, model: str, base_run: str, deadline: float) -> None:
+    def __init__(self, model: str, base_run: str, missing: Mapping[str, Absence]) -> None:
         self.model = model
-        self.deadline = deadline
         self.step = "features"
         self.dag = next(dag for dag, name in FEATURE_DAGS.items() if name == model)
         self.run = model_features_run_id(base_run, model)
         self.outcome: str | None = None
         self.detail = ""
-        self.missing = 0.0  # the seconds for which reads found no such run
-        self.missed: float | None = None  # when the last read found no such run
+        self.missing = missing  # for how long the polls before this one found a run missing without a break, by run ID
+        self.absent: Absence | None = None  # for how long the run that this route stands at is missing
         self.base = base_run
-        self.checked: str | None = None
         self.peers: Sequence[ModelRoute] = (self,)  # the routes whose drift runs can start this route's training run
         self.passed = False  # this route's drift check passed and its drift run ended
         self.drift_failure = ""  # why this route's drift run failed; from ``passed`` on, why it failed although its drift check passed
         self.cause = ""  # the models whose drift runs failed behind a training run that is still followed; the route then ends failed
         self.started: str | None = None  # what the trigger_training task of this route's drift run did
-        self.drift_run_id = ""
-        self.asked: dict[str, dict[str, Any]] = {}  # the training runs that the triggers of this route's drift run created or found, with the asked settings
+        self.drift_run_id = model_drift_run_id(self.run)
+        self.reads: dict[tuple[str, str], RunRecord | None] = {}  # the record of each run as the route read it, by DAG and run ID (None: no such run)
+        self.asked: dict[str, list[str]] = {}  # the training runs that the triggers of this route's drift run created or found, with the asked HAI types
+        self.decide: str | None = None  # what the decide task of this route's drift run did
+        self.clear: list[str] = []  # the drift runs to clear whole, after which this route goes on: its failure names their cause
         self.types: list[list[str]] = []  # the HAI types that the triggers asked this route's training run for: it and its research run must hold them
 
     def finish(self, outcome: str, detail: str) -> None:
@@ -432,55 +554,43 @@ class ModelRoute:
         self.outcome, self.detail = outcome, f"{self.model} {self.step}: {detail}"
 
     def move(self, step: str, dag: str, run: str) -> None:
-        self.step, self.dag, self.run, self.missing, self.missed = step, dag, run, 0.0, None
-
-    def in_time(self) -> None:
-        """Called before every API call of the route: no call starts once the wait's limit has passed."""
-        if CLOCK() >= self.deadline:
-            raise LimitReached
-
-    def outcome_of(self, task_id: str) -> str | None:
-        """``task_outcome`` of a task of the run this route waits for."""
-        self.in_time()
-        return task_outcome(self.dag, self.run, task_id)
-
-    def never_created(self) -> bool:
-        """Whether the run has been missing for ``CREATION_GRACE``, after a read that did not find it. The time between two such reads counts as it passed, but
-        as two polls at most: an outage of the API between them says nothing about the run."""
-        now = CLOCK()
-        if self.missed is not None:
-            self.missing += min(now - self.missed, 2 * POLL_SECONDS)
-        self.missed = now
-        return self.missing >= CREATION_GRACE.total_seconds()
+        self.step, self.dag, self.run = step, dag, run
+        self.advance()
 
     def advance(self) -> None:
-        """Read the run this route waits for once, check once that it was started with the settings the DAG before it gives it, and go on to the next run
-        when it succeeded. An API call that fails, or that the limit of the wait forbids, leaves the route as it was, or at a point from which the same call
-        goes on, so the step can be repeated."""
-        if self.step == "drift" and self.passed:
-            self.after_drift()
-            return
-        self.in_time()
+        """Read the run this route stands at, check that it was started with the settings the DAG before it gives it, and go on to the next run and read
+        it when it succeeded. A drift run that ended is only read here: ``after_drift`` goes on from what every route read in the same poll."""
         record = dag_run(self.dag, self.run)
+        self.reads[(self.dag, self.run)] = record
         if record is None:
-            if self.never_created():
+            self.absent = still_missing(self.missing.get(self.run))
+            if self.absent.seconds >= CREATION_GRACE.total_seconds():
                 self.finish("failed", f"run {self.run} of {self.dag} was never created")
             return
-        if self.checked != self.run:
-            problem = self.settings_problem(record.get("conf"))
-            if problem is not None:
-                self.finish("failed", f"run {self.run} of {self.dag} was started with other settings than its route's: {problem}")
-                return
-            self.checked = self.run
+        problem = self.settings_problem(record["conf"])
+        if problem is not None:
+            self.finish("failed", f"run {self.run} of {self.dag} was started with other settings than its route's: {problem}")
+            return
         state = str(record["state"])
-        if self.step == "drift":  # kept before the reads that follow, which the limit of the wait can forbid
-            self.drift_failure = f"drift run {self.run} failed" if state == "failed" else ""
-        if state == "failed" and self.step == "drift" and self.outcome_of("drift_run") == "success":
-            self.end_of_drift(f"drift run {self.run} failed after its drift check passed")
+        if state == "failed" and self.step == "drift":
+            self.drift_failure = f"drift run {self.run} failed"  # kept before the reads that follow, whose answers can be wrong
+            if task_outcome(self.dag, self.run, "drift_run") == "success":
+                self.drift_failure += " after its drift check passed"
+                self.end_of_drift()
+            else:
+                self.finish("failed", self.drift_failure)
         elif state == "failed":
-            self.finish("failed", self.drift_failure if self.step == "drift" else f"run {self.run} of {self.dag} failed")
+            self.finish("failed", f"run {self.run} of {self.dag} failed")
         elif state == "success":
             self.after_success()
+
+    def drift_read(self) -> dict[str, RunRecord | None]:
+        """The record of this route's drift run as the route read it, by run ID. Empty before the route came to it."""
+        return {run: read for (dag, run), read in self.reads.items() if dag == DRIFT_DAG}
+
+    def gate_reads(self) -> dict[tuple[str, str], RunRecord | None]:
+        """What the other routes of the drift training group rest on: the records of this route's features run and drift run as it read them."""
+        return {key: read for key, read in self.reads.items() if key[0] == DRIFT_DAG or key[0] in FEATURE_DAGS}
 
     def settings_problem(self, found: Any) -> str | None:
         """How the settings of the run this route waits for differ from its route's. The HAI types of a training or research run come from the drift gate, so
@@ -492,26 +602,24 @@ class ModelRoute:
         problems = [conf_problem({**fixed, "hai_types": types}, found, defaults) for types in self.types]
         return next((problem for problem in problems if problem is not None), None)
 
-    def end_of_drift(self, failure: str = "") -> None:
-        """Take in what the ended drift run started; ``failure`` says why it failed although its drift check passed. Every read comes before the first change
-        of the route."""
-        started = self.outcome_of("trigger_training")
-        self.in_time()
-        asked = triggered_requests(self.run, self.in_time)
-        if failure:
-            if self.outcome_of("decide") == "failed":
-                failure += ": its decide task failed, so it triggered nothing (the decide task log names the cause)"
-            failure += f" (trigger_training is {started})"
-        self.passed, self.drift_run_id, self.started, self.asked, self.drift_failure = True, self.run, started, asked, failure
-        self.after_drift()
+    def end_of_drift(self) -> None:
+        self.passed = True
+        self.started, self.decide = (task_outcome(self.dag, self.run, task_id) for task_id in ("trigger_training", "decide"))
+        self.asked = triggered_requests(self.run)
+        if self.drift_failure:
+            failed = "trigger_training"
+            if self.decide == "failed":
+                failed = "decide"
+                self.drift_failure += ": its decide task failed, so it triggered nothing"
+            self.drift_failure += f" (trigger_training is {self.started}; the log of {failed} names the cause, which can ask for a new base run)"
 
     def after_success(self) -> None:
         if self.step == "features":
-            self.move("drift", DRIFT_DAG, model_drift_run_id(self.run))
+            self.move("drift", DRIFT_DAG, self.drift_run_id)
         elif self.step == "drift":
             self.end_of_drift()
         elif self.step == "training":
-            started = self.outcome_of("trigger_research")
+            started = task_outcome(self.dag, self.run, "trigger_research")
             if started in STARTED:
                 self.move("research", RESEARCH_DAG, research_dag_run_id(self.run))
             elif started == "skipped":
@@ -524,11 +632,11 @@ class ModelRoute:
     def after_drift(self) -> None:
         """Once the drift runs of every route in ``peers`` ended with their checks passed: go on to this route's training run when any of them started training,
         else end. A drift run of a peer whose check did not pass holds this route's training. When one of the runs failed after its check passed, which runs
-        exist is final once they all ended: follow this route's training run if it exists."""
+        exist is final once they all ended: follow this route's training run if it exists. With no training run, the decisions say why (``no_training``)."""
+        held = ", ".join(peer.model for peer in self.peers)
         for peer in self.peers:
             if not peer.passed:
                 if peer.outcome == "failed":
-                    held = ", ".join(item.model for item in self.peers)
                     self.finish(
                         "failed",
                         f"{peer.model} did not pass its drift check, so none of {held} trains; a later drift attempt starts no training, "
@@ -537,8 +645,9 @@ class ModelRoute:
                 return
         models = ", ".join(peer.model for peer in self.peers if peer.drift_failure)
         failures = f"a drift run that decides on it failed ({models})" if models else ""
+        self.clear = [peer.drift_run_id for peer in self.peers if peer.drift_failure]
         training = model_training_run_id(self.drift_run_id, self.model)
-        asked = [peer.asked[training]["hai_types"] for peer in self.peers if training in peer.asked]
+        asked = [peer.asked[training] for peer in self.peers if training in peer.asked]
         if asked:
             self.types, self.cause = asked, failures
             self.move("training", "training_dag", training)
@@ -548,59 +657,190 @@ class ModelRoute:
             self.finish("failed", f"no training run {training} was created or found by a trigger of the drift runs, so none is followed; {failures}")
         elif unclear:
             self.finish("failed", f"drift run {unclear[0].drift_run_id} did not say whether it started training (trigger_training is {unclear[0].started})")
-        elif any(peer.started in STARTED for peer in self.peers):
-            self.finish("failed", f"a drift run started training, but none of its triggers asked for the training run {training}")
+        elif starters := [peer.drift_run_id for peer in self.peers if peer.started in STARTED]:
+            self.clear = starters[:1]
+            self.finish("failed", f"drift run {starters[0]} started training, but none of its triggers asked for the training run {training}")
         else:
-            self.finish("done", "the drift gate trained no type, so no training run exists")
+            self.finish(*self.no_training(held))
+
+    def no_training(self, held: str) -> tuple[str, str]:
+        """How this route ends when no trigger of the drift runs in ``peers`` started or found a training run: well only when one of them decided for all of
+        them and asked for nothing. Requests that no trigger started fail it, and so does a group that no drift run decided for: somebody cleared a check
+        alone after its run had decided, or an earlier version of ``decide`` ran, or somebody set its state. Every check has passed, so one of the runs,
+        cleared whole, decides for them all."""
+        decisions = {peer.drift_run_id: drift_decision(peer.drift_run_id) if peer.decide == "success" else None for peer in self.peers}
+        if untriggered := {run: decision["requests"] for run, decision in decisions.items() if decision is not None and decision["requests"]}:
+            self.clear = list(untriggered)
+            return "failed", "; ".join(
+                f"drift run {run} asked for {wanted} training run{'s' * (wanted > 1)}, but its trigger_training task started or found none of them"
+                for run, wanted in untriggered.items()
+            )
+        if any(decision is not None and decision["outcome"] == "decided" for decision in decisions.values()):
+            return "done", "the drift gate trained no type, so no training run exists"
+        self.clear = [self.peers[0].drift_run_id]
+        said = ", ".join(f"{run} {OUTCOMES[decision['outcome']] if decision else 'left no decision'}" for run, decision in decisions.items())
+        return "failed", f"every drift check of {held} passed, but no drift run decided for them all ({said})"
 
 
-def routes_failed(cause: str, routes: Sequence[ModelRoute]) -> ChildRunFailed:
-    """The error of every end of the routes' wait but a success: the ``cause`` of the end, the routes that are still open, with the run each waits for, and the
-    failures: the routes that had failed and every drift run failure that a route read and no failed route already names. Such a route can be open, or have
-    ended for the failure of another one."""
-    still = [f"{route.model} ({route.step} run {route.run} of {route.dag})" for route in routes if route.outcome is None]
-    ended = [route.detail for route in routes if route.outcome == "failed"]
-    carried = [route.drift_failure for route in routes if route.drift_failure and not any(route.drift_failure in detail for detail in ended)]
+def model_routes(base_run: str, missing: Mapping[str, Absence]) -> list[ModelRoute]:
+    """The routes of a base run before a poll reads them. ``missing`` is all that they get of the polls before."""
+    routes = [ModelRoute(model, base_run, missing) for model in MODELS]
+    together = [route for route in routes if route.model in RESEARCH_MODELS]
+    for route in together:
+        route.peers = together
+    return routes
+
+
+def pipeline_run_of(base_run: str) -> tuple[str, str]:
+    """The pipeline run, as its DAG and run ID, that waits for the routes of ``base_run``."""
+    parts = run_id_parts(base_run)
+    return PIPELINE_DAG, compose_run_id(PIPELINE_RUN, parts.hex, parts.attempt)
+
+
+def way_on(routes: Sequence[ModelRoute], base_run: str) -> str:
+    """The last sentence of a failed wait whose failures a clear repairs: the drift runs to clear whole and the pipeline run of ``base_run``, each named
+    once. A cleared pipeline run waits for a drift run that runs again, so the clears need no order. Only a pipeline run that ends before a drift run was
+    cleared fails again with the same sentence, because a failed run cannot wait for a clear that has not happened."""
+    drifts = {run for route in routes for run in (route.clear if route.outcome else [route.drift_run_id] * bool(route.drift_failure))}
+    if not drifts:
+        return ""
+    runs = (*((DRIFT_DAG, run) for run in sorted(drifts)), pipeline_run_of(base_run))
+    return (
+        f". To go on when each cause that a log names is gone: {to_clear(*runs)}, in any order. If the pipeline run then fails again with this text, "
+        "because it ended before a drift run was cleared, clear the pipeline run again"
+    )
+
+
+@dataclass
+class RoutesReading:
+    """What one poll read of every route: the routes, since how long a run is missing that a route needs (``missing``), the drift runs whose record changed
+    while the routes were read, the first error of an answer that a route could not use and the routes that such an error left without an outcome (``cut``):
+    each route whose own read it ended and, when that was the read of its drift run, each route that goes on from that drift run too."""
+
+    routes: list[ModelRoute]
+    missing: dict[str, Absence]
+    moved: list[str] = field(default_factory=list)
+    problem: Exception | None = None
+    cut: list[ModelRoute] = field(default_factory=list)
+
+
+def read_routes(base_run: str, missing: Mapping[str, Absence], deadline: float) -> RoutesReading:
+    """Read every route anew. A failed API call ends the reading (``READ_FAILED``), and a reading keeps nothing, so ``patient`` can repeat it. So does the time:
+    a reading that is not through ``LAST_READING`` after the ``deadline`` of the wait ends there, or the task would end without the words of the wait. Any
+    other error ends the read of its route, and of the routes that need the drift run of that route to go on, so the reading still tells what the others do.
+    It is part of what the reading gives back, because it counts only when no drift run changed meanwhile."""
+    routes = model_routes(base_run, missing)
+    problems: list[Exception] = []
+    cut: list[ModelRoute] = []
+    again: dict[str, RunRecord | None] = {}
+
+    def each(step: Callable[[ModelRoute], object]) -> None:
+        for route in routes:
+            if CLOCK() >= deadline + LAST_READING.total_seconds():
+                raise TimeoutError(f"the last reading of the routes was not through {LAST_READING} after the limit of the wait")
+            try:
+                step(route)
+            except READ_FAILED:
+                raise
+            except Exception as error:  # a wrong answer, or one of a form that no reader expects
+                problems.append(error)
+                cut.append(route)
+
+    each(ModelRoute.advance)
+    unread = list(cut)
+    cut += [route for route in routes if route.passed and route not in unread and any(peer in unread for peer in route.peers)]
+    each(lambda route: route.after_drift() if route.passed and route not in cut else None)
+    ended = list(cut)  # a refused second look at a drift run ends no route: it is told as the first look found it
+    each(lambda route: again.update({run: dag_run(DRIFT_DAG, run) for run in route.drift_read()}))
+    return RoutesReading(
+        routes=routes,
+        missing={route.run: route.absent for route in routes if route.absent is not None and again.get(route.run) is None},
+        moved=[f"{DRIFT_DAG} run {run}" for route in routes for run, read in route.drift_read().items() if run in again and again[run] != read],
+        problem=problems[0] if problems else None,
+        cut=ended,
+    )
+
+
+def told(before: Sequence[ModelRoute], latest: RoutesReading) -> list[ModelRoute]:
+    """The routes as the error of a wrong answer tells them: as the ``latest`` reading found them, and each route that it ``cut`` as the reading ``before`` it
+    left it. What that one says of a route rests on the record of every run that the route read and, from ``passed`` on, on those of its peers' runs up to the
+    drift run (``after_drift``). So it no longer counts when the latest reading found another record of one of them, as after a clear, or found that the
+    route's own drift run failed: then the route is told as far as the latest reading came."""
+
+    def held(old: ModelRoute, new: ModelRoute) -> bool:
+        reads = [(old.reads, new.reads), *((was.gate_reads(), now.gate_reads()) for was, now in zip(old.peers, new.peers, strict=True) if old.passed)]
+        return not new.drift_failure and all(was.get(run) == read for was, now in reads for run, read in now.items())
+
+    return [old if new in latest.cut and held(old, new) else new for old, new in zip(before, latest.routes, strict=True)]
+
+
+def said(error: Exception) -> str:
+    """The words of an error inside the error of a wait: its own text when this module wrote it, and its type before a text from elsewhere."""
+    return str(error) if type(error) in (ChildRunFailed, RuntimeError) else f"{type(error).__name__}: {error}"
+
+
+def routes_failed(cause: str, reading: RoutesReading, base_run: str) -> ChildRunFailed:
+    """The error of every end of the routes' wait but a success: the ``cause`` of the end and what the last ``reading`` says. That is the routes that are
+    still open, with the run each waits for, the failures and the way on after them (``way_on``). The failures are the routes that had failed and every drift
+    run failure that a route read and no failed route already names: such a route can be open, or have ended for the failure of another one. A reading during
+    which a drift run changed says none of it, only which run changed."""
+    if reading.moved:
+        error = f". Its reads ended in the error: {said(reading.problem)}" if reading.problem is not None else ""
+        return ChildRunFailed(
+            f"{cause}, and the last reading of the model routes gives no outcome: {', '.join(reading.moved)} changed while it was taken, as a run does that "
+            f"was cleared or went on{error}. When this pipeline run has ended, {to_clear(pipeline_run_of(base_run))}, which reads every route anew"
+        )
+    still = [f"{route.model} ({route.step} run {route.run} of {route.dag})" for route in reading.routes if route.outcome is None]
+    ended = [route.detail for route in reading.routes if route.outcome == "failed"]
+    carried = [route.drift_failure for route in reading.routes if route.drift_failure and not any(route.drift_failure in detail for detail in ended)]
     found = dict.fromkeys((*ended, *carried))
     running = f"; open routes: {', '.join(still)}" if still else ""
-    return ChildRunFailed(f"{cause}{running}" + (f"; failures so far: {'; '.join(found)}" if found else ""))
+    return ChildRunFailed(f"{cause}{running}" + (f"; failures so far: {'; '.join(found)}" if found else "") + way_on(reading.routes, base_run))
 
 
 def join_model_routes(base_run: str, limit: timedelta) -> str:
     """Wait for every model's route after the features base to end, in one task (so one executor slot), and fail when any route failed.
 
     The routes run side by side, so all of them are followed until each has ended: a failed route is reported with the others' outcomes, and no route is left
-    running when the pipeline ends. A run that a route needs and that never appears, or a route that does not end by ``limit``, fails. A model whose drift gate
-    trained no type has no training run, and a model research does not wait for has no research run: those routes end there, and that is a success. A drift run
+    running when the pipeline ends. A run that a route needs and that never appears, or a route that does not end by ``limit``, fails. A model for which a
+    drift run decided that no type trains has no training run, and a model research does not wait for has no research run: those routes end there, and that is
+    a success. A group that no drift run decided for, and a drift run whose requests no trigger started, fail their routes. A drift run
     that failed after its check passed fails the routes it touches once the training runs that its triggers or a peer's triggers created or found for them
     ended, and at once when there are none. A failed API call does not end the wait (``patient``). The error of a wait that ends at ``limit``, because the API
     stayed away, because of a wrong answer or by an unexpected error names the open routes, the routes that failed and the drift runs that failed
-    (``routes_failed``), and keeps the error behind it. No API call starts after ``limit``, so the wait ends at most one poll and one call past it. The
-    catalog run is not part of a route.
+    (``routes_failed``), and keeps the error behind it. A failure that a clear repairs ends with the runs to clear (``way_on``). The catalog run is not part
+    of a route.
+
+    Every poll reads the routes anew and keeps nothing of the poll before it but two clocks: ``limit``, and for how long the polls found a run missing that
+    a route needs. A poll that starts at ``limit`` is the last one. It ends by itself (``LAST_READING``) in the time that the task has
+    beyond ``limit`` (``WAIT_MARGIN`` of the pipeline DAG).
+    The routes read a drift run in several calls, and somebody can clear it between two of them. So a poll reads the record of every drift run that a route
+    read once more. When one changed, because the run was cleared or went on, nothing of that poll is used: no outcome, no failure, no way on and no error
+    of a wrong answer. The wait goes on up to the same ``limit``, where the error names the drift run that changed and this pipeline run to
+    clear. A clear after that second read of a drift run is not seen, as one after the end of the wait is not: the wait then ends with what it read of
+    the run before the clear. Following the text of such a failure, which clears the run once more, leads on.
     """
     deadline = CLOCK() + limit.total_seconds()
-    routes = [ModelRoute(model, base_run, deadline) for model in MODELS]
-    together = [route for route in routes if route.model in RESEARCH_MODELS]
-    for route in together:
-        route.peers = together
+    missing: dict[str, Absence] = {}
+    reading = RoutesReading(model_routes(base_run, missing), missing)  # the last one that was read to its end
     while True:
-        for route in routes:
-            if route.outcome is None:
-                try:
-                    patient(deadline, route.advance)
-                except LimitReached:
-                    continue
-                except Exception as error:  # the API stayed away, gave a wrong answer or gave one of a form that no reader expects
-                    cause = str(error) if type(error) in (ChildRunFailed, RuntimeError) else f"{type(error).__name__}: {error}"
-                    raise routes_failed(cause, routes) from error
-        if all(route.outcome is not None for route in routes):
+        try:
+            latest = patient(deadline, partial(read_routes, base_run, missing, deadline))
+        except ChildRunFailed as error:  # the API stayed away
+            raise routes_failed(str(error), reading, base_run) from error
+        if latest.problem is not None and not latest.moved:
+            routes = latest.routes if reading.moved else told(reading.routes, latest)
+            raise routes_failed(said(latest.problem), replace(latest, routes=routes), base_run) from latest.problem
+        reading, missing = latest, latest.missing
+        if not reading.moved and all(route.outcome is not None for route in reading.routes):
             break
         if CLOCK() >= deadline:
-            raise routes_failed(f"the model routes are still running after {limit}", routes)
+            ending = f"the wait for the model routes reached its limit of {limit}" if reading.moved else f"the model routes are still running after {limit}"
+            raise routes_failed(ending, reading, base_run) from reading.problem
         SLEEP(POLL_SECONDS)
-    if any(route.outcome == "failed" for route in routes):
-        raise routes_failed("a model route failed", routes)
-    return "; ".join(route.detail for route in routes)
+    if any(route.outcome == "failed" for route in reading.routes):
+        raise routes_failed("a model route failed", reading, base_run)
+    return "; ".join(route.detail for route in reading.routes)
 
 
 def launch_pool() -> str:
@@ -820,7 +1060,8 @@ def build_pipeline_start() -> Any:
     bronze stage, because ingestion and its retry period are over. The last retry day of a scheduled period starts it whatever that day's own result was,
     because the files still missing then are carried over. A hand-started retry and a test capture root start none (a hand-started ingestion run starts
     none either: the first DAG runs ingestion itself). A start that fails (a paused or missing first DAG, a refused request) fails the task and so the DAG run,
-    in plain sight: nothing else would start the later stages. A pipeline run that exists counts as started.
+    in plain sight: nothing else would start the later stages. The failure of a paused first DAG names this run to clear whole: its job tasks then join
+    the launch on record and start nothing. A pipeline run that exists counts as started.
 
     The task is the last one of the DAG and runs after a failure too, and Airflow ends a DAG run by its last tasks, where a skipped one counts as
     success. So the task fails itself, after the handoff it owes, when the gate or a task before it did not succeed: a failed retry day never ends as a
@@ -855,12 +1096,13 @@ def build_pipeline_start() -> Any:
         if pipeline is None:
             raise AirflowSkipException("this run does not end an ingestion run's retry period, so it starts no pipeline run")
         if dag_is_paused(PIPELINE_DAG):
-            raise RuntimeError(f"{PIPELINE_DAG} is paused, so the run {pipeline} would never start: activate it (trigger_dag --dag {PIPELINE_DAG} does)")
+            again = to_clear((RETRY_DAG, context["ti"].run_id))
+            raise RuntimeError(f"{PIPELINE_DAG} is paused, so the run {pipeline} would never start: activate it ({ACTIVATE}), then {again}")
         conf = {"run_id": pipeline, "mode": "real", "start_from": "bronze"}
         if create_dag_run(PIPELINE_DAG, pipeline, conf):
             return f"pipeline run {pipeline} started"
         record = dag_run(PIPELINE_DAG, pipeline)
-        problem = conf_problem(conf, None if record is None else record.get("conf"), DAG_PARAM_DEFAULTS[PIPELINE_DAG])
+        problem = conf_problem(conf, None if record is None else record["conf"], DAG_PARAM_DEFAULTS[PIPELINE_DAG])
         if problem is not None:
             raise RuntimeError(f"the pipeline run {pipeline} exists but was started with other settings than this retry day's, so it is not reused: {problem}")
         return f"pipeline run {pipeline} already exists"
@@ -891,7 +1133,7 @@ def build_metadata_start() -> Any:
         try:
             created = create_dag_run("metadata_ingest_dag", run, conf)
             record = None if created else dag_run("metadata_ingest_dag", run)
-            problem = None if created or record is None else conf_problem(conf, record.get("conf"), DAG_PARAM_DEFAULTS["metadata_ingest_dag"])
+            problem = None if created or record is None else conf_problem(conf, record["conf"], DAG_PARAM_DEFAULTS["metadata_ingest_dag"])
         except Exception as error:
             LOG.error("the catalog start for %s failed: %s: %s", run, type(error).__name__, error)
             return f"catalog start failed: {type(error).__name__}: {error}"
@@ -970,8 +1212,8 @@ def research_scope_problem(research: Mapping[str, Any], claims: Mapping[str, Map
     (``promotion_chain.trained_claims``), the one authority for what trained: a model has no passed launch, or its claim does not record the scope this
     request needs of it (``claim_scope_problem`` against ``trained_scope``: the request's population, MLflow lane and sorted HAI types on the features run of
     the model's set on the request's base run). None when every claim records that scope. When the claims agree with each other and only the request
-    differs, the message says to correct the request; otherwise the base needs a new base run. The message names run IDs, models and setting names, never
-    setting values."""
+    differs, the message says to start a later attempt with the corrected request; otherwise the base needs a new base run. The message names run IDs,
+    models and setting names, never setting values."""
     base = str(research["base_run"])
     problems = []
     for model, claim in claims.items():
@@ -983,7 +1225,8 @@ def research_scope_problem(research: Mapping[str, Any], claims: Mapping[str, Map
     if not problems:
         return None
     tail = (
-        "The passed training launches agree with each other, so correct the research request to the scope their launch claims record"
+        "The passed training launches agree with each other, so correct the research request to the scope their launch claims record. Do not clear this run, "
+        "because it keeps its settings: stage the code of a later research attempt and start that attempt with the corrected request (--research-attempt)"
         if trained_scope_of(base, claims) is not None
         else "Research and promotion do not start for this base, which needs a new base run"
     )

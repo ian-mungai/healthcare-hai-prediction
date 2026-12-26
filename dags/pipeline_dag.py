@@ -13,7 +13,8 @@ is adopted, one that is running is waited for and one that failed fails the stag
 ``all_success``, which this DAG relies on alone: it has no skipped task and no branch, so a failed stage can never be taken for a skipped one. Only the final
 gate runs after a failure, and it fails unless every task succeeded.
 
-``check_dags`` runs first and refuses a run while a DAG of the pipeline is paused or not registered (a fresh deployment creates DAGs paused). ``bind_code`` runs
+``check_dags`` runs first and refuses a run while a DAG of the pipeline is paused or not registered (a fresh deployment creates DAGs paused). Its failure
+names the command that activates them and this run to clear whole: every stage of a cleared run joins the child that exists. ``bind_code`` runs
 after ingestion and before bronze, whatever the start: it binds every layer run of the pipeline to the code the bronze run runs (the code of its ingestion run,
 which that run bound at its own launch), and the run of each model that the features base starts. ``await_downstream`` then waits for each model's route after
 the features base (its features run, its drift check, its training run when the gate trains and, for m1, m2, m4 and m6, the research that training starts),
@@ -55,7 +56,10 @@ STAGES = (
 START_NAMES = tuple(layer for layer, _, _ in STAGES)
 BIND_TASK = "bind_code"
 # Each stage's wait ends after its own limit. A job's deadline is six hours (the ingestion job's is a day); the bronze stage waits as long as the bronze DAG
-# may run. The model routes run side by side, so one limit covers them all.
+# may run. The model routes run side by side, so one limit covers them all. Airflow ends a task at its execution_timeout and prints nothing of what it
+# waited for, so a task that waits may run WAIT_MARGIN longer than its wait (``task_limit``): time for its start, the last pause and a last reading whose
+# answers are slow.
+WAIT_MARGIN = timedelta(minutes=15)
 STAGE_LIMITS = {
     "ingestion": timedelta(hours=27),
     "bronze": BRONZE_RUN_LIMIT,
@@ -63,13 +67,18 @@ STAGE_LIMITS = {
     "gold": timedelta(hours=8),
     "features": timedelta(hours=8),
 }
-# A task that waits for another DAG's run may take this much longer than its wait, so the wait ends first and its own message says what did not end.
-WAIT_MARGIN = timedelta(minutes=15)
 CHECK_LIMIT = timedelta(minutes=15)
 BIND_LIMIT = timedelta(minutes=30)
 ROUTES_LIMIT = timedelta(hours=30)
 GATE_LIMIT = timedelta(minutes=15)
-PIPELINE_LIMIT = sum((limit + WAIT_MARGIN for limit in (*STAGE_LIMITS.values(), ROUTES_LIMIT)), CHECK_LIMIT + BIND_LIMIT + GATE_LIMIT + timedelta(hours=1))
+
+
+def task_limit(wait: timedelta) -> timedelta:
+    """The ``execution_timeout`` of a task whose wait ends after ``wait`` with an error that names the run."""
+    return wait + WAIT_MARGIN
+
+
+PIPELINE_LIMIT = sum(map(task_limit, (*STAGE_LIMITS.values(), ROUTES_LIMIT)), CHECK_LIMIT + BIND_LIMIT + GATE_LIMIT + timedelta(hours=1))
 # The DAGs that must be active for a run: every DAG of the pipeline but this one (it is running) and the catalog (a paused catalog fails no pipeline).
 REQUIRED_DAGS = tuple(dag for dag in PIPELINE_ACTIVE_DAGS if dag not in (PIPELINE_DAG, CATALOG_DAG))
 TASKS = ("check_dags", *(f"run_{layer}" for layer in START_NAMES[:1]), BIND_TASK, *(f"run_{layer}" for layer in START_NAMES[1:]), "await_downstream")
@@ -134,13 +143,14 @@ with DAG(
     @task(task_id="check_dags", retries=0, execution_timeout=CHECK_LIMIT)
     def check_dags() -> str:
         start_from()
-        return dag_runtime.require_active(REQUIRED_DAGS)
+        run = str(get_current_context()["params"]["run_id"])
+        return dag_runtime.require_active(REQUIRED_DAGS, dag_runtime.to_clear((PIPELINE_DAG, run)))
 
     @task(task_id="bind_code", retries=0, execution_timeout=BIND_LIMIT)
     def bind_code() -> str:
         return dag_runtime.run_step(BIND_TASK)
 
-    @task(task_id="await_downstream", retries=0, execution_timeout=ROUTES_LIMIT + WAIT_MARGIN)
+    @task(task_id="await_downstream", retries=0, execution_timeout=task_limit(ROUTES_LIMIT))
     def await_downstream() -> str:
         return dag_runtime.join_model_routes(layer_run("features", str(get_current_context()["params"]["run_id"])), ROUTES_LIMIT)
 
@@ -152,23 +162,23 @@ with DAG(
             raise RuntimeError(f"the pipeline gate rejected the run: {', '.join(failures)}")
         return "accepted"
 
-    @task(task_id="run_ingestion", retries=0, execution_timeout=STAGE_LIMITS["ingestion"] + WAIT_MARGIN)
+    @task(task_id="run_ingestion", retries=0, execution_timeout=task_limit(STAGE_LIMITS["ingestion"]))
     def run_ingestion() -> str:
         return run_stage(0)
 
-    @task(task_id="run_bronze", retries=0, execution_timeout=STAGE_LIMITS["bronze"] + WAIT_MARGIN)
+    @task(task_id="run_bronze", retries=0, execution_timeout=task_limit(STAGE_LIMITS["bronze"]))
     def run_bronze() -> str:
         return run_stage(1)
 
-    @task(task_id="run_silver", retries=0, execution_timeout=STAGE_LIMITS["silver"] + WAIT_MARGIN)
+    @task(task_id="run_silver", retries=0, execution_timeout=task_limit(STAGE_LIMITS["silver"]))
     def run_silver() -> str:
         return run_stage(2)
 
-    @task(task_id="run_gold", retries=0, execution_timeout=STAGE_LIMITS["gold"] + WAIT_MARGIN)
+    @task(task_id="run_gold", retries=0, execution_timeout=task_limit(STAGE_LIMITS["gold"]))
     def run_gold() -> str:
         return run_stage(3)
 
-    @task(task_id="run_features", retries=0, execution_timeout=STAGE_LIMITS["features"] + WAIT_MARGIN)
+    @task(task_id="run_features", retries=0, execution_timeout=task_limit(STAGE_LIMITS["features"]))
     def run_features() -> str:
         return run_stage(4)
 

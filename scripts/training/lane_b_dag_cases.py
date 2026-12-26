@@ -15,6 +15,7 @@ from unittest import mock
 from orchestration import graph, launcher
 from orchestration.interface import SubmissionRequest
 from scripts.lakehouse import memory_budget
+from scripts.orchestration.airflow_api_fake import STATE_MODULES
 from scripts.orchestration.trigger_dag import run_conf
 from scripts.training.lane_b_cases import PARAMETERS, REGISTRY_ID, ROOT, RUN, Cases, require
 
@@ -151,7 +152,7 @@ def run() -> list[dict[str, Any]]:
         sensing.__dict__["PythonSensor"] = branch_operator
         providers = {name: ModuleType(name) for name in ("airflow.providers", "airflow.providers.standard", "airflow.providers.standard.operators")}
         standard = {trigger.__name__: trigger, branching.__name__: branching, sensing.__name__: sensing}
-        with mock.patch.dict(sys.modules, {"airflow": package, "airflow.sdk": sdk, **providers, **standard}):
+        with mock.patch.dict(sys.modules, {"airflow": package, "airflow.sdk": sdk, **STATE_MODULES, **providers, **standard}):
             runtime = importlib.import_module("orchestration.dag_runtime")
             for dag_id in ("training_dag", "model_promotion_dag"):
                 loaded = runpy.run_path(str(ROOT / "dags" / f"{dag_id}.py"))

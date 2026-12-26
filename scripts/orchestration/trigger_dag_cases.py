@@ -28,6 +28,7 @@ from unittest import mock
 from orchestration.training_contract import PIPELINE_ACTIVE_DAGS, PIPELINE_DAG, PIPELINE_STAGES
 from scripts.orchestration import airflow_api, trigger_dag
 from scripts.orchestration.airflow_api import AirflowApiError
+from scripts.orchestration.airflow_api_fake import State
 
 PAUSE_EVENT_NAMES = (
     "patch_dag",
@@ -1625,7 +1626,17 @@ def page_limit_cases() -> dict[str, bool]:
     }
     for name, (key, limit, read) in reads.items():
         for count in (limit, limit + 1):
-            rows = [{"event_log_id": number, "dag_run_id": f"run_{number}", "task_id": f"task_{number}", "state": "success"} for number in range(count)]
+            rows = [
+                {
+                    "event_log_id": number,
+                    "dag_id": DAG,
+                    "dag_run_id": RUN if name == "task instance" else f"run_{number}",
+                    "task_id": f"task_{number}",
+                    "map_index": -1,
+                    "state": "success",
+                }
+                for number in range(count)
+            ]
             with mock.patch.object(airflow_api.AirflowApi, "request", return_value={key: rows, "total_entries": count}):
                 try:
                     read(airflow_api.AirflowApi(8080, "synthetic"))
@@ -1637,6 +1648,11 @@ def page_limit_cases() -> dict[str, bool]:
     return checks
 
 
+def instances_of(rows: list[dict[str, Any]], dag: str = DAG, run: str = RUN) -> list[dict[str, Any]]:
+    """Task instance rows as Airflow answers them: each names its DAG, its run and its map index (-1 unless the row gives one)."""
+    return [{"dag_id": dag, "dag_run_id": run, "map_index": -1, **row} for row in rows]
+
+
 def row_identity_cases() -> dict[str, bool]:
     """No task instance is read twice: an answer that names one task ID in two rows is refused, whether the rows agree or not, and an answer of distinct
     task IDs is read."""
@@ -1646,7 +1662,7 @@ def row_identity_cases() -> dict[str, bool]:
         ("one task ID in two rows of contradictory states is refused", [{"task_id": "one", "state": "failed"}, {"task_id": "one", "state": "success"}]),
         ("one task ID in two equal rows is refused", [{"task_id": "one", "state": "success"}, {"task_id": "one", "state": "success"}]),
     ):
-        with mock.patch.object(airflow_api.AirflowApi, "request", return_value={"task_instances": rows, "total_entries": len(rows)}):
+        with mock.patch.object(airflow_api.AirflowApi, "request", return_value={"task_instances": instances_of(rows), "total_entries": len(rows)}):
             try:
                 airflow_api.AirflowApi(8080, "synthetic").task_states(DAG, RUN)
                 refused = False
@@ -1779,7 +1795,7 @@ def continuation_cases() -> dict[str, bool]:
     member of the reply that its model does not hold (a next link). The offset mode's reply, its cursor members null, is read."""
     checks: dict[str, bool] = {}
     for call, key in ENVELOPE_KEYS.items():
-        row = {"dag_run_id": "one", "event_log_id": 1, "task_id": "one", "state": "success"}
+        row = {"dag_id": DAG, "dag_run_id": RUN, "event_log_id": 1, "task_id": "one", "map_index": -1, "state": "success"}
         base = {key: [row], "total_entries": 1}
         offset = {"total_entries_limit": None, "next_cursor": None, "previous_cursor": None}
         signals: dict[str, tuple[dict[str, Any], bool]] = {
@@ -1910,19 +1926,60 @@ def task_state_cases() -> dict[str, bool]:
         ("a state of a number", [{"task_id": "one", "state": 1}], True),
         ("a state of a list", [{"task_id": "one", "state": []}], True),
     ):
-        word, _ = read_through("task_states", {"task_instances": rows, "total_entries": len(rows)})
+        word, _ = read_through("task_states", {"task_instances": instances_of(rows), "total_entries": len(rows)})
         checks[f"a task instance row with {label}: " + ("refused with the client's error" if refused else "read")] = (word == "refused") == refused
+    one = {"task_id": "one", "state": "success"}
+    for label, answer in (
+        ("no row", []),
+        ("a row of another DAG", instances_of([one, {**one, "task_id": "two", "dag_id": DRIFT}])),
+        ("a row of another run", instances_of([one, {**one, "task_id": "two", "dag_run_id": DRIFT_RUN}])),
+        ("a row that names no DAG", [{"dag_run_id": RUN, "map_index": -1, **one}]),
+        ("a row that names no run", [{"dag_id": DAG, "map_index": -1, **one}]),
+        ("a row that gives no map index", [{"dag_id": DAG, "dag_run_id": RUN, **one}]),
+        ("a map index of text", instances_of([{**one, "map_index": "0"}])),
+        ("a map index of true", instances_of([{**one, "map_index": True}])),
+        ("a map index below -1", instances_of([{**one, "map_index": -2}])),
+        ("a mapped instance twice", instances_of([{**one, "map_index": 1}, {**one, "map_index": 1, "state": "failed"}])),
+    ):
+        word, _ = read_through("task_states", {"task_instances": answer, "total_entries": len(answer)})
+        checks[f"a task instance answer with {label}: refused with the client's error"] = word == "refused"
+    every = [{"task_id": f"task_{number}", "state": state} for number, state in enumerate(sorted(State.finished | State.unfinished, key=str))]
+    word, _ = read_through("task_states", {"task_instances": instances_of(every), "total_entries": len(every)})
+    checks["a task instance answer with every state that Airflow has is read"] = word == "read"
     for label, second in (("an omitted state", None), ("a state of an object", {})):
         pair: list[dict[str, Any]] = [{"task_id": "one", "state": "failed"}, {"task_id": "two"}]
         if second is not None:
             pair[1]["state"] = second
         api = Clearable({DRIFT_RUN: "failed"})
         vars(api)["task_states"] = airflow_api.AirflowApi(8080, "synthetic").task_states
-        with mock.patch.object(airflow_api.AirflowApi, "request", return_value={"task_instances": pair, "total_entries": len(pair)}):
+        page = {"task_instances": instances_of(pair, DRIFT, DRIFT_RUN), "total_entries": len(pair)}
+        with mock.patch.object(airflow_api.AirflowApi, "request", return_value=page):
             code, printed, error, _ = invoke(api, clear())
         checks[f"--clear-failed on a run whose second task has {label}: refused, nothing unpaused and nothing cleared"] = (
             code == 1 and printed is None and bool(error) and not api.cleared and "unpause" not in api.calls
         )
+    return checks
+
+
+def mapped_task_cases() -> dict[str, bool]:
+    """A run whose task is mapped (the trigger of a drift run) is read whole, each instance as ``task[index]``. ``--clear-failed`` names the task once, which
+    clears every instance of it, whatever instances failed."""
+    rows: list[dict[str, Any]] = [{"task_id": "decide", "state": "success"}]
+    rows += [{"task_id": "trigger_training", "map_index": index, "state": "failed" if index in (1, 3) else "success"} for index in range(4)]
+    rows += [{"task_id": "await_training", "state": "upstream_failed"}]
+    page = {"task_instances": instances_of(rows, DRIFT, DRIFT_RUN), "total_entries": len(rows)}
+    wanted = {f"{row['task_id']}[{row['map_index']}]" if "map_index" in row else row["task_id"]: row["state"] for row in rows}
+    checks: dict[str, bool] = {}
+    api = Clearable({DRIFT_RUN: "failed"})
+    vars(api)["task_states"] = airflow_api.AirflowApi(8080, "synthetic").task_states
+    with mock.patch.object(airflow_api.AirflowApi, "request", return_value=page):
+        code, printed, _, _ = invoke(api, ["--dag", DRIFT, "--run-id", DRIFT_RUN, "--status", "--wait-seconds", "5"])
+        checks["--status prints each instance of a mapped task by its index"] = code == 0 and (printed or {}).get("tasks") == wanted
+        code, printed, _, _ = invoke(api, clear())
+    names = ["await_training", "trigger_training"]
+    checks["--clear-failed clears a mapped task with two failed instances by its task ID, once"] = (
+        code == 0 and api.cleared == [(DRIFT, DRIFT_RUN, names)] and (printed or {}).get("cleared") == names
+    )
     return checks
 
 
@@ -2211,6 +2268,7 @@ GROUPS: dict[str, Callable[[], dict[str, bool]]] = {
     "server time": server_time_cases,
     "clock readings": clock_reading_cases,
     "task state": task_state_cases,
+    "mapped task": mapped_task_cases,
     "plan window": plan_window_cases,
     "audit identity": audit_identity_cases,
     "audit reach": audit_reach_cases,

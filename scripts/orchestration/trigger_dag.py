@@ -832,12 +832,13 @@ def inspect(action: str, dag: str, run_id: str, deadline: float, wait_seconds: f
 
 def clear_failed(api: AirflowApi, dag: str, run_id: str) -> dict[str, object]:
     """Run the failed tasks of one failed run again: refuse any other run, then unpause the DAG and clear the failed tasks and those that never ran because
-    of them. A task that succeeded is left as it is."""
+    of them. A task that succeeded is left as it is. A mapped task with a failed instance is named once and cleared whole: the trigger of an instance that
+    succeeded finds its run there and starts nothing."""
     found = run_state(api, dag, run_id)
     if found["state"] != "failed":
         raise TriggerError(f"refused: {dag} run {run_id} is {found['state']}, and only a failed run is cleared")
     states = found["tasks"]
-    tasks = sorted(task for task, state in states.items() if state in FAILED_TASK_STATES) if isinstance(states, dict) else []
+    tasks = sorted({task.partition("[")[0] for task, state in states.items() if state in FAILED_TASK_STATES}) if isinstance(states, dict) else []
     if not tasks:
         raise TriggerError(f"refused: {dag} run {run_id} has no failed task to clear")
     api.unpause(dag)

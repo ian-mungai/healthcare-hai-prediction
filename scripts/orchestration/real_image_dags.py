@@ -1682,9 +1682,20 @@ def cases_catalog() -> dict[str, Scenario]:
     form = Scenario("trigger_forms_validate_in_airflow", (), make_rig, after=form_check)
     conformance = Scenario("bridge_refuses_what_aws_refuses", (), make_rig, after=bridge_conformance)
     timetables = Scenario("scheduled_ingestion_runs_have_the_run_id_of_their_job", (), make_rig, after=timetable_check)
-    return {
-        item.name: item for item in (pipeline, *first_dag_scenarios, *research_cases, *serve_cases, *refusals, *planted_cases, form, conformance, timetables)
-    }
+    states = Scenario("the_stand_in_groups_the_task_states_as_airflow_does", (), make_rig, after=task_state_check)
+    checks = (form, conformance, timetables, states)
+    return {item.name: item for item in (pipeline, *first_dag_scenarios, *research_cases, *serve_cases, *refusals, *planted_cases, *checks)}
+
+
+def task_state_check(_rig: Any) -> None:
+    """The stand-in's groups of task instance and DAG run states, which the offline cases read, are Airflow's own."""
+    from airflow.utils.state import State
+
+    from scripts.orchestration.airflow_api_fake import State as StandInState
+
+    for group in ("finished", "unfinished", "dag_states"):
+        real, held = getattr(State, group), getattr(StandInState, group)
+        require(real == held, f"Airflow's {group} are {sorted(map(str, real))}, the stand-in's {sorted(map(str, held))}")
 
 
 def timetable_check(_rig: Any) -> None:

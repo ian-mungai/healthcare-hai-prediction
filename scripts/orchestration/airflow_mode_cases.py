@@ -93,6 +93,7 @@ from orchestration.ecs_preflight import HeldCapProbe, InputNotReady, S3CodeRuns
 from orchestration.interface import SubmissionRequest
 from orchestration.training_contract import PIPELINE_DAG, compose_run_id, model_param_schema, record_key, research_run_id, run_id_parts
 from orchestration.training_contract import PIPELINE_RUN as PIPELINE_RUN_NAME
+from scripts.orchestration.airflow_api_fake import STATE_MODULES
 from scripts.orchestration.ecs_adapter_cases import require
 from scripts.orchestration.ecs_chain_cases import Dag, Operator
 from scripts.orchestration.ecs_fake import CLUSTER, FakeEcs, FakeLogs, FakeS3, client_error
@@ -587,7 +588,7 @@ def world(rig: Rig, dag_id: str, params: dict[str, Any]) -> Iterator[World]:
     modules: dict[str, Any] = {
         name: ModuleType(name) for name in ("airflow", "airflow.providers", "airflow.providers.standard", "airflow.providers.standard.operators")
     }
-    modules["airflow.sdk"] = sdk
+    modules |= {"airflow.sdk": sdk, **STATE_MODULES}
     modules["airflow.timetables"] = ModuleType("airflow.timetables")
     modules["airflow.timetables.trigger"] = SimpleNamespace(CronTriggerTimetable=StockCronTimetable)
     modules["airflow.sdk.exceptions"] = ModuleType("airflow.sdk.exceptions")

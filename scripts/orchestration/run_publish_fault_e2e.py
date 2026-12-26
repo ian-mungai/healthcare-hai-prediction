@@ -9449,8 +9449,10 @@ def audit_page(extra: Callable[[list[Any]], list[Any]]) -> Callable[[Bench], Non
 
 
 def task_instances(rows: list[Any]) -> bool:
-    """Whether ``AirflowApi.task_states`` refuses an answer of ``rows`` (its total the row count) with its own error; any other error is no refusal."""
-    with mock.patch.object(AirflowApi, "request", return_value={"task_instances": rows, "total_entries": len(rows)}):
+    """Whether ``AirflowApi.task_states`` refuses an answer of ``rows`` (its total the row count, each row of the DAG and run that is read) with its own error;
+    any other error is no refusal."""
+    answer = [{"dag_id": pf.DAG, "dag_run_id": "synthetic_run", "map_index": -1, **row} if isinstance(row, dict) else row for row in rows]
+    with mock.patch.object(AirflowApi, "request", return_value={"task_instances": answer, "total_entries": len(answer)}):
         try:
             AirflowApi(8080, "synthetic").task_states(pf.DAG, "synthetic_run")
         except AirflowApiError:

@@ -384,14 +384,14 @@ def an_existing_pipeline_run_counts_and_an_api_refusal_fails() -> None:
 
 def an_existing_pipeline_run_started_with_other_settings_fails_the_start() -> None:
     """A pipeline run of the period's name that exists counts as started only when it was started from bronze as this retry day starts it: a run that began at
-    ingestion (the form's default), under another run ID, or with no settings is refused by name."""
+    ingestion (the form's default), under another run ID, or with no settings is refused by name, and the refusal gives no value."""
     day = datetime(2026, 12, schedule.RETRY_LAST_DAY, tzinfo=UTC)
     pipeline = schedule.pipeline_run_for(ORIGINAL)
-    for label, stored, parameter in (
-        ("the default start", {"run_id": pipeline, "mode": "real"}, "start_from"),
-        ("another run ID", {"run_id": "pipeline_a1a1a1a1", "mode": "real", "start_from": "bronze"}, "run_id"),
-        ("no settings", None, "run_id"),
-        ("another stage", {"run_id": pipeline, "mode": "real", "start_from": "silver"}, "start_from"),
+    for label, stored, problem in (
+        ("the default start", {"run_id": pipeline, "mode": "real"}, "start_from: another value"),
+        ("another run ID", {"run_id": "pipeline_a1a1a1a1", "mode": "real", "start_from": "bronze"}, "run_id: another value"),
+        ("no settings", None, "run_id: missing; start_from: another value"),
+        ("another stage", {"run_id": pipeline, "mode": "real", "start_from": "silver"}, "start_from: another value"),
     ):
         with scheduled(retry_rig(), PRODUCTION, dict(SCHEDULED_RETRY), "scheduled", RETRY_DAG, day) as (current, _):
             current.dag_run_exists, current.existing_conf = True, stored
@@ -399,7 +399,7 @@ def an_existing_pipeline_run_started_with_other_settings_fails_the_start() -> No
         message = str(current.results.get("start_pipeline"))
         require(states["gate"] == "success" and states["start_pipeline"] == "failed", f"{label}: the existing run was reused: {states}")
         require(
-            pipeline in message and parameter in message and "expected" in message and "found" in message, f"{label}: the refusal names too little: {message}"
+            pipeline in message and message.endswith(f"this retry day's, so it is not reused: {problem}"), f"{label}: the refusal is not by name: {message}"
         )
 
 
@@ -421,15 +421,25 @@ def the_last_retry_day_starts_the_pipeline_from_bronze_whatever_its_result() -> 
 
 
 def a_paused_first_dag_fails_the_start_visibly_and_creates_no_run() -> None:
+    """The last retry day finds the first DAG paused: the start fails and creates no run. Its text says how to activate the DAGs without a start of another
+    pipeline run and names the retry run to clear whole. The cleared run joins its recorded launch and starts the pipeline run once."""
     day = datetime(2026, 12, schedule.RETRY_LAST_DAY, tzinfo=UTC)
-    with scheduled(retry_rig(), PRODUCTION, dict(SCHEDULED_RETRY), "scheduled", RETRY_DAG, day) as (current, _):
+    rig = retry_rig()
+    with scheduled(rig, PRODUCTION, dict(SCHEDULED_RETRY), "scheduled", RETRY_DAG, day) as (current, _):
         current.paused.add(PIPELINE_DAG)
         states = current.run_dag("ingestion_retry_dag.py")
-    require(states["gate"] == "success" and states["start_pipeline"] == "failed", f"a paused first DAG did not fail the start: {states}")
-    require(
-        "paused" in str(current.results["start_pipeline"]) and PIPELINE_DAG in str(current.results["start_pipeline"]), f"{current.results['start_pipeline']}"
-    )
-    require(not current.dag_runs, f"a run was created under a paused first DAG: {current.dag_runs}")
+        require(states["gate"] == "success" and states["start_pipeline"] == "failed", f"a paused first DAG did not fail the start: {states}")
+        message = str(current.results["start_pipeline"])
+        require(not current.dag_runs, f"a run was created under a paused first DAG: {current.dag_runs}")
+        run = current.context["ti"].run_id
+        require(f"{PIPELINE_DAG} is paused" in message and f"--dag {PIPELINE_DAG} --activate" in message, f"{message}")
+        require(message.endswith(f"then clear every task of {RETRY_DAG} run {run}"), f"{message}")
+        launched = rig.tasks_started()
+        current.paused.clear()
+        states = current.run_dag("ingestion_retry_dag.py")
+        require(set(states.values()) == {"success"} and rig.tasks_started() == launched, f"the cleared retry run ended {states} or launched a job again")
+    pipeline = schedule.pipeline_run_for(ORIGINAL)
+    require([item[:2] for item in current.dag_runs] == [(PIPELINE_DAG, pipeline)], f"the followed text started {current.dag_runs}, not {pipeline}")
 
 
 def a_hand_started_retry_starts_no_pipeline_run() -> None:

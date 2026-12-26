@@ -22,6 +22,7 @@ import pytest
 
 from orchestration import ecs_launch, ecs_preflight, graph, training_contract
 from orchestration.interface import SubmissionRequest
+from scripts.orchestration.airflow_api_fake import STATE_MODULES
 from scripts.training import lane_b_dag_cases as stand_ins
 from tests.support import check
 
@@ -82,7 +83,8 @@ def run_dag_file(
     sensing = ModuleType("airflow.providers.standard.sensors.python")
     sensing.__dict__["PythonSensor"] = stand_ins.branch_operator
     providers = {part: ModuleType(part) for part in ("airflow.providers", "airflow.providers.standard", "airflow.providers.standard.operators")}
-    modules = {"airflow": ModuleType("airflow"), "airflow.sdk": sdk, **providers, **{item.__name__: item for item in (trigger, branching, sensing)}}
+    standard = {item.__name__: item for item in (trigger, branching, sensing)}
+    modules = {"airflow": ModuleType("airflow"), "airflow.sdk": sdk, **STATE_MODULES, **providers, **standard}
     previous = sys.modules.pop("orchestration.dag_runtime", None)
     try:
         with mock.patch.dict(sys.modules, modules):
@@ -302,7 +304,7 @@ def drift_namespace(context: dict[str, Any] | None = None, recorded: dict[str, C
 def test_the_drift_decision_logs_the_name_of_each_model_it_skips(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
     params = {"run_id": RUN, "mlflow": "aws", "model": "m3", "features_run": RUN}
     recorded: dict[str, Callable[..., Any]] = {}
-    drift_namespace({"params": params}, recorded)
+    drift_namespace({"params": params, "ti": mock.Mock()}, recorded)
     record = {"hai_type": "HAI_1", "triggered": False, "skip_reason": "no_features"}
     gate = training_contract.decide_drift_gate("m3", {"monitored": ["HAI_1"], "unmonitored": {}}, {"HAI_1": record})
     marker = {"model": "m3", "gate": gate, "monitored": ["HAI_1"], "unmonitored": {}}

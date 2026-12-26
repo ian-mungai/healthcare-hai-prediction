@@ -51,6 +51,7 @@ TASK_STATES = frozenset(  # Airflow's TaskInstanceState; None is a task instance
         "upstream_failed",
         "skipped",
         "deferred",
+        "awaiting_input",
     }
 )
 
@@ -245,21 +246,29 @@ class AirflowApi:
         return found
 
     def task_states(self, dag_id: str, dag_run_id: str) -> dict[str, str | None]:
-        """The state of every task instance of a run, by task ID. ``AirflowApiError`` when the answer does not list every task instance on its one page
-        (``another_page``), holds more than the limit it was asked for, holds a row that is not an object of a task ID of Airflow's key form and a ``state``
-        member that is null or a state of ``TASK_STATES`` (a row with no ``state`` member is malformed), or names one task ID twice (checked on the raw
-        rows)."""
+        """The state of every task instance of a run, by task ID, or by ``task_id[index]`` for an instance of a mapped task. ``AirflowApiError`` when the
+        answer does not list every task instance on its one page (``another_page``), holds more than the limit it was asked for, holds no row (Airflow makes a
+        run's task instances with the run), holds a row that is not an object of the asked DAG and run, a task ID of Airflow's key form, a map index (-1 for
+        an instance that is not mapped) and a ``state`` member that is null or a state of ``TASK_STATES`` (a row with no ``state`` member is malformed), or
+        names one task instance twice (checked on the raw rows)."""
         page = self.request("GET", f"/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances?limit={TASK_LIMIT}")
         found = page.get("task_instances") if isinstance(page, dict) else None
         if not isinstance(found, list) or len(found) > TASK_LIMIT or another_page(page, "task_instances") is not None:
             raise AirflowApiError(f"the task list of run {dag_run_id} is incomplete")
-        if any(not isinstance(item, dict) or not isinstance(item.get("task_id"), str) or not TASK_ID.fullmatch(item["task_id"]) for item in found):
+        if not found:
+            raise AirflowApiError(f"the task list of run {dag_run_id} is empty")
+        if any(not isinstance(item, dict) or item.get("dag_id") != dag_id or item.get("dag_run_id") != dag_run_id for item in found):
+            raise AirflowApiError(f"the task list of run {dag_run_id} holds a row that is not of its DAG and run")
+        if any(not isinstance(item.get("task_id"), str) or not TASK_ID.fullmatch(item["task_id"]) for item in found):
             raise AirflowApiError(f"the task list of run {dag_run_id} holds a row without a task ID of its form")
+        if any(type(item.get("map_index")) is not int or item["map_index"] < -1 for item in found):
+            raise AirflowApiError(f"the task list of run {dag_run_id} holds a row without a map index")
         if any("state" not in item or not (item["state"] is None or (isinstance(item["state"], str) and item["state"] in TASK_STATES)) for item in found):
             raise AirflowApiError(f"the task list of run {dag_run_id} holds a row with no task state of its set")
-        if len({item["task_id"] for item in found}) != len(found):  # a task instance is read once: a repeated ID is refused, never collapsed
-            raise AirflowApiError(f"the task list of run {dag_run_id} names one task twice")
-        return {item["task_id"]: item["state"] for item in found}
+        states = {item["task_id"] + (f"[{item['map_index']}]" if item["map_index"] >= 0 else ""): item["state"] for item in found}
+        if len(states) != len(found):  # a task instance is read once: a repeated one is refused, never collapsed
+            raise AirflowApiError(f"the task list of run {dag_run_id} names one task instance twice")
+        return states
 
     def mark_failed(self, dag_id: str, dag_run_id: str) -> None:
         """Mark a DAG run failed by hand."""

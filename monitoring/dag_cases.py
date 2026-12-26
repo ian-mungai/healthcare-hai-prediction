@@ -52,7 +52,7 @@ from orchestration.training_contract import (
     training_family,
 )
 from scripts import data_key
-from scripts.orchestration.airflow_api_fake import Cluster
+from scripts.orchestration.airflow_api_fake import STATE_MODULES, Cluster, State
 
 ROOT = Path(__file__).resolve().parents[1]
 DAG_FILE = ROOT / "dags/drift_monitoring_dag.py"
@@ -170,7 +170,10 @@ def modules() -> dict[str, ModuleType]:
         **{name: ModuleType(name) for name in names},
         "airflow.sdk": sdk,
         "airflow.sdk.exceptions": exceptions,
-        **{module.__name__: module for module in (trigger, branch, sensor)},
+        **STATE_MODULES,
+        "airflow.providers.standard.operators.trigger_dagrun": trigger,
+        "airflow.providers.standard.operators.python": branch,
+        "airflow.providers.standard.sensors.python": sensor,
     }
 
 
@@ -267,9 +270,20 @@ def publish(
         s3.put_object(Bucket=BUCKET, Key=f"drift/{drift_run}/_complete.json", Body=json.dumps(document).encode())
 
 
+class Pushes:
+    """The task instance of a running ``decide``: the values that it leaves beside its return value, by key."""
+
+    def __init__(self) -> None:
+        self.left: dict[str, Any] = {}
+
+    def xcom_push(self, key: str, value: Any) -> None:
+        self.left[key] = value
+
+
 def decide(module: Any, s3: MemoryS3, *, mlflow: str = "aws", model: str = "m3") -> list[dict[str, Any]]:
     """Run the real ``decide`` task body for the DRIFT_RUN of one model run's set against the in-memory bucket."""
-    CONTEXT["context"] = {"params": {"run_id": DRIFT_RUN, "mode": "real", "mlflow": mlflow, "model": model, "features_run": FEATURES_RUN}}
+    params = {"run_id": DRIFT_RUN, "mode": "real", "mlflow": mlflow, "model": model, "features_run": FEATURES_RUN}
+    CONTEXT["context"] = {"params": params, "ti": Pushes()}
     with mock.patch.dict(os.environ, {"HAI_LAUNCH_BUCKET": BUCKET}), mock.patch.object(module, "s3_client", return_value=s3):
         os.environ.pop("DATA_BUCKET_NAME", None)
         result: list[dict[str, Any]] = module.dag.task_dict["decide"].function()
@@ -507,7 +521,7 @@ class FailedRead(Exception):
 
     def __init__(self, code: str) -> None:
         super().__init__("synthetic answer with an account detail 7f3a")
-        self.response = {"Error": {"Code": code}, "ResponseMetadata": {"HTTPStatusCode": {"SlowDown": 503, "AccessDenied": 403}[code]}}
+        self.response = {"Error": {"Code": code}, "ResponseMetadata": {"HTTPStatusCode": {"SlowDown": 503, "AccessDenied": 403}.get(code, 400)}}
 
 
 class FailingReads(MemoryS3):
@@ -544,10 +558,15 @@ def a_failed_read_is_tried_again(folder: Path) -> Problems:
 
 def a_lasting_read_error_names_itself(folder: Path) -> Problems:
     """A read that keeps failing ends after a bounded number of tries. A refusal of S3, or an error that is not a failed read, ends after the first. The error
-    names the object and S3's code or the type of the error, never its text."""
+    names the object, with the HTTP status and the type of the error or the denial of the read, and never a text of the answer, its code among them."""
     problems = []
     with loaded_dag() as module, mock.patch.object(module.dag_runtime, "SLEEP", lambda seconds: None):
-        for fault, name, reads in ((FailedRead("SlowDown"), "SlowDown", 3), (FailedRead("AccessDenied"), "AccessDenied", 1), (KeyError("7f3a"), "KeyError", 1)):
+        for fault, name, reads in (
+            (FailedRead("SlowDown"), "HTTP status 503, FailedRead", 3),
+            (FailedRead("AccessDenied"), "AccessDenied", 1),
+            (FailedRead("synthetic_code_7f3a"), "HTTP status 400, FailedRead", 1),
+            (KeyError("7f3a"), "KeyError", 1),
+        ):
             s3 = FailingReads(bucket_with([record("HAI_1", triggered=True)]), 100, fault)
             try:
                 requests = decide(module, s3)
@@ -607,22 +626,172 @@ def a_failed_airflow_read_is_tried_again(folder: Path) -> Problems:
 
 
 def a_wrong_airflow_answer_ends_the_decision(folder: Path) -> Problems:
-    """The Airflow API answers the read of a sibling's drift run with another run, with a record that holds no state, or with a refusal. The next answer would
-    be that Airflow holds no such run. The decision ends at the first answer with its reason and does not take the sibling as absent."""
+    """The Airflow API answers the read of a sibling's drift run with a refusal, or with a record that has no state, no settings or a state that a DAG run
+    cannot have. The next answer would be that Airflow holds no such run. The decision ends at the first answer and does not take the sibling as absent or
+    passed. Every record that cannot be read ends in the one error of the reader."""
     problems = []
     world = last_of_the_group()
     held = world.airflow
-    for answer, reason in (
-        ((200, {"dag_id": DRIFT_DAG, "dag_run_id": "drift_of_another_base", "state": "success"}), "drift_of_another_base"),
-        ((200, {"detail": "synthetic"}), "answered 200"),
-        ((403, {}), "answered 403"),
+    sibling = drift_run_of_model(TRAINING_GROUP[0])
+    _, right = held("GET", f"/api/v2/dags/{DRIFT_DAG}/dagRuns/{sibling}")
+    for what, answer, reason in (
+        ("no state", (200, {name: value for name, value in right.items() if name != "state"}), "answered 200"),
+        ("no settings", (200, {name: value for name, value in right.items() if name != "conf"}), "answered 200"),
+        ("the state of a task", (200, {**right, "state": "skipped"}), "answered 200"),
+        ("a refusal", (403, {}), "answered 403"),
     ):
         world.airflow = api = Answers(held, answer, (404, {}))
         try:
-            problems.append(f"the answer {answer} was passed over and the decision asked for {len(world.decide(TRAINING_GROUP[-1]))} runs")
+            problems.append(f"{what}: the answer was passed over and the decision asked for {len(world.decide(TRAINING_GROUP[-1]))} runs")
         except RuntimeError as error:
-            problems += [] if reason in str(error) else [f"the error does not name {reason}: {error}"]
-        problems += [] if len(api.asked) == 1 else [f"after the answer {answer} the API was asked {len(api.asked)} times, expected once"]
+            named = reason in str(error) and sibling in str(error) and ("in a form that this reader does not know" in str(error)) == (answer[0] == 200)
+            problems += [] if named else [f"{what}: the error does not name the run and {reason}: {error}"]
+        problems += [] if len(api.asked) == 1 else [f"{what}: the API was asked {len(api.asked)} times, expected once"]
+    return problems
+
+
+class DeniedReads(MemoryS3):
+    """The bucket of ``held`` for a role that may read the prefix and not list it: S3 answers AccessDenied for an object that does not exist."""
+
+    def __init__(self, held: MemoryS3) -> None:
+        super().__init__()
+        vars(self).update(vars(held))
+
+    def get_object(self, **arguments: Any) -> dict[str, Any]:
+        if (arguments["Bucket"], arguments["Key"]) not in self.objects:
+            raise FailedRead("AccessDenied")
+        return super().get_object(**arguments)
+
+
+def a_deleted_sibling_run_is_not_waited_for(folder: Path) -> Problems:
+    """Somebody deleted the drift run of a sibling whose check had passed: Airflow holds no such run and the bucket holds its marker. No run would ask for the
+    training, so the last decision ends by name with the way on. A sibling that has no marker has not started yet: the decision waits for it, also when S3
+    answers AccessDenied for an absent object, and so it does for a run that Airflow creates while the decision reads the bucket."""
+    problems = []
+    for denied in (False, True):
+        for gone in TRAINING_GROUP[:-1]:
+            world = last_of_the_group()
+            world.s3 = DeniedReads(world.s3) if denied else world.s3
+            sibling = drift_run_of_model(gone)
+            del world.airflow.runs[(DRIFT_DAG, sibling)]
+            try:
+                asked = len(world.decide(TRAINING_GROUP[-1]))
+                problems.append(f"{gone}: the decision asked for {asked} runs and no run asks for the training: {world.lines[-1:]}")
+            except RuntimeError as error:
+                problems += [] if sibling in str(error) and "new base run" in str(error) else [f"{gone}: the error names too little: {error}"]
+        world = PromotionBase()
+        world.s3 = DeniedReads(world.s3) if denied else world.s3
+        for model in TRAINING_GROUP[:-1]:
+            if requests := world.run(model):
+                problems.append(f"{model} asked for {len(requests)} runs before the others ran")
+        if not all("no such run yet" in line for line in world.lines if "waiting" in line) or sum("waiting" in line for line in world.lines) != 3:
+            problems.append(f"the decisions do not say that they wait for a run that is not there: {world.lines}")
+        problems += group_requests_problems(world, world.run(TRAINING_GROUP[-1]))
+    world = last_of_the_group()
+    world.airflow = Answers(world.airflow, (404, {}))
+    problems += group_requests_problems(world, world.decide(TRAINING_GROUP[-1]))
+    return problems
+
+
+class ChangedLists(Cluster):
+    """The Airflow API of ``held``, whose task lists hold the rows that ``change`` makes of the real ones, with a total that fits them."""
+
+    def __init__(self, held: Cluster, change: Callable[[list[Any]], list[Any]]) -> None:
+        super().__init__()
+        vars(self).update(vars(held))
+        self.change = change
+
+    def __call__(self, method: str, path: str, body: dict[str, Any] | None = None) -> tuple[int, Any]:
+        status, answer = super().__call__(method, path, body)
+        if "task_instances" not in answer:
+            return status, answer
+        rows = self.change(answer["task_instances"])
+        return status, {"task_instances": rows, "total_entries": len(rows)}
+
+
+def a_task_list_that_does_not_give_the_siblings_check_ends_the_decision(folder: Path) -> Problems:
+    """Somebody deleted task instances of a sibling's drift run: all of them or its check. The decision ends with an error that names the list. It starts no
+    run and never takes the sibling as not finished."""
+    problems = []
+    world = last_of_the_group()
+    held = world.airflow
+    changes: tuple[tuple[str, Callable[[list[Any]], list[Any]]], ...] = (
+        ("no row", lambda rows: []),
+        ("only decide rows", lambda rows: [row for row in rows if row["task_id"] == "decide"]),
+    )
+    for what, change in changes:
+        world.airflow = ChangedLists(held, change)
+        try:
+            problems.append(f"a task list with {what} was read and the decision asked for {len(world.decide(TRAINING_GROUP[-1]))} runs")
+        except RuntimeError as error:
+            problems += [] if "the task list of" in str(error) else [f"a task list with {what}: the error does not name the list: {error}"]
+    world.airflow = ChangedLists(held, list)
+    return problems + group_requests_problems(world, world.decide(TRAINING_GROUP[-1]))
+
+
+def state_text(state: str | None) -> str:
+    return state or "null"
+
+
+def a_sibling_that_is_not_finished_asks_for_the_training_itself(folder: Path) -> Problems:
+    """The drift check of one group model is in each state that Airflow counts as unfinished, null (a run that was just created) among them, when the other
+    three decide. Each of the three starts nothing and names the run it waits for. That run then passes its check, and its own ``decide``, which had not run,
+    asks for all four trainings: no training is left out."""
+    problems = []
+    for state in sorted(State.unfinished, key=state_text):
+        world = PromotionBase()
+        waited = world.drift_task("m2", "running")
+        world.airflow.task_states[(DRIFT_DAG, waited, "drift_run")] = [state]
+        for model in ("m1", "m4", "m6"):
+            if requests := world.run(model):
+                problems.append(f"{state_text(state)}: {model} asked for {len(requests)} runs before the check of m2 ended")
+        if sum("waiting" in line and waited in line for line in world.lines) != 3:
+            problems.append(f"{state_text(state)}: the three do not name the run they wait for: {world.lines}")
+        problems += [f"{state_text(state)}: {problem}" for problem in group_requests_problems(world, world.run("m2"))]
+    return problems
+
+
+def a_sibling_whose_check_ended_without_a_pass_is_not_waited_for(folder: Path) -> Problems:
+    """The drift check of one group model ended in each final state that is no pass. The last decision starts nothing, and its log warns that the check ended,
+    with its state, and that the group needs a new base run. It does not say that it waits: no run will ask for the training."""
+    problems = []
+    for state in sorted(State.finished - {"success"}):
+        world = PromotionBase()
+        failed = world.run_failed("m6", state)
+        requests = [request for model in ("m1", "m2", "m4") for request in world.run(model)]
+        if requests or world.trainings:
+            problems.append(f"{state}: the group trained: {sorted(world.trainings)}")
+        if any("waiting" in line for line in world.lines[-1:]) or not all(part in world.lines[-1] for part in (failed, state, "new base run")):
+            problems.append(f"{state}: the last decision says {world.lines[-1:]}")
+    return problems
+
+
+def a_decision_says_what_it_did(folder: Path) -> Problems:
+    """Beside its requests each ``decide`` leaves what it did: it waited for a check of the group, it was over (a check of the group ended without a pass, or
+    this run is a later attempt) or it decided, with the number of its requests. An empty list of requests alone does not tell these apart."""
+    problems = []
+
+    def left(world: PromotionBase, model: str, outcome: str, requests: int, attempt: int | None = None) -> None:
+        world.run(model, attempt=attempt)
+        found = world.airflow.decisions[(DRIFT_DAG, drift_run_of_model(model, attempt))]
+        if found != {"outcome": outcome, "requests": requests}:
+            problems.append(f"{model} left {found}, expected {outcome} with {requests} requests")
+
+    for gates, asked in ((LIVE_GATES, 4), (QUIET_GATES, 0)):
+        world = PromotionBase(gates)
+        for model in TRAINING_GROUP[:-1]:
+            left(world, model, "waited", 0)
+        left(world, TRAINING_GROUP[-1], "decided", asked)
+        left(world, "m2", "over", 0, attempt=2)
+    world = PromotionBase()
+    world.run_failed("m6", "failed")
+    left(world, "m1", "over", 0)
+    with loaded_dag() as module:
+        for triggered in (True, False):
+            requests = decide(module, bucket_with([record("HAI_1", triggered=triggered)]))
+            found = CONTEXT["context"]["ti"].left
+            if found != {"decision": {"outcome": "decided", "requests": int(triggered)}} or len(requests) != int(triggered):
+                problems.append(f"m3 left {found} beside {len(requests)} requests")
     return problems
 
 
@@ -909,8 +1078,14 @@ class PromotionBase:
             self.publish_marker(model, drift)
         return drift
 
-    def decide(self, model: str, attempt: int | None = None) -> list[dict[str, Any]]:
-        """The real ``decide`` of the drift run of ``model``, against the bucket and the Airflow API, with its log lines kept."""
+    def run_failed(self, model: str, state: str) -> str:
+        """The drift run of ``model`` whose check ended in ``state``, which is no pass, so its ``decide`` could not run. Return its run ID."""
+        drift = self.drift_task(model, state)
+        self.airflow.task_states[(DRIFT_DAG, drift, "decide")] = ["upstream_failed"]
+        return drift
+
+    def ask(self, model: str, attempt: int | None = None) -> list[dict[str, Any]]:
+        """The real ``decide`` of the drift run of ``model``, against the bucket and the Airflow API, with its log lines kept. Its trigger does not run."""
         drift = drift_run_of_model(model, attempt, self.base)
         features = model_features_run_id(self.base, model)
         lines = self.lines
@@ -925,7 +1100,8 @@ class PromotionBase:
             logger.addHandler(handler)
             logger.setLevel(logging.INFO)
             held = self.airflow.runs.get((DRIFT_DAG, drift), {}).get("conf") or {"run_id": drift, "mode": "real", "model": model, "features_run": features}
-            CONTEXT["context"] = {"params": {**DAG_PARAM_DEFAULTS[DRIFT_DAG], **held}}
+            instance = Pushes()
+            CONTEXT["context"] = {"params": {**DAG_PARAM_DEFAULTS[DRIFT_DAG], **held}, "ti": instance}
             try:
                 with (
                     mock.patch.dict(os.environ, {"HAI_LAUNCH_BUCKET": BUCKET, data_key.VARIABLE: STAND_IN_DATA_KEY}),
@@ -937,6 +1113,12 @@ class PromotionBase:
             finally:
                 logger.removeHandler(handler)
                 logger.setLevel(previous)
+        self.airflow.decided(DRIFT_DAG, drift, requests, instance.left.get("decision"))
+        return requests
+
+    def decide(self, model: str, attempt: int | None = None) -> list[dict[str, Any]]:
+        """The real ``decide`` of the drift run of ``model`` and its trigger, which creates the training runs that it asked for."""
+        requests = self.ask(model, attempt)
         for request in requests:
             self.airflow.create("training_dag", request["trigger_run_id"], "dag", dict(request["conf"]))
             self.trainings.setdefault(request["trigger_run_id"], request["conf"])
@@ -1516,7 +1698,8 @@ OTHER_GROUP_BASE = "features_0e0e0e0e"
 
 def a_sibling_run_of_another_features_run_is_refused(folder: Path) -> Problems:
     """Attempt 2 of the check of features_<model>_<hex> has the run ID of the first check of features_<model>_<hex>_2. On the base features_<hex>_2 such a
-    sibling run is refused by name, whether its check passed or still runs, and its marker trains nothing."""
+    sibling run is refused by name, whether its check passed or still runs, and its marker trains nothing. The refusal says which features run is meant by its
+    role and gives no value of that setting, neither the found one nor the expected one."""
     problems = []
     for state in ("success", "running"):
         world = PromotionBase(base="features_deadbeef_2")
@@ -1528,8 +1711,10 @@ def a_sibling_run_of_another_features_run_is_refused(folder: Path) -> Problems:
             world.run("m6")
             requests = world.run("m4")
         except RuntimeError as error:
-            if not all(part in str(error) for part in (aliased, earlier, model_features_run_id(world.base, "m2"), "new base run")):
+            if not all(part in str(error) for part in (aliased, "its model's features run on this base", "(features_run, drift_attempt)", "new base run")):
                 problems.append(f"{state}: the refusal names too little: {error}")
+            if earlier in str(error):  # the expected features run starts with the stored one
+                problems.append(f"{state}: the refusal gives a features run: {error}")
         else:
             problems.append(f"{state}: the aliased sibling run was accepted: {requests}")
         if world.trainings:
@@ -1573,7 +1758,7 @@ def an_explicit_attempt_is_not_a_sibling_first_check(folder: Path) -> Problems:
                     requests += world.run(model)
                 except RuntimeError as error:
                     refusals.append(str(error))
-            if not refusals or not all(part in refusal for refusal in refusals for part in (taken, "drift attempt 2", "new base run")):
+            if not refusals or not all(part in refusal for refusal in refusals for part in (taken, "drift_attempt", "new base run")):
                 problems.append(f"{retried} {state}: the sibling was not refused by name: {refusals}")
             if requests or world.trainings:
                 problems.append(f"{retried} {state}: training runs {sorted(world.trainings)}")
@@ -1677,13 +1862,14 @@ def the_research_requests_of_the_four_carry_one_union(folder: Path) -> Problems:
 
 
 def an_m6_drift_failure_holds_the_promotion_training(folder: Path) -> Problems:
-    """The drift check of m6 failed: m1, m2 and m4 train nothing on the base, and the last of them names m6's drift run as the one it waits for."""
+    """The drift check of m6 failed: m1, m2 and m4 train nothing on the base, and the last of them names m6's drift run and the new base run they need."""
     world = PromotionBase()
     world.run("m6", state="failed")
     requests = [request for model in ("m1", "m2", "m4") for request in world.run(model)]
     problems = [] if requests == [] and not world.trainings else [f"the promotion models trained although m6's drift check failed: {sorted(world.trainings)}"]
-    waited = drift_run_of_model("m6")
-    return problems + ([] if any("waiting" in line and waited in line for line in world.lines) else [f"no line names {waited}: {world.lines}"])
+    failed = drift_run_of_model("m6")
+    named = "new base run" in world.lines[-1] and failed in world.lines[-1]
+    return problems + ([] if named else [f"the last decision does not name {failed} and the new base run: {world.lines}"])
 
 
 def bootstrap_gates_train_every_type_on_all_four(folder: Path) -> Problems:
@@ -1805,6 +1991,14 @@ def cases() -> list[tuple[str, Callable[[Path], Problems]]]:
         ("dag_a_lasting_read_error_names_itself", a_lasting_read_error_names_itself),
         ("dag_a_failed_airflow_read_is_tried_again", a_failed_airflow_read_is_tried_again),
         ("dag_a_wrong_airflow_answer_ends_the_decision", a_wrong_airflow_answer_ends_the_decision),
+        ("dag_a_deleted_sibling_run_is_not_waited_for", a_deleted_sibling_run_is_not_waited_for),
+        (
+            "dag_a_task_list_that_does_not_give_the_siblings_check_ends_the_decision",
+            a_task_list_that_does_not_give_the_siblings_check_ends_the_decision,
+        ),
+        ("dag_a_sibling_that_is_not_finished_asks_for_the_training_itself", a_sibling_that_is_not_finished_asks_for_the_training_itself),
+        ("dag_a_sibling_whose_check_ended_without_a_pass_is_not_waited_for", a_sibling_whose_check_ended_without_a_pass_is_not_waited_for),
+        ("dag_a_decision_says_what_it_did", a_decision_says_what_it_did),
         ("dag_the_reads_of_a_decision_end_before_its_task", the_reads_of_a_decision_end_before_its_task),
         ("dag_the_bucket_client_makes_one_bounded_try", the_bucket_client_makes_one_bounded_try),
         ("dag_refuses_a_refused_record_that_triggers", refuses("inconsistent", lambda: bucket_with([record("HAI_1", status="refused", triggered=True)]))),

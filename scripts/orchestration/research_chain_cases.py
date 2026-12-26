@@ -1218,7 +1218,8 @@ def research_skips_a_base_whose_publication_records_another_base() -> None:
 
 def a_research_request_of_other_types_is_told_to_correct_the_request() -> None:
     """The four models passed on the base for HAI_1 and HAI_2, and a research run asks for HAI_1 only. The passed launches agree with each other, so the refusal
-    names the four and the setting they trained otherwise and says to correct the research request, not that the base needs a new base run. When the launches
+    names the four and the setting they trained otherwise and says to start a later attempt with the corrected request, not that the base needs a new base run.
+    That attempt then ends in success. When the launches
     differ from each other (m6 by hand for HAI_1 only), the refusal still says that the base needs a new base run."""
     rig = Rig()
     for model in training_contract.RESEARCH_MODELS:
@@ -1230,6 +1231,13 @@ def a_research_request_of_other_types_is_told_to_correct_the_request() -> None:
     ]
     reason = refused_scope(rig, "a research request for HAI_1 only", dag_params(hai_types=["HAI_1"]), names, [])
     require("correct the research request" in reason and "new base run" not in reason, f"the refusal of an agreeing base: {reason}")
+    require("Do not clear this run" in reason and "--research-attempt" in reason, f"the refusal does not say how to start the corrected request: {reason}")
+    second = training_contract.research_run_id(BASE, 2)
+    rig.stage_runs(second)
+    staged_for_the_dag(rig, research=second)
+    with world(rig, "research_dag", dag_params(run_id=second, research_attempt=2)) as current:
+        states = current.run_dag("research_dag.py")
+    require(set(states.values()) == {"success"}, f"the later attempt with the corrected request did not pass: {states} {current.results}")
     rig = Rig()
     for model in training_contract.PROMOTION_MODELS:
         trained(rig, model)

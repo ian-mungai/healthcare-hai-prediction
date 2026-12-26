@@ -16,24 +16,30 @@ the API server and the host pool are not run.
 from __future__ import annotations
 
 import base64
+import copy
+import functools
 import hashlib
 import hmac
 import http.client
+import io
+import itertools
 import json
 import logging
 import re
 import socket
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Sequence
 from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
 from orchestration import graph
 from orchestration import training_contract as contract
+from scripts.orchestration import trigger_dag
 from scripts.orchestration.airflow_api_fake import DAG_OF_MODEL, ApiServer, Cluster, token_problem
 from scripts.orchestration.ecs_adapter_cases import require
 from scripts.orchestration.ecs_chain_cases import SIGNING, load_dag
@@ -56,18 +62,34 @@ def runtime_of(loaded: dict[str, Any]) -> Any:
     return loaded["dag_runtime"]
 
 
+class TaskTimeout(BaseException):
+    """What Airflow raises in a task that reaches its ``execution_timeout``. It is no ``Exception`` there either, so no task makes it an error of its own."""
+
+
 def run_pipeline(
-    cluster: Cluster, start: str = "ingestion", run_id: str = PIPELINE, extra_params: dict[str, Any] | None = None, bind: Callable[[], None] | None = None
+    cluster: Cluster,
+    start: str = "ingestion",
+    run_id: str = PIPELINE,
+    bind: Callable[[], None] | None = None,
+    poll: int | None = None,
 ) -> tuple[dict[str, str], dict[str, Any], dict[str, str]]:
     """Evaluate the first DAG's tasks under the scheduler model against ``cluster``: the task states, the task results and the run state of the DAG run.
-    ``bind`` is what the binding task does (the cases log it; the image scenarios' check passes the real binding)."""
+    ``bind`` is what the binding task does (the cases log it; the image scenarios' check passes the real binding). A task that still waits at its
+    ``execution_timeout`` ends there, with no word on what it waited for. ``poll`` is the pause between two polls of a wait in seconds, when a case reaches
+    a limit of hours in fewer polls than the runtime's own pause gives."""
     loaded = load_dag("pipeline_dag.py")
     runtime = runtime_of(loaded)
     nodes = loaded["operators"]
-    params = {**FORM, "run_id": run_id, "start_from": start, **(extra_params or {})}
+    params = {**FORM, "run_id": run_id, "start_from": start}
     states: dict[str, str] = {}
     results: dict[str, Any] = {}
     steps: list[str] = []
+    ends = [0.0]  # when the ``execution_timeout`` of the task that runs ends it
+
+    def sleep(seconds: float) -> None:
+        cluster.sleep(seconds)
+        if cluster.now >= ends[0]:
+            raise TaskTimeout("the task reached its execution_timeout")
 
     def run_step(template: str) -> str:
         steps.append(template)
@@ -83,7 +105,8 @@ def run_pipeline(
     with (
         mock.patch.object(runtime, "airflow_call", cluster),
         mock.patch.object(runtime, "CLOCK", cluster.clock),
-        mock.patch.object(runtime, "SLEEP", cluster.sleep),
+        mock.patch.object(runtime, "SLEEP", sleep),
+        mock.patch.object(runtime, "POLL_SECONDS", poll or runtime.POLL_SECONDS),
         mock.patch.object(runtime, "run_step", run_step),
         mock.patch.object(runtime, "task_states", task_states),
     ):
@@ -96,11 +119,12 @@ def run_pipeline(
             if rule != "all_done" and any(state != "success" for state in before):
                 states[node.task_id] = "upstream_failed" if any(state in ("failed", "upstream_failed") for state in before) else "skipped"
                 continue
+            ends[0] = cluster.now + node.settings["execution_timeout"].total_seconds()
             try:
                 with mock.patch.dict(function.__globals__, patched):
                     results[node.task_id] = function()
                 states[node.task_id] = "success"
-            except Exception as error:
+            except (Exception, TaskTimeout) as error:
                 results[node.task_id] = f"{type(error).__name__}: {error}"
                 states[node.task_id] = "failed"
     leaves = [node.task_id for node in nodes if not any(node in other.upstream for other in nodes)]
@@ -429,8 +453,8 @@ def a_running_child_that_ends_failed_stops_the_run_before_the_next_stage() -> No
 
 def an_existing_child_started_with_another_configuration_is_refused_by_name() -> None:
     """A run that exists under the stage's run ID is adopted only when it was started with the settings the first DAG would start it with. Each wrong
-    configuration, for each stage and each state the child is in, fails the stage task with a message that names the DAG, the run, the parameter and the
-    expected and found values, before any wait, creates no run and leaves the child as it was."""
+    configuration, for each stage and each state the child is in, fails the stage task with a message that names the DAG, the run and the parameter and gives
+    no value, neither the found one nor the expected one, before any wait, creates no run and leaves the child as it was."""
     for index, layer in enumerate(STAGES):
         for existing in ("success", "running", "failed"):
             for name, conf in wrong_confs(layer).items():
@@ -441,14 +465,14 @@ def an_existing_child_started_with_another_configuration_is_refused_by_name() ->
                 where = f"{layer}/{existing}/{name}"
                 message = str(results[f"run_{layer}"])
                 require(summary["run"] == "failed" and states[f"run_{layer}"] == "failed", f"{where}: the run was not refused: {states} {message}")
-                parameter = (
-                    name.removesuffix(" missing")
-                    if name not in ("no settings", "extra parameter")
-                    else {"no settings": "run_id", "extra parameter": "unexpected"}[name]
-                )
+                required = [item for item in sorted(stage_conf_of(layer)) if item not in contract.DAG_PARAM_DEFAULTS[STAGE_DAGS[layer]]]
+                problem = {
+                    "no settings": "; ".join(f"{item}: missing" for item in required),
+                    "extra parameter": "a parameter that the pipeline does not set",
+                }.get(name, f"{name.removesuffix(' missing')}: {'missing' if name.endswith(' missing') else 'another value'}")
                 require(
-                    key[0] in message and key[1] in message and parameter in message and "expected" in message and "found" in message,
-                    f"{where}: the refusal does not name the child, the parameter and the values: {message}",
+                    key[0] in message and key[1] in message and message.endswith(f"so it is not reused: {problem}") and "unexpected" not in message,
+                    f"{where}: the refusal does not name the child and exactly {problem!r}: {message}",
                 )
                 require(cluster.runs[key] == before and cluster.sleeps == 0, f"{where}: the refused child was changed or waited for")
                 require(not cluster.created_by("api"), f"{where}: a run was created after the refusal: {cluster.created_by('api')}")
@@ -596,10 +620,17 @@ def the_route_settings_are_what_the_dags_send() -> None:
 SETTINGS_MODEL = {"features": "m1", "drift": "m1", "training": "m3", "research": "m1"}
 
 
+def names_only(message: str, setting: str, *absent: str) -> bool:
+    """Whether a route's refusal names ``setting`` once and ends there, so it gives no value, neither the found one nor the expected one, and the whole message
+    holds none of the ``absent`` texts."""
+    named = any(part.endswith(f"was started with other settings than its route's: {setting}") for part in message.split("; "))
+    return named and message.count(setting) == 1 and not any(text in message for text in ("expected", "found", *absent))
+
+
 def a_route_run_started_with_other_settings_fails_the_pipeline_naming_it() -> None:
     """The first DAG waits for each model's route runs, so it reads them as it reads a stage: a run of a route that exists under the right ID but was started
     with another value of a setting that the base run and the model fix (the run it reads, the MLflow lane, the trigger, the base run) ends that route failed,
-    naming the model, the step, the setting and both values, after every other route ended. The types come from data: a run that holds the types the drift run
+    naming the step and the setting and no value, after every other route ended. The types come from data: a run that holds the types the drift run
     asked for passes. A training run is checked on m3, whose decision does not read the run that exists, so its trigger finds it there."""
     base = stage_run("features")
     wrong = {
@@ -621,13 +652,8 @@ def a_route_run_started_with_other_settings_fails_the_pipeline_naming_it() -> No
             f"{step}: the route run was reused: {states} {message}",
         )
         require(
-            f"{model} {step}" in message
-            and keys[step][1] in message
-            and name in message
-            and repr(value) in message
-            and "expected" in message
-            and "found" in message,
-            f"{step}: the refusal names too little: {message}",
+            f"{model} {step}" in message and keys[step][1] in message and names_only(message, f"{name}: another value", value),
+            f"{step}: the refusal names too little or a value: {message}",
         )
         others = [item for item in contract.MODELS if item != model]
         require(
@@ -674,14 +700,16 @@ def a_route_run_with_the_lineage_providers_parent_facets_is_followed_and_every_o
         cluster.create(*keys[step], "earlier", {**fixed, "openlineage": PROVIDER_LINEAGE_CONF})
         states, results, summary = whole(cluster, start="features")
         require(summary["run"] == "success", f"{step}: a route run with the provider's lineage setting failed the pipeline: {states} {results}")
-        for name, value, shown in (("extra_setting", "x", "extra_setting"), ("lineage", PROVIDER_LINEAGE_CONF, "lineage")):
+        for name, value in (("extra_setting", "supplied_value_7f3a"), ("lineage", PROVIDER_LINEAGE_CONF)):
             cluster = Cluster()
             cluster.create(*keys[step], "earlier", {**fixed, "openlineage": PROVIDER_LINEAGE_CONF, name: value})
             states, results, summary = whole(cluster, start="features")
             message = str(results["await_downstream"])
             require(
-                summary["run"] == "failed" and f"{model} {step}" in message and f"{shown}: expected none" in message and "openlineage" not in message,
-                f"{step}: another setting beside the lineage setting was not refused by name: {states} {message}",
+                summary["run"] == "failed"
+                and f"{model} {step}" in message
+                and names_only(message, "a parameter that the pipeline does not set", "extra_setting", str(value)),
+                f"{step}: another setting beside the lineage setting was not refused: {states} {message}",
             )
         wrong = {"features": "base_snapshot_run", "drift": "mlflow", "training": "trigger", "research": "base_run"}[step]
         cluster = Cluster()
@@ -689,11 +717,7 @@ def a_route_run_with_the_lineage_providers_parent_facets_is_followed_and_every_o
         states, results, summary = whole(cluster, start="features")
         message = str(results["await_downstream"])
         require(
-            summary["run"] == "failed"
-            and f"{model} {step}" in message
-            and f"{wrong}: expected" in message
-            and "'other-value'" in message
-            and "openlineage" not in message,
+            summary["run"] == "failed" and f"{model} {step}" in message and names_only(message, f"{wrong}: another value", "other-value", "does not set"),
             f"{step}: a wrong value beside the lineage setting was not refused by name: {states} {message}",
         )
     runtime = runtime_of(load_dag("pipeline_dag.py"))
@@ -841,7 +865,7 @@ def a_skipped_duplicate_trigger_of_a_running_child_waits_for_its_end() -> None:
 
 def a_duplicate_trigger_of_a_child_with_other_settings_fails_its_route() -> None:
     """The check of a route run's settings holds for a child that the trigger found instead of created: a training run of another trigger (m3, whose
-    decision does not read it) and a research run of another base run fail their route naming the model, the step, the setting and both values, and are not
+    decision does not read it) and a research run of another base run fail their route naming the step and the setting and no value, and are not
     reused, reset or created again. A group model's training run that an earlier decision reserved with the same scope and that runs with another trigger is
     kept by the decision's trigger, and its route fails naming the setting the same way."""
     other = contract.chain_layer_run("features", OTHER_PIPELINE)
@@ -860,8 +884,8 @@ def a_duplicate_trigger_of_a_child_with_other_settings_fails_its_route() -> None
             f"{step}: the child with other settings was reused: {states} {message}",
         )
         require(
-            f"{model} {step}" in message and key[1] in message and name in message and repr(value) in message and "expected" in message and "found" in message,
-            f"{step}: the refusal names too little: {message}",
+            f"{model} {step}" in message and key[1] in message and names_only(message, f"{name}: another value", value),
+            f"{step}: the refusal names too little or a value: {message}",
         )
         require_duplicate_untouched(cluster, step, key, conf, step, model)
         if step == "research":
@@ -876,7 +900,7 @@ def a_duplicate_trigger_of_a_child_with_other_settings_fails_its_route() -> None
         require(cluster.task_states[(*drift, "trigger_training")][0] == "skipped", f"m1: the trigger did not find the run there: {cluster.task_states}")
         require(cluster.runs[key]["conf"] == conf and {training_key(item) for item in ("m2", "m4", "m6")} <= set(cluster.runs), f"m1: {sorted(cluster.runs)}")
         require(
-            f"m1 {step}" in message and key[1] in message and name in message and repr(value) in message,
+            f"m1 {step}" in message and key[1] in message and names_only(message, f"{name}: another value", value),
             f"m1: the route failure does not name the setting of the run it found: {message}",
         )
 
@@ -894,7 +918,7 @@ def a_research_run_with_another_population_lane_or_attempt_is_refused() -> None:
         message = str(results["await_downstream"])
         if summary["run"] != "failed" or states["await_downstream"] != "failed" or states["gate"] != "failed":
             problems.append(f"{name}: a research run with another value was reused")
-        elif not ("m1 research" in message and key[1] in message and f"{name}: expected" in message and f"found {value!r}" in message):
+        elif not ("m1 research" in message and key[1] in message and names_only(message, f"{name}: another value", repr(value))):
             problems.append(f"{name}: the refusal names too little: {message[:300]}")
     require(not problems, " | ".join(problems))
 
@@ -1048,7 +1072,7 @@ def a_partial_trigger_failure_waits_for_the_training_runs_it_created() -> None:
 
 
 def a_partial_trigger_failure_wait_ends_at_the_pipeline_deadline() -> None:
-    """The wait that ends at the deadline still names the trigger failure, and the route that had already failed."""
+    """The wait that ends at the deadline still names the trigger failure, the route that had already failed and the runs to clear."""
     cluster = Cluster()
     cluster.refused.add(training_key("m2"))
     cluster.slow[training_key("m4")] = 10**6
@@ -1058,9 +1082,11 @@ def a_partial_trigger_failure_wait_ends_at_the_pipeline_deadline() -> None:
     require(cluster.now >= 30 * 3600, f"the wait ended before its limit: {message}")
     require("trigger_training is failed" in message and drift_key("m1")[1] in message, f"the timeout drops the trigger failure: {message}")
     require(f"no training run {training_key('m2')[1]}" in message, f"the timeout drops the route that had failed: {message}")
+    require(runs_to_clear("a deadline", message) == [drift_key("m1"), (contract.PIPELINE_DAG, PIPELINE)], f"the timeout names other runs to clear: {message}")
 
 
 def a_deadline_while_a_peer_drift_run_is_open_keeps_the_failed_decision() -> None:
+    """The wait that ends at the deadline names the drift run whose decision failed, unless somebody cleared it during the wait and it went on."""
     ordered = sorted(TRAINING_GROUP, key=lambda model: drift_key(model)[1])
     first, last = ordered[0], ordered[-1]
     cluster = Cluster()
@@ -1070,6 +1096,14 @@ def a_deadline_while_a_peer_drift_run_is_open_keeps_the_failed_decision() -> Non
     message = str(results["await_downstream"])
     require(summary["run"] == "failed" and "still running after" in message and drift_key(last)[1] in message, f"{states} {message}")
     require(f"drift run {drift_key(first)[1]}" in message and "decide task failed" in message, f"the timeout drops the failed decision: {message}")
+    require(runs_to_clear("a deadline", message) == [drift_key(first), (contract.PIPELINE_DAG, PIPELINE)], f"the timeout names other runs to clear: {message}")
+    repaired = RealDecisions(ONE_GATE)
+    repaired.failed_decides.add(drift_key(first))
+    repaired.slow[drift_key(last)] = 10**6
+    repaired.events[100] = [repaired.failed_decides.clear, lambda: repaired.clear(*drift_key(first))]
+    message = str(whole(repaired, start="features")[1]["await_downstream"])
+    require("still running after" in message and repaired.runs[drift_key(first)]["state"] == "success", f"the cleared drift run did not go on: {message}")
+    require("failures so far" not in message and "clear every task" not in message, f"the timeout names a drift run that went on: {message}")
 
 
 PROMPT = 3600  # a route that fails promptly ends within an hour of polls; the routes' wait is 30 hours
@@ -1235,7 +1269,7 @@ def runs_that_exist_are_not_followed_after_a_failed_decision() -> None:
 
 def a_reused_training_run_with_other_types_fails_its_route() -> None:
     """A training run with other HAI types appears after the decision and before the trigger, or exists before the check of a model that trains alone (whose
-    decision does not read it). The trigger reuses it, and the route refuses it naming the types asked for and found: it is not followed."""
+    decision does not read it). The trigger reuses it, and the route refuses it naming the setting of the types: it is not followed."""
     for model in ("m1", "m2", "m4", "m6", "m3"):
         cluster = Cluster()
         cluster.trained_types = ["HAI_1"]
@@ -1262,7 +1296,7 @@ def a_reused_training_run_with_other_types_fails_its_route() -> None:
         message = str(results["await_downstream"])
         require(summary["run"] == "failed" and states["await_downstream"] == "failed", f"{model}: the pipeline passed: {states} {message}")
         require(
-            f"{model} training" in message and "hai_types: expected ['HAI_1'], found ['HAI_3']" in message,
+            f"{model} training" in message and names_only(message, "hai_types: another value", "HAI_"),
             f"{model}: the route does not name the types: {message}",
         )
         others = [item for item in TRAINING_GROUP if item != model]
@@ -1280,23 +1314,26 @@ def a_research_run_with_other_types_fails_its_route() -> None:
         states, results, summary = whole(cluster)
         message = str(results["await_downstream"])
         require(summary["run"] == "failed", f"{model}: research on other types passed: {states} {message}")
-        require(f"{model} research" in message and "hai_types: expected ['HAI_1'], found ['HAI_2']" in message, f"{model}: {message}")
+        require(f"{model} research" in message and names_only(message, "hai_types: another value", "HAI_"), f"{model}: {message}")
 
 
 def a_decision_that_cannot_be_read_fails_the_wait() -> None:
     """The route learns which training runs the triggers asked for, and with which types, from the return value of decide. A drift run whose triggers
-    started training but whose return value cannot be read fails the wait by name: no run is followed unchecked."""
-    cluster = Cluster()
-    decided = cluster.decided
+    started training but whose return value cannot be read, or whose requests name no types, fails the wait by name: no run is followed unchecked."""
+    for named in (False, True):
+        cluster = Cluster()
 
-    def lost(dag: str, run: str, requests: list[dict[str, Any]]) -> None:
-        decided(dag, run, requests)
-        del cluster.returned[(dag, run, "decide")]
+        def lost(dag: str, run: str, requests: list[dict[str, Any]], decision: Any, cluster: Cluster = cluster, named: bool = named) -> None:
+            Cluster.decided(cluster, dag, run, requests, decision)
+            held = cluster.returned.pop((dag, run, "decide"))
+            if named:
+                cluster.returned[(dag, run, "decide")] = [{"trigger_run_id": item["trigger_run_id"], "conf": {}} for item in held]
 
-    with mock.patch.object(cluster, "decided", lost):
-        states, results, summary = whole(cluster)
-    message = str(results["await_downstream"])
-    require(summary["run"] == "failed" and "return value of decide" in message and "404" in message, f"{states} {message}")
+        with mock.patch.object(cluster, "decided", lost):
+            states, results, summary = whole(cluster)
+        message = str(results["await_downstream"])
+        reason = f"{200 if named else 404} to the read of the return value of decide"
+        require(summary["run"] == "failed" and reason in message, f"{states} {message}")
 
 
 def a_failed_decision_of_one_promotion_drift_run_waits_for_the_training_of_the_others() -> None:
@@ -1323,6 +1360,518 @@ def a_failed_decision_that_starts_no_training_fails_every_promotion_route() -> N
     require(summary["run"] == "failed" and drift_key(last)[1] in message, f"{states} {message}")
     for model in TRAINING_GROUP:
         require(f"no training run {training_key(model)[1]}" in message and training_key(model) not in cluster.runs, f"{model}: {message}")
+
+
+DRIFT_TASKS = ("drift_run", "decide", "trigger_training")
+
+
+class RealDecisions(Cluster):
+    """The API stand-in of a base whose group drift runs run the real ``decide``, on this API and on the bucket that the checks published to. Its scheduler
+    runs one task of a drift run in each poll (the check ends after the polls of the run), so other runs and a person act between two tasks. As Airflow's
+    scheduler, it looks only at tasks that are not finished: one that ended and was not cleared stays as it is. ``before`` is told the model just before its
+    ``decide`` starts, ``events`` has what a person does before a poll and ``at_reads`` what one does just before a call of the first DAG, by the number of
+    the call in ``reads``. ``cleared`` has the number of the next call when each run was cleared last. ``earlier`` makes of the requests and the decision of
+    a ``decide`` what an earlier version of the task left."""
+
+    def __init__(self, gates: dict[str, tuple[str, ...]] | None = None) -> None:
+        from monitoring import dag_cases
+
+        super().__init__()
+        self.world = dag_cases.PromotionBase(gates, base=stage_run("features"))
+        self.world.airflow = self
+        self.bucket, self.denying = dag_cases.BUCKET, dag_cases.DeniedReads
+        self.before: Callable[[str], object] = lambda model: None
+        self.events: dict[int, list[Callable[[], object]]] = {}
+        self.at_reads: dict[int, list[Callable[[], object]]] = {}
+        self.reads: list[str] = []
+        self.cleared: dict[tuple[str, str], int] = {}
+        self.deciding = False
+        self.earlier: Callable[[list[dict[str, Any]], Any], tuple[list[dict[str, Any]], Any]] | None = None
+        self.logs: dict[str, str] = {}  # the error of the last ``decide`` of each model that failed, as its task log shows it
+
+    def __call__(self, method: str, path: str, body: dict[str, Any] | None = None) -> tuple[int, Any]:
+        if not self.deciding:
+            for event in self.at_reads.pop(len(self.reads), ()):
+                event()
+            self.reads.append(path)
+        return super().__call__(method, path, body)
+
+    def missed(self) -> bool:
+        """Whether the first DAG, which ended now, could not know of a clear: it came later, or after the last read of the state of that drift run."""
+        unread = [run for (dag, run), at in self.cleared.items() if f"/api/v2/dags/{dag}/dagRuns/{run}" not in self.reads[at:]]
+        return bool(self.events or self.at_reads or unread)
+
+    def sleep(self, seconds: float) -> None:
+        for event in self.events.pop(self.sleeps, ()):
+            event()
+        super().sleep(seconds)
+
+    def pending(self, dag: str, run: str, task: str) -> bool:
+        return self.task_states.get((dag, run, task), [None]) == [None]
+
+    def advance(self, key: tuple[str, str]) -> None:
+        """One poll of a drift run that runs: its first task that has not run or was cleared. The run ends with its last one, failed when a task failed."""
+        model = next((item for item in contract.MODELS if drift_key(item) == key), None)
+        held = self.runs[key]
+        if model is None or held["state"] in ("success", "failed") or key[0] in self.paused:
+            super().advance(key)
+            return
+        held["state"] = "running"
+        task = next((item for item in DRIFT_TASKS if self.pending(*key, item)), None)
+        if task == "drift_run":
+            held["left"] -= 1
+            if held["left"] > 0:
+                return
+            if model in TRAINING_GROUP:
+                self.world.drift_task(model, "success")
+            self.task_states[(*key, task)] = ["success"]
+        elif task == "decide":
+            self.decide(model, key)
+        elif task == "trigger_training":
+            requests = self.returned[(*key, "decide")]
+            for request in requests if model in TRAINING_GROUP else ():
+                self.reservations.setdefault(request["trigger_run_id"], self.scope_of(request["conf"]))
+            if requests:
+                self.trigger(*key, task, "training_dag", [(request["trigger_run_id"], request["conf"]) for request in requests])
+            else:
+                self.skip_unmapped(*key, task)
+        if not any(self.pending(*key, item) for item in DRIFT_TASKS):
+            ended = {state for item in DRIFT_TASKS for state in self.task_states[(*key, item)]}
+            held["state"] = "failed" if ended & {"failed", "upstream_failed"} else "success"
+            self.log.append(("end", *key, held["state"], self.sleeps))
+
+    def decide(self, model: str, key: tuple[str, str]) -> None:
+        """The ``decide`` task: the real one for a group model, a request for its own training for a model that trains alone."""
+        self.before(model)
+        self.deciding = True
+        try:
+            if key in self.failed_decides:
+                raise RuntimeError("a cause that the case removes")
+            if model in TRAINING_GROUP:
+                self.world.ask(model)
+            else:
+                conf = {**contract.route_run_conf("training", stage_run("features"), model)[0], "hai_types": list(self.trained_types)}
+                requests = [] if model in self.no_training else [{"trigger_run_id": conf["run_id"], "conf": conf}]
+                self.decided(*key, requests, {"outcome": "decided", "requests": len(requests)})
+        except RuntimeError as error:
+            self.logs[model] = str(error)
+            if self.pending(*key, "trigger_training"):
+                self.fail_decide(*key)
+            self.task_states[(*key, "decide")] = ["failed"]
+        finally:
+            self.deciding = False
+
+    def decided(self, dag: str, run: str, requests: list[dict[str, Any]], decision: Any) -> None:
+        super().decided(dag, run, *(self.earlier(requests, decision) if self.earlier else (requests, decision)))
+
+    def clear(self, dag: str, run: str, *tasks: str, left: int = 1) -> None:
+        """Somebody clears these tasks of a drift run, or every task of it when none is named. Airflow puts a run that ended back in the queue, and its check
+        then ends after ``left`` polls. A cleared task is a new attempt, and Airflow keeps what a task left with its attempt, so what ``decide`` left is
+        gone."""
+        self.cleared[(dag, run)] = len(self.reads)
+        for task in tasks or DRIFT_TASKS:
+            self.task_states[(dag, run, task)] = [None]
+            self.unmapped.discard((dag, run, task))
+            self.returned.pop((dag, run, task), None)
+            self.decisions.pop((dag, run) if task == "decide" else ("", ""), None)
+        held = self.runs[(dag, run)]
+        held["queued_at"] = f"synthetic {self.now}, cleared at call {len(self.calls)}"
+        held |= {"state": "queued", "left": held["left"] if held["state"] in ("queued", "running") else left}
+
+    def clear_checks(self, *siblings: str) -> None:
+        """Somebody clears the check of each of ``siblings`` alone, whose runs do not decide again. The first of these checks ends long before the next."""
+        for index, model in enumerate(siblings):
+            self.clear(*drift_key(model), "drift_run", left=3 + 27 * index)
+
+    def delete_drift_run(self, model: str, *, denied: bool) -> None:
+        """Somebody deletes the drift run of ``model`` after its check passed. With ``denied``, S3 also denies the read of its marker."""
+        dag, run = drift_key(model)
+        if denied:
+            del self.world.s3.objects[(self.bucket, f"drift/{run}/_complete.json")]
+            self.world.s3 = self.denying(self.world.s3)
+        del self.runs[(dag, run)]
+
+
+ONE_GATE: dict[str, tuple[str, ...]] = {"m1": (), "m2": (), "m4": ("HAI_6",), "m6": ()}
+QUIET: dict[str, tuple[str, ...]] = dict.fromkeys(TRAINING_GROUP, ())
+LAST = "m1"  # the group model whose drift run ends last in these cases
+EVERY, ALONE = contract.MODELS, ("m3", "m5")  # all models, and the ones that train alone, whatever the gates of the group say
+type Act = Callable[["RealDecisions"], object]  # what somebody does in Airflow
+type Failure = tuple[RealDecisions, str, dict[str, Any]]  # the API, the text of the failed tasks and the options of the failed pipeline run
+
+
+def last_decides_alone(gates: dict[str, tuple[str, ...]], event: Act = lambda _: None) -> RealDecisions:
+    """A base whose last drift run of the group decides after the other three ended. ``event`` happens once, just before that decision."""
+    cluster = RealDecisions(gates)
+    cluster.slow[drift_key(LAST)] = 9
+
+    def at_the_last(model: str) -> None:
+        if model == LAST:
+            cluster.before = lambda _: None
+            event(cluster)
+
+    cluster.before = at_the_last
+    return cluster
+
+
+def settle(cluster: RealDecisions) -> None:
+    """Let the scheduler work until everything that a person planned is done and no run is open."""
+    for number in sorted(cluster.at_reads):
+        for event in cluster.at_reads.pop(number):
+            event()
+    while cluster.events or open_runs(cluster):
+        cluster.sleep(60)
+
+
+def text_of(states: dict[str, str], results: dict[str, Any]) -> str:
+    return " ".join(str(results[task]) for task, state in states.items() if state == "failed")
+
+
+def failure(cluster: RealDecisions, *parts: str, **options: Any) -> Failure:
+    """The first DAG runs with ``options`` and fails, and the text of its failed tasks has ``parts``. Return what a person then has."""
+    states, results, summary = run_pipeline(cluster, **options)
+    text = text_of(states, results)
+    require(summary["run"] == "failed" and all(part in text for part in parts), f"the first DAG ended {summary['run']} and does not say {parts}: {text}")
+    return cluster, text, options
+
+
+WHOLE = re.compile(r"clear every task of (\w+ run \w+(?:(?:, of | and of )\w+ run \w+)*)")
+
+
+def runs_to_clear(label: str, text: str) -> list[tuple[str, str]]:
+    """The DAG runs that a printed text says to clear whole. It says so once, names no run twice and asks for no clear of a single task."""
+    named = WHOLE.findall(text)
+    others = re.findall(r"\bclear (?!every task of |the pipeline run again)", text)
+    require(len(named) == 1 and not others, f"{label}: the text does not name the runs to clear whole exactly once and nothing else to clear: {text}")
+    runs = re.findall(r"(\w+) run (\w+)", named[0])
+    require(len(set(runs)) == len(runs), f"{label}: the text names a run twice: {text}")
+    return runs
+
+
+# The step that a text gives a person whose pipeline run fails again. Without these words in the text that was printed, nobody clears it a second time.
+AGAIN = "If the pipeline run then fails again with this text, because it ended before a drift run was cleared, clear the pipeline run again"
+type Clears = Sequence[tuple[tuple[str, str], int]]  # drift runs to clear, each with a number of polls or of a call
+
+
+def copied(found: Failure) -> Failure:
+    """The same failure again, with an API of its own. The context variable of the launch store's stand-in cannot be copied and holds nothing between calls."""
+    cluster, text, options = found
+    kept = [cluster.world.held.adapter.at_send] if cluster.world.held else []
+    return copy.deepcopy(cluster, {id(item): item for item in kept}), text, options
+
+
+def the_clears_end_in_success(where: str, found: Failure, trained: Collection[str], before: Clears = (), polls: Clears = (), reads: Clears = ()) -> None:
+    """Follow the text of ``found`` to its end and do nothing else. The runs in ``before`` are cleared before the pipeline run, each with its number of polls
+    after it. The others are cleared at a poll (``polls``) or just before an API call (``reads``) of the pipeline run, counted from its clear, or after it
+    ended. The first DAG ends in success, no run is left failed or open and exactly the models in ``trained`` have a training run, each created once. Only
+    a pipeline run that could not know of a clear may fail once more, and it is cleared again only when its own text says so (``AGAIN``)."""
+    cluster, _, options = copied(found)
+    cluster.cleared.clear()
+    for key, waits in before:
+        cluster.clear(*key)
+        for _ in range(waits):
+            cluster.sleep(60)
+    for planned, start, clears in ((cluster.events, cluster.sleeps, polls), (cluster.at_reads, len(cluster.reads), reads)):
+        for key, number in clears:
+            planned.setdefault(start + number, []).append(functools.partial(cluster.clear, *key))
+    states, results, summary = run_pipeline(cluster, **options)
+    missed = cluster.missed()
+    settle(cluster)
+    if summary["run"] != "success":
+        second = text_of(states, results)
+        require(missed, f"{where}: the first DAG failed although it read every drift run after its clear: {second}")
+        require(AGAIN in second, f"{where}: the second text does not say to clear the pipeline run again: {second}")
+        require((contract.PIPELINE_DAG, PIPELINE) in runs_to_clear(where, second), f"{where}: the second text does not name the pipeline run: {second}")
+        states, results, summary = run_pipeline(cluster, **options)
+        settle(cluster)
+    require(summary["run"] == "success" and set(states.values()) == {"success"}, f"{where}: the first DAG ended {summary['run']}: {results}")
+    left = sorted(key for key, held in cluster.runs.items() if held["state"] != "success")
+    require(not left, f"{where}: runs are left failed or open: {left}")
+    created = sorted(item[2] for item in cluster.log if item[:2] == ("create", "training_dag"))
+    require(created == sorted(training_key(model)[1] for model in trained), f"{where}: the training runs created are {created}, not one of {trained}")
+
+
+def every_order_of_the_clears_ends_in_success(label: str, found: Failure, trained: Collection[str]) -> None:
+    """The property of a printed repair: whatever order the runs that its text names are cleared in, each whole, and however many polls the scheduler works
+    between two clears, following the text ends in success (``the_clears_end_in_success``)."""
+    runs = runs_to_clear(label, found[1])
+    require((contract.PIPELINE_DAG, PIPELINE) in runs, f"{label}: the text does not name the pipeline run: {runs}")
+    gaps = {1: (0,), 2: (0, 1, 2, 3, 40), 3: (0, 1, 2, 40)}.get(len(runs), (0, 2))
+    for order in itertools.permutations(runs):
+        at = order.index((contract.PIPELINE_DAG, PIPELINE))
+        for waits in itertools.product(gaps, repeat=len(runs) - 1):
+            where = f"{label}, cleared in the order {[run for _, run in order]} with {waits} polls between"
+            polls = list(zip(order[at + 1 :], itertools.accumulate(waits[at:]), strict=True))
+            the_clears_end_in_success(where, found, trained, before=list(zip(order[:at], waits, strict=False)), polls=polls)
+
+
+def every_moment_of_a_clear_ends_in_success(label: str, found: Failure, trained: Collection[str]) -> None:
+    """The same property for a clear between two API calls of the pipeline run, which reads a drift run in several of them. A text that names one drift run is
+    followed with its clear at every call. One that names two is followed with the clears at every fifth call and the third after it, in both orders."""
+    drifts = [run for run in runs_to_clear(label, found[1]) if run != (contract.PIPELINE_DAG, PIPELINE)]
+    cluster, _, options = copied(found)
+    start = len(cluster.reads)
+    run_pipeline(cluster, **options)
+    for call in range(0, len(cluster.reads) - start + 1, 1 if len(drifts) == 1 else 5):
+        for order in itertools.permutations(drifts):
+            clears = [(run, call + 3 * index) for index, run in enumerate(order)]
+            the_clears_end_in_success(f"{label}, the pipeline run cleared first and {clears} at these calls of it", found, trained, reads=clears)
+
+
+def repairable(gates: dict[str, tuple[str, ...]], *parts: str, event: Act = lambda _: None, failed: Collection[str] = (), **causes: Any) -> Failure:
+    """A failure of the model routes that a clear repairs, with ``parts`` in its text. ``event`` is what somebody does just before the last ``decide``. The
+    ``decide`` of each model in ``failed`` fails. The other ``causes`` are attributes of the stand-in: the training runs whose trigger fails (``refused``),
+    what an earlier version of ``decide`` left (``earlier``) and the models that train nothing (``no_training``). Every cause but the last is gone when the
+    text is followed."""
+    cluster = last_decides_alone(gates, event)
+    cluster.failed_decides.update(drift_key(model) for model in failed)
+    vars(cluster).update(causes)
+    found = failure(cluster, *parts, start="features")
+    cluster.failed_decides.clear()
+    vars(cluster).update(refused=set(), earlier=None)
+    return found
+
+
+def by_hand(cluster: RealDecisions, act: Act, *parts: str) -> Failure:
+    """The first DAG ends, somebody does ``act`` by hand and, when the scheduler is done, clears the pipeline run: it fails with ``parts`` in its text."""
+    run_pipeline(cluster, start="features")
+    act(cluster)
+    settle(cluster)
+    return failure(cluster, *parts, start="features")
+
+
+def no_decision(requests: list[dict[str, Any]], _: Any) -> tuple[list[dict[str, Any]], Any]:
+    return requests, None
+
+
+def one_request(requests: list[dict[str, Any]], _: Any) -> tuple[list[dict[str, Any]], Any]:
+    return requests[:1], None
+
+
+def clear_decide(cluster: RealDecisions) -> None:
+    cluster.clear(*drift_key(LAST), "decide")
+
+
+# Every failure whose text names runs to clear, with the models that have a training run in the end. The failures of a paused or missing DAG have a case of
+# their own, because their text has steps before the clear. A trigger that was not cleared with its ``decide`` starts none of the trainings it asks for.
+NONE_DECIDED, UNTRIGGERED = "no drift run decided", "asked for 4 training runs, but its trigger_training task started or found none"
+DECIDE, TRIGGER, SKIP = "decide task failed", "trigger_training is failed", (*drift_key(LAST), "decide")
+REPAIRS: dict[str, tuple[Callable[[], Failure], tuple[str, ...]]] = {
+    "one check cleared alone, a gate trains": (lambda: repairable(ONE_GATE, NONE_DECIDED, "waited for", event=lambda held: held.clear_checks("m2")), EVERY),
+    "two checks cleared alone, a gate trains": (lambda: repairable(ONE_GATE, NONE_DECIDED, event=lambda held: held.clear_checks("m2", "m6")), EVERY),
+    "one check cleared alone, quiet gates": (lambda: repairable(QUIET, NONE_DECIDED, event=lambda held: held.clear_checks("m2")), ALONE),
+    "two checks cleared alone, quiet gates": (lambda: repairable(QUIET, NONE_DECIDED, event=lambda held: held.clear_checks("m2", "m6")), ALONE),
+    "the last decide failed": (lambda: repairable(ONE_GATE, DECIDE, failed=[LAST]), EVERY),
+    "an earlier decide failed": (lambda: repairable(ONE_GATE, DECIDE, failed=["m2"]), EVERY),
+    "two decides failed": (lambda: repairable(ONE_GATE, DECIDE, failed=["m2", LAST]), EVERY),
+    "the decide of m3, which trains alone, failed": (lambda: repairable(ONE_GATE, DECIDE, failed=["m3"]), EVERY),
+    "every trigger of the group failed": (lambda: repairable(ONE_GATE, TRIGGER, refused={*map(training_key, TRAINING_GROUP)}), EVERY),
+    "one trigger of the group failed": (lambda: repairable(ONE_GATE, TRIGGER, refused={training_key("m4")}), EVERY),
+    "the trigger of m3, which trains alone, failed": (lambda: repairable(ONE_GATE, TRIGGER, refused={training_key("m3")}), EVERY),
+    "decide cleared alone after it waited": (lambda: by_hand(REPAIRS["one check cleared alone, a gate trains"][0]()[0], clear_decide, UNTRIGGERED), EVERY),
+    "decide cleared alone after it failed": (lambda: by_hand(REPAIRS["the last decide failed"][0]()[0], clear_decide, TRIGGER), EVERY),
+    "earlier decisions of the group": (lambda: repairable(QUIET, f"{drift_key(LAST)[1]} left no decision", earlier=no_decision), ALONE),
+    "earlier decisions of the group and of a quiet m3": (lambda: repairable(QUIET, "check of m3 passed", earlier=no_decision, no_training={"m3"}), ("m5",)),
+    "decide set to skipped": (lambda: by_hand(last_decides_alone(QUIET), lambda held: held.task_states.update({SKIP: ["skipped"]}), "left no decision"), ALONE),
+    "a part of the requests": (lambda: repairable(ONE_GATE, "started training, but none of its triggers asked for", earlier=one_request), EVERY),
+}
+
+
+OPEN = "m5"  # a model that trains alone and is in no failure of the table: the cases hold its route open to the limit of the routes' wait
+LONG_POLL = 300  # the pause of the cases that wait to that limit of 30 hours, which they reach in 360 polls
+SAID = re.compile(r"(?:a model route failed|failures so far): (.*?clear the pipeline run again)")  # the failures of a text and its way on
+
+
+def reopened(found: Failure) -> Failure:
+    """The same failure with an API of its own, on which somebody cleared the training run of ``OPEN``, which now runs past the limit of the wait."""
+    cluster, text, options = copied(found)
+    cluster.cleared.clear()
+    cluster.runs[training_key(OPEN)] |= {"state": "running", "left": 10**6}
+    return cluster, text, options
+
+
+def at_the_limit(label: str, found: Failure) -> Failure:
+    """The failure ``found`` as the wait prints it at its limit: the pipeline run is cleared while the route of ``OPEN`` is open and stays so. The text names
+    that route, and the same failures and the same way on as the text of ``found``. The open run then ends, so the text can be followed."""
+    cluster, prompt, options = reopened(found)
+    _, late, _ = failure(cluster, "still running after", f"{OPEN} (training run {training_key(OPEN)[1]}", **options, poll=LONG_POLL)
+    require(cluster.now >= 30 * 3600, f"{label}: the wait ended before its limit: {late}")
+    said = [text.group(1) for text in (SAID.search(prompt), SAID.search(late)) if text is not None]
+    require(len(said) == 2 and said[0] == said[1], f"{label}: at the limit the failures and the way on are not those of the failure ({prompt}): {late}")
+    cluster.runs[training_key(OPEN)]["left"] = 1
+    return cluster, late, options
+
+
+def every_printed_repair_ends_in_success_in_every_order_of_its_clears() -> None:
+    """Each failure of the model routes that a clear repairs names whole runs to clear, the drift runs and the pipeline run, each once. Clearing them in any
+    order, with the scheduler working between the clears or between two API calls of the pipeline run, ends in success with each needed training once. So
+    it is when the wait prints the failure at its limit, because another route stayed open: that text names the same runs and is followed the same way."""
+    for label, (build, trained) in REPAIRS.items():
+        found = build()
+        every_order_of_the_clears_ends_in_success(label, found, trained)
+        every_moment_of_a_clear_ends_in_success(label, found, trained)
+        every_order_of_the_clears_ends_in_success(f"{label}, printed at the limit", at_the_limit(label, found), trained)
+
+
+type Moment = Callable[[RealDecisions, RealDecisions, int], tuple[dict[int, list[Callable[[], object]]], int]]
+
+
+def limit_text_after(found: Failure, clear: tuple[str, str], moment: Moment, *parts: str) -> Failure:
+    """What the wait prints at its limit, with ``parts`` in it, when the pipeline run of ``found`` is cleared while the route of ``OPEN`` stays open and
+    somebody clears the drift run ``clear`` whole at ``moment``. A moment is found on the same wait when nobody touches it: it gets the API that the clear
+    is planned on, that wait's API and the number of that wait's first call, and returns the plan (``events`` or ``at_reads``) and the number of the poll
+    or the call."""
+    untouched, _, options = reopened(found)
+    first = len(untouched.reads)
+    run_pipeline(untouched, **options, poll=LONG_POLL)
+    cluster, _, _ = reopened(found)
+    plan, number = moment(cluster, untouched, first)
+    plan.setdefault(number, []).append(functools.partial(cluster.clear, *clear))
+    _, text, _ = failure(cluster, *parts, **options, poll=LONG_POLL)
+    require(cluster.now >= 30 * 3600, f"the wait ended before its limit: {text}")
+    return cluster, text, options
+
+
+def record_reads(cluster: RealDecisions, key: tuple[str, str], first: int) -> list[int]:
+    """The numbers of the calls, from ``first`` on, that read the record of the DAG run ``key``."""
+    return [number for number, path in enumerate(cluster.reads) if number >= first and path == f"/api/v2/dags/{key[0]}/dagRuns/{key[1]}"]
+
+
+# Moments of a clear of the drift run of ``LAST`` during a wait that goes to its limit. A poll reads the record of a drift run, then its tasks and at its
+# end the record once more, so the read before the last one of the wait is the first read of the last poll.
+MOMENTS: dict[str, Moment] = {
+    "after the first read of its record": lambda cluster, untouched, first: (cluster.at_reads, record_reads(untouched, drift_key(LAST), first)[0] + 1),
+    "between two polls, after the failure was read": lambda cluster, untouched, first: (cluster.events, cluster.sleeps + 3),
+    "before the last poll": lambda cluster, untouched, first: (cluster.events, untouched.sleeps - 1),
+    "in the last poll, after the read of its record": lambda cluster, untouched, first: (
+        cluster.at_reads,
+        record_reads(untouched, drift_key(LAST), first)[-2:][0] + 1,
+    ),
+}
+
+
+def a_drift_run_that_was_repaired_during_the_wait_is_not_named_at_the_limit() -> None:
+    """The decision of a drift run failed, and the pipeline run is cleared while an independent route is open to the limit of the wait. Somebody clears the
+    drift run during the wait, between the read of its record and the read of its tasks or between two polls, and it ends in success with its trainings.
+    The text at the limit names the open route alone: no failure, no model of the group, nothing to clear and no new base run. A drift run that is cleared
+    just before the last poll is still open at the limit: the text names it as a run that the wait waits for, and still no failure and nothing to clear."""
+    found = REPAIRS["the last decide failed"][0]()
+    last, still = drift_key(LAST), ("still running after", training_key(OPEN)[1])
+    for when in ("after the first read of its record", "between two polls, after the failure was read"):
+        cluster, text, _ = limit_text_after(found, last, MOMENTS[when], *still)
+        require(cluster.runs[last]["state"] == "success", f"{when}: the cleared drift run did not end in success: {text}")
+        created = sorted(item[2] for item in cluster.log if item[:2] == ("create", "training_dag"))
+        require(created == sorted(training_key(model)[1] for model in EVERY), f"{when}: the training runs created are {created}")
+        stale = [part for part in ("failures so far", "clear ", "new base run", *(f"{model} (" for model in TRAINING_GROUP)) if part in text]
+        require(not stale, f"{when}: the text at the limit says {stale} of a drift run that was repaired: {text}")
+    when = "before the last poll"
+    cluster, text, _ = limit_text_after(found, last, MOMENTS[when], *still)
+    require(f"{LAST} (drift run {last[1]}" in text, f"{when}: the text does not name the drift run as one that the wait waits for: {text}")
+    stale = [part for part in ("failures so far", "clear ", "new base run") if part in text]
+    require(not stale, f"{when}: the text at the limit says {stale} of a drift run that somebody cleared: {text}")
+
+
+def a_last_reading_that_did_not_hold_names_the_drift_run_and_no_failure() -> None:
+    """The limit of the wait comes while somebody clears a drift run between two reads of the last poll. Nothing of that reading is printed: the text names
+    the drift run whose record changed and the pipeline run to clear whole, and no failure, no drift run to clear and no new base run. Followed, it ends in
+    success. When those reads also ended in an error, the text names it; an error of a reading that held ends the wait at once."""
+    found = REPAIRS["the last decide failed"][0]()
+    last, pipeline = drift_key(LAST), (contract.PIPELINE_DAG, PIPELINE)
+    cluster, text, options = limit_text_after(found, last, MOMENTS["in the last poll, after the read of its record"])
+    stale = [part for part in ("failures so far", "decide task failed", "new base run", "To go on when") if part in text]
+    require(not stale, f"the text at the limit says {stale}, which it read before the drift run was cleared: {text}")
+    require(f"{last[0]} run {last[1]} changed while" in text, f"the text does not name the drift run that was cleared during the last reads: {text}")
+    require(runs_to_clear("a reading that did not hold", text) == [pipeline], f"the text names other runs to clear than the pipeline run: {text}")
+    cluster.runs[training_key(OPEN)]["left"] = 1
+    settle(cluster)
+    states, results, summary = run_pipeline(cluster, **options)
+    require(summary["run"] == "success" and set(states.values()) == {"success"}, f"the pipeline run, cleared as its text says, ended failed: {results}")
+    created = sorted(item[2] for item in cluster.log if item[:2] == ("create", "training_dag"))
+    require(created == sorted(training_key(model)[1] for model in EVERY), f"the training runs created are {created}")
+    denied = f"the Airflow API answered 403 to the task list of {drift_key('m3')[0]} run {drift_key('m3')[1]}"
+    refused = ClearedAgain()
+    refused.restless, refused.denied = False, drift_key("m3")
+    states, results, summary = whole(refused)
+    require(
+        summary["run"] == "failed" and denied in str(results["await_downstream"]) and refused.now < PROMPT, f"a denied read did not end the wait: {results}"
+    )
+    hidden = ClearedAgain()
+    hidden.denied = drift_key("m3")
+    hidden.no_training.update(contract.MODELS)
+    text = str(whole(hidden)[1]["await_downstream"])
+    require(hidden.now >= 30 * 3600 and f"run {drift_key('m1')[1]} changed while" in text, f"the wait did not end at its limit naming the drift run: {text}")
+    require(denied in text, f"the text at the limit does not name the error that the last reads ended in: {text}")
+    require(runs_to_clear("a denied read", text) == [pipeline] and "failures so far" not in text, f"the text names a failure or other runs to clear: {text}")
+
+
+def a_hand_action_that_no_clear_repairs_needs_a_new_base_run() -> None:
+    """Somebody deleted a sibling's drift run after its check passed, or cleared a sibling's check alone and it failed. No clear leads on from there: the first
+    DAG fails, says that the group needs a new base run and names no run to clear, and no group model trains. The last ``decide`` waited for a deleted run
+    whose marker S3 denies, failed by name on one whose marker it read and was over after the failed check."""
+    key = drift_key("m2")
+    events: dict[str, tuple[Act, str | None]] = {
+        "a deleted run whose marker S3 denies": (lambda cluster: cluster.delete_drift_run("m2", denied=True), "waited"),
+        "a deleted run": (lambda cluster: cluster.delete_drift_run("m2", denied=False), None),
+        "a check cleared alone that failed": (
+            lambda cluster: (cluster.task_states.update({(*key, "drift_run"): ["failed"]}), cluster.runs[key].update(state="failed")),
+            "over",
+        ),
+    }
+    for label, (event, outcome) in events.items():
+        cluster, text, _ = failure(last_decides_alone(ONE_GATE, event), "new base run", *(f"{model} drift: " for model in TRAINING_GROUP), start="features")
+        require("clear " not in text, f"{label}: the text names something to clear: {text}")
+        require(not any(training_key(model) in cluster.runs for model in TRAINING_GROUP), f"{label}: a group model trained: {text}")
+        require(cluster.runs[training_key("m3")]["state"] == "success", f"{label}: m3, which trains alone, did not train")
+        if outcome is None:
+            require("was deleted after its check passed" in cluster.logs[LAST], f"{label}: the last decide did not fail by name: {cluster.logs}")
+        else:
+            require(cluster.decisions[drift_key(LAST)] == {"outcome": outcome, "requests": 0}, f"{label}: {cluster.decisions}")
+
+
+def a_decision_for_the_whole_group_ends_or_trains_every_route() -> None:
+    """The last ``decide``, or the four that ran at once after all four checks had passed, decided for the group: with no type to train the routes end in
+    success with no training, and with one type all four train it once, whichever decision asked first. So it is when somebody cleared a whole sibling run
+    just before the last ``decide``, which waited for it: the cleared run decides after its check, and the first DAG, which reads a drift run again in every
+    poll, waits for it. A decision with an outcome that no ``decide`` leaves, or without its number of requests, fails the wait by name."""
+    ways: tuple[tuple[str, list[str], Act | None], ...] = (
+        ("one decision", [LAST], lambda _: None),
+        ("four decisions at once", list(TRAINING_GROUP), None),
+        ("a sibling run cleared whole", ["m2"], lambda held: held.clear(*drift_key("m2"), left=30)),
+    )
+    for gates in (QUIET, ONE_GATE):
+        for how, deciders, event in ways:
+            label = f"{how}, {'a gate trains' if gates is ONE_GATE else 'quiet gates'}"
+            cluster = RealDecisions(gates) if event is None else last_decides_alone(gates, event)
+            states, results, summary = whole(cluster, start="features")
+            require(summary["run"] == "success" and set(states.values()) == {"success"}, f"{label}: {states} {results}")
+            decided = [model for model in TRAINING_GROUP if cluster.decisions[drift_key(model)]["outcome"] == "decided"]
+            require(decided == deciders, f"{label}: {cluster.decisions}")
+            created = sorted(item[2] for item in cluster.log if item[:2] == ("create", "training_dag"))
+            trained = EVERY if gates is ONE_GATE else ALONE
+            require(created == sorted(training_key(model)[1] for model in trained), f"{label}: the training runs created are {created}")
+            require(gates is QUIET or all(cluster.claims[training_key(model)[1]]["hai_types"] == ["HAI_6"] for model in TRAINING_GROUP), f"{label}")
+            ended = str(results["await_downstream"]).count("trained no type")
+            require(ended == (4 if gates is QUIET else 0), f"{label}: {results['await_downstream']}")
+    cluster = RealDecisions(QUIET)
+    whole(cluster, start="features")
+    for left in ({"outcome": "synthetic", "requests": 0}, {"outcome": "decided"}):
+        cluster.decisions[drift_key(LAST)] = left
+        message = str(whole(cluster, start="features")[1]["await_downstream"])
+        require("200 to the read of the decision of decide" in message and drift_key(LAST)[1] in message, f"{left}: {message}")
+
+
+def a_replay_of_a_pipeline_whose_trainings_exist_reads_no_decision() -> None:
+    """The drift runs of a pipeline that trained were decided by an earlier version of ``decide``, which left no decision. The pipeline is run again: it follows
+    the trainings that the triggers created or found, reads no decision, creates nothing and ends in success."""
+    cluster = RealDecisions(ONE_GATE)
+    cluster.earlier = no_decision
+    require(whole(cluster, start="features")[2]["run"] == "success", "the first pipeline failed")
+    cluster.calls.clear()
+    created = [item for item in cluster.log if item[0] == "create"]
+    states, results, summary = whole(cluster, start="features")
+    require(summary["run"] == "success" and set(states.values()) == {"success"}, f"{states} {results}")
+    require(not [path for _, path in cluster.calls if path.endswith("/decision")], "a decision was read although every training run exists")
+    require([item for item in cluster.log if item[0] == "create"] == created, "the replay created a run")
 
 
 def a_failure_on_a_model_route_fails_the_pipeline_after_every_route_ended() -> None:
@@ -1360,7 +1909,28 @@ def a_failure_on_a_model_route_fails_the_pipeline_after_every_route_ended() -> N
     require("m1" in str(results["await_downstream"]) and "m3" in str(results["await_downstream"]), f"two failed routes: {results['await_downstream']}")
 
 
+class ClearedAgain(Cluster):
+    """A drift run that somebody clears after every read of it and that has ended in the same state again by the next one (``restless``). ``denied`` is a
+    run whose task list Airflow refuses to give."""
+
+    restless = True
+    denied: tuple[str, str] | None = None
+
+    def __call__(self, method: str, path: str, body: dict[str, Any] | None = None) -> tuple[int, Any]:
+        if self.denied is not None and path.startswith(f"/api/v2/dags/{self.denied[0]}/dagRuns/{self.denied[1]}/taskInstances"):
+            self.calls.append((method, path))
+            return 403, {}
+        answer = super().__call__(method, path, body)
+        if self.restless and path.endswith(f"/dagRuns/{drift_key('m1')[1]}"):
+            self.runs[drift_key("m1")]["queued_at"] = f"synthetic, cleared after call {len(self.calls)}"
+        return answer
+
+
 def a_model_route_that_never_appears_or_never_ends_fails_visibly() -> None:
+    """A wait that reaches its limit ends with an error of its own that names the run, before Airflow ends the task without a word: the wait of the model
+    routes, also when a drift run is cleared again and again, and the wait of every stage. A run that never appears fails its route after the time that a
+    run may take to appear. That time counts from the first of the polls in a row that found the run missing: a run that appeared, was deleted and is made
+    again later than that time after its first absence is waited for, and so is a drift run that appears between the two reads of the poll that fails it."""
     base = stage_run("features")
     cluster = Cluster()
     model = "m5"
@@ -1378,15 +1948,67 @@ def a_model_route_that_never_appears_or_never_ends_fails_visibly() -> None:
     with mock.patch.object(cluster, "spawn", withhold):
         states, results, summary = whole(cluster)
     require(summary["run"] == "failed" and "never created" in str(results["await_downstream"]) and features in str(results["await_downstream"]), f"{results}")
+    twice = RealDecisions(QUIET)
+    key, conf = (DAG_OF_MODEL[model], features), contract.route_run_conf("features", base, model)[0]
+
+    def withhold_at_first(dag: str, run: str) -> None:
+        if dag != "features_base_dag":
+            Cluster.spawn(twice, dag, run)
+            return
+        for item in contract.MODELS:
+            if item != model:
+                twice.create(DAG_OF_MODEL[item], contract.model_features_run_id(run, item), "dag", contract.route_run_conf("features", run, item)[0])
+        twice.slow[key] = 10**6
+        twice.events[twice.sleeps + 5] = [lambda: twice.create(*key, "dag", conf)]
+        twice.events[twice.sleeps + 6] = [lambda: twice.runs.pop(key), twice.slow.clear]
+        twice.events[twice.sleeps + 14] = [lambda: twice.create(*key, "dag", conf)]
+
+    with mock.patch.object(twice, "spawn", withhold_at_first):
+        states, results, summary = whole(twice)
+    require(summary["run"] == "success", f"a run that was missing, appeared and was missing again did not get the time to appear anew: {results}")
+    drift = drift_key(model)
+
+    def late(appears: int | None = None, leaves: int | None = None, returns: int | None = None) -> tuple[RealDecisions, str, str]:
+        """A base whose features run of ``model`` starts no drift run, with the state and the error of the first DAG. Somebody starts the drift run just
+        before the call ``appears`` of the first DAG, deletes it before the call ``leaves`` and starts it again before the call ``returns``."""
+        cluster = RealDecisions(QUIET)
+        for number in (appears, returns):
+            if number is not None:
+                cluster.at_reads[number] = [lambda: cluster.create(*drift, "dag", contract.route_run_conf("drift", base, model)[0])]
+        if leaves is not None:
+            cluster.at_reads[leaves] = [lambda: cluster.runs.pop(drift)]
+        with mock.patch.object(cluster, "spawn", lambda dag, run: None if (dag, run) == key else Cluster.spawn(cluster, dag, run)):
+            _, results, summary = whole(cluster)
+        return cluster, summary["run"], str(results["await_downstream"])
+
+    never, state, text = late()
+    require(state == "failed" and "never created" in text and drift[1] in text, f"a drift run that never appears: {text}")
+    poll = record_reads(never, (DAG_OF_MODEL["m1"], contract.model_features_run_id(base, "m1")), 0)[-1]  # a poll starts at the first route's first run
+    appears = next(number for number in record_reads(never, drift, 0) if number > poll) + 1
+    _, state, text = late(appears)
+    require(state == "success", f"a drift run that appeared between the two reads of the poll that fails it was not waited for: {text}")
+    calls = poll - record_reads(never, (DAG_OF_MODEL["m1"], contract.model_features_run_id(base, "m1")), 0)[-2]  # the calls of one poll of this wait
+    _, state, text = late(appears, poll + calls, poll + 3 * calls)
+    require(state == "success", f"a drift run that only the second read found did not get the time to appear anew: {text}")
     slow = Cluster()
     slow.slow[(DAG_OF_MODEL["m6"], contract.model_features_run_id(base, "m6"))] = 10**6
     states, results, summary = whole(slow)
     require(summary["run"] == "failed" and "still running" in str(results["await_downstream"]) and "m6" in str(results["await_downstream"]), f"{results}")
-    stuck = Cluster()
-    stuck.slow[("silver_transform_dag", stage_run("silver"))] = 10**6
-    states, results, summary = whole(stuck)
-    require(states["run_silver"] == "failed" and "still" in str(results["run_silver"]) and stage_run("silver") in str(results["run_silver"]), f"{results}")
-    require("gold_transform_dag" not in {dag for dag, _ in stuck.created_by("api")}, "gold was created after a silver that never ended")
+    ended = []
+    for ticks in (2, 3):
+        restless = ClearedAgain(ticks)
+        restless.no_training.update(contract.MODELS)
+        states, results, summary = whole(restless)
+        ended.append(str(results["await_downstream"]))
+        require(summary["run"] == "failed" and "reached its limit of" in ended[-1] and restless.now >= 30 * 3600, f"cleared again and again: {ended}")
+    require(all(f"run {drift_key('m1')[1]} changed while" in text for text in ended), f"the drift run that is cleared is not named: {ended}")
+    for layer in STAGES:
+        stuck = Cluster()
+        stuck.slow[(STAGE_DAGS[layer], stage_run(layer))] = 10**6
+        states, results, summary = whole(stuck)
+        said = str(results[f"run_{layer}"])
+        require(states[f"run_{layer}"] == "failed" and f"{stage_run(layer)} is still running after" in said, f"{layer}: {said}")
+        require(stuck.created_by("api")[-1] == (STAGE_DAGS[layer], stage_run(layer)), f"a stage was created after {layer}, which never ended")
 
 
 # --- failed reads of the Airflow API ------------------------------------------------------------------------------------------------------------------------
@@ -1418,7 +2040,7 @@ class Interrupted(Cluster):
 
 # What a restart or a slow API server gives a waiting task: no connection, no answer in time, half an answer or a server error.
 LOST: tuple[Exception | int, ...] = (ConnectionRefusedError("refused"), TimeoutError("timed out"), http.client.IncompleteRead(b""), 502, 503)
-QUIET = mock.patch.object(logging.getLogger("orchestration.dag_runtime"), "disabled", True)  # these cases log a warning for each failed read
+UNLOGGED = mock.patch.object(logging.getLogger("orchestration.dag_runtime"), "disabled", True)  # these cases log a warning for each failed read
 TOLERATED = 10  # failed reads in a row that a wait outlives, written out here
 
 
@@ -1426,7 +2048,7 @@ def states_of(cluster: Cluster) -> dict[tuple[str, str], str]:
     return {key: str(run["state"]) for key, run in cluster.runs.items()}
 
 
-@QUIET
+@UNLOGGED
 def an_api_outage_inside_a_wait_does_not_fail_the_pipeline() -> None:
     """The API is away for ten polls in a row, wherever in the run that begins. The pipeline ends as it does without the outage, with the same child runs, each
     created once."""
@@ -1448,7 +2070,7 @@ def an_api_outage_inside_a_wait_does_not_fail_the_pipeline() -> None:
         require(len(created) == len(set(created)), f"the outage at poll {start} created a run twice: {created}")
 
 
-@QUIET
+@UNLOGGED
 def one_lost_answer_at_any_call_of_a_wait_changes_nothing() -> None:
     """Each call of the waits, one after the other, loses its answer once, also in the middle of a step that reads several things and also when the API had
     already done what the call asked (a run it created). The pipeline ends with the task states, the message and the child runs that it has with every
@@ -1471,7 +2093,7 @@ def one_lost_answer_at_any_call_of_a_wait_changes_nothing() -> None:
                 require(states_of(cluster) == states_of(clean), f"call {number} lost (served {served}): {states_of(cluster)}")
 
 
-@QUIET
+@UNLOGGED
 def an_api_that_stays_away_fails_the_wait_by_name() -> None:
     """One failed read more than a wait outlives ends it: the stage fails and names the count and the last failure. The routes' wait also names the route
     that had failed. A wait whose limit passes during an outage ends at its limit."""
@@ -1534,14 +2156,16 @@ def routes_outcome(cluster: Cluster, limit: timedelta, api: Any = None) -> str:
             return f"{type(error).__name__}: {error}"
 
 
-@QUIET
-def the_routes_wait_starts_no_call_past_its_limit() -> None:
-    """Calls that take nine seconds each do not carry the routes' wait past its limit by more than one poll and one call: no call starts once the limit has
-    passed, neither a route's next step nor the next read inside a step, wherever in the routes the limit falls. The message names what still runs and every
-    run that an answer said had failed, also when the limit stopped the next read about it. A wait whose last call was lost says so."""
+@UNLOGGED
+def the_routes_wait_ends_in_the_time_that_its_task_has_left() -> None:
+    """The last reading of the routes' wait starts at most one poll after the limit. With calls that take nine seconds each the wait still ends, with its own
+    message, inside the time that its task has beyond the limit, wherever in the routes the limit falls. The message names what still runs and every run
+    that an answer said had failed. A wait whose last call was lost says so, and so does one whose last reading is too slow to end: with calls of 28 seconds
+    (the connection, the head and the body of an answer each just inside the time limit of a call) one reading can take longer than the task has left."""
+    margin = load_dag("pipeline_dag.py")["WAIT_MARGIN"].total_seconds()
     absent = Unhurried()
     message = routes_outcome(absent, timedelta(seconds=61))
-    require("still running after" in message and absent.now <= 61 + 60 + 9 and max(absent.started) < 61, f"it ended after {absent.now} s: {message}")
+    require("still running after" in message and absent.now < 61 + margin, f"it ended after {absent.now} s: {message}")
     for decides in (set(), {drift_key(model) for model in TRAINING_GROUP}):
 
         def routes(limit: float, decides: set[tuple[str, str]] = decides) -> tuple[Unhurried, str]:
@@ -1550,21 +2174,26 @@ def the_routes_wait_starts_no_call_past_its_limit() -> None:
             cluster.spawn("features_base_dag", BASE)
             return cluster, routes_outcome(cluster, timedelta(seconds=limit))
 
-        whole_wait, message = routes(30 * 3600)
-        require(message.startswith("ChildRunFailed: a model route failed") == bool(decides), f"the wait with every answer in time: {message}")
+        whole_wait, whole_message = routes(30 * 3600)
+        require(whole_message.startswith("ChildRunFailed: a model route failed") == bool(decides), f"the wait with every answer in time: {whole_message}")
         for limit in range(9, int(max(whole_wait.started)), 9):
             cluster, message = routes(limit)
-            late = [start for start in cluster.started if start >= limit]
-            require(not late and cluster.now <= limit + 60 + 9, f"limit {limit} s: calls started at {late}, it ended after {cluster.now} s")
-            require("still running after" in message, f"limit {limit} s: {message}")
+            require(cluster.now < limit + margin, f"limit {limit} s: it ended after {cluster.now} s")
+            require("still running after" in message or message == whole_message, f"limit {limit} s: {message}")
             untold = [run for run in cluster.seen_failed if run not in message.partition("; failures so far: ")[2]]
             require(not untold, f"limit {limit} s: the wait read that {untold} failed and does not say so: {message}")
+    crawling = Unhurried(28)
+    crawling.slow |= {research_key(model): 10**6 for model in contract.MODELS} | {training_key(model): 10**6 for model in ("m5", "m6")}
+    crawling.spawn("features_base_dag", BASE)
+    message = routes_outcome(crawling, timedelta(hours=40))
+    require("the last reading of the routes was not through 0:10:00" in message and "; open routes: m1 (research run " in message, message)
+    require(crawling.now < 40 * 3600 + margin, f"slow calls: it ended after {crawling.now} s: {message}")
     lost = Unhurried(away=(100, 10**6))
     message = routes_outcome(lost, timedelta(seconds=300))
-    require("the Airflow API could not be read" in message and max(lost.started) < 300 and lost.now <= 300 + 60 + 9, f"after {lost.now} s: {message}")
+    require("the Airflow API could not be read" in message and lost.now <= 300 + 60 + 9, f"after {lost.now} s: {message}")
 
 
-@QUIET
+@UNLOGGED
 def every_end_of_the_routes_wait_names_the_open_and_the_failed_routes() -> None:
     """The routes' wait ends at its limit, at its limit during an outage, after too many failed reads in a row and at a wrong answer. Each message holds the
     cause, every route that still runs with its step and its run, and the route that had failed."""
@@ -1578,7 +2207,7 @@ def every_end_of_the_routes_wait_names_the_open_and_the_failed_routes() -> None:
     late, outage, away, wrong = Unhurried(0), Unhurried(0, (400, 10**6)), Unhurried(0, (400, 10**6)), Unhurried(0)
     ends: tuple[tuple[Unhurried, Any, int, str], ...] = (
         (late, late, 600, "still running after"),
-        (outage, outage, 600, "could not be read 3 times in a row"),
+        (outage, outage, 600, "could not be read 4 times in a row"),
         (away, away, 10**6, f"could not be read {TOLERATED + 1} times in a row"),
         (wrong, refused, 10**6, "403"),
     )
@@ -1592,7 +2221,159 @@ def every_end_of_the_routes_wait_names_the_open_and_the_failed_routes() -> None:
         require(failed in message.partition("; failures so far: ")[2], f"{cause}: the message does not name the failed route: {message}")
 
 
-@QUIET
+@UNLOGGED
+def a_wrong_answer_ends_the_wait_with_what_the_same_reading_found() -> None:
+    """The API refuses one read of a poll: the task list of a drift run that the same poll read as failed, and the second read of a drift run that still runs.
+    The wait ends at once. Its message holds the refusal, the routes that still run and every failure that this poll read, also of a route after the refusal
+    and of the drift run whose next answer was refused. No poll before it had read one of them."""
+    first, second, *_ = TRAINING_GROUP
+    reads: list[str] = []
+
+    def ending(refuses: Callable[[str], bool]) -> str:
+        reads.clear()
+        cluster = Unhurried(0)
+        cluster.failing |= {drift_key(first), (DAG_OF_MODEL["m5"], contract.model_features_run_id(BASE, "m5"))}
+        cluster.slow |= {drift_key(model): 10**5 for model in contract.MODELS if model not in (first, "m5")}
+        cluster.spawn("features_base_dag", BASE)
+
+        def api(method: str, path: str, body: dict[str, Any] | None = None) -> tuple[int, Any]:
+            reads.append(path)
+            return (403, {}) if drift_key(first)[1] in cluster.seen_failed and refuses(path) else cluster(method, path, body)
+
+        message = routes_outcome(cluster, timedelta(hours=30), api)
+        require(message.startswith("ChildRunFailed: the Airflow API answered 403"), f"the wait did not end at the refusal: {message}")
+        return message
+
+    refused = {
+        "the task list of a failed drift run": lambda path: "/taskInstances?" in path and drift_key(first)[1] in path,
+        "the second read of a drift run": lambda path: path.endswith(f"/{drift_key(second)[1]}") and reads[reads.index(path) :].count(path) % 2 == 0,
+    }
+    for what, refuses in refused.items():
+        running, _, told = ending(refuses).partition("; failures so far: ")
+        require(drift_key(second)[1] in running, f"{what}: the message names no open route: {running}; {told}")
+        for failure in (f"drift run {drift_key(first)[1]} failed", contract.model_features_run_id(BASE, "m5")):
+            require(failure in told, f"{what}: the message does not name {failure}: {told}")
+
+
+class Refusing(Unhurried):
+    """A cluster in which the run ``fails`` fails (a drift run: its decision, or with ``check`` its drift check), and somebody clears it ``repair`` polls before
+    its next end, with ``outage`` polls more before the next answer and ``late`` polls after the first poll that read the failure, in which the other
+    routes go on. The API refuses the call with the number ``refused``."""
+
+    def __init__(
+        self, fails: tuple[str, str] | None = None, repair: int = 0, outage: int = 0, refused: int | None = None, *, check: bool = False, late: int = 0
+    ) -> None:
+        super().__init__(0)
+        self.late = late
+        self.broken, self.repair, self.outage, self.refused_call = fails, repair, outage, refused
+        self.count = 0
+        self.cleared_at: int | None = None  # the number of the first call after somebody cleared the run
+        self.told_repaired = False  # an answer after that said that the run goes on or succeeded
+        if fails is not None:
+            (self.failed_decides if fails[0] == drift_key("m1")[0] and not check else self.failing).add(fails)
+        self.slow |= {training_key("m3"): 40} if repair else {drift_key("m5"): 8, training_key("m5"): 8}  # the wait goes on when the run is cleared
+        if late:
+            self.slow[training_key("m5")] = 60
+        self.spawn("features_base_dag", BASE)
+
+    def __call__(self, method: str, path: str, body: dict[str, Any] | None = None) -> tuple[int, Any]:
+        self.count += 1
+        if self.count - 1 == self.refused_call:
+            return 403, {}
+        status, answer = super().__call__(method, path, body)
+        self.told_repaired |= self.cleared_at is not None and self.broken is not None and path.endswith(f"/{self.broken[1]}")
+        return status, answer
+
+    def sleep(self, seconds: float) -> None:
+        polls = 1
+        failed = self.repair and self.broken is not None and self.cleared_at is None and self.broken[1] in self.seen_failed
+        if failed and self.late:
+            self.late -= 1
+        elif failed and self.broken is not None:
+            self.failed_decides.clear()
+            self.failing.clear()
+            self.runs[self.broken] |= {"state": "running", "queued_at": "synthetic, cleared", "left": self.repair}
+            if self.broken[0] == drift_key("m1")[0]:
+                self.task_states |= {(*self.broken, task): [None] for task in DRIFT_TASKS}
+            self.cleared_at = self.count
+            polls += self.outage
+        for _ in range(polls):
+            super().sleep(seconds)
+
+    def outcome(self) -> str:
+        return routes_outcome(self, timedelta(hours=30))
+
+
+@UNLOGGED
+def a_refused_read_names_every_failure_that_was_read_and_no_other() -> None:
+    """The API refuses one read of a wait, and any read can be the one. While every run succeeds, the message names the refusal and no failure and no run to
+    clear, so a route draws no conclusion from the drift run of a peer that this poll could not read. A features run that failed is named from the read on
+    that told it, also when the refusal hits a peer of its model in the same poll. So is a features run that never appeared, from the read on that ends the
+    time it had."""
+    features = (DAG_OF_MODEL[TRAINING_GROUP[1]], contract.model_features_run_id(BASE, TRAINING_GROUP[1]))
+    for fails in (None, features):
+        wait = Refusing(fails)
+        message = wait.outcome()
+        require(message.startswith("ChildRunFailed") == (fails is not None), f"the wait without a refusal, {fails} fails: {message}")
+        for call in range(wait.count):
+            refusing = Refusing(fails, refused=call)
+            message = refusing.outcome()
+            what = f"{fails} fails, call {call} was refused: {message}"
+            failures = message.partition("; failures so far: ")[2]
+            require(message.startswith("ChildRunFailed: the Airflow API answered 403") and all(run in failures for run in refusing.seen_failed), what)
+            require(bool(refusing.seen_failed) or (not failures and "clear every task" not in message), what)
+    asked: list[str] = []
+
+    def without(refused: int | None) -> str:
+        cluster = Refusing(refused=refused)
+        cluster.slow.clear()  # so the poll that ends the time of the missing run is the last one
+        del cluster.runs[features]
+        asked.clear()
+
+        def api(method: str, path: str, body: dict[str, Any] | None = None) -> tuple[int, Any]:
+            asked.append(path)
+            return cluster(method, path, body)
+
+        return routes_outcome(cluster, timedelta(hours=30), api)
+
+    message, last_read = without(None), len(asked) - 1 - asked[::-1].index(next(path for path in asked if path.endswith(f"/{features[1]}")))
+    require("was never created" in message and len(asked) - last_read > 20, f"{len(asked) - last_read} reads came after the last one of the run: {message}")
+    for call in range(last_read + 1, len(asked)):
+        message = without(call)
+        require("403" in message and "was never created" in message, f"call {call} was refused: {message}")
+
+
+@UNLOGGED
+def a_refused_read_names_no_failure_that_the_same_poll_read_as_repaired() -> None:
+    """A run of a route failed, a poll read it, and somebody cleared it. The next polls find it going on or succeeded, at once or after some polls more, and
+    the API refuses one of their reads. No message names the failure from the first answer on that shows the repair, although the poll before had read it:
+    not for the run of the route itself, whichever step it is, and not for the route of a peer, also when that one had ended for the failure (``late``)."""
+    first = min(TRAINING_GROUP, key=lambda model: drift_key(model)[1])
+    alone = "m5"
+    failures = [drift_key(first), drift_key(first), *((DAG_OF_MODEL[model], contract.model_features_run_id(BASE, model)) for model in (first, alone))]
+    failures += [training_key(first), training_key(alone), research_key(first)]
+    for number, fails in enumerate(failures):
+        check = number == 1
+        for repair, outage, late in ((1, 0, 0), (2, 0, 0), (1, 3, 0), (2, 0, 20), (1, 3, 20)):
+            if late and fails[1] not in (drift_key(first)[1], contract.model_features_run_id(BASE, first)):
+                continue
+            wait = Refusing(fails, repair, outage, check=check, late=late)
+            message = wait.outcome()
+            began = wait.cleared_at
+            require(not message.startswith("ChildRunFailed") and began is not None, f"{fails} was repaired: {message}")
+            told = 0
+            for call in range(began or 0, min((began or 0) + 120, wait.count)):
+                refusing = Refusing(fails, repair, outage, call, check=check, late=late)
+                message = refusing.outcome()
+                what = f"{fails} was repaired ({repair}, {outage}, {late}), call {call} was refused: {message}"
+                require(message.startswith("ChildRunFailed: the Airflow API answered 403"), what)
+                if refusing.told_repaired:
+                    require("failures so far" not in message and "clear every task" not in message, what)
+                    told += 1
+            require(told > 10, f"{fails}, {repair}, {outage}, {late}: only {told} refused reads came after the repair was read")
+
+
+@UNLOGGED
 def the_routes_wait_names_every_failure_it_read_also_behind_ended_routes_and_malformed_lists() -> None:
     """When one model of the drift training group fails its drift check and the decisions of the others fail, the held routes end for the failed check: the
     message still names every drift run that failed. A task list with a row that is no object, and an answer that breaks the reader in any other way, end the
@@ -1615,7 +2396,7 @@ def the_routes_wait_names_every_failure_it_read_also_behind_ended_routes_and_mal
         require(set(counts.values()) == {1}, f"the failed decisions of {sorted(failed)} are named {counts} times: {message}")
     lists: tuple[tuple[Any, str], ...] = (
         ({"task_instances": [None], "total_entries": 1}, "the Airflow API answered 200 to the task list"),
-        ({"task_instances": [{"task_id": "trigger_training", "state": ["failed"]}], "total_entries": 1}, "TypeError"),
+        ({"task_instances": [{"task_id": "trigger_training", "map_index": 0, "state": ["failed"]}], "total_entries": 1}, "TypeError"),
     )
     for answer, cause in lists:
         broken = Unhurried(0)
@@ -1640,12 +2421,12 @@ def the_routes_wait_names_every_failure_it_read_also_behind_ended_routes_and_mal
                 runtime.join_model_routes(BASE, timedelta(hours=30))
             except runtime.ChildRunFailed as error:
                 named = type(bug) is RuntimeError or type(bug).__name__ in str(error)
-                require(error.__cause__ is bug and step.call_count == 1 and named, f"{bug!r}: {step.call_count} steps, cause {error.__cause__!r}: {error}")
+                require(error.__cause__ is bug and step.call_count == len(contract.MODELS) and named, f"{bug!r}: {step.call_count} steps: {error}")
             else:
                 raise AssertionError(f"{bug!r} did not end the wait")
 
 
-@QUIET
+@UNLOGGED
 def the_time_a_run_may_take_to_appear_is_measured() -> None:
     """A run that never appears fails its route ten minutes after the first read that missed it, also when the reads themselves are slow. An outage between two
     such reads counts as two polls at most, so a run that appears after it is still followed."""
@@ -1690,15 +2471,52 @@ def a_wrong_answer_ends_a_wait_at_once() -> None:
 # --- activation ---------------------------------------------------------------------------------------------------------------------------------------------
 
 
+def activation(cluster: Cluster, text: str) -> object:
+    """Run the command that a text gives to activate the DAGs, as it is printed, against the stand-in API. Return how the command ended."""
+    command = re.search(r"\(\.venv/bin/python -m scripts\.orchestration\.trigger_dag ([^)]*)\)", text)
+    require(command is not None, f"the text names no command that activates the DAGs: {text}")
+
+    def read(dag: str) -> dict[str, object] | None:
+        return None if dag in cluster.unregistered else {"dag_id": dag, "is_paused": dag in cluster.paused}
+
+    with (
+        mock.patch.object(trigger_dag, "read_token_secret", return_value="stand_in"),
+        mock.patch.object(trigger_dag, "AirflowApi", return_value=SimpleNamespace(dag=read, unpause=cluster.paused.discard)),
+        mock.patch.object(trigger_dag.sys, "stdout", io.StringIO()),
+        mock.patch.object(trigger_dag.sys, "stderr", io.StringIO()),
+    ):
+        try:
+            return trigger_dag.main(command[1].split() if command else [])
+        except SystemExit as error:  # the command line parser refused the options
+            return error.code
+
+
 def a_paused_or_missing_dag_fails_the_pipeline_before_any_child_starts() -> None:
+    """A pipeline run whose DAGs are paused, as a fresh deployment creates them, or that misses the file of one, fails at its first task and creates no
+    child. Its text is followed to the end: the file is put back, Airflow lists its DAG, the printed command activates the DAGs and the pipeline run is
+    cleared whole, which ends in success with every training once. The command refuses while Airflow does not list the DAG, and unpauses nothing after it."""
     inventory = [dag for dag in contract.PIPELINE_ACTIVE_DAGS if dag != contract.PIPELINE_DAG]
-    cluster = Cluster()
-    cluster.paused.update(inventory)
-    states, results, summary = whole(cluster)
-    require(summary["run"] == "failed" and states["check_dags"] == "failed" and states["run_ingestion"] == "upstream_failed", f"{states}")
-    named = str(results["check_dags"])
-    require(all(dag in named for dag in inventory if dag != "metadata_ingest_dag"), f"the failure does not name every paused DAG: {named}")
-    require(not cluster.created_by("api"), "a child was created under a paused DAG")
+    for missing in ((), ("silver_transform_dag",)):
+        label = f"paused DAGs, without the file of {missing}"
+
+        def build(missing: tuple[str, ...] = missing, label: str = label) -> Failure:
+            cluster = RealDecisions(ONE_GATE)
+            cluster.paused.update(dag for dag in inventory if dag not in missing)
+            cluster.unregistered.update(missing)
+            named = (*(dag for dag in inventory if dag != "metadata_ingest_dag"), *(["not registered"] if missing else []))
+            found = failure(cluster, "Put back each file that is missing and wait until Airflow lists its DAG. Then activate the DAGs (", *named)
+            states = run_pipeline(cluster)[0]
+            require(states["check_dags"] == "failed" and states["run_ingestion"] == "upstream_failed" and not cluster.created_by("api"), f"{label}: {states}")
+            if missing:
+                require(activation(cluster, found[1]) != 0, f"{label}: the command activated the DAGs although Airflow does not list one of them")
+                late = [dag for dag in inventory if inventory.index(dag) > inventory.index(missing[0]) and dag != "metadata_ingest_dag"]
+                require(all(dag in cluster.paused for dag in late), f"{label}: a DAG after the one that is not listed was unpaused")
+                cluster.unregistered.clear()
+                cluster.paused.update(missing)
+            require(activation(cluster, found[1]) == 0 and not cluster.paused, f"{label}: the command of the text did not activate the DAGs: {found[1]}")
+            return found
+
+        every_order_of_the_clears_ends_in_success(label, build(), contract.MODELS)
     one = Cluster()
     one.paused.add("bronze_dag")
     states, results, _ = whole(one)
@@ -1754,6 +2572,9 @@ def the_api_stand_in_serves_signed_requests_and_refuses_a_wrong_secret() -> None
             require("succeeded" in message and cluster.created_by("api") == [("features_base_dag", stage_run("features"))], f"{message} {cluster.log}")
             routes = runtime.join_model_routes(stage_run("features"), timedelta(hours=30))
             require("m1" in routes and not cluster.created_by("api")[1:], f"the routes were not joined: {routes}")
+            _, page = cluster("GET", f"/api/v2/dags/drift_monitoring_dag/dagRuns/{drift_key('m1')[1]}/taskInstances?limit=100")
+            plain = {row["task_id"]: row["map_index"] for row in page["task_instances"] if row["task_id"] != "trigger_training"}
+            require(plain == {"drift_run": -1, "decide": -1}, f"a plain task of a drift run has the map index -1 in Airflow: {plain}")
         served = [item for item in api.requests if item[2] == 401]
         require(not served and any(item[0] == "POST" and item[2] == 200 for item in api.requests), f"{api.requests}")
         before = len(cluster.calls)
@@ -1919,53 +2740,60 @@ class Rest:
 
 def the_runtime_reads_runs_pauses_and_task_states_through_the_signed_rest_api() -> None:
     runtime = runtime_of(load_dag("pipeline_dag.py"))
+
+    def listed(*rows: dict[str, Any]) -> tuple[int, Any]:
+        return 200, {"task_instances": list(rows), "total_entries": len(rows)}
+
+    record = {"dag_run_id": "bronze_b0b0b0b0", "state": "queued", "queued_at": None, "conf": {"run_id": "bronze_b0b0b0b0"}}
     answers: dict[tuple[str, str], tuple[int, Any]] = {
-        ("GET", "/api/v2/dags/bronze_dag/dagRuns/bronze_b0b0b0b0"): (200, {"dag_run_id": "bronze_b0b0b0b0", "state": "failed"}),
+        ("GET", "/api/v2/dags/bronze_dag/dagRuns/bronze_b0b0b0b0"): (200, {**record, "state": "failed"}),
         ("GET", "/api/v2/dags/bronze_dag/dagRuns/bronze_b1b1b1b1"): (404, {"detail": "not found"}),
         ("GET", "/api/v2/dags/bronze_dag"): (200, {"dag_id": "bronze_dag", "is_paused": True}),
         ("GET", "/api/v2/dags/gold_transform_dag"): (404, {}),
-        ("GET", "/api/v2/dags/drift_monitoring_dag/dagRuns/drift_ols_b0b0b0b0/taskInstances?limit=100"): (
-            200,
-            {
-                "task_instances": [
-                    {"task_id": "trigger_training", "state": "skipped", "map_index": -1},
-                    {"task_id": "decide", "state": "success", "map_index": -1},
-                ],
-                "total_entries": 2,
-            },
+        ("GET", "/api/v2/dags/silver_transform_dag"): (200, {"dag_id": "silver_transform_dag"}),
+        ("GET", "/api/v2/dags/drift_monitoring_dag/dagRuns/drift_ols_b0b0b0b0/taskInstances?limit=100"): listed(
+            {"task_id": "trigger_training", "state": "skipped", "map_index": -1},
+            {"task_id": "decide", "state": "success", "map_index": -1},
         ),
-        ("GET", "/api/v2/dags/training_dag/dagRuns/training_ols_b0b0b0b0/taskInstances?limit=100"): (
-            200,
-            {
-                "task_instances": [
-                    {"task_id": "trigger_research", "state": "success", "map_index": 0},
-                    {"task_id": "trigger_research", "state": "skipped", "map_index": 1},
-                ],
-                "total_entries": 2,
-            },
+        ("GET", "/api/v2/dags/training_dag/dagRuns/training_ols_b0b0b0b0/taskInstances?limit=100"): listed(
+            {"task_id": "trigger_research", "state": "success", "map_index": 0},
+            {"task_id": "trigger_research", "state": "skipped", "map_index": 1},
         ),
-        ("GET", "/api/v2/dags/drift_monitoring_dag/dagRuns/drift_spatial_b0b0b0b0/taskInstances?limit=100"): (
-            200,
-            {"task_instances": [{"task_id": "trigger_training", "state": "skipped", "map_index": 0}], "total_entries": 1},
+        ("GET", "/api/v2/dags/drift_monitoring_dag/dagRuns/drift_spatial_b0b0b0b0/taskInstances?limit=100"): listed(
+            {"task_id": "trigger_training", "state": "skipped", "map_index": 0}
         ),
-        ("GET", "/api/v2/dags/drift_monitoring_dag/dagRuns/drift_trend_b0b0b0b0/taskInstances?limit=100"): (
-            200,
-            {"task_instances": [{"task_id": "trigger_training", "state": "skipped"}], "total_entries": 1},
+        ("GET", "/api/v2/dags/drift_monitoring_dag/dagRuns/drift_trend_b0b0b0b0/taskInstances?limit=100"): listed(
+            {"task_id": "trigger_training", "state": "skipped"}
         ),
         ("GET", "/api/v2/dags/training_dag/dagRuns/training_spatial_b0b0b0b0/taskInstances?limit=100"): (200, {"task_instances": [], "total_entries": 5}),
+        ("GET", "/api/v2/dags/training_dag/dagRuns/training_ols_b1b1b1b1/taskInstances?limit=100"): listed(),
+        ("GET", "/api/v2/dags/training_dag/dagRuns/training_ols_b3b3b3b3/taskInstances?limit=100"): listed({"state": "success", "map_index": 0}),
+        ("GET", "/api/v2/dags/training_dag/dagRuns/training_ols_b4b4b4b4/taskInstances?limit=100"): listed(
+            {"task_id": "trigger_research", "state": "synthetic", "map_index": 0}
+        ),
+        ("GET", "/api/v2/dags/training_dag/dagRuns/training_ols_b5b5b5b5/taskInstances?limit=100"): listed({"task_id": "trigger_research", "map_index": 0}),
+        ("GET", "/api/v2/dags/training_dag/dagRuns/training_ols_b6b6b6b6/taskInstances?limit=100"): listed(
+            {"task_id": "trigger_research", "state": "removed", "map_index": -1}
+        ),
+        ("GET", "/api/v2/dags/training_dag/dagRuns/training_ols_b7b7b7b7/taskInstances?limit=100"): listed(
+            {"task_id": "trigger_research", "state": "awaiting_input", "map_index": -1},
+            {"task_id": "final_gate", "state": None, "map_index": -1},
+        ),
         ("POST", "/api/v2/dags/bronze_dag/dagRuns"): (409, {}),
     }
+    unread = "in a form that this reader does not know"
     environment = {"AIRFLOW_API_PORT": "0", "AIRFLOW__API_AUTH__JWT_SECRET": SIGNING}
     with Rest(answers) as api, mock.patch.dict("os.environ", {**environment, "AIRFLOW_API_PORT": str(api.port)}):
-        require(runtime.dag_run_state("bronze_dag", "bronze_b0b0b0b0") == "failed", "a failed run was not read as failed")
-        require(runtime.dag_run_state("bronze_dag", "bronze_b1b1b1b1") is None, "an absent run was not read as absent")
+        require((runtime.dag_run("bronze_dag", "bronze_b0b0b0b0") or {}).get("state") == "failed", "a failed run was not read as failed")
+        require(runtime.dag_run("bronze_dag", "bronze_b1b1b1b1") is None, "an absent run was not read as absent")
         require(runtime.dag_is_paused("bronze_dag") is True, "a paused DAG was not read as paused")
-        try:
-            runtime.dag_is_paused("gold_transform_dag")
-        except RuntimeError as error:
-            require("not registered" in str(error), f"{error}")
-        else:
-            raise AssertionError("an unregistered DAG was read as active")
+        for dag, reason in (("gold_transform_dag", "not registered"), ("silver_transform_dag", unread)):
+            try:
+                runtime.dag_is_paused(dag)
+            except RuntimeError as error:
+                require(reason in str(error), f"{error}")
+            else:
+                raise AssertionError(f"{dag} was read as active: {reason}")
         require(runtime.task_outcome("drift_monitoring_dag", "drift_ols_b0b0b0b0", "trigger_training") == "skipped", "a skipped mapped task")
         require(
             runtime.task_outcome("training_dag", "training_ols_b0b0b0b0", "trigger_research") == "success",
@@ -1975,7 +2803,7 @@ def the_runtime_reads_runs_pauses_and_task_states_through_the_signed_rest_api() 
         try:
             runtime.task_outcome("drift_monitoring_dag", "drift_trend_b0b0b0b0", "trigger_training")
         except RuntimeError as error:
-            require("map index" in str(error), f"{error}")
+            require(unread in str(error), f"{error}")
         else:
             raise AssertionError("a skipped instance without its map index was read as an outcome")
         require(runtime.task_outcome("drift_monitoring_dag", "drift_ols_b0b0b0b0", "decide") == "success", "a plain task")
@@ -1986,6 +2814,21 @@ def the_runtime_reads_runs_pauses_and_task_states_through_the_signed_rest_api() 
             require("incomplete" in str(error), f"{error}")
         else:
             raise AssertionError("an incomplete task list was accepted")
+        require(runtime.task_outcome("training_dag", "training_ols_b7b7b7b7", "trigger_research") == "running", "a task that waits for a person's input")
+        require(runtime.task_outcome("training_dag", "training_ols_b7b7b7b7", "final_gate") == "running", "a task that is not scheduled yet")
+        for run, reason in (
+            ("training_ols_b1b1b1b1", "is empty"),
+            ("training_ols_b3b3b3b3", unread),
+            ("training_ols_b4b4b4b4", unread),
+            ("training_ols_b5b5b5b5", unread),
+            ("training_ols_b6b6b6b6", "removed"),
+        ):
+            try:
+                outcome = runtime.task_outcome("training_dag", run, "trigger_research")
+            except RuntimeError as error:
+                require(reason in str(error) and run in str(error), f"{error}")
+            else:
+                raise AssertionError(f"a task list that {reason} was read as {outcome}")
         require(
             runtime.create_dag_run("bronze_dag", "bronze_b0b0b0b0", {"run_id": "bronze_b0b0b0b0", "mode": "real"}) is False,
             "a 409 was not read as an existing run",
@@ -2001,14 +2844,14 @@ def the_runtime_reads_runs_pauses_and_task_states_through_the_signed_rest_api() 
     sock.close()
     with mock.patch.dict("os.environ", {**environment, "AIRFLOW_API_PORT": str(free)}):
         try:
-            runtime.dag_run_state("bronze_dag", "bronze_b0b0b0b0")
+            runtime.dag_run("bronze_dag", "bronze_b0b0b0b0")
         except OSError:
             pass
         else:
             raise AssertionError("an unreachable API was read as an absent run")
     with mock.patch.dict("os.environ", {"AIRFLOW_API_PORT": "1"}, clear=True):
         try:
-            runtime.dag_run_state("bronze_dag", "bronze_b0b0b0b0")
+            runtime.dag_run("bronze_dag", "bronze_b0b0b0b0")
         except RuntimeError as error:
             require("JWT secret" in str(error), f"{error}")
         else:
@@ -2019,8 +2862,11 @@ CASES: dict[str, Callable[[], None]] = {
     "an_api_outage_inside_a_wait_does_not_fail_the_pipeline": an_api_outage_inside_a_wait_does_not_fail_the_pipeline,
     "one_lost_answer_at_any_call_of_a_wait_changes_nothing": one_lost_answer_at_any_call_of_a_wait_changes_nothing,
     "an_api_that_stays_away_fails_the_wait_by_name": an_api_that_stays_away_fails_the_wait_by_name,
-    "the_routes_wait_starts_no_call_past_its_limit": the_routes_wait_starts_no_call_past_its_limit,
+    "the_routes_wait_ends_in_the_time_that_its_task_has_left": the_routes_wait_ends_in_the_time_that_its_task_has_left,
     "every_end_of_the_routes_wait_names_the_open_and_the_failed_routes": every_end_of_the_routes_wait_names_the_open_and_the_failed_routes,
+    "a_wrong_answer_ends_the_wait_with_what_the_same_reading_found": a_wrong_answer_ends_the_wait_with_what_the_same_reading_found,
+    "a_refused_read_names_every_failure_that_was_read_and_no_other": a_refused_read_names_every_failure_that_was_read_and_no_other,
+    "a_refused_read_names_no_failure_that_the_same_poll_read_as_repaired": a_refused_read_names_no_failure_that_the_same_poll_read_as_repaired,
     "the_routes_wait_names_every_failure_it_read_also_behind_ended_routes_and_malformed_lists": (
         the_routes_wait_names_every_failure_it_read_also_behind_ended_routes_and_malformed_lists
     ),
@@ -2038,6 +2884,8 @@ CASES: dict[str, Callable[[], None]] = {
     "a_partial_trigger_failure_waits_for_the_training_runs_it_created": a_partial_trigger_failure_waits_for_the_training_runs_it_created,
     "a_partial_trigger_failure_wait_ends_at_the_pipeline_deadline": a_partial_trigger_failure_wait_ends_at_the_pipeline_deadline,
     "a_deadline_while_a_peer_drift_run_is_open_keeps_the_failed_decision": a_deadline_while_a_peer_drift_run_is_open_keeps_the_failed_decision,
+    "a_drift_run_that_was_repaired_during_the_wait_is_not_named_at_the_limit": a_drift_run_that_was_repaired_during_the_wait_is_not_named_at_the_limit,
+    "a_last_reading_that_did_not_hold_names_the_drift_run_and_no_failure": a_last_reading_that_did_not_hold_names_the_drift_run_and_no_failure,
     "a_run_that_takes_a_group_run_id_trains_nothing": a_run_that_takes_a_group_run_id_trains_nothing,
     "the_stand_in_judges_a_group_run_as_the_decision_does": the_stand_in_judges_a_group_run_as_the_decision_does,
     "a_start_after_the_reservation_trains_nothing": a_start_after_the_reservation_trains_nothing,
@@ -2050,6 +2898,10 @@ CASES: dict[str, Callable[[], None]] = {
         a_failed_decision_of_one_promotion_drift_run_waits_for_the_training_of_the_others
     ),
     "a_failed_decision_that_starts_no_training_fails_every_promotion_route": a_failed_decision_that_starts_no_training_fails_every_promotion_route,
+    "every_printed_repair_ends_in_success_in_every_order_of_its_clears": every_printed_repair_ends_in_success_in_every_order_of_its_clears,
+    "a_hand_action_that_no_clear_repairs_needs_a_new_base_run": a_hand_action_that_no_clear_repairs_needs_a_new_base_run,
+    "a_decision_for_the_whole_group_ends_or_trains_every_route": a_decision_for_the_whole_group_ends_or_trains_every_route,
+    "a_replay_of_a_pipeline_whose_trainings_exist_reads_no_decision": a_replay_of_a_pipeline_whose_trainings_exist_reads_no_decision,
     "the_route_settings_are_what_the_dags_send": the_route_settings_are_what_the_dags_send,
     "a_skipped_duplicate_trigger_of_a_failed_child_fails_its_route": a_skipped_duplicate_trigger_of_a_failed_child_fails_its_route,
     "a_skipped_duplicate_trigger_of_a_running_child_waits_for_its_end": a_skipped_duplicate_trigger_of_a_running_child_waits_for_its_end,
