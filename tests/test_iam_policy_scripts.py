@@ -3877,9 +3877,9 @@ def test_the_boundary_render_refuses_a_configured_arn_outside_the_project_accoun
 NEAR_LIMIT_NAMES = {
     "model_api_manifest_prefix": "m" * 127,
     "airflow_launch_record_prefix": "l" * 180 + "/",
-    "aws_polaris_reader_client_id_name": "/" + "a" * 199 + "/reader_id",
-    "aws_polaris_reader_client_secret_name": "/" + "b" * 199 + "/reader_secret",
-    "polaris_root_secret_name": "/" + "c" * 199 + "/root_secret",
+    "aws_polaris_reader_client_id_name": "/" + "a" * 180 + "/reader_id",
+    "aws_polaris_reader_client_secret_name": "/" + "b" * 180 + "/reader_secret",
+    "polaris_root_secret_name": "/" + "c" * 180 + "/root_secret",
 }
 ROLE_BOUNDARY = REPO_ROOT / "infra/iam/boundary/healthcare_hai_prediction_role_boundary_policy.json"
 

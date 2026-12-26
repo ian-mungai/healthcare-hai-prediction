@@ -206,6 +206,20 @@
           ]
         }
       }
+    },
+    {
+      "Sid": "UseTheKeyThroughParameterStore",
+      "Effect": "Allow",
+      "Action": [
+        "kms:Decrypt",
+        "kms:Encrypt"
+      ],
+      "Resource": "${DATA_KEY_ARN}",
+      "Condition": {
+        "StringEquals": {
+          "kms:ViaService": "ssm.${AWS_REGION}.amazonaws.com"
+        }
+      }
     }
   ]
 }

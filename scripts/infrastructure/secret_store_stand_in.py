@@ -6,7 +6,8 @@ with a slash, a value is not empty and at most 4096 bytes, only the standard tie
 
 It also answers the calls that the Terraform AWS provider makes for ``aws_ssm_parameter`` (``DescribeParameters`` filtered by name,
 ``ListTagsForResource``, ``AddTagsToResource``, ``RemoveTagsFromResource`` and ``DeleteParameter``). ``DescribeParameters`` and ``ListTagsForResource``
-never return a value, as the service does not, and ``DescribeParameters`` answers in pages. A parameter's version rises with each put. ``GetParameter`` takes a
+never return a value, as the service does not, and ``DescribeParameters`` answers in pages. A parameter's version rises with each put. A put stores the KMS key
+that it names; one that names none stores the AWS managed key, also over a parameter that was on another key, as the service does. ``GetParameter`` takes a
 parameter ARN in place of the name, as the service does (the ephemeral ``aws_ssm_parameter`` resource of the provider reads by ARN).
 
 The services apply lock (``secret_store.APPLY_LOCK``) is a plain String parameter that every secret write takes and gives back. It is kept in ``apply_lock``,
@@ -30,6 +31,7 @@ from typing import Any, cast
 from urllib.parse import parse_qs
 from xml.sax.saxutils import escape
 
+from scripts import data_key
 from scripts.infrastructure import secret_store
 
 PARAMETER_ACTIONS = (
@@ -51,6 +53,7 @@ STALL_LIMIT_SECONDS = 60.0
 CIPHERTEXT_MARKER = "AQECAHg-ciphertext-"
 ARN_PREFIX = "arn:aws:ssm:"
 ACCOUNT = "111122223333"
+MANAGED_KEY = "alias/aws/ssm"
 PARAMETER_NAME = re.compile(r"^/[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+){0,14}$")
 
 
@@ -278,21 +281,22 @@ class StandInHandler(BaseHTTPRequestHandler):
         self.reply(200, {"clusters": found, "failures": [{"reason": "MISSING"} for name in names if name not in stand_in.clusters]})
 
     def describe_parameters(self, stand_in: StandIn, request: dict[str, Any]) -> None:
-        """One page of the metadata of the parameters whose name equals a ``Name`` filter value; never a value. The caller holds the lock."""
-        filters = request.get("ParameterFilters") or []
-        wanted = [value for item in filters if item.get("Key") == "Name" and item.get("Option") == "Equals" for value in item.get("Values", [])]
+        """One page of the metadata of the parameters whose name equals or begins with a ``Name`` filter value; never a value. The caller holds the lock."""
+        filters = [item for item in request.get("ParameterFilters") or [] if item.get("Key") == "Name"]
+        wanted = [value for item in filters if item.get("Option") == "Equals" for value in item.get("Values", [])]
+        begins = tuple(value for item in filters if item.get("Option") == "BeginsWith" for value in item.get("Values", []))
         found = [
             {
                 "Name": name,
                 "Type": stand_in.types.get(name, "SecureString"),
-                "KeyId": "alias/aws/ssm",
+                "KeyId": stand_in.keys.get(name, MANAGED_KEY),
                 "Tier": "Standard",
                 "DataType": "text",
                 "Version": stand_in.versions.get(name, 1),
             }
             | ({"Description": stand_in.descriptions[name]} if stand_in.descriptions.get(name) else {})
             for name in sorted(stand_in.values)
-            if name in wanted
+            if name in wanted or name.startswith(begins)
         ]
         start = int(request.get("NextToken") or 0)
         end = start + DESCRIBE_PAGE
@@ -314,13 +318,15 @@ class StandInHandler(BaseHTTPRequestHandler):
 
     def put_parameter(self, stand_in: StandIn, name: str, request: dict[str, Any], overwrite: bool) -> None:
         """The documented ``PutParameter`` rules, then the change; the caller holds the lock."""
-        value = request.get("Value")
+        value, key = request.get("Value"), request.get("KeyId", MANAGED_KEY)
         if not PARAMETER_NAME.match(name) or name.lower().startswith(("/aws", "/ssm")):
             self.refuse("ValidationException", "invalid parameter name")
         elif not isinstance(value, str) or not value or len(value.encode()) > secret_store.MAX_VALUE_BYTES:
             self.refuse("ValidationException", "invalid parameter value")
-        elif request.get("Type") != "SecureString" or request.get("Tier", "Standard") != "Standard" or "KeyId" in request:
-            self.refuse("ValidationException", "only a standard SecureString under the default key is accepted")
+        elif request.get("Type") != "SecureString" or request.get("Tier", "Standard") != "Standard":
+            self.refuse("ValidationException", "only a standard SecureString is accepted")
+        elif key != MANAGED_KEY and not data_key.KEY_ARN.fullmatch(str(key)):
+            self.refuse("InvalidKeyId", "the key is neither the AWS managed key nor a key ARN")
         elif name in stand_in.values and not overwrite:
             self.refuse("ParameterAlreadyExists", "exists")
         elif request.get("Tags") and overwrite:
@@ -330,8 +336,9 @@ class StandInHandler(BaseHTTPRequestHandler):
                 stand_in.values[name] = other
                 stand_in.versions[name] = stand_in.versions.get(name, 0) + 1
             stand_in.changes.append(("OverwriteParameter" if overwrite else "CreateParameter", name))
-            stand_in.writes_seen.append({"name": name, "type": request.get("Type"), "tier": request.get("Tier", "Standard")})
+            stand_in.writes_seen.append({"name": name, "type": request.get("Type"), "tier": request.get("Tier", "Standard"), "key": key})
             stand_in.values[name] = value
+            stand_in.keys[name] = key
             stand_in.versions[name] = stand_in.versions.get(name, 0) + (0 if name in stand_in.unversioned_names else 1)
             if request.get("Description") is not None:
                 stand_in.descriptions[name] = str(request["Description"])
@@ -375,7 +382,8 @@ class StandIn:
     (a put without ``Overwrite``) and ``OverwriteParameter``. A stalled action waits until ``released`` is set (at most 60 s).
     ``decrypted`` names each parameter read with decryption. ``values`` holds the parameters by full name; ``shared`` holds the Secrets Manager secrets by name.
     ``types`` gives a stored parameter a type other than SecureString (``String`` or ``StringList``), as a parameter made outside the tools can have; reads and
-    ``DescribeParameters`` report that type. ``versions``, ``tags`` and ``descriptions`` hold what the service keeps about each parameter besides its value.
+    ``DescribeParameters`` report that type. ``versions``, ``keys``, ``tags`` and ``descriptions`` hold what the service keeps about each parameter besides
+    its value.
     """
 
     def __init__(
@@ -384,6 +392,7 @@ class StandIn:
         self.values: dict[str, str] = dict(values or {})
         self.types: dict[str, str] = dict(types or {})
         self.versions: dict[str, int] = {}
+        self.keys: dict[str, str] = {}
         self.tags: dict[str, dict[str, str]] = {}
         self.descriptions: dict[str, str] = {}
         self.shared: dict[str, str] = dict(shared or {})
@@ -441,7 +450,7 @@ class StandIn:
 
     def forget(self, name: str) -> None:
         """Remove one parameter and everything kept about it; the caller holds the lock."""
-        for table in (self.values, self.types, self.versions, self.tags, self.descriptions):
+        for table in (self.values, self.types, self.versions, self.keys, self.tags, self.descriptions):
             table.pop(name, None)
 
     def writes(self) -> int:

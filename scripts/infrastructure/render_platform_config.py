@@ -92,7 +92,7 @@ def platform_data_key_values(
     root: Path = REPO_ROOT,
     data_key: Callable[[Mapping[str, str]], str] | None = None,
 ) -> dict[str, Any]:
-    """Return the optional platform KMS service inputs after verifying the recorded services-named stage and key."""
+    """Return the optional platform KMS service inputs after verifying the key and the recorded stage (services-named or a later one)."""
     if snapshot_id is not None and not SNAPSHOT_ID.fullmatch(snapshot_id):
         raise ConfigurationError("Set --data-volume-snapshot-id to an EBS snapshot ID such as snap-0123456789abcdef0.")
     if snapshot_id is not None and "volumes" not in services:

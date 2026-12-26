@@ -7,16 +7,20 @@ A case that raises is recorded as failed with the type of its exception, and the
 from __future__ import annotations
 
 import json
+import os
 import sys
 from datetime import UTC, datetime
 
+from scripts import data_key
 from scripts.infrastructure.secret_store_cases import CASES, REPO_ROOT
 
 OUTPUT = REPO_ROOT / "data" / "e2e" / "secret_store"
 
 
 def run_cases() -> dict[str, dict[str, bool]]:
-    """The outcome of every case; a case that raises is one failed check named after the type of its exception, never its message."""
+    """The outcome of every case; a case that raises is one failed check named after the type of its exception, never its message. A write names its key, so the
+    cases run with the setting for the AWS managed key; the cases of the key set their own."""
+    os.environ[data_key.VARIABLE] = data_key.MANAGED_KEY
     results: dict[str, dict[str, bool]] = {}
     for name, function in CASES.items():
         try:

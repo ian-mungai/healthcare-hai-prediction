@@ -542,8 +542,8 @@ def require_service_key(root: Path, services: object, key: object, allowed: tupl
         held = cutover.load(root, cutover.load_deployment(root))
     except cutover.Refused as error:
         raise ConfigurationError(str(error)) from None
-    if held is None or held.stage != cutover.SERVICES_NAMED or held.data_key_arn != key:
-        raise ConfigurationError("The selected data_key_services need the recorded services-named stage and its key.")
+    if held is None or held.stage not in cutover.SERVING or held.data_key_arn != key:
+        raise ConfigurationError("The selected data_key_services need the recorded stage services-named or a later one, and its key.")
 
 
 def derive_environment_inputs(

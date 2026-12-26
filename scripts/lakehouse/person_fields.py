@@ -34,6 +34,7 @@ from typing import Any
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
+from scripts import data_key
 from scripts import pseudonym_core as pseudonymize
 from scripts.pseudonym_core import KeyReader, PseudonymizationError
 from scripts.sdk_logs import guard_client, quiet_sdk_logs, request_deadline
@@ -148,8 +149,9 @@ def ensure_key(client: Any, version: str | None = None, path: Path = POLICY_PATH
     must hold a key the loader accepts, or the start stops before any write; an answer that is not a clean record also stops it. The create has no overwrite,
     so a second creator is refused and reads the key that won. One budget of ``wait`` seconds covers every read and the create: no call starts after it, none
     is waited for past it, no request is sent after it (the client's gate refuses a retry of an abandoned call) and an answer that arrives later is not
-    accepted. A denied or failed create stops with the key's name and the error code, never a value. The SDK's DEBUG log of the create and of each read is
-    switched off, because it holds the key. The key is 32 random bytes as URL-safe base64, the text ``load_key`` decodes.
+    accepted. The create names the data key, and without ``DATA_KEY_ARN`` it is refused. A denied or failed create stops with the key's name and the error code,
+    never a value. The SDK's DEBUG log of the create and of each read is switched off, because it holds the key. The key is 32 random bytes as URL-safe base64,
+    the text ``load_key`` decodes.
     """
     version = read_policies(path)["key_version"] if version is None else version
     name = pseudonymize.PARAMETER_PREFIX + version
@@ -169,14 +171,20 @@ def ensure_key(client: Any, version: str | None = None, path: Path = POLICY_PATH
                 Name=name,
                 Value=base64.urlsafe_b64encode(secrets.token_bytes(pseudonymize.KEY_BYTES)).decode(),
                 Type="SecureString",
+                Tier="Standard",
                 Overwrite=False,
                 Tags=[PROJECT_TAG],
+                **data_key.parameter_arguments(),
             )
 
     found = read()
     if found is not None:
         check_present(name, version, found)
         return False
+    try:
+        data_key.parameter_arguments()  # refused here, before any request, in this module's own words
+    except data_key.DataKeyError as error:
+        raise PersonFieldError(f"the pseudonym key {name} cannot be created: {error}") from None
     created = True
     try:
         within(end, create, f"creating the pseudonym key {name}")

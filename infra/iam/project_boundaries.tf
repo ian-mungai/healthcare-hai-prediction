@@ -34,23 +34,24 @@ locals {
   }
   project_role_boundary = { for key, family in local.project_role_family : format(local.platform_name, key) => local.project_boundary_arn[family] }
   project_boundary_arn  = { for key, family in local.project_boundary_families : key => "arn:aws:iam::${var.expected_account_id}:policy/${var.project_name}_${var.environment}_${family.name}" }
-  # Every input that holds a Parameter Store name, and the inputs that hold a name prefix. A boundary allows each name in a folder (two or more components) as
+  # Every input that holds a Parameter Store name (the secrets, then the two plain String parameters), and the inputs that hold a name prefix. A boundary allows each name in a folder (two or more components) as
   # the folder, a name of one component as exactly that parameter and a prefix of one component as the parameters that start with it, and the project's own
   # folder. A prefix keeps its leading slash and names a component (the variable validation refuses an empty prefix and a slash alone), so a prefix never
   # allows every parameter. The plan test decides each grant against these paths, so a parameter input that these two lists miss is a grant outside its boundary.
-  project_parameter_names = concat([
+  project_secret_names = concat([
     var.airflow_admin_secret_name, var.airflow_api_secret_key_name, var.airflow_db_password_name, var.airflow_fernet_key_name, var.airflow_jwt_secret_name,
     var.aws_polaris_bronze_client_id_name, var.aws_polaris_bronze_client_secret_name, var.aws_polaris_e2e_client_id_name, var.aws_polaris_e2e_client_secret_name,
     var.aws_polaris_features_client_id_name, var.aws_polaris_features_client_secret_name, var.aws_polaris_gold_client_id_name, var.aws_polaris_gold_client_secret_name,
     var.aws_polaris_reader_client_id_name, var.aws_polaris_reader_client_secret_name, var.aws_polaris_serving_client_id_name, var.aws_polaris_serving_client_secret_name,
     var.aws_polaris_silver_client_id_name, var.aws_polaris_silver_client_secret_name, var.canary_replay_model_api_key_name, var.drift_mlflow_admin_password_name, var.grafana_admin_password_name,
-    var.host_launch_hold_parameter_name, var.mlflow_admin_password_name, var.mlflow_db_password_name, var.mlflow_metadata_reader_password_name,
+    var.mlflow_admin_password_name, var.mlflow_db_password_name, var.mlflow_metadata_reader_password_name,
     var.model_api_key_hashes_name, var.model_api_mlflow_credential_name, var.model_api_mlflow_user_name, var.model_api_redis_password_name,
     var.openmetadata_admin_password_name, var.openmetadata_db_password_name, var.polaris_db_password_name, var.polaris_gold_client_id_name, var.polaris_gold_client_secret_name,
     var.polaris_reader_client_id_name, var.polaris_reader_client_secret_name, var.polaris_root_secret_name, var.polaris_silver_client_id_name,
     var.polaris_silver_client_secret_name, var.postgres_exporter_password_name, var.postgres_password_name, var.redis_exporter_password_name,
-    var.redis_password_name, var.services_apply_lock_parameter_name, var.streamlit_model_api_key_name,
+    var.redis_password_name, var.streamlit_model_api_key_name,
   ], values(var.openmetadata_bot_token_names))
+  project_parameter_names    = concat(local.project_secret_names, [var.host_launch_hold_parameter_name, var.services_apply_lock_parameter_name])
   project_parameter_prefixes = [var.pseudonym_key_prefix]
   # The parameter ARN path each name takes after "parameter": /<folder>/* for a name of two or more components, /<name> for one component, /<prefix>* for a prefix of one component.
   project_parameter_paths = sort(distinct(concat(

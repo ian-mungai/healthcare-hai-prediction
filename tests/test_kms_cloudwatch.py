@@ -604,6 +604,43 @@ def test_real_plan_budget_topic_updates_in_place_and_rolls_back_in_place(tmp_pat
     check(rollback_changes["aws_budgets_budget.platform"]["actions"] == ["no-op"], "budget stays no-op on rollback")
 
 
+# Each parameter list of the role table with a role that it loses, and the fault that the IAM plan then names. Without the role in the key policy its task
+# could not read its secrets once they are on the data key. The host family's roles and the launch role reach no secret parameter, so the lists never name them.
+PARAMETER_ROLE_FAULTS = {
+    "parameter_reader_role": "serving_execution",
+    "parameter_writer_role": "openmetadata_host_task",
+}
+
+
+def test_the_iam_plan_fails_for_a_parameter_role_that_the_role_table_misses(tmp_path: Path) -> None:
+    prepared = {
+        "model_api_prepared": True,
+        "model_api_registry_key": "lakehouse/feast/registry.pb",
+        "model_api_manifest_prefix": "serving/deployments",
+        "openmetadata_persistent_prepared": True,
+        "airflow_launch_prepared": True,
+    }
+    stack = prepare_iam_stack(tmp_path, prepared)
+    source = (IAM_STACK / "tests" / "data_key.tftest.hcl").read_text(encoding="utf-8")
+    table = json.loads((REPO_ROOT / "infra" / "kms_key_roles.json").read_text(encoding="utf-8"))
+    wanted = sorted(f"{PROJECT}_{role}_{ENVIRONMENT}: missing from {kind}" for kind, role in PARAMETER_ROLE_FAULTS.items())
+    (stack / "tests").mkdir()
+
+    def gaps_run(gaps: list[str], failures: str) -> tuple[int, str]:
+        run = f'\nrun "gaps" {{\n  command = plan\n{failures}\n  assert {{\n    condition     = toset(local.data_key_gaps) == toset({json.dumps(gaps)})\n'
+        run += '    error_message = "gaps: ${jsonencode(local.data_key_gaps)}"\n  }\n}\n'
+        (stack / "tests" / "gaps.tftest.hcl").write_text(source[: source.index("\nvariables {")] + run, encoding="utf-8")
+        return run_terraform(["test", "-no-color", "-var-file=inputs.auto.tfvars.json"], stack)
+
+    code, text = gaps_run([], "")
+    check(code == 0, f"the plan passes with the committed role table:\n{text[-1500:]}")
+    for kind, role in PARAMETER_ROLE_FAULTS.items():
+        table[kind].remove(role)
+    (tmp_path / "infra" / "kms_key_roles.json").write_text(json.dumps(table), encoding="utf-8")
+    code, text = gaps_run(wanted, "  expect_failures = [output.data_key_gaps]\n")
+    check(code == 0, f"the plan fails and names each role that a list misses and no other:\n{text[-1500:]}")
+
+
 def test_real_plan_alerts_subscriptions_stay_no_op_when_topics_keyed_in_place(tmp_path: Path) -> None:
     platform_stack = prepare_platform_stack(tmp_path / "platform_work")
     platform_state = tmp_path / "platform.tfstate"

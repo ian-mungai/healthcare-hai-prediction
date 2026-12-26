@@ -142,7 +142,7 @@
       }
     },
     {
-      "Sid": "EcrAuthorizationToken",
+      "Sid": "EcrToken",
       "Effect": "Allow",
       "Action": "ecr:GetAuthorizationToken",
       "Resource": "*",
@@ -203,7 +203,7 @@
       "NotResource": "arn:aws:iam::${AWS_ACCOUNT_ID}:role/${PROJECT_NAME}_*"
     },
     {
-      "Sid": "UseTheKeyThroughProjectServices",
+      "Sid": "UseTheKey",
       "Effect": "Allow",
       "Action": [
         "kms:Encrypt",
@@ -217,7 +217,8 @@
         "StringEquals": {
           "kms:ViaService": [
             "logs.${AWS_REGION}.amazonaws.com",
-            "sns.${AWS_REGION}.amazonaws.com"
+            "sns.${AWS_REGION}.amazonaws.com",
+            "ssm.${AWS_REGION}.amazonaws.com"
           ]
         }
       }

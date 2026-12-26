@@ -181,6 +181,13 @@ variables {
           Condition = { StringEquals = { "kms:ViaService" = ["sns.us-west-2.amazonaws.com"] } }
         },
         {
+          Sid       = "UseTheKeyThroughParameterStore"
+          Effect    = "Allow"
+          Action    = ["kms:Decrypt", "kms:Encrypt"]
+          Resource  = "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-0000-0000-000000000000"
+          Condition = { StringEquals = { "kms:ViaService" = "ssm.us-west-2.amazonaws.com" } }
+        },
+        {
           Sid         = "DenyIamOutsideProjectRoles"
           Effect      = "Deny"
           Action      = "iam:*"
@@ -554,7 +561,7 @@ variables {
           Effect    = "Allow"
           Action    = ["kms:Encrypt", "kms:Decrypt", "kms:ReEncrypt*", "kms:GenerateDataKey*", "kms:Describe*"]
           Resource  = "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-0000-0000-000000000000"
-          Condition = { StringEquals = { "kms:ViaService" = ["logs.us-west-2.amazonaws.com"] } }
+          Condition = { StringEquals = { "kms:ViaService" = ["logs.us-west-2.amazonaws.com", "ssm.us-west-2.amazonaws.com"] } }
         },
         {
           Sid         = "DenyIamOutsideProjectRoles"
@@ -671,7 +678,7 @@ variables {
           Condition = { ArnEquals = { "ecs:cluster" = "arn:aws:ecs:us-west-2:111111111111:cluster/example_project_cluster_dev" } }
         },
         {
-          Sid       = "EcrAuthorizationToken"
+          Sid       = "EcrToken"
           Effect    = "Allow"
           Action    = "ecr:GetAuthorizationToken"
           Resource  = "*"
@@ -703,11 +710,11 @@ variables {
           Resource = "*"
         },
         {
-          Sid       = "UseTheKeyThroughProjectServices"
+          Sid       = "UseTheKey"
           Effect    = "Allow"
           Action    = ["kms:Encrypt", "kms:Decrypt", "kms:ReEncrypt*", "kms:GenerateDataKey*", "kms:Describe*"]
           Resource  = "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-0000-0000-000000000000"
-          Condition = { StringEquals = { "kms:ViaService" = ["logs.us-west-2.amazonaws.com", "sns.us-west-2.amazonaws.com"] } }
+          Condition = { StringEquals = { "kms:ViaService" = ["logs.us-west-2.amazonaws.com", "sns.us-west-2.amazonaws.com", "ssm.us-west-2.amazonaws.com"] } }
         },
         {
           Sid         = "DenyAssumeRoleOutsideProject"

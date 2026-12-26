@@ -217,5 +217,29 @@
     ],
     "condition": "from_the_account_budgets",
     "from_stage": "services-named"
+  },
+  {
+    "sid": "ParameterReadersUseTheKeyThroughParameterStore",
+    "principal": [
+      "parameter_reader_role"
+    ],
+    "action": [
+      "kms:Decrypt"
+    ],
+    "condition": "for_the_project_parameters",
+    "from_stage": "parameters-named"
+  },
+  {
+    "sid": "ParameterWritersUseTheKeyThroughParameterStore",
+    "principal": [
+      "project_user",
+      "parameter_writer_role"
+    ],
+    "action": [
+      "kms:Encrypt",
+      "kms:Decrypt"
+    ],
+    "condition": "for_the_project_parameters",
+    "from_stage": "parameters-named"
   }
 ]

@@ -131,7 +131,7 @@ resource "aws_iam_role_policy" "task_execution_openmetadata" {
 }
 
 # The Airflow scheduler gets the lineage bot token through the shared task execution role. The password grant above stays byte equal. The parameter is a
-# SecureString under the AWS-managed key aws/ssm, so the role holds no KMS permission (roles.tf).
+# SecureString. The role holds no KMS permission of its own (roles.tf).
 resource "aws_iam_role_policy" "task_execution_airflow_lineage" {
   count = var.airflow_lineage_prepared ? 1 : 0
 

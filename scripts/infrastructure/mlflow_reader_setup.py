@@ -8,8 +8,9 @@ A write grant from a shared role stops the step with the role named. This step c
 A user with another password is set back to the stored value.
 No password is printed or written to a file.
 
-Run by the owner with the administrator profile, after the IAM apply that lets the metadata job's execution role inject the parameter and with the registry
-reached through the Session Manager port forward (the same one ``promote_owner`` uses)::
+Run by the owner with the project profile and ``DATA_KEY_ARN`` set to the storage output ``data_key_arn`` (the administrator profile cannot use the data key),
+after the IAM apply that lets the metadata job's execution role inject the parameter and with the registry reached through the Session Manager port forward (the
+same one ``promote_owner`` uses)::
 
     MLFLOW_TRACKING_URI=http://localhost:5100 python -m scripts.infrastructure.mlflow_reader_setup
 

@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 
+from scripts import data_key
 from scripts.infrastructure import access_logging
 from scripts.infrastructure.policy_form import parse_policy
 from scripts.infrastructure.state_migration_s3_stand_in import StateBucket, logging_plan_changes
@@ -156,7 +157,7 @@ def stored(root: Path, text: str | None) -> None:
 def recorded(root: Path, stage: str | None, key: str = KEY) -> None:
     document = {"data_key_arn": "" if stage == "pre-key" else key, "deployment": deployment_digest(BUCKET, ACCOUNT), "stage": stage}
     stored(root, None if stage is None else json.dumps(document))
-    BUCKETS[root].data_key = key if stage in ("key", "roles-named", "services-named") else None
+    BUCKETS[root].data_key = key if stage in ("key", "roles-named", "services-named", "parameters-named") else None
 
 
 def held(root: Path) -> dict[str, Any]:
@@ -625,6 +626,8 @@ SERVICE_ROLES = {
     "volume_role": ["ecs_host", "snapshots"],
     "log_role": ["airflow_launch_task", "job_execution", "serving_execution", "task_execution"],
     "alert_publisher_role": ["control_plane_task", "job_train_task", "job_write_bronze_task"],
+    "parameter_reader_role": ["job_execution", "job_write_features_task", "mlflow_user_task", "serving_execution", "task_execution"],
+    "parameter_writer_role": ["host_catalog_setup_task", "job_write_bronze_task", "openmetadata_host_task"],
 }
 SERVICE_NAMES = {kind: [f"example_project_{name}_dev" for name in names] for kind, names in SERVICE_ROLES.items()}
 SERVICE_ARNS = {kind: [f"arn:aws:iam::{ACCOUNT}:role/{name}" for name in names] for kind, names in SERVICE_NAMES.items()}
@@ -677,10 +680,33 @@ def service_statements() -> list[dict[str, Any]]:
     ]
 
 
+def parameter_statements() -> list[dict[str, Any]]:
+    """The two statements of the stage parameters-named: the key through Parameter Store, only for the parameters in the project's folder."""
+    condition = {
+        "StringEquals": {"kms:ViaService": "ssm.us-west-2.amazonaws.com", "kms:CallerAccount": ACCOUNT},
+        "ArnLike": {"kms:EncryptionContext:PARAMETER_ARN": f"arn:aws:ssm:us-west-2:{ACCOUNT}:parameter/example_project/*"},
+    }
+    return [
+        {
+            "Sid": sid,
+            "Effect": "Allow",
+            "Principal": {"AWS": principals},
+            "Action": actions,
+            "Resource": "*",
+            "Condition": condition,
+        }
+        for sid, principals, actions in (
+            ("ParameterReadersUseTheKeyThroughParameterStore", SERVICE_ARNS["parameter_reader_role"], ["kms:Decrypt"]),
+            ("ParameterWritersUseTheKeyThroughParameterStore", [USER_ARN, *SERVICE_ARNS["parameter_writer_role"]], ["kms:Encrypt", "kms:Decrypt"]),
+        )
+    ]
+
+
 SERVICES_POLICY = key_policy_of(first_statements() + role_statements() + service_statements())
+NEWEST_POLICY = key_policy_of(first_statements() + role_statements() + service_statements() + parameter_statements())
 
 
-def policy_with(change: Callable[[list[dict[str, Any]]], object], policy: str = SERVICES_POLICY) -> str:
+def policy_with(change: Callable[[list[dict[str, Any]]], object], policy: str = NEWEST_POLICY) -> str:
     """The valid key policy ``policy`` with ``change`` made to its statements and nothing else changed."""
     statements: list[dict[str, Any]] = json.loads(policy)["Statement"]
     change(statements)
@@ -982,9 +1008,47 @@ def test_the_guide_upgrades_a_moved_deployment_without_a_second_state_move() -> 
     confirmed = f"{manage_policies.CONFIRMATION_VARIABLE}={manage_policies.CONFIRMATION} "
     check([command.startswith(confirmed) for command in commands if "manage_policies" in command] == [False, True], "only the apply takes the confirmation")
     others = [command for command in commands if "manage_policies" not in command]
-    wanted = ("render_policy --boundary", "--iam", "--iam", "plan -target=aws_kms_key.data", "review-key-policy", "apply-key-policy", "record services-named")
+    wanted = ("render_policy --boundary", "--iam", "--iam", "plan -target=aws_kms_key.data", "review-key-policy", "apply-key-policy", "record parameters-named")
     check(len(others) == len(wanted) and all(words in command for words, command in zip(wanted, others, strict=True)), f"the order of the steps: {others}")
     check(all(f"`{command}`" in cutover_steps for command in others), f"each other command is the one of the cutover steps: {others}")
+
+
+def test_the_guide_lists_every_stage_and_records_the_newest_after_the_key_policy_update() -> None:
+    from scripts.infrastructure import data_key_cutover
+
+    text = (ROOT / "docs" / "terraform_state_migration.md").read_text(encoding="utf-8")
+    cutover_steps = text[text.index("## Data key cutover") : text.index("## Service encryption")]
+    rows = re.findall(r"^\| `([a-z-]+)` \|", cutover_steps, re.MULTILINE)
+    check(tuple(rows) == data_key_cutover.STAGES, f"the table has one row for each stage, in order: {rows}")
+    records = re.findall(r"data_key_cutover record ([a-z-]+)`", text)
+    check(records.count(data_key_cutover.STAGES[-1]) == 2, f"both places that apply the key policy update record its stage: {records}")
+    check("services-named" not in records, f"no step records a stage that this checkout's key policy update passes: {records}")
+
+
+def test_the_guide_moves_the_secrets_and_takes_them_back_with_commands_that_the_module_accepts() -> None:
+    from scripts.infrastructure import secret_metadata_apply
+
+    text = (ROOT / "docs" / "terraform_state_migration.md").read_text(encoding="utf-8")
+    section = text.split("\n### Parameter Store\n", 1)[1].split("\n### ", 1)[0]
+    confirmed = f"{secret_metadata_apply.CONFIRM_VARIABLE}={secret_metadata_apply.CONFIRM_VALUE} "
+    module = ".venv/bin/python -m scripts.infrastructure.secret_metadata_apply "
+    commands = [command for command in re.findall(r"`([^`]+)`", section) if module in command]
+    given = [secret_metadata_apply.command_line().parse_args(shlex.split(command.partition(module)[2])) for command in commands]
+    steps = [(item.command, item.aws_managed_key, bool(item.digest)) for item in given]
+    move = [("init", False, False), ("plan", False, False), ("apply", False, True), ("verify", False, False)]
+    back = [("plan", True, False), ("apply", True, True), ("verify", True, False)]
+    check(steps == [*move, *back], f"the move and the way back, each planned, applied and verified: {steps}")
+    check([command.startswith(confirmed) for command in commands] == [item.command == "apply" for item in given], "only an apply takes the confirmation")
+    order = [
+        section.find(words)
+        for words in ("steps 1 to 5", "host_session stop", "secret_metadata_apply plan", "secret_metadata_apply verify", "host_session start")
+    ]
+    check(-1 not in order and order == sorted(order), f"the key policy, the host off, the move, its check and the start: {order}")
+    check("keep every entry that `data_key_services` already has" in section, "the repeated IAM step keeps the services that are on the key")
+    managed = data_key.MANAGED_KEY
+    check(
+        section.count(f"export {data_key.VARIABLE}={managed}") == 2 and f"`key_id` is `{managed}` in this plan" in section, "the AWS managed key by its alias"
+    )
 
 
 # --- round 8, item 1: a storage apply is classified by the content of its saved plan, and the guard of each class runs whatever options are passed ---
@@ -2217,10 +2281,10 @@ def test_the_key_commands_need_the_administrator_profile(checkout: Path, capsys:
         capsys.readouterr()
 
 
-def test_the_four_stages_are_recorded_in_order(checkout: Path) -> None:
+def test_the_stages_are_recorded_in_order(checkout: Path) -> None:
     from scripts.infrastructure import data_key_cutover
 
-    check(data_key_cutover.STAGES == ("pre-key", "key", "roles-named", "services-named"), f"four stages: {data_key_cutover.STAGES}")
+    check(data_key_cutover.STAGES == ("pre-key", "key", "roles-named", "services-named", "parameters-named"), f"the stages: {data_key_cutover.STAGES}")
 
 
 def kms_key(root: Path, policy: str | None = FIRST_POLICY, key: str = KEY) -> None:
@@ -2267,6 +2331,7 @@ def terraform_with_states(
     storage_key: str = KEY,
     missing_host: bool = False,
     wrong_output: bool = False,
+    kinds: tuple[str, ...] = tuple(SERVICE_ROLES),
 ) -> None:
     """A terraform on PATH that prints the saved plan for show, the key output for output, and for state pull the storage state with the key of
     ``storage_policy`` or the IAM state with the roles ``roles`` (by name and ARN) and its output data_key_roles from ``uses`` (by role ARN)."""
@@ -2277,12 +2342,12 @@ def terraform_with_states(
             {"mode": "managed", "type": "aws_kms_key", "name": "data", "instances": [{"attributes": {"arn": storage_key, "policy": storage_policy}}]}
         ],
     }
-    extra = [arn for names in SERVICE_ARNS.values() for arn in names if arn not in KEY_ROLES and not (missing_host and "_ecs_host_" in arn)]
-    roles = [*roles, *extra]
+    named = dict.fromkeys(arn for kind in kinds for arn in SERVICE_ARNS[kind])
+    roles = [*roles, *(arn for arn in named if arn not in KEY_ROLES and not (missing_host and "_ecs_host_" in arn))]
     iam = {
         "version": 4,
         "outputs": {
-            "data_key_service_roles": {"value": {} if wrong_output else SERVICE_NAMES},
+            "data_key_service_roles": {"value": {} if wrong_output else {kind: SERVICE_NAMES[kind] for kind in kinds}},
             "data_key_roles": {"value": {role_name(arn): use for arn, use in (USES if uses is None else uses).items()}},
         },
         "resources": [
@@ -2314,7 +2379,7 @@ def terraform_with_states(
 POLICY_INPUTS = {**KEY_INPUTS, "data_key_roles_named": True, "key_admin_profile": None}
 
 
-def key_policy_update(before: str = FIRST_POLICY, after: str = SERVICES_POLICY, **changed: Any) -> dict[str, Any]:
+def key_policy_update(before: str = FIRST_POLICY, after: str = NEWEST_POLICY, **changed: Any) -> dict[str, Any]:
     """The targeted plan of the key policy update as the wrapper renders it for the project profile: not complete, its one change the key."""
     entry = {
         "address": KEY_ADDRESS,
@@ -2338,7 +2403,7 @@ def test_the_key_policy_update_that_names_the_roles_of_the_iam_state_passes(chec
     terraform_with_states(checkout, FIRST_POLICY, [*KEY_ROLES, ADMIN_ROLE])
     code, output = policy_review(checkout, key_policy_update(), capsys)
     check(code == 0, f"the in-place update adds exactly the reader and writer statements: exit {code}: {output}")
-    check(shown_policy(output) == json.loads(SERVICES_POLICY), f"the owner reads the key policy that the apply writes: {output}")
+    check(shown_policy(output) == json.loads(NEWEST_POLICY), f"the owner reads the key policy that the apply writes: {output}")
 
 
 KEY_POLICY_UPDATE_REFUSALS: dict[str, tuple[str | None, list[str], Callable[[], dict[str, Any]], str]] = {
@@ -2380,7 +2445,7 @@ KEY_POLICY_UPDATE_REFUSALS: dict[str, tuple[str | None, list[str], Callable[[], 
     "a-policy-outside-the-closed-form": (
         "key",
         KEY_ROLES,
-        lambda: key_policy_update(after=SERVICES_POLICY.replace('"Resource": "*"', '"Resource": Infinity', 1)),
+        lambda: key_policy_update(after=NEWEST_POLICY.replace('"Resource": "*"', '"Resource": Infinity', 1)),
         CLOSED_FORM,
     ),
     # Round 3: a first key policy beyond the approved key policy table stays beyond it when the update keeps it unchanged.
@@ -2404,7 +2469,7 @@ def test_the_key_policy_update_refuses_an_administrator_that_is_a_project_role(c
     approved(checkout, "state_migration/state_protection.json", "terraform_state_admin_principals", "role/example_project_mlflow_task_dev")
     terraform_with_states(checkout, FIRST_POLICY, KEY_ROLES)
     first = first_statements(administrator=WRITER_ROLE)
-    plan = key_policy_update(before=key_policy_of(first), after=key_policy_of([*first, *role_statements(), *service_statements()]))
+    plan = key_policy_update(before=key_policy_of(first), after=key_policy_of([*first, *role_statements(), *service_statements(), *parameter_statements()]))
     plan["variables"]["terraform_state_admin_principals"] = {"value": ["role/example_project_mlflow_task_dev"]}
     code, output = policy_review(checkout, plan, capsys)
     check(code == 2 and "separate identities" in output, f"an administrator that is a writer role is refused: exit {code}: {output}")
@@ -2423,7 +2488,7 @@ def test_the_key_policy_update_refuses_an_administrator_that_is_a_project_role_o
     approved(checkout, "state_migration/state_protection.json", "terraform_state_admin_principals", principal)
     terraform_with_states(checkout, FIRST_POLICY, KEY_ROLES)
     first = first_statements(administrator=f"arn:aws:iam::{ACCOUNT}:{principal}")
-    plan = key_policy_update(before=key_policy_of(first), after=key_policy_of([*first, *role_statements(), *service_statements()]))
+    plan = key_policy_update(before=key_policy_of(first), after=key_policy_of([*first, *role_statements(), *service_statements(), *parameter_statements()]))
     plan["variables"]["terraform_state_admin_principals"] = {"value": [principal]}
     code, output = policy_review(checkout, plan, capsys)
     check(code == 2 and "separate identities" in output, f"an administrator that is {principal} is refused: exit {code}: {output}")
@@ -2485,7 +2550,7 @@ def test_the_documents_of_the_refused_key_policy_updates_pass_without_their_faul
     recorded(checkout, "key")
     terraform_with_states(checkout, FIRST_POLICY, KEY_ROLES)
     code, output = policy_review(checkout, make(), capsys)
-    check(code == 0 and shown_policy(output) == json.loads(SERVICES_POLICY), f"the unchanged document passes: exit {code}: {output}")
+    check(code == 0 and shown_policy(output) == json.loads(NEWEST_POLICY), f"the unchanged document passes: exit {code}: {output}")
 
 
 @pytest.mark.parametrize("name", KEY_POLICY_UPDATE_REFUSALS)
@@ -2497,7 +2562,7 @@ def test_the_key_policy_update_is_refused_unless_it_names_existing_roles_only(ch
     check(code == 2 and words in output, f"{name} is refused: exit {code}: {output}")
 
 
-@pytest.mark.parametrize(("stage", "passes"), [("key", False), ("roles-named", True), ("services-named", True)])
+@pytest.mark.parametrize(("stage", "passes"), [("key", False), ("roles-named", True), ("services-named", True), ("parameters-named", True)])
 def test_the_write_denies_come_only_after_the_roles_are_named(checkout: Path, capsys: pytest.CaptureFixture[str], stage: str, passes: bool) -> None:
     recorded(checkout, stage)
     code, output = cutover(checkout, ["check-apply", saved(checkout, enforcing())], capsys)
@@ -2533,7 +2598,7 @@ def test_the_stage_roles_named_follows_only_the_stage_key(checkout: Path, capsys
     )
 
 
-@pytest.mark.parametrize("stage", ["key", "roles-named", "services-named"])
+@pytest.mark.parametrize("stage", ["key", "roles-named", "services-named", "parameters-named"])
 def test_the_logging_migration_stays_admitted_from_the_stage_key(checkout: Path, capsys: pytest.CaptureFixture[str], stage: str) -> None:
     recorded(checkout, stage)
     code, output = check_logging_plan(checkout, document(MOVE), capsys)
@@ -2552,8 +2617,8 @@ def named_policy(readers: list[str], writers: list[str]) -> str:
     return key_policy_of(first_statements() + role_statements(readers, writers))
 
 
-def services_policy(readers: list[str], writers: list[str]) -> str:
-    return key_policy_of(first_statements() + role_statements(readers, writers) + service_statements())
+def newest_policy(readers: list[str], writers: list[str]) -> str:
+    return key_policy_of(first_statements() + role_statements(readers, writers) + service_statements() + parameter_statements())
 
 
 EXACT_POLICY = named_policy(COMMITTED_READERS, COMMITTED_WRITERS)
@@ -2562,30 +2627,30 @@ EXACT_POLICY = named_policy(COMMITTED_READERS, COMMITTED_WRITERS)
 def test_the_key_policy_update_that_names_exactly_the_roles_of_the_iam_state_passes(checkout: Path, capsys: pytest.CaptureFixture[str]) -> None:
     recorded(checkout, "key")
     terraform_with_states(checkout, FIRST_POLICY, ROLES, TWO_WRITERS)
-    code, output = policy_review(checkout, key_policy_update(after=SERVICES_POLICY), capsys)
-    check(code == 0 and shown_policy(output) == json.loads(SERVICES_POLICY), f"the role sets of the IAM state pass: exit {code}: {output}")
+    code, output = policy_review(checkout, key_policy_update(after=NEWEST_POLICY), capsys)
+    check(code == 0 and shown_policy(output) == json.loads(NEWEST_POLICY), f"the role sets of the IAM state pass: exit {code}: {output}")
 
 
 ROLE_SET_REFUSALS: dict[str, tuple[Callable[[], dict[str, Any]], str]] = {
     "the-reader-and-writer-sets-swapped": (
-        lambda: key_policy_update(after=services_policy(COMMITTED_WRITERS, COMMITTED_READERS)),
+        lambda: key_policy_update(after=newest_policy(COMMITTED_WRITERS, COMMITTED_READERS)),
         RENDERED,
     ),
-    "a-reader-named-twice": (lambda: key_policy_update(after=services_policy([*COMMITTED_READERS, READER_ROLE], COMMITTED_WRITERS)), RENDERED),
+    "a-reader-named-twice": (lambda: key_policy_update(after=newest_policy([*COMMITTED_READERS, READER_ROLE], COMMITTED_WRITERS)), RENDERED),
     "a-writer-named-twice-in-place-of-another": (
-        lambda: key_policy_update(after=services_policy(COMMITTED_READERS, [WRITER_ROLE if role == SECOND_WRITER else role for role in COMMITTED_WRITERS])),
+        lambda: key_policy_update(after=newest_policy(COMMITTED_READERS, [WRITER_ROLE if role == SECOND_WRITER else role for role in COMMITTED_WRITERS])),
         RENDERED,
     ),
     "a-writer-of-the-iam-state-left-out": (
-        lambda: key_policy_update(after=services_policy(COMMITTED_READERS, minus(COMMITTED_WRITERS, SECOND_WRITER))),
+        lambda: key_policy_update(after=newest_policy(COMMITTED_READERS, minus(COMMITTED_WRITERS, SECOND_WRITER))),
         RENDERED,
     ),
     "a-writer-named-as-a-reader-too": (
-        lambda: key_policy_update(after=services_policy([*COMMITTED_READERS, WRITER_ROLE], COMMITTED_WRITERS)),
+        lambda: key_policy_update(after=newest_policy([*COMMITTED_READERS, WRITER_ROLE], COMMITTED_WRITERS)),
         RENDERED,
     ),
     "a-role-of-the-iam-state-without-data-bucket-access": (
-        lambda: key_policy_update(after=services_policy([*COMMITTED_READERS, ADMIN_ROLE], COMMITTED_WRITERS)),
+        lambda: key_policy_update(after=newest_policy([*COMMITTED_READERS, ADMIN_ROLE], COMMITTED_WRITERS)),
         RENDERED,
     ),
 }
@@ -2619,7 +2684,7 @@ def test_the_key_policy_update_needs_an_iam_state_with_every_key_grant(checkout:
     roles, uses, words = IAM_STATE_REFUSALS[name]
     recorded(checkout, "key")
     terraform_with_states(checkout, FIRST_POLICY, roles, uses)
-    code, output = policy_review(checkout, key_policy_update(after=SERVICES_POLICY), capsys)
+    code, output = policy_review(checkout, key_policy_update(after=NEWEST_POLICY), capsys)
     check(code == 2 and words in output, f"{name} is refused: exit {code}: {output}")
 
 
@@ -2628,16 +2693,16 @@ def test_the_key_policy_update_names_no_role_of_another_account(checkout: Path, 
     recorded(checkout, "key")
     terraform_with_states(checkout, FIRST_POLICY, [*minus(KEY_ROLES, SECOND_WRITER), foreign, ADMIN_ROLE], TWO_WRITERS)
     writers = [foreign if role == SECOND_WRITER else role for role in COMMITTED_WRITERS]
-    code, output = policy_review(checkout, key_policy_update(after=services_policy(COMMITTED_READERS, writers)), capsys)
+    code, output = policy_review(checkout, key_policy_update(after=newest_policy(COMMITTED_READERS, writers)), capsys)
     check(code == 2 and "does not hold once" in output, f"a role of another account is refused even when the plan names it: exit {code}: {output}")
 
 
 OTHER_KEY_ID = OTHER_KEY.rsplit("/", 1)[1]
 KEY_IDENTITY_REFUSALS: dict[str, tuple[str, Callable[[], dict[str, Any]]]] = {
-    "a-plan-of-another-key-than-the-record": (OTHER_KEY, lambda: key_policy_update(after=SERVICES_POLICY)),
+    "a-plan-of-another-key-than-the-record": (OTHER_KEY, lambda: key_policy_update(after=NEWEST_POLICY)),
     "a-key-whose-id-is-not-the-id-of-the-recorded-key": (
         KEY,
-        lambda: edited_key(key_policy_update(after=SERVICES_POLICY), id=OTHER_KEY_ID, key_id=OTHER_KEY_ID),
+        lambda: edited_key(key_policy_update(after=NEWEST_POLICY), id=OTHER_KEY_ID, key_id=OTHER_KEY_ID),
     ),
 }
 
@@ -2690,11 +2755,11 @@ POLICY_PLAN_RECORD = Path("plans/state_migration/data_key_policy_plan.json")
 def test_the_key_policy_update_is_reviewed_and_applied_through_its_own_entry_point(checkout: Path, capsys: pytest.CaptureFixture[str]) -> None:
     recorded(checkout, "key")
     terraform_with_states(checkout, FIRST_POLICY, ROLES, TWO_WRITERS)
-    path = saved(checkout, key_policy_update(after=SERVICES_POLICY))
+    path = saved(checkout, key_policy_update(after=NEWEST_POLICY))
     code, output = cutover(checkout, ["check-key-policy-plan", path], capsys)
     digest = hashlib.sha256(Path(path).read_bytes()).hexdigest()
     check(
-        code == 0 and shown_policy(output) == json.loads(SERVICES_POLICY) and digest in output,
+        code == 0 and shown_policy(output) == json.loads(NEWEST_POLICY) and digest in output,
         f"the review prints the policy and digest: exit {code}: {output}",
     )
     check(json.loads((checkout / POLICY_PLAN_RECORD).read_text(encoding="utf-8"))["sha256"] == digest, "the review records the digest of the file")
@@ -2706,12 +2771,12 @@ def test_the_key_policy_update_is_reviewed_and_applied_through_its_own_entry_poi
 def test_the_key_policy_apply_applies_only_the_reviewed_file(checkout: Path, capsys: pytest.CaptureFixture[str]) -> None:
     recorded(checkout, "key")
     terraform_with_states(checkout, FIRST_POLICY, ROLES, TWO_WRITERS)
-    path = saved(checkout, key_policy_update(after=SERVICES_POLICY))
+    path = saved(checkout, key_policy_update(after=NEWEST_POLICY))
     code, output = cutover(checkout, ["apply-key-policy", path], capsys)
     check(code == 2 and "no reviewed key policy plan" in output, f"an apply without a review is refused: exit {code}: {output}")
     code, output = cutover(checkout, ["check-key-policy-plan", path], capsys)
     check(code == 0, f"the review passes: exit {code}: {output}")
-    other = saved(checkout, key_policy_update(after=services_policy(COMMITTED_READERS, COMMITTED_WRITERS[::-1])))
+    other = saved(checkout, key_policy_update(after=newest_policy(COMMITTED_READERS, COMMITTED_WRITERS[::-1])))
     code, output = cutover(checkout, ["apply-key-policy", other], capsys)
     check(code == 2 and "not the reviewed file" in output and applied(checkout) == [], f"other bytes are refused: exit {code}: {output}")
     code, output = cutover(checkout, ["check-key-plan", "--admin-profile", ADMIN, path], capsys)
@@ -2725,7 +2790,7 @@ def test_the_key_policy_apply_applies_only_the_reviewed_file(checkout: Path, cap
 def test_the_storage_apply_updates_no_key_policy(checkout: Path, capsys: pytest.CaptureFixture[str], reader: str | None) -> None:
     recorded(checkout, "key")
     terraform_with_states(checkout, FIRST_POLICY, ROLES, TWO_WRITERS)
-    plan = {**key_policy_update(after=SERVICES_POLICY), "complete": True}
+    plan = {**key_policy_update(after=NEWEST_POLICY), "complete": True}
     code, output = apply_check(checkout, plan, capsys, reader)
     check(code == 2 and "review-key-policy" in output and "key policy of the saved plan" not in output, f"the storage apply is refused: exit {code}: {output}")
 
@@ -2738,9 +2803,9 @@ def with_logging_migration(plan: dict[str, Any]) -> dict[str, Any]:
 def test_neither_guard_admits_the_key_policy_update_with_the_logging_migration(checkout: Path, capsys: pytest.CaptureFixture[str]) -> None:
     recorded(checkout, "key")
     terraform_with_states(checkout, FIRST_POLICY, ROLES, TWO_WRITERS)
-    code, output = policy_review(checkout, with_logging_migration(key_policy_update(after=SERVICES_POLICY)), capsys)
+    code, output = policy_review(checkout, with_logging_migration(key_policy_update(after=NEWEST_POLICY)), capsys)
     check(code == 2 and "aws_s3_bucket_logging" in output, f"the key policy entry point refuses the logging changes: exit {code}: {output}")
-    code, output = apply_check(checkout, {**with_logging_migration(key_policy_update(after=SERVICES_POLICY)), "complete": True}, capsys, READER)
+    code, output = apply_check(checkout, {**with_logging_migration(key_policy_update(after=NEWEST_POLICY)), "complete": True}, capsys, READER)
     check(code == 2 and "review-key-policy" in output, f"the logging apply refuses the key policy change: exit {code}: {output}")
 
 
@@ -2847,7 +2912,9 @@ def test_the_key_policy_update_refuses_a_committed_lakehouse_role_as_administrat
     terraform_with_states(checkout, FIRST_POLICY, [*readers, *writers], uses_of(readers, writers))
     first = first_statements(administrator=f"arn:aws:iam::{ACCOUNT}:{principal}")
     plan = with_inputs(
-        key_policy_update(before=key_policy_of(first), after=key_policy_of([*first, *role_statements(readers, writers), *service_statements()])),
+        key_policy_update(
+            before=key_policy_of(first), after=key_policy_of([*first, *role_statements(readers, writers), *service_statements(), *parameter_statements()])
+        ),
         **OTHER_LAKEHOUSE,
     )
     plan["variables"]["terraform_state_admin_principals"] = {"value": [principal]}
@@ -2884,32 +2951,32 @@ GH_CODE_STAGING = f"arn:aws:iam::{ACCOUNT}:role/example_project_gh_code_staging_
 # Each case: the values of the plan's inputs, the defaults that the plan declares for them, the key policy that such a checkout plans and the words of the
 # refusal (None: the plan passes, because its key policy is the rendered one).
 INPUTS_OF_ANOTHER_CHECKOUT: dict[str, tuple[dict[str, Any], dict[str, Any], str, str | None]] = {
-    "other-lakehouse-roles": (OTHER_LAKEHOUSE, OTHER_LAKEHOUSE, services_policy(renamed(COMMITTED_READERS), renamed(COMMITTED_WRITERS)), RENDERED),
+    "other-lakehouse-roles": (OTHER_LAKEHOUSE, OTHER_LAKEHOUSE, newest_policy(renamed(COMMITTED_READERS), renamed(COMMITTED_WRITERS)), RENDERED),
     "the-plan-role-switch-on": (
         {"github_oidc_plan_role_enabled": True},
         {"github_oidc_plan_role_enabled": True},
-        services_policy(COMMITTED_READERS, [*COMMITTED_WRITERS, PLAN_ROLE]),
+        newest_policy(COMMITTED_READERS, [*COMMITTED_WRITERS, PLAN_ROLE]),
         RENDERED,
     ),
     "the-delivery-switch-off": (
         {"github_oidc_enabled": False},
         {"github_oidc_enabled": False},
-        services_policy(COMMITTED_READERS, minus(COMMITTED_WRITERS, GH_CODE_STAGING)),
+        newest_policy(COMMITTED_READERS, minus(COMMITTED_WRITERS, GH_CODE_STAGING)),
         RENDERED,
     ),
     # A switch value that switches nothing leaves the rendered key policy.
-    "a-switch-of-another-type": ({"github_oidc_enabled": 1}, {"github_oidc_enabled": True}, SERVICES_POLICY, None),
+    "a-switch-of-another-type": ({"github_oidc_enabled": 1}, {"github_oidc_enabled": True}, NEWEST_POLICY, None),
     # The committed names as values beside another checkout's declared defaults: verify_plan_variables refuses a value other than its declared default.
     "a-declared-default-of-another-checkout": (
         {"lakehouse_reader_role_name": LAKEHOUSE_READER, "lakehouse_writer_role_name": LAKEHOUSE_WRITER},
         OTHER_LAKEHOUSE,
-        SERVICES_POLICY,
+        NEWEST_POLICY,
         "committed default",
     ),
     "the-declared-defaults-of-this-checkout": (
         {"lakehouse_reader_role_name": LAKEHOUSE_READER, "lakehouse_writer_role_name": LAKEHOUSE_WRITER},
         {"lakehouse_reader_role_name": LAKEHOUSE_READER, "lakehouse_writer_role_name": LAKEHOUSE_WRITER},
-        SERVICES_POLICY,
+        NEWEST_POLICY,
         None,
     ),
 }
@@ -2950,7 +3017,7 @@ def test_the_key_policy_update_refuses_an_iam_state_other_than_the_committed_rol
     readers, writers, words = IAM_STATES_OTHER_THAN_THE_TABLE[name]
     recorded(checkout, "key")
     terraform_with_states(checkout, FIRST_POLICY, [*readers, *writers], uses_of(readers, writers))
-    plan = key_policy_update(after=services_policy(readers, writers))
+    plan = key_policy_update(after=newest_policy(readers, writers))
     code, output = policy_review(checkout, plan, capsys)
     check(code == 2 and words in output, f"{name}: the update is refused: exit {code}: {output}")
 
@@ -2970,7 +3037,7 @@ def test_the_iam_state_of_the_committed_role_table_passes_the_update_and_the_rec
     readers, writers = COMMITTED_READERS, COMMITTED_WRITERS
     recorded(checkout, "key")
     terraform_with_states(checkout, FIRST_POLICY, [*readers, *writers], uses_of(readers, writers))
-    code, output = policy_review(checkout, key_policy_update(after=services_policy(readers, writers)), capsys)
+    code, output = policy_review(checkout, key_policy_update(after=newest_policy(readers, writers)), capsys)
     check(code == 0, f"the update passes with the committed roles: exit {code}: {output}")
     live = named_policy(readers, writers)
     terraform_with_states(checkout, live, [*readers, *writers], uses_of(readers, writers))
@@ -3097,8 +3164,8 @@ def test_the_key_policy_update_passes_with_no_terraform_file(
     tables_only(monkeypatch, tmp_path_factory)
     recorded(checkout, "key")
     terraform_with_states(checkout, FIRST_POLICY, ROLES, TWO_WRITERS)
-    code, output = policy_review(checkout, key_policy_update(after=SERVICES_POLICY), capsys)
-    check(code == 0 and shown_policy(output) == json.loads(SERVICES_POLICY), f"the key policy update passes from the two tables alone: exit {code}: {output}")
+    code, output = policy_review(checkout, key_policy_update(after=NEWEST_POLICY), capsys)
+    check(code == 0 and shown_policy(output) == json.loads(NEWEST_POLICY), f"the key policy update passes from the two tables alone: exit {code}: {output}")
 
 
 def test_the_stage_roles_named_is_recorded_with_no_terraform_file(
@@ -3165,6 +3232,7 @@ RENDERER_FIXTURES: dict[str, tuple[str, tuple[str, ...], str]] = {
     "key": ("key", (READER,), FIRST_POLICY),
     "roles-named": ("roles-named", (READER,), NAMED_POLICY),
     "services-named": ("services-named", (READER,), SERVICES_POLICY),
+    "parameters-named": ("parameters-named", (READER,), NEWEST_POLICY),
     "key-without-an-administrator": ("key", (), key_policy_of(first_statements_without_an_administrator())),
     "roles-named-without-an-administrator": ("roles-named", (), key_policy_of(first_statements_without_an_administrator() + role_statements())),
 }
@@ -3277,17 +3345,40 @@ def test_a_key_policy_table_outside_its_shape_stops_the_review(
     check(not (checkout / PLAN_RECORD).exists(), "a refused plan is not recorded as reviewed")
 
 
-@pytest.mark.parametrize("stage,before", ids=["key", "roles-named"], argvalues=[("key", FIRST_POLICY), ("roles-named", NAMED_POLICY)])
+@pytest.mark.parametrize(
+    "stage,before",
+    ids=["key", "roles-named", "services-named"],
+    argvalues=[("key", FIRST_POLICY), ("roles-named", NAMED_POLICY), ("services-named", SERVICES_POLICY)],
+)
 def test_service_update(checkout: Path, capsys: pytest.CaptureFixture[str], stage: str, before: str) -> None:
     recorded(checkout, stage)
     terraform_with_states(checkout, before, KEY_ROLES)
     code, output = policy_review(checkout, key_policy_update(before), capsys)
-    check(code == 0 and shown_policy(output) == json.loads(SERVICES_POLICY), output)
+    check(code == 0 and shown_policy(output) == json.loads(NEWEST_POLICY), output)
 
 
-@pytest.mark.parametrize("fault", ["old", "before", "missing", "wide", "region", "source", "mixed", "scaling", "extra", "latest"])
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "old",
+        "before",
+        "missing",
+        "wide",
+        "region",
+        "source",
+        "mixed",
+        "scaling",
+        "extra",
+        "latest",
+        "no-parameters",
+        "all-parameters",
+        "another-folder",
+        "parameter-account",
+        "reader-encrypts",
+    ],
+)
 def test_service_update_refusal(checkout: Path, capsys: pytest.CaptureFixture[str], fault: str) -> None:
-    recorded(checkout, "services-named" if fault == "latest" else "key")
+    recorded(checkout, "parameters-named" if fault == "latest" else "key")
     terraform_with_states(checkout, FIRST_POLICY, KEY_ROLES)
     rows = service_statements()
     if fault == "old":
@@ -3306,9 +3397,19 @@ def test_service_update_refusal(checkout: Path, capsys: pytest.CaptureFixture[st
         rows[0]["Principal"]["AWS"] = [*rows[0]["Principal"]["AWS"], USER_ARN]
     if fault == "extra":
         rows.append({**rows[0], "Sid": "Extra"})
-    code, output = policy_review(
-        checkout, key_policy_update(NAMED_POLICY if fault == "before" else FIRST_POLICY, key_policy_of(first_statements() + role_statements() + rows)), capsys
-    )
+    parameters = parameter_statements()
+    if fault == "no-parameters":
+        parameters.clear()
+    if fault == "all-parameters":
+        del parameters[0]["Condition"]["ArnLike"]
+    if fault == "another-folder":
+        parameters[1]["Condition"]["ArnLike"]["kms:EncryptionContext:PARAMETER_ARN"] = f"arn:aws:ssm:us-west-2:{ACCOUNT}:parameter/*"
+    if fault == "parameter-account":
+        del parameters[1]["Condition"]["StringEquals"]["kms:CallerAccount"]
+    if fault == "reader-encrypts":
+        parameters[0]["Action"].append("kms:Encrypt")
+    after = key_policy_of(first_statements() + role_statements() + rows + parameters)
+    code, output = policy_review(checkout, key_policy_update(NAMED_POLICY if fault == "before" else FIRST_POLICY, after), capsys)
     check(code == 2 and ("stage" if fault == "latest" else RENDERED) in output, output)
 
 
@@ -3317,18 +3418,31 @@ def test_service_in_first_policy(checkout: Path, capsys: pytest.CaptureFixture[s
     check(code == 2 and RENDERED in output, output)
 
 
+@pytest.mark.parametrize("stage", ["services-named", "parameters-named"])
 @pytest.mark.parametrize("fault", ["none", "state", "live", "role", "output", "old"])
-def test_service_record(checkout: Path, capsys: pytest.CaptureFixture[str], fault: str) -> None:
+def test_service_record(checkout: Path, capsys: pytest.CaptureFixture[str], fault: str, stage: str) -> None:
     recorded(checkout, "key")
-    wider = key_policy_of(first_statements() + role_statements() + service_statements() + [{**first_statements()[0], "Sid": "Extra"}])
-    policy = NAMED_POLICY if fault == "old" else SERVICES_POLICY
+    wanted, older = (SERVICES_POLICY, NAMED_POLICY) if stage == "services-named" else (NEWEST_POLICY, SERVICES_POLICY)
+    wider = key_policy_of([*json.loads(wanted)["Statement"], {**first_statements()[0], "Sid": "Extra"}])
+    policy = older if fault == "old" else wanted
     terraform_with_states(checkout, wider if fault == "state" else policy, KEY_ROLES, missing_host=fault == "role", wrong_output=fault == "output")
     kms_key(checkout, wider if fault == "live" else policy)
-    code, output = cutover(checkout, ["record", "services-named"], capsys)
+    code, output = cutover(checkout, ["record", stage], capsys)
     if fault == "none":
-        check(code == 0 and held(checkout)["stage"] == "services-named", output)
+        check(code == 0 and held(checkout)["stage"] == stage, output)
     else:
         check(code == 2 and held(checkout)["stage"] == "key" and ("IAM state" if fault in ("role", "output") else RENDERED) in output, output)
+
+
+# An IAM state from before the parameter role lists existed: its output names the three service kinds, and the roles that only use a parameter may be missing.
+@pytest.mark.parametrize(("stage", "passes"), [("services-named", True), ("parameters-named", False)])
+def test_each_stage_needs_only_the_roles_that_its_statements_name(checkout: Path, capsys: pytest.CaptureFixture[str], stage: str, passes: bool) -> None:
+    recorded(checkout, "key")
+    policy = SERVICES_POLICY if stage == "services-named" else NEWEST_POLICY
+    terraform_with_states(checkout, policy, KEY_ROLES, kinds=("volume_role", "log_role", "alert_publisher_role"))
+    kms_key(checkout, policy)
+    code, output = cutover(checkout, ["record", stage], capsys)
+    check((code == 0) is passes and (passes or "IAM state" in output), f"{stage} with an IAM state without the parameter roles: exit {code}: {output}")
 
 
 @pytest.mark.parametrize("site", ["first", "update", "record"])
@@ -3338,7 +3452,7 @@ def test_service_administrator(checkout: Path, capsys: pytest.CaptureFixture[str
     recorded(checkout, "pre-key" if site == "first" else "key")
     other_administrator(principal, f"arn:aws:sts::{ACCOUNT}:assumed-role/{name}/owner")(checkout)
     first = first_statements(administrator=f"arn:aws:iam::{ACCOUNT}:{principal}")
-    policy = key_policy_of(first + role_statements() + (service_statements() if site == "update" else []))
+    policy = key_policy_of(first + role_statements() + ([*service_statements(), *parameter_statements()] if site == "update" else []))
     if site == "first":
         code, output = cutover(checkout, ["check-key-plan", "--admin-profile", ADMIN, saved(checkout, administrator_key_plan(principal)())], capsys)
     else:
@@ -3353,17 +3467,19 @@ def test_service_administrator(checkout: Path, capsys: pytest.CaptureFixture[str
     check(code == 2 and "separate identities" in output, output)
 
 
-@pytest.mark.parametrize("fault", ["mixed", "service", "role", "order", "repeat", "size"])
+@pytest.mark.parametrize("fault", ["mixed", "service", "role", "parameter", "order", "repeat", "size"])
 def test_service_loader(tmp_path: Path, fault: str) -> None:
     from scripts.infrastructure import data_key_policy as policy
 
     def edit(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if fault == "mixed":
-            rows[-1]["principal"].append("project_user")
+            rows[-3]["principal"].append("project_user")
         if fault == "service":
-            rows[-1]["condition"] = "none"
+            rows[-3]["condition"] = "none"
         if fault == "role":
             rows[4]["condition"] = "none"
+        if fault == "parameter":
+            rows[-2]["condition"] = "through_s3"
         if fault == "order":
             rows.reverse()
         if fault == "size":
@@ -3380,7 +3496,7 @@ def test_service_loader(tmp_path: Path, fault: str) -> None:
         policy.render(policy.load(root), policy.Facts(**policy.GOLDEN_STORAGE, administrators=()), "key")
 
 
-@pytest.mark.parametrize("stage", [None, "pre-key", "key", "roles-named", "services-named"])
+@pytest.mark.parametrize("stage", [None, "pre-key", "key", "roles-named", "services-named", "parameters-named"])
 def test_service_inputs(checkout: Path, stage: str | None, monkeypatch: pytest.MonkeyPatch) -> None:
     from scripts.infrastructure import render_project_config as config
 
@@ -3392,7 +3508,7 @@ def test_service_inputs(checkout: Path, stage: str | None, monkeypatch: pytest.M
     check(inputs["data_key_services"] == ["budget_alerts", "host_root"], "a render with the stand-in key needs no record")
     with pytest.raises(config.ConfigurationError, match="once among host_root, budget_alerts"):
         config.derive_environment_inputs({**preparation, "data_key_services": ["logs"]}, iam, config.stand_in_data_key)
-    if stage == "services-named":
+    if stage in ("services-named", "parameters-named"):
         inputs = config.derive_environment_inputs(preparation, iam, lambda _: KEY)
         check(inputs["data_key_services"] == ["budget_alerts", "host_root"], "Terraform orders sets of strings")
         with pytest.raises(config.ConfigurationError):
@@ -3443,7 +3559,7 @@ def test_a_writer_stack_that_carries_the_key_is_not_applied_before_the_roles_are
 
 
 @pytest.mark.parametrize("stack", ["jobs", "services"])
-@pytest.mark.parametrize("stage", ["roles-named", "services-named"])
+@pytest.mark.parametrize("stage", ["roles-named", "services-named", "parameters-named"])
 def test_a_writer_stack_that_carries_the_recorded_key_is_applied_once_the_roles_are_named(
     checkout: Path, capsys: pytest.CaptureFixture[str], stack: str, stage: str
 ) -> None:

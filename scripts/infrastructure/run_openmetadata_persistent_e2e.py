@@ -29,6 +29,7 @@ from scripts.infrastructure.openmetadata_bootstrap import ADMIN_EMAIL
 ROOT = Path(__file__).resolve().parents[2]
 ADMIN_VALUE = "Synthetic-Admin-1!"
 FACTORY_VALUE = "admin"
+DATA_KEY = "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-0000-0000-000000000000"
 PARAMETERS = {
     "lineage": "/example/openmetadata_bot_lineage",
     "ingestion": "/example/openmetadata_bot_ingestion",
@@ -67,6 +68,7 @@ class FakeParameterStore:
         if self.fail_put:
             raise PermissionError("AccessDeniedException")
         require(kwargs.get("Type") == "SecureString" and kwargs.get("Overwrite") is True, "a token parameter must be a SecureString written with overwrite")
+        require(kwargs.get("KeyId") == DATA_KEY, "a token parameter must be written with the data key")
         self.values[kwargs["Name"]] = kwargs["Value"]
         self.writes.append((kwargs["Name"], hashlib.sha256(kwargs["Value"].encode()).hexdigest(), True))
         return {"Version": len(self.writes)}
@@ -298,7 +300,13 @@ def open_metadata() -> Iterator[tuple[FakeServer, str]]:
 
 
 def environment(base: str, **changes: str | None) -> dict[str, str]:
-    values = {"OM_API": base, "OM_ADMIN_PASSWORD": ADMIN_VALUE, "OM_BOT_PARAMETERS": json.dumps(PARAMETERS), "AWS_REGION": "us-west-2"}
+    values = {
+        "OM_API": base,
+        "OM_ADMIN_PASSWORD": ADMIN_VALUE,
+        "OM_BOT_PARAMETERS": json.dumps(PARAMETERS),
+        "AWS_REGION": "us-west-2",
+        "DATA_KEY_ARN": DATA_KEY,
+    }
     for name, value in changes.items():
         if value is None:
             values.pop(name, None)
@@ -394,6 +402,8 @@ def refused_configuration_changes_nothing() -> None:
             "removed caller": environment(base, OM_BOT_PARAMETERS=json.dumps({**PARAMETERS, "comparison": "/example/x"})),
             "missing caller": environment(base, OM_BOT_PARAMETERS=json.dumps({"lineage": PARAMETERS["lineage"]})),
             "shared parameter": environment(base, OM_BOT_PARAMETERS=json.dumps({**PARAMETERS, "ingestion": PARAMETERS["lineage"]})),
+            "no data key": environment(base, DATA_KEY_ARN=None),
+            "a stack without the data key": environment(base, DATA_KEY_ARN="-"),
             "relative parameter": environment(base, OM_BOT_PARAMETERS=json.dumps({**PARAMETERS, "lineage": "lineage"})),
         }
         for name, env in cases.items():

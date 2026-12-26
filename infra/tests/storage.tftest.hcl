@@ -1444,8 +1444,8 @@ run "the_key_policy_with_the_roles_named_is_the_rendered_one_with_no_administrat
   }
 
   assert {
-    condition     = jsondecode(aws_kms_key.data[0].policy) == jsondecode(file("tests/data_key_policy_services_named.golden.json")).no_administrator
-    error_message = "The planned key policy with the roles named is the rendered one (no_administrator in infra/tests/data_key_policy_services_named.golden.json): the HCL loop of infra/kms.tf and scripts/infrastructure/data_key_policy.py write the same document."
+    condition     = jsondecode(aws_kms_key.data[0].policy) == jsondecode(file("tests/data_key_policy_parameters_named.golden.json")).no_administrator
+    error_message = "The planned key policy with the roles named is the rendered one (no_administrator in infra/tests/data_key_policy_parameters_named.golden.json): the HCL loop of infra/kms.tf and scripts/infrastructure/data_key_policy.py write the same document."
   }
 }
 
@@ -1458,8 +1458,8 @@ run "the_key_policy_with_the_roles_named_is_the_rendered_one_with_one_administra
   }
 
   assert {
-    condition     = jsondecode(aws_kms_key.data[0].policy) == jsondecode(file("tests/data_key_policy_services_named.golden.json")).one_administrator
-    error_message = "The planned key policy with the roles named is the rendered one (one_administrator in infra/tests/data_key_policy_services_named.golden.json): the HCL loop of infra/kms.tf and scripts/infrastructure/data_key_policy.py write the same document."
+    condition     = jsondecode(aws_kms_key.data[0].policy) == jsondecode(file("tests/data_key_policy_parameters_named.golden.json")).one_administrator
+    error_message = "The planned key policy with the roles named is the rendered one (one_administrator in infra/tests/data_key_policy_parameters_named.golden.json): the HCL loop of infra/kms.tf and scripts/infrastructure/data_key_policy.py write the same document."
   }
 }
 
@@ -1472,8 +1472,8 @@ run "the_key_policy_with_the_roles_named_is_the_rendered_one_with_two_administra
   }
 
   assert {
-    condition     = jsondecode(aws_kms_key.data[0].policy) == jsondecode(file("tests/data_key_policy_services_named.golden.json")).two_administrators
-    error_message = "The planned key policy with the roles named is the rendered one (two_administrators in infra/tests/data_key_policy_services_named.golden.json): the HCL loop of infra/kms.tf and scripts/infrastructure/data_key_policy.py write the same document."
+    condition     = jsondecode(aws_kms_key.data[0].policy) == jsondecode(file("tests/data_key_policy_parameters_named.golden.json")).two_administrators
+    error_message = "The planned key policy with the roles named is the rendered one (two_administrators in infra/tests/data_key_policy_parameters_named.golden.json): the HCL loop of infra/kms.tf and scripts/infrastructure/data_key_policy.py write the same document."
   }
 }
 
@@ -1488,8 +1488,8 @@ run "delivery_switch_inputs_of_another_checkout_switch_no_role_of_the_key_policy
   }
 
   assert {
-    condition     = jsondecode(aws_kms_key.data[0].policy) == jsondecode(file("tests/data_key_policy_services_named.golden.json")).no_administrator
-    error_message = "The planned key policy with the roles named is the rendered one (no_administrator in infra/tests/data_key_policy_services_named.golden.json): the HCL loop of infra/kms.tf and scripts/infrastructure/data_key_policy.py write the same document."
+    condition     = jsondecode(aws_kms_key.data[0].policy) == jsondecode(file("tests/data_key_policy_parameters_named.golden.json")).no_administrator
+    error_message = "The planned key policy with the roles named is the rendered one (no_administrator in infra/tests/data_key_policy_parameters_named.golden.json): the HCL loop of infra/kms.tf and scripts/infrastructure/data_key_policy.py write the same document."
   }
 }
 

@@ -17,7 +17,7 @@ Run from the repository root:
 stopped part way may have made the logging setting already, so a plan without the reader would remove it. The reader stays no approval, and the apply of the
 logging changes still needs ``--access-logging``. ``resolve`` refuses a different reader than the approved one and a record that belongs to another bucket or
 account. ``check-plan`` is the owner sheet's check of the saved plan and ``remember`` is the wrapper's preparation of the apply of that plan. Both belong to
-the stages ``key``, ``roles-named`` and ``services-named`` of the data key cutover (``data_key_cutover.py``) and are refused outside them: the key exists then
+each stage from ``key`` on of the data key cutover (``data_key_cutover.py``) and are refused outside them: the key exists then
 and no write is denied for its encryption. Both look up one cell of ``TRANSITIONS``: the record as found (none, pending or verified, for this reader or
 another one) by the shape of the saved plan over the three logging changes (all three made by the plan; some made by the plan and the rest unchanged; all
 unchanged; anything else, which includes a move, an import, a destroy of a resource of the old separate logging bucket, the write denies of the data key
@@ -413,7 +413,7 @@ def plan_shape(plan: dict[str, Any], target: Deployment, reader: str) -> tuple[s
 
 def decide(root: Path, plan_path: Path, reader: str) -> tuple[Transition, str]:
     """The cell of ``TRANSITIONS`` for the record as found and the saved plan, with its sentence. A refusing cell raises ``Refused`` with that sentence, and so
-    does a data key cutover that is not at one of its stages ``key``, ``roles-named`` or ``services-named``."""
+    does a data key cutover before its stage ``key``."""
     if not owner_principal(reader):
         raise Refused(f"--access-logging takes {OWNER_PRINCIPAL_RULE}")
     plan = data_key_cutover.saved_plan(root, plan_path)
@@ -421,7 +421,7 @@ def decide(root: Path, plan_path: Path, reader: str) -> tuple[Transition, str]:
     held = data_key_cutover.load(root, target)
     if held is None or held.stage not in data_key_cutover.KEYED:
         raise Refused(
-            "the access logging migration needs the stage key, roles-named or services-named of the data key cutover; the recorded stage is "
+            "the access logging migration needs the stage key or a later one of the data key cutover; the recorded stage is "
             f"{held.stage if held else 'none'} "
             "(docs/terraform_state_migration.md, data key cutover)"
         )

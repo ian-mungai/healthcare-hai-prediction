@@ -19,13 +19,19 @@ from scripts.acquisition import cms_owners_contract
 from scripts.infrastructure import mlflow_reader_setup, secret_store
 from scripts.lakehouse import bronze, person_fields
 from tests.ssm_in_process import Hold, InProcessSsm, real_client
-from tests.support import check
+from tests.support import SYNTHETIC_DATA_KEY, check
 from tests.test_bronze_person_fields import OWNER_ROWS
 
 KEY_NAME = pseudonym_core.PARAMETER_PREFIX + person_fields.read_policies(person_fields.POLICY_PATH)["key_version"]
 SECRET = secret_store.POSTGRES_PASSWORD
 GOOD_KEY = base64.urlsafe_b64encode(b"k" * 32).decode()
 BUDGET = 1.0  # long enough for the requests before the held one; the watchdog of the responder (8 s) is far beyond it
+
+
+@pytest.fixture(autouse=True)
+def named_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A write of a secret names its key, so every test here has the setting."""
+    monkeypatch.setenv("DATA_KEY_ARN", SYNTHETIC_DATA_KEY)
 
 
 def settle() -> None:
@@ -42,6 +48,7 @@ def production_client(answers: InProcessSsm, options: dict[str, Any]) -> Any:
 def fresh(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(person_fields, "ENSURED", set())
     monkeypatch.delenv("AWS_PROFILE", raising=False)
+    monkeypatch.setenv("DATA_KEY_ARN", SYNTHETIC_DATA_KEY)
 
 
 def refuses_while_held(call: Any, hold: Hold, error: type[Exception], name: str) -> Exception:

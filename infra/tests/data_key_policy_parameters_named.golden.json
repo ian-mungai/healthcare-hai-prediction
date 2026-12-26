@@ -1,0 +1,1197 @@
+{
+  "no_administrator": {
+    "Version": "2012-10-17",
+    "Statement": [
+      {
+        "Sid": "AccountRootAdministersTheKey",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": [
+            "arn:aws:iam::111111111111:root"
+          ]
+        },
+        "Action": [
+          "kms:Describe*",
+          "kms:Get*",
+          "kms:List*",
+          "kms:PutKeyPolicy",
+          "kms:Enable*",
+          "kms:Disable*",
+          "kms:UpdateAlias",
+          "kms:CreateAlias",
+          "kms:DeleteAlias",
+          "kms:TagResource",
+          "kms:UntagResource",
+          "kms:ScheduleKeyDeletion",
+          "kms:CancelKeyDeletion",
+          "kms:EnableKeyRotation",
+          "kms:DisableKeyRotation",
+          "kms:GetKeyRotationStatus"
+        ],
+        "Resource": "*"
+      },
+      {
+        "Sid": "KeyAdministration",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": [
+            "arn:aws:iam::111111111111:user/example_project_dev"
+          ]
+        },
+        "Action": [
+          "kms:DescribeKey",
+          "kms:EnableKeyRotation",
+          "kms:GetKeyPolicy",
+          "kms:GetKeyRotationStatus",
+          "kms:ListResourceTags",
+          "kms:PutKeyPolicy"
+        ],
+        "Resource": "*"
+      },
+      {
+        "Sid": "ProjectIdentitiesUseTheKeyForStateAndPlans",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": [
+            "arn:aws:iam::111111111111:user/example_project_dev"
+          ]
+        },
+        "Action": [
+          "kms:Decrypt",
+          "kms:GenerateDataKey"
+        ],
+        "Resource": "*",
+        "Condition": {
+          "StringEquals": {
+            "kms:ViaService": "s3.eu-west-1.amazonaws.com",
+            "kms:CallerAccount": "111111111111"
+          }
+        }
+      },
+      {
+        "Sid": "ProjectRolesReadWithTheKey",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": [
+            "arn:aws:iam::111111111111:role/healthcare_hai_prediction_lakehouse_reader",
+            "arn:aws:iam::111111111111:role/example_project_control_plane_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_evidently_ui_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_host_code_fetch_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_postgres_restore_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_prometheus_restore_task_dev"
+          ]
+        },
+        "Action": [
+          "kms:Decrypt"
+        ],
+        "Resource": "*",
+        "Condition": {
+          "StringEquals": {
+            "kms:ViaService": "s3.eu-west-1.amazonaws.com"
+          }
+        }
+      },
+      {
+        "Sid": "ProjectRolesWriteWithTheKey",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": [
+            "arn:aws:iam::111111111111:role/healthcare_hai_prediction_lakehouse_writer",
+            "arn:aws:iam::111111111111:role/example_project_airflow_launch_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_athena_reader_dev",
+            "arn:aws:iam::111111111111:role/example_project_host_catalog_setup_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_job_drift_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_job_openmetadata_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_job_publisher_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_job_serve_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_job_train_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_job_try_writer_dev",
+            "arn:aws:iam::111111111111:role/example_project_job_write_bronze_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_job_write_e2e_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_job_write_features_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_job_write_gold_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_job_write_silver_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_mlflow_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_model_api_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_polaris_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_postgres_backup_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_prometheus_history_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_gh_code_staging_dev"
+          ]
+        },
+        "Action": [
+          "kms:Decrypt",
+          "kms:GenerateDataKey"
+        ],
+        "Resource": "*",
+        "Condition": {
+          "StringEquals": {
+            "kms:ViaService": "s3.eu-west-1.amazonaws.com"
+          }
+        }
+      },
+      {
+        "Sid": "AutoScalingUsesTheKeyForHostVolumes",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": [
+            "arn:aws:iam::111111111111:role/aws-service-role/autoscaling.amazonaws.com/AWSServiceRoleForAutoScaling"
+          ]
+        },
+        "Action": [
+          "kms:Encrypt",
+          "kms:Decrypt",
+          "kms:ReEncrypt*",
+          "kms:GenerateDataKey*",
+          "kms:DescribeKey"
+        ],
+        "Resource": "*"
+      },
+      {
+        "Sid": "AutoScalingGrantsForHostVolumes",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": [
+            "arn:aws:iam::111111111111:role/aws-service-role/autoscaling.amazonaws.com/AWSServiceRoleForAutoScaling"
+          ]
+        },
+        "Action": [
+          "kms:CreateGrant"
+        ],
+        "Resource": "*",
+        "Condition": {
+          "Bool": {
+            "kms:GrantIsForAWSResource": "true"
+          }
+        }
+      },
+      {
+        "Sid": "VolumeUsersUseTheKeyThroughEc2",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": [
+            "arn:aws:iam::111111111111:user/example_project_dev",
+            "arn:aws:iam::111111111111:role/example_project_ecs_host_dev",
+            "arn:aws:iam::111111111111:role/example_project_snapshots_dev"
+          ]
+        },
+        "Action": [
+          "kms:Decrypt",
+          "kms:DescribeKey",
+          "kms:GenerateDataKeyWithoutPlaintext",
+          "kms:ReEncrypt*"
+        ],
+        "Resource": "*",
+        "Condition": {
+          "StringEquals": {
+            "kms:ViaService": "ec2.eu-west-1.amazonaws.com",
+            "kms:CallerAccount": "111111111111"
+          }
+        }
+      },
+      {
+        "Sid": "VolumeUsersGrantThroughEc2",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": [
+            "arn:aws:iam::111111111111:user/example_project_dev",
+            "arn:aws:iam::111111111111:role/example_project_ecs_host_dev",
+            "arn:aws:iam::111111111111:role/example_project_snapshots_dev"
+          ]
+        },
+        "Action": [
+          "kms:CreateGrant"
+        ],
+        "Resource": "*",
+        "Condition": {
+          "StringEquals": {
+            "kms:ViaService": "ec2.eu-west-1.amazonaws.com",
+            "kms:CallerAccount": "111111111111"
+          },
+          "Bool": {
+            "kms:GrantIsForAWSResource": "true"
+          }
+        }
+      },
+      {
+        "Sid": "ProjectUserGrantsThroughEcr",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": [
+            "arn:aws:iam::111111111111:user/example_project_dev"
+          ]
+        },
+        "Action": [
+          "kms:CreateGrant",
+          "kms:DescribeKey"
+        ],
+        "Resource": "*",
+        "Condition": {
+          "StringEquals": {
+            "kms:ViaService": "ecr.eu-west-1.amazonaws.com",
+            "kms:CallerAccount": "111111111111"
+          }
+        }
+      },
+      {
+        "Sid": "LogsServiceUsesTheKeyForProjectLogGroups",
+        "Effect": "Allow",
+        "Principal": {
+          "Service": [
+            "logs.eu-west-1.amazonaws.com"
+          ]
+        },
+        "Action": [
+          "kms:Encrypt",
+          "kms:Decrypt",
+          "kms:ReEncrypt*",
+          "kms:GenerateDataKey*",
+          "kms:Describe*"
+        ],
+        "Resource": "*",
+        "Condition": {
+          "ArnLike": {
+            "kms:EncryptionContext:aws:logs:arn": "arn:aws:logs:eu-west-1:111111111111:log-group:example_project_*_dev"
+          }
+        }
+      },
+      {
+        "Sid": "LogUsersUseTheKeyThroughLogs",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": [
+            "arn:aws:iam::111111111111:user/example_project_dev",
+            "arn:aws:iam::111111111111:role/example_project_airflow_launch_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_job_execution_dev",
+            "arn:aws:iam::111111111111:role/example_project_serving_execution_dev",
+            "arn:aws:iam::111111111111:role/example_project_task_execution_dev"
+          ]
+        },
+        "Action": [
+          "kms:Encrypt",
+          "kms:Decrypt",
+          "kms:ReEncrypt*",
+          "kms:GenerateDataKey*",
+          "kms:Describe*"
+        ],
+        "Resource": "*",
+        "Condition": {
+          "StringEquals": {
+            "kms:ViaService": "logs.eu-west-1.amazonaws.com",
+            "kms:CallerAccount": "111111111111"
+          }
+        }
+      },
+      {
+        "Sid": "AlertPublishersUseTheKeyThroughSns",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": [
+            "arn:aws:iam::111111111111:user/example_project_dev",
+            "arn:aws:iam::111111111111:role/example_project_control_plane_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_job_train_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_job_write_bronze_task_dev"
+          ]
+        },
+        "Action": [
+          "kms:GenerateDataKey*",
+          "kms:Decrypt"
+        ],
+        "Resource": "*",
+        "Condition": {
+          "StringEquals": {
+            "kms:ViaService": "sns.eu-west-1.amazonaws.com",
+            "kms:CallerAccount": "111111111111"
+          }
+        }
+      },
+      {
+        "Sid": "BudgetsUsesTheKeyForBudgetAlerts",
+        "Effect": "Allow",
+        "Principal": {
+          "Service": [
+            "budgets.amazonaws.com"
+          ]
+        },
+        "Action": [
+          "kms:GenerateDataKey*",
+          "kms:Decrypt"
+        ],
+        "Resource": "*",
+        "Condition": {
+          "StringEquals": {
+            "aws:SourceAccount": "111111111111"
+          },
+          "ArnLike": {
+            "aws:SourceArn": "arn:aws:budgets::111111111111:*"
+          }
+        }
+      },
+      {
+        "Sid": "ParameterReadersUseTheKeyThroughParameterStore",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": [
+            "arn:aws:iam::111111111111:role/example_project_job_execution_dev",
+            "arn:aws:iam::111111111111:role/example_project_job_write_features_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_mlflow_user_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_serving_execution_dev",
+            "arn:aws:iam::111111111111:role/example_project_task_execution_dev"
+          ]
+        },
+        "Action": [
+          "kms:Decrypt"
+        ],
+        "Resource": "*",
+        "Condition": {
+          "StringEquals": {
+            "kms:ViaService": "ssm.eu-west-1.amazonaws.com",
+            "kms:CallerAccount": "111111111111"
+          },
+          "ArnLike": {
+            "kms:EncryptionContext:PARAMETER_ARN": "arn:aws:ssm:eu-west-1:111111111111:parameter/example_project/*"
+          }
+        }
+      },
+      {
+        "Sid": "ParameterWritersUseTheKeyThroughParameterStore",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": [
+            "arn:aws:iam::111111111111:user/example_project_dev",
+            "arn:aws:iam::111111111111:role/example_project_host_catalog_setup_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_job_write_bronze_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_openmetadata_host_task_dev"
+          ]
+        },
+        "Action": [
+          "kms:Encrypt",
+          "kms:Decrypt"
+        ],
+        "Resource": "*",
+        "Condition": {
+          "StringEquals": {
+            "kms:ViaService": "ssm.eu-west-1.amazonaws.com",
+            "kms:CallerAccount": "111111111111"
+          },
+          "ArnLike": {
+            "kms:EncryptionContext:PARAMETER_ARN": "arn:aws:ssm:eu-west-1:111111111111:parameter/example_project/*"
+          }
+        }
+      }
+    ]
+  },
+  "one_administrator": {
+    "Version": "2012-10-17",
+    "Statement": [
+      {
+        "Sid": "AccountRootAdministersTheKey",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": [
+            "arn:aws:iam::111111111111:root"
+          ]
+        },
+        "Action": [
+          "kms:Describe*",
+          "kms:Get*",
+          "kms:List*",
+          "kms:PutKeyPolicy",
+          "kms:Enable*",
+          "kms:Disable*",
+          "kms:UpdateAlias",
+          "kms:CreateAlias",
+          "kms:DeleteAlias",
+          "kms:TagResource",
+          "kms:UntagResource",
+          "kms:ScheduleKeyDeletion",
+          "kms:CancelKeyDeletion",
+          "kms:EnableKeyRotation",
+          "kms:DisableKeyRotation",
+          "kms:GetKeyRotationStatus"
+        ],
+        "Resource": "*"
+      },
+      {
+        "Sid": "KeyAdministration",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": [
+            "arn:aws:iam::111111111111:user/example_project_dev",
+            "arn:aws:iam::111111111111:role/example_admin"
+          ]
+        },
+        "Action": [
+          "kms:DescribeKey",
+          "kms:EnableKeyRotation",
+          "kms:GetKeyPolicy",
+          "kms:GetKeyRotationStatus",
+          "kms:ListResourceTags",
+          "kms:PutKeyPolicy"
+        ],
+        "Resource": "*"
+      },
+      {
+        "Sid": "KeyLifecycleByTheAdministrator",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": [
+            "arn:aws:iam::111111111111:role/example_admin"
+          ]
+        },
+        "Action": [
+          "kms:CancelKeyDeletion",
+          "kms:CreateAlias",
+          "kms:DeleteAlias",
+          "kms:DisableKey",
+          "kms:EnableKey",
+          "kms:ScheduleKeyDeletion",
+          "kms:TagResource",
+          "kms:UntagResource",
+          "kms:UpdateAlias"
+        ],
+        "Resource": "*"
+      },
+      {
+        "Sid": "ProjectIdentitiesUseTheKeyForStateAndPlans",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": [
+            "arn:aws:iam::111111111111:user/example_project_dev",
+            "arn:aws:iam::111111111111:role/example_admin"
+          ]
+        },
+        "Action": [
+          "kms:Decrypt",
+          "kms:GenerateDataKey"
+        ],
+        "Resource": "*",
+        "Condition": {
+          "StringEquals": {
+            "kms:ViaService": "s3.eu-west-1.amazonaws.com",
+            "kms:CallerAccount": "111111111111"
+          }
+        }
+      },
+      {
+        "Sid": "ProjectRolesReadWithTheKey",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": [
+            "arn:aws:iam::111111111111:role/healthcare_hai_prediction_lakehouse_reader",
+            "arn:aws:iam::111111111111:role/example_project_control_plane_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_evidently_ui_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_host_code_fetch_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_postgres_restore_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_prometheus_restore_task_dev"
+          ]
+        },
+        "Action": [
+          "kms:Decrypt"
+        ],
+        "Resource": "*",
+        "Condition": {
+          "StringEquals": {
+            "kms:ViaService": "s3.eu-west-1.amazonaws.com"
+          }
+        }
+      },
+      {
+        "Sid": "ProjectRolesWriteWithTheKey",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": [
+            "arn:aws:iam::111111111111:role/healthcare_hai_prediction_lakehouse_writer",
+            "arn:aws:iam::111111111111:role/example_project_airflow_launch_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_athena_reader_dev",
+            "arn:aws:iam::111111111111:role/example_project_host_catalog_setup_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_job_drift_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_job_openmetadata_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_job_publisher_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_job_serve_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_job_train_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_job_try_writer_dev",
+            "arn:aws:iam::111111111111:role/example_project_job_write_bronze_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_job_write_e2e_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_job_write_features_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_job_write_gold_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_job_write_silver_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_mlflow_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_model_api_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_polaris_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_postgres_backup_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_prometheus_history_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_gh_code_staging_dev"
+          ]
+        },
+        "Action": [
+          "kms:Decrypt",
+          "kms:GenerateDataKey"
+        ],
+        "Resource": "*",
+        "Condition": {
+          "StringEquals": {
+            "kms:ViaService": "s3.eu-west-1.amazonaws.com"
+          }
+        }
+      },
+      {
+        "Sid": "AutoScalingUsesTheKeyForHostVolumes",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": [
+            "arn:aws:iam::111111111111:role/aws-service-role/autoscaling.amazonaws.com/AWSServiceRoleForAutoScaling"
+          ]
+        },
+        "Action": [
+          "kms:Encrypt",
+          "kms:Decrypt",
+          "kms:ReEncrypt*",
+          "kms:GenerateDataKey*",
+          "kms:DescribeKey"
+        ],
+        "Resource": "*"
+      },
+      {
+        "Sid": "AutoScalingGrantsForHostVolumes",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": [
+            "arn:aws:iam::111111111111:role/aws-service-role/autoscaling.amazonaws.com/AWSServiceRoleForAutoScaling"
+          ]
+        },
+        "Action": [
+          "kms:CreateGrant"
+        ],
+        "Resource": "*",
+        "Condition": {
+          "Bool": {
+            "kms:GrantIsForAWSResource": "true"
+          }
+        }
+      },
+      {
+        "Sid": "VolumeUsersUseTheKeyThroughEc2",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": [
+            "arn:aws:iam::111111111111:user/example_project_dev",
+            "arn:aws:iam::111111111111:role/example_project_ecs_host_dev",
+            "arn:aws:iam::111111111111:role/example_project_snapshots_dev"
+          ]
+        },
+        "Action": [
+          "kms:Decrypt",
+          "kms:DescribeKey",
+          "kms:GenerateDataKeyWithoutPlaintext",
+          "kms:ReEncrypt*"
+        ],
+        "Resource": "*",
+        "Condition": {
+          "StringEquals": {
+            "kms:ViaService": "ec2.eu-west-1.amazonaws.com",
+            "kms:CallerAccount": "111111111111"
+          }
+        }
+      },
+      {
+        "Sid": "VolumeUsersGrantThroughEc2",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": [
+            "arn:aws:iam::111111111111:user/example_project_dev",
+            "arn:aws:iam::111111111111:role/example_project_ecs_host_dev",
+            "arn:aws:iam::111111111111:role/example_project_snapshots_dev"
+          ]
+        },
+        "Action": [
+          "kms:CreateGrant"
+        ],
+        "Resource": "*",
+        "Condition": {
+          "StringEquals": {
+            "kms:ViaService": "ec2.eu-west-1.amazonaws.com",
+            "kms:CallerAccount": "111111111111"
+          },
+          "Bool": {
+            "kms:GrantIsForAWSResource": "true"
+          }
+        }
+      },
+      {
+        "Sid": "ProjectUserGrantsThroughEcr",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": [
+            "arn:aws:iam::111111111111:user/example_project_dev"
+          ]
+        },
+        "Action": [
+          "kms:CreateGrant",
+          "kms:DescribeKey"
+        ],
+        "Resource": "*",
+        "Condition": {
+          "StringEquals": {
+            "kms:ViaService": "ecr.eu-west-1.amazonaws.com",
+            "kms:CallerAccount": "111111111111"
+          }
+        }
+      },
+      {
+        "Sid": "LogsServiceUsesTheKeyForProjectLogGroups",
+        "Effect": "Allow",
+        "Principal": {
+          "Service": [
+            "logs.eu-west-1.amazonaws.com"
+          ]
+        },
+        "Action": [
+          "kms:Encrypt",
+          "kms:Decrypt",
+          "kms:ReEncrypt*",
+          "kms:GenerateDataKey*",
+          "kms:Describe*"
+        ],
+        "Resource": "*",
+        "Condition": {
+          "ArnLike": {
+            "kms:EncryptionContext:aws:logs:arn": "arn:aws:logs:eu-west-1:111111111111:log-group:example_project_*_dev"
+          }
+        }
+      },
+      {
+        "Sid": "LogUsersUseTheKeyThroughLogs",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": [
+            "arn:aws:iam::111111111111:user/example_project_dev",
+            "arn:aws:iam::111111111111:role/example_project_airflow_launch_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_job_execution_dev",
+            "arn:aws:iam::111111111111:role/example_project_serving_execution_dev",
+            "arn:aws:iam::111111111111:role/example_project_task_execution_dev"
+          ]
+        },
+        "Action": [
+          "kms:Encrypt",
+          "kms:Decrypt",
+          "kms:ReEncrypt*",
+          "kms:GenerateDataKey*",
+          "kms:Describe*"
+        ],
+        "Resource": "*",
+        "Condition": {
+          "StringEquals": {
+            "kms:ViaService": "logs.eu-west-1.amazonaws.com",
+            "kms:CallerAccount": "111111111111"
+          }
+        }
+      },
+      {
+        "Sid": "AlertPublishersUseTheKeyThroughSns",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": [
+            "arn:aws:iam::111111111111:user/example_project_dev",
+            "arn:aws:iam::111111111111:role/example_project_control_plane_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_job_train_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_job_write_bronze_task_dev"
+          ]
+        },
+        "Action": [
+          "kms:GenerateDataKey*",
+          "kms:Decrypt"
+        ],
+        "Resource": "*",
+        "Condition": {
+          "StringEquals": {
+            "kms:ViaService": "sns.eu-west-1.amazonaws.com",
+            "kms:CallerAccount": "111111111111"
+          }
+        }
+      },
+      {
+        "Sid": "BudgetsUsesTheKeyForBudgetAlerts",
+        "Effect": "Allow",
+        "Principal": {
+          "Service": [
+            "budgets.amazonaws.com"
+          ]
+        },
+        "Action": [
+          "kms:GenerateDataKey*",
+          "kms:Decrypt"
+        ],
+        "Resource": "*",
+        "Condition": {
+          "StringEquals": {
+            "aws:SourceAccount": "111111111111"
+          },
+          "ArnLike": {
+            "aws:SourceArn": "arn:aws:budgets::111111111111:*"
+          }
+        }
+      },
+      {
+        "Sid": "ParameterReadersUseTheKeyThroughParameterStore",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": [
+            "arn:aws:iam::111111111111:role/example_project_job_execution_dev",
+            "arn:aws:iam::111111111111:role/example_project_job_write_features_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_mlflow_user_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_serving_execution_dev",
+            "arn:aws:iam::111111111111:role/example_project_task_execution_dev"
+          ]
+        },
+        "Action": [
+          "kms:Decrypt"
+        ],
+        "Resource": "*",
+        "Condition": {
+          "StringEquals": {
+            "kms:ViaService": "ssm.eu-west-1.amazonaws.com",
+            "kms:CallerAccount": "111111111111"
+          },
+          "ArnLike": {
+            "kms:EncryptionContext:PARAMETER_ARN": "arn:aws:ssm:eu-west-1:111111111111:parameter/example_project/*"
+          }
+        }
+      },
+      {
+        "Sid": "ParameterWritersUseTheKeyThroughParameterStore",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": [
+            "arn:aws:iam::111111111111:user/example_project_dev",
+            "arn:aws:iam::111111111111:role/example_project_host_catalog_setup_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_job_write_bronze_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_openmetadata_host_task_dev"
+          ]
+        },
+        "Action": [
+          "kms:Encrypt",
+          "kms:Decrypt"
+        ],
+        "Resource": "*",
+        "Condition": {
+          "StringEquals": {
+            "kms:ViaService": "ssm.eu-west-1.amazonaws.com",
+            "kms:CallerAccount": "111111111111"
+          },
+          "ArnLike": {
+            "kms:EncryptionContext:PARAMETER_ARN": "arn:aws:ssm:eu-west-1:111111111111:parameter/example_project/*"
+          }
+        }
+      }
+    ]
+  },
+  "two_administrators": {
+    "Version": "2012-10-17",
+    "Statement": [
+      {
+        "Sid": "AccountRootAdministersTheKey",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": [
+            "arn:aws:iam::111111111111:root"
+          ]
+        },
+        "Action": [
+          "kms:Describe*",
+          "kms:Get*",
+          "kms:List*",
+          "kms:PutKeyPolicy",
+          "kms:Enable*",
+          "kms:Disable*",
+          "kms:UpdateAlias",
+          "kms:CreateAlias",
+          "kms:DeleteAlias",
+          "kms:TagResource",
+          "kms:UntagResource",
+          "kms:ScheduleKeyDeletion",
+          "kms:CancelKeyDeletion",
+          "kms:EnableKeyRotation",
+          "kms:DisableKeyRotation",
+          "kms:GetKeyRotationStatus"
+        ],
+        "Resource": "*"
+      },
+      {
+        "Sid": "KeyAdministration",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": [
+            "arn:aws:iam::111111111111:user/example_project_dev",
+            "arn:aws:iam::111111111111:role/example_admin",
+            "arn:aws:iam::111111111111:user/ops/example_second_admin"
+          ]
+        },
+        "Action": [
+          "kms:DescribeKey",
+          "kms:EnableKeyRotation",
+          "kms:GetKeyPolicy",
+          "kms:GetKeyRotationStatus",
+          "kms:ListResourceTags",
+          "kms:PutKeyPolicy"
+        ],
+        "Resource": "*"
+      },
+      {
+        "Sid": "KeyLifecycleByTheAdministrator",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": [
+            "arn:aws:iam::111111111111:role/example_admin",
+            "arn:aws:iam::111111111111:user/ops/example_second_admin"
+          ]
+        },
+        "Action": [
+          "kms:CancelKeyDeletion",
+          "kms:CreateAlias",
+          "kms:DeleteAlias",
+          "kms:DisableKey",
+          "kms:EnableKey",
+          "kms:ScheduleKeyDeletion",
+          "kms:TagResource",
+          "kms:UntagResource",
+          "kms:UpdateAlias"
+        ],
+        "Resource": "*"
+      },
+      {
+        "Sid": "ProjectIdentitiesUseTheKeyForStateAndPlans",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": [
+            "arn:aws:iam::111111111111:user/example_project_dev",
+            "arn:aws:iam::111111111111:role/example_admin",
+            "arn:aws:iam::111111111111:user/ops/example_second_admin"
+          ]
+        },
+        "Action": [
+          "kms:Decrypt",
+          "kms:GenerateDataKey"
+        ],
+        "Resource": "*",
+        "Condition": {
+          "StringEquals": {
+            "kms:ViaService": "s3.eu-west-1.amazonaws.com",
+            "kms:CallerAccount": "111111111111"
+          }
+        }
+      },
+      {
+        "Sid": "ProjectRolesReadWithTheKey",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": [
+            "arn:aws:iam::111111111111:role/healthcare_hai_prediction_lakehouse_reader",
+            "arn:aws:iam::111111111111:role/example_project_control_plane_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_evidently_ui_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_host_code_fetch_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_postgres_restore_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_prometheus_restore_task_dev"
+          ]
+        },
+        "Action": [
+          "kms:Decrypt"
+        ],
+        "Resource": "*",
+        "Condition": {
+          "StringEquals": {
+            "kms:ViaService": "s3.eu-west-1.amazonaws.com"
+          }
+        }
+      },
+      {
+        "Sid": "ProjectRolesWriteWithTheKey",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": [
+            "arn:aws:iam::111111111111:role/healthcare_hai_prediction_lakehouse_writer",
+            "arn:aws:iam::111111111111:role/example_project_airflow_launch_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_athena_reader_dev",
+            "arn:aws:iam::111111111111:role/example_project_host_catalog_setup_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_job_drift_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_job_openmetadata_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_job_publisher_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_job_serve_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_job_train_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_job_try_writer_dev",
+            "arn:aws:iam::111111111111:role/example_project_job_write_bronze_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_job_write_e2e_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_job_write_features_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_job_write_gold_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_job_write_silver_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_mlflow_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_model_api_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_polaris_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_postgres_backup_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_prometheus_history_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_gh_code_staging_dev"
+          ]
+        },
+        "Action": [
+          "kms:Decrypt",
+          "kms:GenerateDataKey"
+        ],
+        "Resource": "*",
+        "Condition": {
+          "StringEquals": {
+            "kms:ViaService": "s3.eu-west-1.amazonaws.com"
+          }
+        }
+      },
+      {
+        "Sid": "AutoScalingUsesTheKeyForHostVolumes",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": [
+            "arn:aws:iam::111111111111:role/aws-service-role/autoscaling.amazonaws.com/AWSServiceRoleForAutoScaling"
+          ]
+        },
+        "Action": [
+          "kms:Encrypt",
+          "kms:Decrypt",
+          "kms:ReEncrypt*",
+          "kms:GenerateDataKey*",
+          "kms:DescribeKey"
+        ],
+        "Resource": "*"
+      },
+      {
+        "Sid": "AutoScalingGrantsForHostVolumes",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": [
+            "arn:aws:iam::111111111111:role/aws-service-role/autoscaling.amazonaws.com/AWSServiceRoleForAutoScaling"
+          ]
+        },
+        "Action": [
+          "kms:CreateGrant"
+        ],
+        "Resource": "*",
+        "Condition": {
+          "Bool": {
+            "kms:GrantIsForAWSResource": "true"
+          }
+        }
+      },
+      {
+        "Sid": "VolumeUsersUseTheKeyThroughEc2",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": [
+            "arn:aws:iam::111111111111:user/example_project_dev",
+            "arn:aws:iam::111111111111:role/example_project_ecs_host_dev",
+            "arn:aws:iam::111111111111:role/example_project_snapshots_dev"
+          ]
+        },
+        "Action": [
+          "kms:Decrypt",
+          "kms:DescribeKey",
+          "kms:GenerateDataKeyWithoutPlaintext",
+          "kms:ReEncrypt*"
+        ],
+        "Resource": "*",
+        "Condition": {
+          "StringEquals": {
+            "kms:ViaService": "ec2.eu-west-1.amazonaws.com",
+            "kms:CallerAccount": "111111111111"
+          }
+        }
+      },
+      {
+        "Sid": "VolumeUsersGrantThroughEc2",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": [
+            "arn:aws:iam::111111111111:user/example_project_dev",
+            "arn:aws:iam::111111111111:role/example_project_ecs_host_dev",
+            "arn:aws:iam::111111111111:role/example_project_snapshots_dev"
+          ]
+        },
+        "Action": [
+          "kms:CreateGrant"
+        ],
+        "Resource": "*",
+        "Condition": {
+          "StringEquals": {
+            "kms:ViaService": "ec2.eu-west-1.amazonaws.com",
+            "kms:CallerAccount": "111111111111"
+          },
+          "Bool": {
+            "kms:GrantIsForAWSResource": "true"
+          }
+        }
+      },
+      {
+        "Sid": "ProjectUserGrantsThroughEcr",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": [
+            "arn:aws:iam::111111111111:user/example_project_dev"
+          ]
+        },
+        "Action": [
+          "kms:CreateGrant",
+          "kms:DescribeKey"
+        ],
+        "Resource": "*",
+        "Condition": {
+          "StringEquals": {
+            "kms:ViaService": "ecr.eu-west-1.amazonaws.com",
+            "kms:CallerAccount": "111111111111"
+          }
+        }
+      },
+      {
+        "Sid": "LogsServiceUsesTheKeyForProjectLogGroups",
+        "Effect": "Allow",
+        "Principal": {
+          "Service": [
+            "logs.eu-west-1.amazonaws.com"
+          ]
+        },
+        "Action": [
+          "kms:Encrypt",
+          "kms:Decrypt",
+          "kms:ReEncrypt*",
+          "kms:GenerateDataKey*",
+          "kms:Describe*"
+        ],
+        "Resource": "*",
+        "Condition": {
+          "ArnLike": {
+            "kms:EncryptionContext:aws:logs:arn": "arn:aws:logs:eu-west-1:111111111111:log-group:example_project_*_dev"
+          }
+        }
+      },
+      {
+        "Sid": "LogUsersUseTheKeyThroughLogs",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": [
+            "arn:aws:iam::111111111111:user/example_project_dev",
+            "arn:aws:iam::111111111111:role/example_project_airflow_launch_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_job_execution_dev",
+            "arn:aws:iam::111111111111:role/example_project_serving_execution_dev",
+            "arn:aws:iam::111111111111:role/example_project_task_execution_dev"
+          ]
+        },
+        "Action": [
+          "kms:Encrypt",
+          "kms:Decrypt",
+          "kms:ReEncrypt*",
+          "kms:GenerateDataKey*",
+          "kms:Describe*"
+        ],
+        "Resource": "*",
+        "Condition": {
+          "StringEquals": {
+            "kms:ViaService": "logs.eu-west-1.amazonaws.com",
+            "kms:CallerAccount": "111111111111"
+          }
+        }
+      },
+      {
+        "Sid": "AlertPublishersUseTheKeyThroughSns",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": [
+            "arn:aws:iam::111111111111:user/example_project_dev",
+            "arn:aws:iam::111111111111:role/example_project_control_plane_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_job_train_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_job_write_bronze_task_dev"
+          ]
+        },
+        "Action": [
+          "kms:GenerateDataKey*",
+          "kms:Decrypt"
+        ],
+        "Resource": "*",
+        "Condition": {
+          "StringEquals": {
+            "kms:ViaService": "sns.eu-west-1.amazonaws.com",
+            "kms:CallerAccount": "111111111111"
+          }
+        }
+      },
+      {
+        "Sid": "BudgetsUsesTheKeyForBudgetAlerts",
+        "Effect": "Allow",
+        "Principal": {
+          "Service": [
+            "budgets.amazonaws.com"
+          ]
+        },
+        "Action": [
+          "kms:GenerateDataKey*",
+          "kms:Decrypt"
+        ],
+        "Resource": "*",
+        "Condition": {
+          "StringEquals": {
+            "aws:SourceAccount": "111111111111"
+          },
+          "ArnLike": {
+            "aws:SourceArn": "arn:aws:budgets::111111111111:*"
+          }
+        }
+      },
+      {
+        "Sid": "ParameterReadersUseTheKeyThroughParameterStore",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": [
+            "arn:aws:iam::111111111111:role/example_project_job_execution_dev",
+            "arn:aws:iam::111111111111:role/example_project_job_write_features_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_mlflow_user_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_serving_execution_dev",
+            "arn:aws:iam::111111111111:role/example_project_task_execution_dev"
+          ]
+        },
+        "Action": [
+          "kms:Decrypt"
+        ],
+        "Resource": "*",
+        "Condition": {
+          "StringEquals": {
+            "kms:ViaService": "ssm.eu-west-1.amazonaws.com",
+            "kms:CallerAccount": "111111111111"
+          },
+          "ArnLike": {
+            "kms:EncryptionContext:PARAMETER_ARN": "arn:aws:ssm:eu-west-1:111111111111:parameter/example_project/*"
+          }
+        }
+      },
+      {
+        "Sid": "ParameterWritersUseTheKeyThroughParameterStore",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": [
+            "arn:aws:iam::111111111111:user/example_project_dev",
+            "arn:aws:iam::111111111111:role/example_project_host_catalog_setup_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_job_write_bronze_task_dev",
+            "arn:aws:iam::111111111111:role/example_project_openmetadata_host_task_dev"
+          ]
+        },
+        "Action": [
+          "kms:Encrypt",
+          "kms:Decrypt"
+        ],
+        "Resource": "*",
+        "Condition": {
+          "StringEquals": {
+            "kms:ViaService": "ssm.eu-west-1.amazonaws.com",
+            "kms:CallerAccount": "111111111111"
+          },
+          "ArnLike": {
+            "kms:EncryptionContext:PARAMETER_ARN": "arn:aws:ssm:eu-west-1:111111111111:parameter/example_project/*"
+          }
+        }
+      }
+    ]
+  }
+}

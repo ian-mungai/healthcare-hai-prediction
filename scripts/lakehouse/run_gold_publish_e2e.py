@@ -46,6 +46,7 @@ from unittest import mock
 
 from orchestration import launcher
 from orchestration.pipeline_protocol import PipelineError, safe_name
+from scripts import data_key
 from scripts.command_flags import Once
 from scripts.infrastructure import secret_store
 from scripts.infrastructure.secret_store_stand_in import StandIn
@@ -961,6 +962,7 @@ def writer_steps(
 
 
 def writer_setup(report: Path) -> list[dict[str, Any]]:
+    os.environ[data_key.VARIABLE] = data_key.MANAGED_KEY  # a write of a secret names its key
     """The gold and silver writer set-ups against the recording stand-in; the two principals hold disjoint namespaces and secret names."""
     gold = writer_steps(
         EXPECTED_GOLD,

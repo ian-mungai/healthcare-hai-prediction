@@ -8,6 +8,7 @@ from the repository) is held equal to it.
 
 from __future__ import annotations
 
+import contextlib
 import gzip
 import importlib
 import importlib.util
@@ -15,10 +16,13 @@ import json
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import pytest
 
 from scripts import data_key
+from scripts.infrastructure import secret_store
+from scripts.lakehouse import principal_credentials
 from tests.support import check
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -65,6 +69,7 @@ def test_a_value_that_is_no_key_arn_is_refused(value: str) -> None:
         data_key.cli_arguments,
         data_key.mlflow_upload_extra_args,
         data_key.fsspec_properties,
+        data_key.parameter_arguments,
     ):
         with pytest.raises(data_key.DataKeyError):
             helper({data_key.VARIABLE: value})
@@ -79,6 +84,7 @@ def test_each_helper_names_exactly_the_key() -> None:
         data_key.cli_arguments(ENVIRONMENT) == ["--server-side-encryption", "aws:kms", "--ssekms-key-id", KEY, "--bucket-key-enabled"],
         f"the CLI options: {data_key.cli_arguments(ENVIRONMENT)}",
     )
+    check(data_key.parameter_arguments(ENVIRONMENT) == {"KeyId": KEY}, "the put_parameter arguments")
     check(json.loads(data_key.mlflow_upload_extra_args(ENVIRONMENT)) == {"ServerSideEncryption": "aws:kms", "SSEKMSKeyId": KEY}, "the MLflow extra arguments")
     check(
         data_key.fsspec_properties(ENVIRONMENT)
@@ -105,6 +111,14 @@ def botocore_members(operation: str) -> set[str]:
 @pytest.mark.parametrize("operation", ["PutObject", "CreateMultipartUpload", "CopyObject"])
 def test_botocore_takes_the_put_arguments_on_every_write_operation(operation: str) -> None:
     check(set(NAMING) <= botocore_members(operation), f"botocore {operation} lacks one of {sorted(NAMING)}")
+
+
+def test_botocore_takes_the_key_of_a_parameter() -> None:
+    import botocore
+
+    path = Path(botocore.__file__).parent / "data" / "ssm" / "2014-11-06" / "service-2.json.gz"
+    model = json.loads(gzip.decompress(path.read_bytes()))
+    check("KeyId" in model["shapes"]["PutParameterRequest"]["members"], "botocore PutParameter takes KeyId")
 
 
 def test_the_transfer_manager_takes_the_key_and_not_the_bucket_key_argument() -> None:
@@ -507,3 +521,27 @@ def test_the_table_creation_names_the_key_too() -> None:
         bool(seen) and seen[0].get("s3.sse-kms-key-id") == KEY and seen[0].get("py-io-impl") == "pyiceberg.io.fsspec.FsspecFileIO",
         f"create_table names the key: {seen}",
     )
+
+
+@pytest.mark.parametrize("status", [404, 200], ids=["a-new-principal", "a-principal-whose-pair-is-refused"])
+def test_a_catalog_login_is_not_issued_when_its_write_would_be_refused(monkeypatch: pytest.MonkeyPatch, status: int) -> None:
+    """Polaris replaces the working pair when it issues one, so a missing key setting stops the step before that request."""
+    monkeypatch.delenv(data_key.VARIABLE, raising=False)
+    asked: list[tuple[str, str]] = []
+
+    def request(method: str, path: str, *_: Any, **__: Any) -> tuple[int, Any]:
+        asked.append((method, path))
+        return (status, None) if method == "GET" else (201, {"credentials": {"clientId": "id", "clientSecret": "synthetic"}})
+
+    vault = mock.Mock(find=lambda name: None)
+    with pytest.raises(secret_store.SecretStoreError, match=data_key.VARIABLE):
+        principal_credentials.ensure_credentials(
+            principal="reader",
+            names=(secret_store.POLARIS_DB_PASSWORD, secret_store.POLARIS_ROOT_SECRET),
+            vault=vault,
+            request=request,
+            access="access",
+            check=lambda *_: None,
+            lock=contextlib.nullcontext(),
+        )
+    check([method for method, _ in asked] == ["GET"], f"only the read of the principal was sent: {asked}")

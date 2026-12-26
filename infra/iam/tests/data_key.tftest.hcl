@@ -229,6 +229,57 @@ run "the_launch_roles_needs_come_from_its_managed_policy_too" {
   }
 }
 
+# Every parameter reader and writer that the statements name is in the committed lists (infra/kms_key_roles.json), or the plan fails: the project name moves the
+# role names, so a role that the lists miss is a fault by name. The launch role reads only the String parameters, so its hold and lock need no key.
+run "a_role_that_reads_a_secret_parameter_is_named" {
+  command = plan
+
+  variables {
+    airflow_launch_prepared         = true
+    host_launch_hold_parameter_name = "/example_project/host_launch_hold"
+  }
+
+  assert {
+    condition = (
+      contains(output.data_key_service_roles.parameter_reader_role, "example_project_task_execution_dev") &&
+      !contains(output.data_key_service_roles.parameter_reader_role, "example_project_airflow_launch_task_dev") &&
+      length(output.data_key_gaps) == 0
+    )
+    error_message = "The task execution role injects secrets and is a parameter reader; the launch role reads only String parameters and is none: ${jsonencode(output.data_key_service_roles)}"
+  }
+}
+
+# The launch role reads whatever name the hold input gives it. A name of the String parameters is no secret; the hold under any other statement would be.
+run "the_string_parameters_are_named_exactly" {
+  command = plan
+
+  variables {
+    airflow_launch_prepared = true
+  }
+
+  assert {
+    condition = local.data_key_string_parameters == [
+      "arn:aws:ssm:eu-west-1:111111111111:parameter${var.host_launch_hold_parameter_name}",
+      "arn:aws:ssm:eu-west-1:111111111111:parameter${var.services_apply_lock_parameter_name}",
+      "arn:aws:ssm:eu-west-1:111111111111:parameter/example_project/current_code_run",
+    ]
+    error_message = "The three String parameters by their whole ARN: ${jsonencode(local.data_key_string_parameters)}"
+  }
+}
+
+# A String input that names a secret would hide a role that reads the secret without the key: the name counts as a secret, and the launch role is a gap.
+run "a_string_input_that_names_a_secret_is_a_gap" {
+  command = plan
+
+  variables {
+    airflow_launch_prepared         = true
+    host_launch_hold_parameter_name = "/example_project/postgres_password"
+    postgres_password_name          = "/example_project/postgres_password"
+  }
+
+  expect_failures = [output.data_key_gaps]
+}
+
 # The committed inputs: every switch of the committed preparation (config/aws/iam_preparation.json), read from the file, and the committed defaults
 # of every other switch, the delivery roles included (the plan role is off). The roles compared here are the roles that exist after the committed IAM apply,
 # and the storage stack's key policy names exactly these (the golden map is rendered from the same project role table), so KMS never meets a role that does
@@ -286,6 +337,19 @@ run "every_prepared_role_with_bucket_access_has_its_grant" {
   assert {
     condition     = jsonencode(output.data_key_service_roles) == jsonencode(jsondecode(file("tests/data_key_service_roles.golden.json")))
     error_message = "Every service role must match the committed service lists."
+  }
+
+  # The parameter lists come from the statements too: a role that puts a secret parameter is a writer, a role that only reads one is a reader, and a role that
+  # reaches only the plain String parameters (the launch hold, the apply lock and the current code run) is neither.
+  assert {
+    condition = (
+      length(setintersection(output.data_key_service_roles.parameter_reader_role, output.data_key_service_roles.parameter_writer_role)) == 0 &&
+      !anytrue([
+        for name in concat(output.data_key_service_roles.parameter_reader_role, output.data_key_service_roles.parameter_writer_role) :
+        contains(["healthcare_hai_prediction_airflow_launch_task_dev", "healthcare_hai_prediction_gh_code_staging_dev", "healthcare_hai_prediction_ecs_host_dev"], name)
+      ])
+    )
+    error_message = "A role is a parameter reader or a parameter writer, never both, and a role that reaches only String parameters is neither: ${jsonencode(output.data_key_service_roles)}"
   }
 
   assert {

@@ -6,22 +6,32 @@
         .venv/bin/python -m scripts.infrastructure.secret_metadata_apply apply --digest <DIGEST>
     .venv/bin/python -m scripts.infrastructure.secret_metadata_apply verify
 
+From the data key cutover stage ``parameters-named`` on (``data_key_cutover.py``) the root puts every secret on the project's data key, whose ARN is the one of
+the cutover record. The first apply at that stage writes each secret back once with the key. ``--aws-managed-key`` turns the key off for ``plan``, ``apply``
+and ``verify`` alike: that apply writes each secret back once to the AWS managed key of Parameter Store and is the rollback. The data key must stay enabled
+until it is done.
+
+``plan`` and ``apply`` choose what each parameter needs from its live key and the published state (``chosen_writes``), so either direction can be run again
+after a run that stopped half way, and a secret that a setup path moved off the key is moved back. The provider names the key in a write only when the key
+changes, so a secret that is on the data key and not in the state yet is first taken over on the AWS managed key. The commands name it, and the next plan and
+apply move it.
+
 The root imports every project parameter and holds its value only in memory (an ephemeral read passed through ``value_wo``). The provider reads an imported
 SecureString with its value, so a saved plan, a plan JSON or the state of a failed apply would hold it. This is a one-time exception to the saved-plan rule
 (owner, Dec 15 2026). ``plan`` prints the reviewed text (sensitive values are masked) and a digest of it. ``apply`` re-plans, refuses a text that differs from
 the reviewed digest and runs one ``terraform apply -auto-approve``.
 
-The apply runs attended. The one-time rewrite puts back the value that the ephemeral read saw, so a secret that someone changes between that read and the
+The apply runs attended. The rewrite puts back the value that the ephemeral read saw, so a secret that someone changes between that read and the
 rewrite is undone. Such a write is detected, not blocked: the owner stops the host first and changes no secret while the apply runs. ``apply`` takes no lock
 and sets no hold. Before any Terraform command it refuses, with exit 2, unless the project's host Auto Scaling group has desired and in-service capacity 0 and
 the project's ECS cluster has no running and no pending task; an answer that is not complete (a page left out, an instance without a known lifecycle state, an
 ECS failure entry) refuses too. It records every parameter's version (``DescribeParameters``, metadata only) before the first value is read and reads the
-versions again however the run ends, also after a failure or an interrupt: a parameter that a successful apply imports must have risen by exactly 1 and one
-that the state already owns or that no apply touched not at all. Every other parameter is named with its two versions, and so is one whose version could not be
-read afterwards, for the owner to check and rewrite with the project's secret setup path. Version evidence fails closed: after an apply that did not finish (a
-deadline, a signal or any other exit than 0) a write that it sent can still land, so the outcome of every parameter is unknown, each one is named, an unmoved
-one too, and the operator reconciles them before running plan or apply again. A name that the listing gives with two different versions has no version: it
-refuses the apply before the run and is reported with every listed version after it.
+versions again however the run ends, also after a failure or an interrupt: a parameter that a successful apply imports or moves to another key must have risen
+by exactly 1 and one that the state already owns on that key or that no apply touched not at all. Every other parameter is named with its two versions, and so
+is one whose version could not be read afterwards, for the owner to check and rewrite with the project's secret setup path. Version evidence fails closed: after
+an apply that did not finish (a deadline, a signal or any other exit than 0) a write that it sent can still land, so the outcome of every parameter is unknown,
+each one is named, an unmoved one too, and the operator reconciles them before running plan or apply again. A name that the listing gives with two different
+versions has no version: it refuses the apply before the run and is reported with every listed version after it.
 
 An apply fails by default. Its status is a failure until its last statement, which runs after every step and every cleanup has finished, and whatever ends it
 before that (an error, a signal or an exit of any type and status, also in the recovery or in a cleanup) ends in one report and a nonzero status. No code
@@ -36,6 +46,10 @@ Terraform version of the root's pinned constraint, a serial of at least 1, a UUI
 ``has_value_wo`` true, the root's tags, identity and check results, no provider private data and nothing else). It is
 published only after a successful apply: an atomic replace by a new exclusive file of
 mode 0600. Any other outcome publishes nothing, leaves the published state as it was, names the unclean addresses and exits nonzero.
+
+``verify`` checks the published state and then the key of every SecureString in the project's folder (``DescribeParameters``, metadata only). With the data
+key it names each one that is not on that key and fails: a setup path that wrote without naming the key moves a parameter back. The pseudonym key versions
+are the exception. They are written once and never again, so an old one stays on the AWS managed key; each is listed and fails nothing.
 
 Every Terraform command takes its options from the command line only: an inherited ``TF_*`` variable (a plan file, a data folder, a workspace, variables, a
 log, a CLI configuration) is refused, except the offline provider folder of ``init``. Output carries addresses and counts only.
@@ -60,13 +74,16 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
 from typing import Any, overload
 
 from botocore.config import Config
 
+from scripts import data_key, pseudonym_core
+from scripts.infrastructure import data_key_cutover as cutover
+from scripts.infrastructure.data_key_policy import PARAMETERS_NAMED
 from scripts.infrastructure.render_platform_config import platform_values, project_environment
 from scripts.infrastructure.render_project_config import REPO_ROOT, ConfigurationError, load_configuration, verify_project_identity, write_or_check
 from scripts.infrastructure.secret_metadata_structure import loads_unique
@@ -132,7 +149,8 @@ INSTANCE_KEY = re.compile(r'\["([^"\[\]]+)"\]$')
 DEPENDENCIES = [f"{MODULE_ADDRESS}.ephemeral.{PARAMETER_TYPE}.secret"]
 SENSITIVE_PATHS = [[{"type": "get_attr", "value": "value"}], [{"type": "get_attr", "value": "value_wo"}]]
 NO_PRIVATE_DATA = "bnVsbA=="  # base64 of JSON null: the provider keeps nothing of its own for a parameter
-VALIDATED_VARIABLES = ("aws_profile", "aws_region", "environment", "expected_account_id", "project_name")
+MANAGED_KEY = data_key.MANAGED_KEY
+VALIDATED_VARIABLES = ("aws_profile", "aws_region", "environment", "expected_account_id", "project_name", "writes")
 # Given as keyword arguments from a mapping, because the client stubs do not list the endpoint option yet.
 CALL_OPTIONS: dict[str, Any] = {
     "connect_timeout": 5,
@@ -182,10 +200,11 @@ def failure_code(error: Exception) -> str:
 
 @dataclass
 class VersionReading:
-    """What one listing has given so far: every version of each name that it listed and why the listing is not complete (empty only when it is). It is filled
-    while the listing runs, so whatever ends the listing leaves what was read."""
+    """What one listing has given so far: every version of each name that it listed, its KMS key and why the listing is not complete (empty only when it is).
+    It is filled while the listing runs, so whatever ends the listing leaves what was read."""
 
     observed: dict[str, set[int]] = field(default_factory=dict)
+    keys: dict[str, str] = field(default_factory=dict)
     problem: str = "the read did not finish"
 
     @property
@@ -211,10 +230,12 @@ class Root:
     ``expected`` holds the resource addresses and ``expected_outputs`` the complete output records (by name, as the state stores them: ``value`` and ``type``)
     that the state of this root must hold. A root without ``expected`` asks Terraform for the keys and names of ``local.secret_names``.
 
+    ``key`` is the KMS key that the root puts its parameters on, and ``writes`` what ``chosen_writes`` chose for each of them (empty before that).
+
     ``deployment`` holds the five verified settings (profile, region, account, project and environment) that the root's inputs were rendered from. When it is
     set, every command that evaluates the configuration gets them as ``-var`` options, which no tfvars file overrides, and is refused when any other source
-    could set an input: another tfvars file in the folder, a rendered file that differs, or an AWS setting of another region, profile or endpoint.
-    A root with ``expected`` and no ``deployment`` gives the region, account, project and environment of its parameters as ``expected_record``.
+    could set an input: another tfvars file in the folder, a rendered file that differs, or an AWS setting of another region, profile or endpoint. A root with
+    ``expected`` and no ``deployment`` gives the region, account, project and environment of its parameters as ``expected_record``.
     """
 
     directory: Path
@@ -224,6 +245,8 @@ class Root:
     deployment: Mapping[str, str] | None = None
     expected_names: Mapping[str, str] | None = None
     expected_record: Mapping[str, str] | None = None
+    key: str = MANAGED_KEY
+    writes: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
 
 
 @dataclass
@@ -235,7 +258,6 @@ class StateReading:
     dirty: list[str] = field(default_factory=list)
     missing: list[str] = field(default_factory=list)
     unexpected: list[str] = field(default_factory=list)
-    present: list[str] = field(default_factory=list)
 
     def describe(self) -> str:
         parts = [self.status]
@@ -282,7 +304,8 @@ def bound_options(root: Root) -> list[str]:
     overrides = sorted(name for name, value in environment.items() if name.startswith("AWS_ENDPOINT_URL") and value)
     if overrides:
         raise MetadataApplyError(f"unset {', '.join(overrides)}: an endpoint override would send the requests elsewhere")
-    return [f"-var={key}={value}" for key, value in sorted(settings.items())]
+    writes = [f"-var=writes={json.dumps(root.writes, sort_keys=True)}"] if root.writes else []
+    return [f"-var={key}={value}" for key, value in sorted(settings.items())] + writes
 
 
 def terraform_environment(environment: Mapping[str, str], command: str, bound: bool = False) -> dict[str, str]:
@@ -520,6 +543,7 @@ class DeploymentReads:
                         continue
                     if name in names:
                         reading.observed.setdefault(name, set()).add(version)
+                        reading.keys[name] = member(item, "KeyId", str, malformed, optional=True) or ""
                 token = next_token(answer, malformed)
             except MetadataApplyError as error:
                 problem = str(error)
@@ -531,8 +555,9 @@ class DeploymentReads:
             problem = f"{what} could not be read: the listing did not end"
         reading.problem = problem
 
-    def versions(self, names: Collection[str]) -> dict[str, int]:
-        """The version of every named parameter; a listing that is not complete, a name without a version or a name with conflicting versions is an error."""
+    def versions(self, names: Collection[str]) -> VersionReading:
+        """The version and the key of every named parameter; a listing that is not complete, a name without a version or a name with conflicting versions is an
+        error."""
         reading = VersionReading()
         self.read_versions(names, reading)
         if reading.conflicting:
@@ -549,15 +574,36 @@ class DeploymentReads:
                 f"the parameter versions could not be read: Parameter Store lists no {', '.join(absent)}; "
                 "a name that does not exist yet needs its setup code to run first"
             )
-        return reading.versions
+        return reading
+
+    def secret_keys(self) -> dict[str, str]:
+        """The KMS key of every SecureString in the project's folder, by name, over all pages of ``DescribeParameters``; an incomplete listing is an error."""
+        what = "the keys of the parameters"
+        malformed = f"{what} could not be read: Parameter Store answered without a parameter list or with a malformed one"
+        folder = f"/{self.settings['project_name']}/"
+        arguments: dict[str, Any] = {"ParameterFilters": [{"Key": "Name", "Option": "BeginsWith", "Values": [folder]}], "MaxResults": 50}
+        found: dict[str, tuple[str, str, int]] = {}
+        for _ in range(MAX_PAGES):
+            answer = self.call(what, "ssm", "describe_parameters", **arguments)
+            for item in member(answer, "Parameters", list, malformed):
+                name, kind = member(item, "Name", str, malformed), member(item, "Type", str, malformed)
+                held = (kind, member(item, "KeyId", str, malformed) if kind == "SecureString" else "", member(item, "Version", int, malformed))
+                if found.setdefault(name, held) != held:
+                    raise MetadataApplyError(f"{what} changed while they were read: {name} is listed twice with different answers. Run the command again")
+            token = next_token(answer, malformed)
+            if not token:
+                return {name: key for name, (kind, key, _) in found.items() if kind == "SecureString"}
+            arguments["NextToken"] = token
+        raise MetadataApplyError(f"{what} could not be read: the listing did not end")
 
 
-def version_findings(recorded: Mapping[str, int], reading: VersionReading, imported: Collection[str], stage: str) -> dict[str, str]:
+def version_findings(recorded: Mapping[str, int], reading: VersionReading, rewritten: Collection[str], stage: str) -> dict[str, str]:
     """One sentence for every parameter whose version moved in a way that this run alone does not explain, whose version could not be read afterwards or whose
     outcome is unknown.
 
-    A successful apply rewrites each parameter that it imports once and no other, and before an apply starts the run rewrites nothing. An apply that did not
-    finish may have sent a write that lands after this read, so no version of any parameter proves its outcome: an unmoved one is named too.
+    A successful apply rewrites each parameter that it imports or moves to another key once (``rewritten``) and no other, and before an apply starts the run
+    rewrites nothing. An apply that did not finish may have sent a write that lands after this read, so no version of any parameter proves its outcome: an
+    unmoved one is named too.
     """
     findings: dict[str, str] = {}
     for name, before in sorted(recorded.items()):
@@ -584,7 +630,7 @@ def version_findings(recorded: Mapping[str, int], reading: VersionReading, impor
                 f"version {before} before the apply, {after} after it. The apply did not finish, so the rise cannot be attributed: it can be this "
                 "run's rewrite or a write by someone else that the run undid; check the value and rewrite it with the project's secret setup path"
             )
-        elif after - before != (1 if name in imported and stage == APPLIED else 0):
+        elif after - before != (1 if name in rewritten and stage == APPLIED else 0):
             findings[name] = (
                 f"version {before} before the apply, {after} after it, so it was written by someone else or not rewritten by this run, and a value "
                 "written meanwhile may have been undone; rewrite it with the project's secret setup path"
@@ -612,13 +658,14 @@ def plan(root: Root, seconds: float = PLAN_SECONDS, captured: list[str] | None =
 
 @dataclass(frozen=True)
 class Expectation:
-    """What the state of a root must hold: its resource addresses, its output records and, when known, the parameter name of each address."""
+    """What the state of a root must hold: its resource addresses, its output records and the parameter name and KMS key of each address."""
 
     addresses: list[str]
     outputs: dict[str, Any]
     names: dict[str, str]
     record: Mapping[str, str]
     validated: tuple[str, ...]
+    keys: dict[str, str]
 
 
 def expectation(root: Root, seconds: float = STATE_SECONDS) -> Expectation | None:
@@ -627,7 +674,14 @@ def expectation(root: Root, seconds: float = STATE_SECONDS) -> Expectation | Non
     if root.expected is not None:
         if root.expected_names is None or root.expected_record is None:
             return None
-        return Expectation(list(root.expected), dict(root.expected_outputs or {}), dict(root.expected_names), dict(root.expected_record), ())
+        return Expectation(
+            list(root.expected),
+            dict(root.expected_outputs or {}),
+            dict(root.expected_names),
+            dict(root.expected_record),
+            (),
+            dict.fromkeys(root.expected, root.key),
+        )
     if root.deployment is None:
         return None
     check_environment(root.environment)
@@ -653,7 +707,56 @@ def expectation(root: Root, seconds: float = STATE_SECONDS) -> Expectation | Non
         return None
     addresses = {f'{MODULE_ADDRESS}.{PARAMETER_TYPE}.secret["{key}"]': value for key, value in sorted(named.items())}
     outputs = {OUTPUT_NAME: {"value": sorted(addresses.values()), "type": ["list", "string"]}}
-    return Expectation(list(addresses), outputs, addresses, dict(root.deployment), VALIDATED_VARIABLES)
+    keys = {f'{MODULE_ADDRESS}.{PARAMETER_TYPE}.secret["{key}"]': str(root.writes.get(key, {}).get("key_id", root.key)) for key in named}
+    return Expectation(list(addresses), outputs, addresses, dict(root.deployment), VALIDATED_VARIABLES, keys)
+
+
+def held_write_versions(state: Path) -> dict[str, int]:
+    """The write-only version of each parameter in the published state, by its key; nothing for a state that cannot be read, which ``planned_apply`` refuses."""
+    try:
+        instances = loads_unique(state.read_text(encoding="utf-8"))["resources"][0]["instances"]
+        return {item["index_key"]: int(item["attributes"]["value_wo_version"] or 0) for item in instances}
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        return {}
+
+
+@dataclass(frozen=True)
+class Choice:
+    """What one apply writes: the root with its ``writes``, the names that it writes once and the names of those that need a second plan and apply."""
+
+    root: Root
+    rewritten: frozenset[str]
+    unfinished: tuple[str, ...]
+
+
+def chosen_writes(root: Root, wanted: Expectation, reading: VersionReading) -> Choice:
+    """Choose the key and the write-only version of each parameter. The provider writes a parameter when either changes. It sends the value only with another
+    write-only version and names the key only when the key changes, and a write without a key goes to the AWS managed key. So the two change together, and a
+    parameter that is on its key already keeps both.
+
+    A parameter that is not in the state yet is always written. When it is on the data key already, that write would lose the key, so it is taken over on the
+    AWS managed key and the next apply moves it."""
+    held = held_write_versions(root.directory / STATE_FILE)
+    writes: dict[str, dict[str, Any]] = {}
+    rewritten, unfinished = set(), []
+    for address, name in wanted.names.items():
+        key = instance_key(address)
+        live = reading.keys.get(name)
+        if not live:
+            raise MetadataApplyError(f"the key of {name} could not be read, so nothing was changed")
+        taken_over = key in held
+        first_on_managed = not taken_over and live == root.key != MANAGED_KEY
+        writes[key] = {"key_id": MANAGED_KEY if first_on_managed else root.key, "value_wo_version": held.get(key, 0) + (not taken_over or live != root.key)}
+        if not taken_over or live != root.key:
+            rewritten.add(name)
+        if first_on_managed:
+            unfinished.append(name)
+    return Choice(replace(root, writes=writes), frozenset(rewritten), tuple(sorted(unfinished)))
+
+
+def second_run_line(names: Sequence[str]) -> str:
+    """What the operator does about the secrets that this run leaves on the AWS managed key."""
+    return f"run plan and apply once more after this apply to put {', '.join(names)} on the data key: a secret that is on it is first taken over without it"
 
 
 def is_dirty(values: Mapping[str, Any]) -> bool:
@@ -666,15 +769,22 @@ def canonical(value: Any) -> str:
     return json.dumps(value, sort_keys=True)
 
 
-def expected_instance(address: str, wanted: Expectation, version: int) -> dict[str, Any] | None:
-    """The instance that this root writes for the parameter at ``address`` with the given parameter version; ``None`` for an address that it does not own."""
-    name, key = wanted.names.get(address), INSTANCE_KEY.search(address)
-    if name is None or key is None:
+def instance_key(address: str) -> str:
+    """The key of a parameter in its address, empty for an address without one."""
+    found = INSTANCE_KEY.search(address)
+    return found.group(1) if found else ""
+
+
+def expected_instance(address: str, wanted: Expectation, version: int, write_version: int) -> dict[str, Any] | None:
+    """The instance that this root writes for the parameter at ``address`` with the given parameter version and write-only version; ``None`` for an address
+    that it does not own."""
+    name, key = wanted.names.get(address), instance_key(address)
+    if name is None or not key:
         return None
     record = wanted.record
     region, account = record["aws_region"], record["expected_account_id"]
     return {
-        "index_key": key.group(1),
+        "index_key": key,
         "schema_version": 0,
         "attributes": {
             "allowed_pattern": "",
@@ -684,7 +794,7 @@ def expected_instance(address: str, wanted: Expectation, version: int) -> dict[s
             "has_value_wo": True,
             "id": name,
             "insecure_value": None,
-            "key_id": "alias/aws/ssm",
+            "key_id": wanted.keys[address],
             "name": name,
             "overwrite": None,
             "region": region,
@@ -694,7 +804,7 @@ def expected_instance(address: str, wanted: Expectation, version: int) -> dict[s
             "type": "SecureString",
             "value": "",
             "value_wo": None,
-            "value_wo_version": 1,
+            "value_wo_version": write_version,
             "version": version,
         },
         "sensitive_attributes": SENSITIVE_PATHS,
@@ -706,13 +816,14 @@ def expected_instance(address: str, wanted: Expectation, version: int) -> dict[s
 
 
 def instance_matches(address: str, instance: Mapping[str, Any], wanted: Expectation) -> bool:
-    """True when the instance equals the expected record in every member. The parameter's version is the one member that the root does not decide: it must be a
-    whole number of at least 1. The order of the two sensitive paths is free."""
+    """True when the instance equals the expected record in every member. The parameter's version and its write-only version count writes: each must be a whole
+    number of at least 1. The order of the two sensitive paths is free."""
     attributes = instance.get("attributes")
-    version = attributes.get("version") if isinstance(attributes, dict) else None
-    if type(version) is not int or version < 1:
+    found = attributes if isinstance(attributes, dict) else {}
+    version, write_version = found.get("version"), found.get("value_wo_version")
+    if type(version) is not int or version < 1 or type(write_version) is not int or write_version < 1:
         return False
-    expected = expected_instance(address, wanted, version)
+    expected = expected_instance(address, wanted, version, write_version)
     paths = instance.get("sensitive_attributes")
     if expected is None or not isinstance(paths, list):
         return False
@@ -827,7 +938,7 @@ def read_state(root: Root, state: Path | None = None, seconds: float = STATE_SEC
         listed = state_addresses(root, path.resolve(), seconds)
         if listed is None or not set(clean) <= set(listed):
             return StateReading(UNREADABLE)
-    return StateReading(status, sorted(clean), sorted(dirty), sorted(missing), sorted(set(unexpected)), sorted(seen))
+    return StateReading(status, sorted(clean), sorted(dirty), sorted(missing), sorted(set(unexpected)))
 
 
 def state_addresses(root: Root, state: Path | None = None, seconds: float = STATE_SECONDS) -> list[str] | None:
@@ -915,9 +1026,8 @@ def apply(
         with exclusive(root), owner_only(), contextlib.ExitStack() as cleanup:
             cleanup.callback(discard_errored_state, root.directory, say)
             remove_errored_state(root.directory)
-            if recovery is not None:
-                recovery.record(root, limited(deadline, min(plan_seconds, STATE_SECONDS)))
-            return planned_apply(root, reviewed_digest, recovery, say, seconds, captured, plan_seconds, deadline)
+            chosen = root if recovery is None else recovery.record(root, limited(deadline, min(plan_seconds, STATE_SECONDS)))
+            return planned_apply(chosen, reviewed_digest, recovery, say, seconds, captured, plan_seconds, deadline)
 
     if recovery is None:
         with signals_as_interrupts():
@@ -946,18 +1056,18 @@ def limited(deadline: float | None, limit: float) -> float:
 
 
 class Recovery:
-    """Everything that one apply knows about the parameters, and the report that is made from it alone: the versions ``recorded`` before any value is read,
-    how far the apply got (``stage``), the addresses that the published state already ``owned``, what was read after the run (``reading``) and which file is the
+    """Everything that one apply knows about the parameters, and the report that is made from it alone: the versions ``recorded`` before any value is read, how
+    far the apply got (``stage``), the names that the apply writes (``rewritten``), what was read after the run (``reading``) and which file is the
     new state (``staged``). ``said`` holds the lines that were reported, so a report that was cut short is completed and never repeated."""
 
     def __init__(self, reads: DeploymentReads, report: Callable[[str], None], target: Path) -> None:
         self.reads = reads
         self.report = report
         self.target = target
-        self.names: Mapping[str, str] = {}
         self.recorded: Mapping[str, int] = {}
         self.stage = UNTOUCHED
-        self.owned: Collection[str] = ()
+        self.rewritten: Collection[str] = ()
+        self.unfinished: Sequence[str] = ()
         self.reading: VersionReading | None = None
         self.staged: int | None = None
         self.said: list[str] = []
@@ -974,12 +1084,16 @@ class Recovery:
                 sys.stderr.write(f"{line}\n")
             self.said.append(line)
 
-    def record(self, root: Root, seconds: float) -> None:
-        """Take the names that the root owns and the version of each of its parameters now, before any value is read."""
+    def record(self, root: Root, seconds: float) -> Root:
+        """Take the names that the root owns and the version of each of its parameters now, before any value is read, and return the root with the key and the
+        write that each parameter gets."""
         wanted = expectation(root, seconds)
         if wanted is None:
             raise MetadataApplyError("the parameter names of the root could not be evaluated, so nothing was applied")
-        self.names, self.recorded = wanted.names, self.reads.versions(set(wanted.names.values()))
+        reading = self.reads.versions(set(wanted.names.values()))
+        choice = chosen_writes(root, wanted, reading)
+        self.recorded, self.rewritten, self.unfinished = reading.versions, choice.rewritten, choice.unfinished
+        return choice.root
 
     def read(self) -> None:
         """Read the versions again, once; a signal waits until the listing has ended. A read that something cut short is not made again: what it gave stays."""
@@ -990,8 +1104,7 @@ class Recovery:
 
     def findings(self) -> dict[str, str]:
         """What ``version_findings`` says of the recorded versions and of the reading as it is."""
-        imported = {name for address, name in self.names.items() if address not in self.owned}
-        return version_findings(self.recorded, self.reading or VersionReading(), imported, self.stage)
+        return version_findings(self.recorded, self.reading or VersionReading(), self.rewritten, self.stage)
 
     def observations(self) -> list[str]:
         """One line for a reading that is not complete and one for every finding."""
@@ -1094,7 +1207,7 @@ def planned_apply(
                 shutil.copyfile(published, state)
             budget = limited(deadline, seconds)
             if recovery is not None:
-                recovery.owned, recovery.stage = before.present, UNFINISHED
+                recovery.stage = UNFINISHED
             code, output = terraform(root, ["apply", "-input=false", "-auto-approve", "-backup=-", "-lock-timeout=60s", f"-state={state}"], budget, cwd=private)
             if captured is not None:
                 captured.append(output)
@@ -1125,6 +1238,8 @@ def planned_apply(
         if staging is not None:
             staging.unlink(missing_ok=True)
     report(f"applied; {count} parameter resource(s) in the state hold no value")
+    if recovery is not None and recovery.unfinished:
+        report(second_run_line(recovery.unfinished))
     return DONE if settled else FAILED
 
 
@@ -1136,14 +1251,56 @@ def verify(root: Root, report: Callable[[str], None] = print) -> int:
     return DONE if reading.status == VERIFIED else FAILED
 
 
-def render_inputs(env_file: Path, repo: Path = REPO_ROOT) -> tuple[Root, dict[str, str]]:
-    """Verify the project identity, write the ignored inputs of the root from the env file and return the root with the project environment and the verified
-    settings that the deployment reads are made with too."""
+def verify_keys(key: str, names: Collection[str], reads: DeploymentReads, report: Callable[[str], None] = print) -> int:
+    """Check the key of every secret: done only when each of ``names`` and, with the data key, each other SecureString of the project's folder is on the key
+    ``key``. The pseudonym key versions off the data key are listed and fail nothing."""
+    keys, label = reads.secret_keys(), key_label(key)
+    off = {name for name in names if keys.get(name) != key}
+    if key != MANAGED_KEY:
+        off |= {name for name, held in keys.items() if held != key}
+    staying = {name for name in off if is_key_version(name) and keys.get(name) == MANAGED_KEY}
+    if staying:
+        report(f"pseudonym key versions that stay on the AWS managed key: {', '.join(sorted(staying))}")
+    if off - staying:
+        report(
+            f"not on {label}: {', '.join(sorted(off - staying))}; stop the host and run plan and apply, which move each secret of the root, "
+            "and write any other one again with DATA_KEY_ARN set"
+        )
+        return FAILED
+    report(f"the {len(set(names) | (set(keys) - staying if key != MANAGED_KEY else set()))} secrets are on {label}")
+    return DONE
+
+
+def is_key_version(name: str) -> bool:
+    """Whether the name is the one of a pseudonym key version: the prefix and a version number, and nothing else that starts with the prefix."""
+    prefix = pseudonym_core.PARAMETER_PREFIX
+    return name.startswith(prefix) and pseudonym_core.KEY_VERSION.fullmatch(name.removeprefix(prefix)) is not None
+
+
+def key_label(key: str) -> str:
+    return "the AWS managed key" if key == MANAGED_KEY else "the data key"
+
+
+def recorded_key(repo: Path) -> str:
+    """The data key when the cutover record of the deployment has the stage ``parameters-named`` or a later one, else the AWS managed key: the key policy does
+    not let the project user and the roles use the data key for a parameter before that."""
+    try:
+        held = cutover.load(repo, cutover.load_deployment(repo))
+    except cutover.Refused as error:
+        raise MetadataApplyError(str(error)) from None
+    reached = held is not None and held.stage in cutover.KEYED[cutover.KEYED.index(PARAMETERS_NAMED) :]
+    return held.data_key_arn if held is not None and reached else MANAGED_KEY
+
+
+def render_inputs(env_file: Path, managed_key: bool, repo: Path = REPO_ROOT) -> tuple[Root, dict[str, str]]:
+    """Verify the project identity, write the ignored inputs of the root from the env file and return the root with the project environment, the key of the
+    cutover record (the AWS managed key when ``managed_key`` is set) and the verified settings that the deployment reads are made with too."""
     storage, _ = load_configuration(env_file)
     verify_project_identity(storage)
     folder = repo / ROOT_FOLDER
-    write_or_check(folder / "deployment.auto.tfvars.json", platform_values(storage), False)
-    return Root(folder, project_environment(storage), deployment=platform_values(storage)), storage
+    key = MANAGED_KEY if managed_key else recorded_key(repo)
+    write_or_check(folder / RENDERED_INPUTS, platform_values(storage), False)
+    return Root(folder, project_environment(storage), deployment=platform_values(storage), key=key), storage
 
 
 @contextlib.contextmanager
@@ -1163,12 +1320,17 @@ def fails_closed() -> Iterator[None]:
                 raise SystemExit(FAILED) from None
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def command_line() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("command", choices=("init", "plan", "apply", "verify"))
     parser.add_argument("--digest", help="the digest that plan printed")
+    parser.add_argument("--aws-managed-key", action="store_true", help="leave the data key out: the way back to the AWS managed key of Parameter Store")
     parser.add_argument("--env-file", type=Path, default=REPO_ROOT / ".env")
-    arguments = parser.parse_args(argv)
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    arguments = command_line().parse_args(argv)
     with fails_closed():
         return run(arguments)
 
@@ -1177,7 +1339,7 @@ def run(arguments: argparse.Namespace) -> int:
     """One command; a refusal is printed and gives ``REFUSED``."""
     try:
         check_environment(os.environ)
-        root, storage = render_inputs(arguments.env_file)
+        root, storage = render_inputs(arguments.env_file, arguments.aws_managed_key)
         if arguments.command == "init":
             code, output = terraform(root, ["init", "-input=false"], INIT_SECONDS)
             sys.stdout.write("initialized\n" if code == 0 else output[-2000:])
@@ -1186,12 +1348,21 @@ def run(arguments: argparse.Namespace) -> int:
             wanted = expectation(root)
             if wanted is None:
                 raise MetadataApplyError("the parameter names of the root could not be evaluated, so nothing was planned; run init first, then plan again")
-            DeploymentReads(storage, aws_client).versions(set(wanted.names.values()))
-            code, text = plan(root)
-            sys.stdout.write(text + f"\n\nPlan digest: {digest_of(text)}\n" if code == 0 else "the plan failed\n" + text[-2000:] + "\n")
+            choice = chosen_writes(root, wanted, DeploymentReads(storage, aws_client).versions(set(wanted.names.values())))
+            code, text = plan(choice.root)
+            sys.stdout.write(
+                text + f"\n\nPlan digest: {digest_of(text)}\nThis plan puts every secret on {key_label(root.key)}.\n"
+                if code == 0
+                else "the plan failed\n" + text[-2000:] + "\n"
+            )
+            if code == 0 and choice.unfinished:
+                sys.stdout.write(second_run_line(choice.unfinished) + "\n")
             return DONE if code == 0 else FAILED
         if arguments.command == "verify":
-            return verify(root)
+            wanted = expectation(root)
+            if wanted is None:
+                raise MetadataApplyError("the parameter names of the root could not be evaluated, so nothing was checked; run init first, then verify again")
+            return max(verify(root), verify_keys(root.key, set(wanted.names.values()), DeploymentReads(storage, aws_client)))
         if not arguments.digest:
             raise MetadataApplyError("apply needs --digest from the reviewed plan")
         return apply(

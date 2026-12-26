@@ -8,6 +8,13 @@ variable "project_name" {
   type        = string
 }
 
+variable "writes" {
+  description = "KMS key and value_wo_version of each parameter, by the keys of secret_names. Empty: the AWS managed key of Parameter Store and version 1."
+  type        = map(object({ key_id = string, value_wo_version = number }))
+  default     = {}
+  nullable    = false
+}
+
 variable "aws_region" {
   description = "Region of the parameters."
   type        = string

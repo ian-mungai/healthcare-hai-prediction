@@ -148,6 +148,7 @@ locals {
         { name = "AWS_DEFAULT_REGION", value = var.aws_region },
         { name = "HOME", value = "/tmp" },
         { name = "OM_API", value = "http://127.0.0.1:${local.om_api_port}/api" },
+        { name = "DATA_KEY_ARN", value = coalesce(var.data_key_arn, "-") },
         { name = "OM_BOT_PARAMETERS", value = jsonencode(var.openmetadata_bot_token_names) },
         { name = "PYTHONDONTWRITEBYTECODE", value = "1" },
         { name = "PYTHONUNBUFFERED", value = "1" },

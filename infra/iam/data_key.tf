@@ -25,6 +25,13 @@ locals {
   # the parts of a multipart upload.
   data_key_read_actions  = ["s3:GetObject", "s3:GetObjectVersion", "s3:GetObjectAttributes"]
   data_key_write_actions = ["s3:PutObject"]
+  # The plain String parameters of the project: Parameter Store encrypts none of them, so a role that reaches only these uses no key. A name that a secret also
+  # has, or that starts with the pseudonym key prefix, is no String parameter, so the role that reaches it is a gap by name.
+  data_key_string_parameters = [
+    for name in [var.host_launch_hold_parameter_name, var.services_apply_lock_parameter_name, "/${var.project_name}/current_code_run"] :
+    "arn:aws:ssm:${var.aws_region}:${var.expected_account_id}:parameter${name}"
+    if !contains(local.project_secret_names, name) && !startswith(name, var.pseudonym_key_prefix)
+  ]
 
   # Every IAM policy resource of this stack: its role and its policy document, keyed by resource and instance. The Python test lists the resources of the .tf
   # files and fails when one is missing here. A role named by id is listed by name, because the id of a new role is unknown until it exists.
@@ -128,6 +135,16 @@ locals {
           anytrue([for resource in flatten([try(statement.Resource, [])]) : resource == "*" || resource == var.alerts_topic_arn]) &&
           anytrue([for action in flatten([try(statement.Action, [])]) : can(regex("(?i)^${replace(action, "*", ".*")}$", "sns:Publish"))])
         )
+        parameter_reader_role = (
+          try(statement.Effect, "") == "Allow" &&
+          anytrue([for resource in flatten([try(statement.Resource, [])]) : resource == "*" || (startswith(resource, "arn:aws:ssm:") && !contains(local.data_key_string_parameters, resource))]) &&
+          anytrue([for action in flatten([try(statement.Action, [])]) : anytrue([for target in ["ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath", "ssm:GetParameterHistory"] : can(regex("(?i)^${replace(action, "*", ".*")}$", target))])])
+        )
+        parameter_writer_role = (
+          try(statement.Effect, "") == "Allow" &&
+          anytrue([for resource in flatten([try(statement.Resource, [])]) : resource == "*" || (startswith(resource, "arn:aws:ssm:") && !contains(local.data_key_string_parameters, resource))]) &&
+          anytrue([for action in flatten([try(statement.Action, [])]) : anytrue([for target in ["ssm:PutParameter"] : can(regex("(?i)^${replace(action, "*", ".*")}$", target))])])
+        )
         read = (
           try(statement.Effect, "") == "Allow" &&
           anytrue([for resource in flatten([try(statement.Resource, [])]) : resource == "*" || startswith(resource, local.data_bucket_arn)]) &&
@@ -143,11 +160,15 @@ locals {
   }
 
   data_key_role_table = jsondecode(file("${path.module}/../kms_key_roles.json"))
-  data_key_service_roles = {
-    for kind in ["volume_role", "log_role", "alert_publisher_role"] : kind => sort(distinct([
+  data_key_service_reaches = {
+    for kind in ["volume_role", "log_role", "alert_publisher_role", "parameter_reader_role", "parameter_writer_role"] : kind => sort(distinct([
       for id, reaches in local.data_key_statement_reaches : local.data_key_documents[id].role if anytrue([for reach in reaches : reach[kind]])
     ]))
   }
+  # A parameter writer has the reader's use too, so it is no parameter reader.
+  data_key_service_roles = merge(local.data_key_service_reaches, {
+    parameter_reader_role = [for name in local.data_key_service_reaches.parameter_reader_role : name if !contains(local.data_key_service_reaches.parameter_writer_role, name)]
+  })
   data_key_service_gaps = flatten([
     for kind, names in local.data_key_service_roles : [
       for name in names : "${name}: missing from ${kind}" if !contains([for suffix in local.data_key_role_table[kind] : format(local.platform_name, suffix)], name)
@@ -269,6 +290,6 @@ output "data_key_roles" {
 
 
 output "data_key_service_roles" {
-  description = "Roles with volume, log or alert access, derived from their IAM statements."
+  description = "Roles with volume, log, alert or secret parameter access, derived from their IAM statements."
   value       = local.data_key_service_roles
 }

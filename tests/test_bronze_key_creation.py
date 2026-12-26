@@ -19,11 +19,11 @@ from typing import Any
 import pytest
 from botocore.exceptions import ClientError
 
-from scripts import pseudonym_core
+from scripts import data_key, pseudonym_core
 from scripts.acquisition import cms_owners_contract
 from scripts.lakehouse import bronze, person_fields
 from tests.ssm_in_process import Hold, InProcessSsm, real_client
-from tests.support import check
+from tests.support import SYNTHETIC_DATA_KEY, check
 from tests.test_bronze_person_fields import OWNER_ROWS, load
 
 POLICY = Path("config/lakehouse/person_policies.json")
@@ -31,6 +31,12 @@ VERSION = person_fields.read_policies(POLICY)["key_version"]
 NAME = pseudonym_core.PARAMETER_PREFIX + VERSION
 PERSON_TABLE = "cms_hospital_owners"
 PLAIN_TABLE = "cms_hai_hospital"
+
+
+@pytest.fixture(autouse=True)
+def keyed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The job definition gives the task the ARN of the data key."""
+    monkeypatch.setenv(data_key.VARIABLE, SYNTHETIC_DATA_KEY)
 
 
 class FakeSsm:
@@ -92,6 +98,7 @@ def test_a_missing_key_version_is_created_once_and_is_the_text_the_loader_reads(
         fake.puts[0].get("Overwrite") is False and fake.puts[0].get("Type") == "SecureString",
         f"the create must be a SecureString without overwrite: {fake.puts}",
     )
+    check(fake.puts[0].get("KeyId") == SYNTHETIC_DATA_KEY, f"the new version must be on the data key: {fake.puts}")
     check(len(pseudonym_core.load_key(VERSION, lambda _v: value)) == pseudonym_core.KEY_BYTES, "the key must be the 32 bytes the loader decodes")
     check(
         base64.urlsafe_b64decode(value) is not None and value not in caplog.text and value not in "".join(capsys.readouterr()),
@@ -114,6 +121,21 @@ def test_a_present_value_that_is_not_a_key_stops_the_start_before_any_write(valu
     message = str(raised.value)
     check(NAME in message and (value not in message or value == ""), f"the refusal must name the secret and never show the value: {message}")
     check(fake.put_calls() == 0 and fake.values[NAME] == value, f"a present value is never written, empty or not: {fake.puts}")
+
+
+@pytest.mark.parametrize("value", [None, "-", "alias/aws/ssm"])
+def test_a_create_without_the_data_key_is_refused_and_a_present_version_needs_none(monkeypatch: pytest.MonkeyPatch, value: str | None) -> None:
+    if value is None:
+        monkeypatch.delenv(data_key.VARIABLE)
+    else:
+        monkeypatch.setenv(data_key.VARIABLE, value)
+    fake = FakeSsm()
+    with pytest.raises(person_fields.PersonFieldError) as raised:
+        person_fields.ensure_key(fake)
+    check(NAME in str(raised.value) and data_key.VARIABLE in str(raised.value), f"the refusal must name the secret and the setting: {raised.value}")
+    check(fake.put_calls() == 0 and fake.values == {}, f"no key may be created off the data key: {fake.puts}")
+    present = FakeSsm({NAME: base64.urlsafe_b64encode(b"k" * 32).decode()})
+    check(person_fields.ensure_key(present) is False, "a present version is read whatever key it is on")
 
 
 def test_a_rerun_after_the_create_sends_no_second_write() -> None:

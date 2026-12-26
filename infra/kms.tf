@@ -23,7 +23,7 @@ locals {
   # The roles that read the bucket and the roles that write it, as the IAM stack derives them under its committed inputs (output data_key_roles of infra/iam,
   # which infra/iam/tests/data_key.tftest.hcl compares with the golden role map). Each is a principal by its exact ARN, so KMS refuses the key policy while a
   # named role does not exist: the first key policy leaves them out (data_key_roles_named false, the stage key), and the key policy update names them after
-  # the IAM apply (the stage services-named, docs/terraform_state_migration.md, data key cutover step 3.1). The project role table (infra/kms_key_roles.json) is
+  # the IAM apply (the stage parameters-named, docs/terraform_state_migration.md, data key cutover step 3.1). The project role table (infra/kms_key_roles.json) is
   # the one list of their name suffixes, of the names of the lakehouse reader and writer and of the committed values of the IAM switches that create the
   # delivery roles (delivery_switch, the IAM stack's defaults). No input renames or switches a role of the key policy.
   data_key_roles           = jsondecode(file("${path.module}/kms_key_roles.json"))
@@ -47,7 +47,7 @@ locals {
   # The principals of each kind of the key policy table, by exact ARN: the project user and the named administrators run Terraform for the state and the
   # saved plans, which sit in the bucket.
   data_key_service_suffixes = {
-    for kind in ["volume_role", "log_role", "alert_publisher_role"] : kind => local.data_key_roles[kind]
+    for kind in ["volume_role", "log_role", "alert_publisher_role", "parameter_reader_role", "parameter_writer_role"] : kind => local.data_key_roles[kind]
   }
   data_key_principals = merge({
     account_root             = { AWS = ["arn:aws:iam::${var.expected_account_id}:root"], Service = [] }
@@ -59,18 +59,20 @@ locals {
     logs_service             = { AWS = [], Service = ["logs.${var.aws_region}.amazonaws.com"] }
     budgets_service          = { AWS = [], Service = ["budgets.amazonaws.com"] }
   }, { for kind, suffixes in local.data_key_service_suffixes : kind => { AWS = [for suffix in suffixes : format(local.data_key_role, suffix)], Service = [] } })
-  data_key_via   = { for service in ["s3", "ec2", "ecr", "logs", "sns"] : service => { StringEquals = { "kms:ViaService" = "${service}.${var.aws_region}.amazonaws.com", "kms:CallerAccount" = var.expected_account_id } } }
+  data_key_via   = { for service in ["s3", "ec2", "ecr", "logs", "sns", "ssm"] : service => { StringEquals = { "kms:ViaService" = "${service}.${var.aws_region}.amazonaws.com", "kms:CallerAccount" = var.expected_account_id } } }
   data_key_grant = { Bool = { "kms:GrantIsForAWSResource" = "true" } }
+  # Parameter Store names the parameter in the encryption context of every use, so the key serves only the parameters in the project's own folder.
   data_key_conditions = merge({ for service, condition in local.data_key_via : "through_${service}_in_the_account" => condition }, {
     through_s3                       = { StringEquals = { "kms:ViaService" = "s3.${var.aws_region}.amazonaws.com" } }
     grant_for_an_aws_resource        = local.data_key_grant
     grant_through_ec2_in_the_account = merge(local.data_key_via.ec2, local.data_key_grant)
     for_the_project_log_groups       = { ArnLike = { "kms:EncryptionContext:aws:logs:arn" = "arn:aws:logs:${var.aws_region}:${var.expected_account_id}:log-group:${var.project_name}_*_${var.environment}" } }
+    for_the_project_parameters       = merge(local.data_key_via.ssm, { ArnLike = { "kms:EncryptionContext:PARAMETER_ARN" = "arn:aws:ssm:${var.aws_region}:${var.expected_account_id}:parameter/${var.project_name}/*" } })
     from_the_account_budgets         = { StringEquals = { "aws:SourceAccount" = var.expected_account_id }, ArnLike = { "aws:SourceArn" = "arn:aws:budgets::${var.expected_account_id}:*" } }
   })
   # The statements of the stage: each statement of the table from its stage on, an Allow of its actions on the key to the principals of its kinds, with its
   # condition. A statement that names no principal (the lifecycle statement while no administrator is approved) is left out.
-  data_key_stages    = ["key", "roles-named", "services-named"]
+  data_key_stages    = ["key", "roles-named", "services-named", "parameters-named"]
   data_key_stage     = var.data_key_roles_named ? local.data_key_stages[length(local.data_key_stages) - 1] : "key"
   data_key_statement = jsondecode(file("${path.module}/kms_key_policy.json"))
   data_key_statement_principals = {

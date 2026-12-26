@@ -34,7 +34,8 @@ ROLE_TABLE = Path("infra/kms_key_roles.json")
 KEY, ROLES_NAMED = "key", "roles-named"
 # The stages in order: a statement is in the key policy from its stage on.
 SERVICES_NAMED = "services-named"
-STAGES = (KEY, ROLES_NAMED, SERVICES_NAMED)
+PARAMETERS_NAMED = "parameters-named"
+STAGES = (KEY, ROLES_NAMED, SERVICES_NAMED, PARAMETERS_NAMED)
 # The kinds of principal of the key policy, with their display names.
 KINDS = {
     "account_root": "the account root",
@@ -45,11 +46,13 @@ KINDS = {
     "volume_role": "a volume role",
     "log_role": "a log role",
     "alert_publisher_role": "an alert publisher",
+    "parameter_reader_role": "a parameter reader",
+    "parameter_writer_role": "a parameter writer",
     "autoscaling_service_role": "the Auto Scaling role",
     "logs_service": "CloudWatch Logs",
     "budgets_service": "Budgets",
 }
-SERVICE_ROLES = ("volume_role", "log_role", "alert_publisher_role")
+SERVICE_ROLES = ("volume_role", "log_role", "alert_publisher_role", "parameter_reader_role", "parameter_writer_role")
 SERVICE_PRINCIPALS = ("logs_service", "budgets_service")
 VOLUME_CONDITIONS = ("through_ec2_in_the_account", "grant_through_ec2_in_the_account")
 CONDITIONS = {
@@ -62,12 +65,15 @@ CONDITIONS = {
         "through_ecr_in_the_account",
         "through_logs_in_the_account",
         "through_sns_in_the_account",
+        "for_the_project_parameters",
     ),
     "reader_role": ("through_s3",),
     "writer_role": ("through_s3",),
     "volume_role": VOLUME_CONDITIONS,
     "log_role": ("through_logs_in_the_account",),
     "alert_publisher_role": ("through_sns_in_the_account",),
+    "parameter_reader_role": ("for_the_project_parameters",),
+    "parameter_writer_role": ("for_the_project_parameters",),
     "autoscaling_service_role": ("none", "grant_for_an_aws_resource"),
     "logs_service": ("for_the_project_log_groups",),
     "budgets_service": ("from_the_account_budgets",),
@@ -107,6 +113,7 @@ GOLDEN_FILES = (
     "infra/iam/tests/data_key_roles.golden.json",
     "infra/tests/data_key_policy_services_named.golden.json",
     "infra/iam/tests/data_key_service_roles.golden.json",
+    "infra/tests/data_key_policy_parameters_named.golden.json",
 )
 
 
@@ -282,7 +289,7 @@ def conditions_for(facts: Facts) -> dict[str, Any]:
     grant = {"Bool": {"kms:GrantIsForAWSResource": "true"}}
     via = {
         service: {"StringEquals": {"kms:ViaService": f"{service}.{facts.region}.amazonaws.com", "kms:CallerAccount": facts.account}}
-        for service in ("s3", "ec2", "logs", "sns", "ecr")
+        for service in ("s3", "ec2", "logs", "sns", "ecr", "ssm")
     }
     return {
         "through_s3": {"StringEquals": {"kms:ViaService": f"s3.{facts.region}.amazonaws.com"}},
@@ -291,6 +298,10 @@ def conditions_for(facts: Facts) -> dict[str, Any]:
         "grant_through_ec2_in_the_account": {**via["ec2"], **grant},
         "for_the_project_log_groups": {
             "ArnLike": {"kms:EncryptionContext:aws:logs:arn": f"arn:aws:logs:{facts.region}:{facts.account}:log-group:{facts.project}_*_{facts.environment}"}
+        },
+        "for_the_project_parameters": {
+            **via["ssm"],
+            "ArnLike": {"kms:EncryptionContext:PARAMETER_ARN": f"arn:aws:ssm:{facts.region}:{facts.account}:parameter/{facts.project}/*"},
         },
         "from_the_account_budgets": {"StringEquals": {"aws:SourceAccount": facts.account}, "ArnLike": {"aws:SourceArn": f"arn:aws:budgets::{facts.account}:*"}},
     }
@@ -325,9 +336,11 @@ def render(tables: Tables, facts: Facts, stage: str) -> dict[str, Any]:
     return document
 
 
-def service_roles(tables: Tables, project: str, environment: str) -> dict[str, list[str]]:
+def service_roles(tables: Tables, project: str, environment: str, stage: str) -> dict[str, list[str]]:
+    """The roles of each service kind that the key policy names at ``stage``, by name: the IAM stack's output ``data_key_service_roles``."""
     named = project_roles(tables, project, environment).named
-    return {kind: sorted(named[kind]) for kind in SERVICE_ROLES}
+    kinds = {kind for row in tables.statements if STAGES.index(row.from_stage) <= STAGES.index(stage) for kind in row.principal}
+    return {kind: sorted(named[kind]) for kind in SERVICE_ROLES if kind in kinds}
 
 
 def role_uses(tables: Tables, project: str, environment: str) -> dict[str, str]:
@@ -348,10 +361,11 @@ def golden(root: Path) -> dict[Path, bytes]:
         stage: {case: render(tables, Facts(**GOLDEN_STORAGE, administrators=administrators), stage) for case, administrators in GOLDEN_ADMINISTRATORS.items()}
         for stage in STAGES
     }
-    key_file, named_file, roles_file, services_file, service_roles_file = (Path(name) for name in GOLDEN_FILES)
+    key_file, named_file, roles_file, services_file, service_roles_file, parameters_file = (Path(name) for name in GOLDEN_FILES)
     return {
         services_file: encoded(policies[SERVICES_NAMED]),
-        service_roles_file: encoded(service_roles(tables, **GOLDEN_IAM)),
+        parameters_file: encoded(policies[PARAMETERS_NAMED]),
+        service_roles_file: encoded(service_roles(tables, **GOLDEN_IAM, stage=PARAMETERS_NAMED)),
         key_file: encoded(policies[KEY]),
         named_file: encoded(policies[ROLES_NAMED]),
         roles_file: encoded(role_uses(tables, **GOLDEN_IAM)),

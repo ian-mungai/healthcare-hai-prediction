@@ -891,6 +891,11 @@ def values_absent(ssm: FakeParameters, *texts: str) -> None:
         base().require(not any(value in text for value in (ADMIN[1], ssm.values.get(READER_PARAMETER, "\0"))), "a password reached the output")
 
 
+def reader_put() -> dict[str, Any]:
+    """The one write of the reader's password: a new value under the project's own key."""
+    return {"Name": READER_PARAMETER, "Type": "SecureString", "Tier": "Standard", "Overwrite": False, "KeyId": base().STAND_IN_DATA_KEY}
+
+
 def the_setup_creates_the_reader_once_with_a_stored_password_and_wildcard_grants() -> None:
     require = base().require
     registry, ssm = Registry(), FakeParameters()
@@ -898,10 +903,7 @@ def the_setup_creates_the_reader_once_with_a_stored_password_and_wildcard_grants
     require(code == 0, (code, out, err))
     stored = ssm.values[READER_PARAMETER]
     require(len(stored) >= 32 and registry.reader_login == stored, "the MLflow user must carry the stored value")
-    require(
-        ssm.puts == [{"Name": READER_PARAMETER, "Type": "SecureString", "Tier": "Standard", "Overwrite": False}],
-        f"the parameter is created once and never overwritten: {ssm.puts}",
-    )
+    require(ssm.puts == [reader_put()], f"the parameter is created once and never overwritten: {ssm.puts}")
     require(registry.granted == {"registered_model", "experiment", "logged_model"}, registry.granted)
     require(not ssm.lock, "the services apply lock is given back")
     values_absent(ssm, out, err)
@@ -927,7 +929,7 @@ def a_competing_reader_create_keeps_the_winner() -> None:
     registry, ssm = Registry(), CompetingParameters()
     code, out, err = run_setup(registry, ssm)
     base().require(code == 0 and registry.reader_login == ssm.values[READER_PARAMETER] == winner, "the competing reader password must win")
-    base().require(ssm.puts == [{"Name": READER_PARAMETER, "Type": "SecureString", "Tier": "Standard", "Overwrite": False}], "one non-overwriting put")
+    base().require(ssm.puts == [reader_put()], "one non-overwriting put")
     values_absent(ssm, out, err)
 
 

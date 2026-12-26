@@ -25,28 +25,34 @@ VARIABLE_REFERENCE = re.compile(r"var\.[a-z0-9_]+")
 MODULE_MAIN = f"{MODULE_FOLDER}/main.tf"
 
 REVIEWED_MAIN = (
-    'ephemeral "aws_ssm_parameter" "secret" { for_each = var.secret_names arn = '
-    '"arn:aws:ssm:${var.aws_region}:${var.expected_account_id}:parameter${each.value}" with_decryption = true } resource '
-    '"aws_ssm_parameter" "secret" { for_each = var.secret_names name = each.value type = "SecureString" value_wo = '
-    "ephemeral.aws_ssm_parameter.secret [ each.key ] .value value_wo_version = 1 lifecycle { prevent_destroy = true "
-    'precondition { condition = startswith ( each.value , "/${var.project_name}/" ) & & ! startswith ( lower ( each.value ) , '
-    '"/aws" ) & & ! startswith ( lower ( each.value ) , "/ssm" ) error_message = "A secret name must be under the project '
-    'prefix and outside /aws and /ssm." } } }'
+    'locals { first_write = { key_id = "alias/aws/ssm" , value_wo_version = 1 } } ephemeral "aws_ssm_parameter" "secret" { '
+    'for_each = var.secret_names arn = "arn:aws:ssm:${var.aws_region}:${var.expected_account_id}:parameter${each.value}" '
+    'with_decryption = true } resource "aws_ssm_parameter" "secret" { for_each = var.secret_names name = each.value type = '
+    '"SecureString" value_wo = ephemeral.aws_ssm_parameter.secret [ each.key ] .value value_wo_version = lookup ( '
+    "var.writes , each.key , local.first_write ) .value_wo_version key_id = lookup ( var.writes , each.key , "
+    "local.first_write ) .key_id lifecycle { prevent_destroy = true precondition { condition = startswith ( each.value , "
+    '"/${var.project_name}/" ) & & ! startswith ( lower ( each.value ) , "/aws" ) & & ! startswith ( lower ( each.value ) '
+    ', "/ssm" ) error_message = "A secret name must be under the project prefix and outside /aws and /ssm." } precondition '
+    '{ condition = length ( var.writes ) = = 0 | | contains ( keys ( var.writes ) , each.key ) error_message = "The writes '
+    "name some secrets and miss this one, so it would lose its key. Run the root with "
+    'scripts/infrastructure/secret_metadata_apply.py." } } }'
 )
 
 REVIEWED_VARIABLES = (
     'variable "secret_names" { description = "Parameter Store names by key; the module owns the metadata of each parameter '
     'and never its value." type = map ( string ) } variable "project_name" { description = "Underscore project identifier; '
-    'every name must be under /<project_name>/." type = string } variable "aws_region" { description = "Region of the '
-    'parameters." type = string } variable "expected_account_id" { description = "Account of the parameters, for the ARN that '
-    'the ephemeral read uses." type = string }'
+    'every name must be under /<project_name>/." type = string } variable "writes" { description = "KMS key and '
+    "value_wo_version of each parameter, by the keys of secret_names. Empty: the AWS managed key of Parameter Store and "
+    'version 1." type = map ( object ( { key_id = string , value_wo_version = number } ) ) default = { } nullable = false '
+    '} variable "aws_region" { description = "Region of the parameters." type = string } variable "expected_account_id" { '
+    'description = "Account of the parameters, for the ARN that the ephemeral read uses." type = string }'
 )
 
 REVIEWED_VERSIONS = 'terraform { required_version = "~> 1.16.1" required_providers { aws = { source = "hashicorp/aws" version = "~> 6.0" } } }'
 
 REVIEWED_ROOT_MODULE = (
     'module "secret_metadata" { source = "../modules/secret_metadata" secret_names = local.secret_names project_name = '
-    "var.project_name aws_region = var.aws_region expected_account_id = var.expected_account_id }"
+    "var.project_name aws_region = var.aws_region expected_account_id = var.expected_account_id writes = var.writes }"
 )
 
 REVIEWED_ROOT_IMPORT = "import { for_each = local.secret_names to = module.secret_metadata.aws_ssm_parameter.secret [ each.key ] id = each.value }"

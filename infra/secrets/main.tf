@@ -79,6 +79,7 @@ module "secret_metadata" {
   project_name        = var.project_name
   aws_region          = var.aws_region
   expected_account_id = var.expected_account_id
+  writes              = var.writes
 }
 
 import {

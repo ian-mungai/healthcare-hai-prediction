@@ -34,11 +34,12 @@ from botocore.exceptions import ClientError
 from scripts.infrastructure import render_project_config, secret_store
 from scripts.infrastructure.mlflow_auth_stand_in import MlflowAuthStandIn
 from scripts.infrastructure.secret_metadata_structure import reviewed_structure
-from scripts.infrastructure.secret_store_stand_in import StandIn, StandInHandler
+from scripts.infrastructure.secret_store_stand_in import ACCOUNT, MANAGED_KEY, StandIn, StandInHandler
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SECRET_RESOURCE = re.compile(r'^\s*(resource|data|ephemeral)\s+"(aws_secretsmanager_[a-z_]*|aws_ssm_parameter[a-z_]*)"', re.MULTILINE)
 NAME = secret_store.POSTGRES_PASSWORD
+DATA_KEY = f"arn:aws:kms:us-west-2:{ACCOUNT}:key/0a1b2c3d-1111-2222-3333-444455556666"
 STALL_SECONDS = 30.0
 WATCHDOG_SECONDS = 4.0  # a hold that a case forgot ends by itself after this long, and the case records that it did
 # A check that loses the socket of a closing response ends about FIRST_BYTE_SECONDS after its deadline (the next read times out that long after the first byte).
@@ -268,6 +269,48 @@ def store_behaviour(root: Path) -> dict[str, bool]:
             [sentinel, "winner-" + sentinel], [Path(tempfile.gettempdir()), root], began, report_links=False
         ),
     }
+
+
+def secrets_are_written_with_the_data_key(root: Path) -> dict[str, bool]:
+    """With ``DATA_KEY_ARN`` set, every setup path writes its secret with the data key, a create and an overwrite alike. The store writes under the AWS managed
+    key only when the setting names its alias. A setting that is missing or anything else is refused before any request, and no refusal holds a value."""
+    from scripts.infrastructure import mlflow_reader_setup, openmetadata_persistent_bootstrap
+    from scripts.lakehouse.aws_catalog_setup import PairVault
+
+    sentinel = "keyed-" + os.urandom(8).hex()
+    reader, token = secret_store.PREFIX + "mlflow_metadata_reader_password", secret_store.PREFIX + "openmetadata_bot_lineage"
+    checks: dict[str, bool] = {}
+
+    def written(stand_in: StandIn, call: Callable[[], object]) -> list[str]:
+        start = len(stand_in.writes_seen)
+        call()
+        return [item["key"] for item in stand_in.writes_seen[start:]]
+
+    with StandIn() as stand_in, mock.patch.dict(os.environ, {"DATA_KEY_ARN": DATA_KEY}):
+        store = secret_store.open_store(root, stand_in.endpoint)
+        paths: dict[str, Callable[[], object]] = {
+            "a create": lambda: store.ensure(NAME, lambda: sentinel),
+            "an overwrite": lambda: store.put(NAME, sentinel + "-two"),
+            "the vault of the Polaris pairs": lambda: PairVault(store.parameters).put(secret_store.PREFIX + "aws_polaris_gold_client_id", sentinel),
+            "the MLflow reader setup": lambda: mlflow_reader_setup.stored_reader_login(store.parameters, reader),
+            "the OpenMetadata bootstrap": lambda: openmetadata_persistent_bootstrap.write_parameter(store.parameters, token, sentinel),
+        }
+        for label, call in paths.items():
+            checks[f"{label} names the data key"] = written(stand_in, call) == [DATA_KEY]
+    with StandIn() as stand_in, mock.patch.dict(os.environ):
+        os.environ["DATA_KEY_ARN"] = MANAGED_KEY
+        store = secret_store.open_store(root, stand_in.endpoint)
+        checks["the store writes under the AWS managed key when the setting names it"] = written(stand_in, lambda: store.put(NAME, sentinel)) == [MANAGED_KEY]
+        for setting in (None, "", "-", "alias/another", DATA_KEY.rpartition("/")[2]):
+            os.environ.pop("DATA_KEY_ARN", None)
+            if setting is not None:
+                os.environ["DATA_KEY_ARN"] = setting
+            before = stand_in.requests()
+            refused = refusal(lambda: store.put(NAME, sentinel + "-refused")) or ""
+            checks[f"{setting} is refused before any request and the refusal holds no value"] = (
+                "DATA_KEY_ARN" in refused and NAME in refused and sentinel not in refused and stand_in.requests() == before
+            )
+    return checks
 
 
 def store_races(root: Path) -> dict[str, bool]:
@@ -1727,7 +1770,9 @@ def secret_writes_stay_out_of_debug_logs(root: Path) -> dict[str, bool]:
         send_text = logged(lambda: store.send(secret_store.POSTGRES_EXPORTER_PASSWORD, three, overwrite=False))
         collision_text = logged(lambda: store.send(secret_store.POSTGRES_EXPORTER_PASSWORD, collided, overwrite=False))
         token_text = logged(
-            lambda: openmetadata_persistent_bootstrap.write_parameter(store.parameters, secret_store.PREFIX + "openmetadata_bot_lineage", token)
+            lambda: openmetadata_persistent_bootstrap.write_parameter(
+                store.parameters, secret_store.PREFIX + "openmetadata_bot_lineage", token, {"DATA_KEY_ARN": DATA_KEY}
+            )
         )
         reader_text = logged(lambda: mlflow_reader_setup.stored_reader_login(store.parameters, secret_store.PREFIX + "mlflow_reader_password"))
         reader_value = stand_in.values.get(secret_store.PREFIX + "mlflow_reader_password", "")
@@ -1772,8 +1817,11 @@ def secret_writes_stay_out_of_debug_logs(root: Path) -> dict[str, bool]:
         "the Airflow administrator password stays out of the log": len(admin_value) >= 32 and admin_value not in admin_text,
         "an OpenMetadata bot token write and read stay out of the log": token not in token_text and token not in token_read_text,
         "the MLflow reader password stays out of the log": len(reader_value) >= 32 and reader_value not in reader_text,
-        "the bootstrap, run as a plain script without the repository root on the import path, still loads the guard": plain_script.sdk_logs.__name__
-        == "sdk_logs",
+        "the bootstrap, run as a plain script without the repository root on the import path, still loads the guard and the key helper": (
+            plain_script.sdk_logs.__name__,
+            plain_script.data_key.__name__,
+        )
+        == ("sdk_logs", "data_key"),
     }
 
 
@@ -2366,6 +2414,7 @@ def scan_coverage(root: Path) -> dict[str, bool]:
 
 CASES: dict[str, Case] = {
     "store_behaviour": store_behaviour,
+    "secrets_are_written_with_the_data_key": secrets_are_written_with_the_data_key,
     "store_races": store_races,
     "store_late_winner": store_late_winner,
     "store_apply_lock": store_apply_lock,

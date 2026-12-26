@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import itertools
 import json
 import re
 from pathlib import Path
@@ -119,6 +120,8 @@ KEY_BOUNDARIES = (
 )
 FAMILY_BOUNDARY_FILES = ("role", "host", "launch", "catalog", "ingest")
 
+PARAMETER_BOUNDARIES = ("role_boundary", "launch_boundary", "catalog_boundary")
+
 
 @pytest.mark.parametrize("boundary", KEY_BOUNDARIES)
 def test_the_boundaries_let_their_roles_use_only_the_data_key_through_s3(boundary: str) -> None:
@@ -135,7 +138,7 @@ def test_the_boundaries_let_their_roles_use_only_the_data_key_through_s3(boundar
         )
         check(not decide([document], build_request(action, other_key, extra=through_s3)).allowed, f"{boundary} allows {action} on another key")
         check(not decide([document], build_request(action, policy_cases.DATA_KEY)).allowed, f"{boundary} allows {action} on the data key outside S3")
-        for service in ("ssm", "secretsmanager", "athena"):
+        for service in ("secretsmanager", "athena", *(() if boundary in PARAMETER_BOUNDARIES else ("ssm",))):
             via = {"kms:ViaService": f"{service}.{policy_cases.R}.amazonaws.com"}
             check(not decide([document], build_request(action, policy_cases.DATA_KEY, extra=via)).allowed, f"{boundary} allows {action} through {service}")
         elsewhere = {"kms:ViaService": "s3.us-east-1.amazonaws.com"}
@@ -397,6 +400,7 @@ NAMED_ELSEWHERE = {
     ): "spreads the key arguments of its settings; a migration that runs before the key exists writes SSE-S3",
 }
 NOT_PRODUCTION = {
+    "scripts/infrastructure/new_account_case.py": "the cases of the first storage apply of a new account: they write to a stand-in",
     "scripts/orchestration/real_image_dags.py": "probes of the real-image DAG checks against a stand-in, which must be refused",
     "scripts/infrastructure/postgres_backup_legacy_uploader_41033e5.py": "a frozen copy of the uploader of commit 41033e5, run only against fakes",
 }
@@ -489,6 +493,129 @@ def test_a_planted_write_with_the_key_passes(source: str) -> None:
     check(write_sites(source) and write_sites(source)[0][2], f"the write is not found as keyed: {write_sites(source)}")
 
 
+# A SecureString that is written without a key goes to the AWS managed key, also one that was on the data key. So each place that writes a parameter names the
+# key in the call or writes a String, which has none.
+UNKEYED_PARAMETERS = {
+    (
+        "scripts/infrastructure/secret_metadata_proof.py",
+        "create_throwaway",
+    ): "a synthetic value that the proof deletes; its import takes the parameter over on the AWS managed key",
+}
+
+
+PARAMETER_WRITE = re.compile(r"put[_-]parameter")
+KEY_HELPERS = {"key_arguments", "parameter_arguments"}
+
+
+def parameter_sites(source: str) -> list[tuple[str, int, bool]]:
+    """Each place of a Python source that can write a parameter, as (name of the enclosing function, line, whether it names the key or writes a String there).
+
+    A place is the method ``put_parameter`` or a text with that word or the AWS CLI's ``put-parameter``, docstrings apart. The scan follows no variable: the
+    call or the list that holds the word must itself spread a call of a helper of ``KEY_HELPERS``, hold ``--key-id`` or write the type String. A key that
+    comes from anywhere else counts as missing."""
+    found: list[tuple[str, int, bool]] = []
+
+    def follows(parts: list[ast.expr], option: str) -> ast.expr | None:
+        """The item after the option in an argument list."""
+        return next((after for part, after in itertools.pairwise(parts) if isinstance(part, ast.Constant) and part.value == option), None)
+
+    def named(place: ast.AST | None) -> bool:
+        if isinstance(place, ast.List | ast.Tuple):
+            kind, key = follows(place.elts, "--type"), follows(place.elts, "--key-id")
+            return (isinstance(kind, ast.Constant) and kind.value == "String") or (key is not None and not isinstance(key, ast.Constant))
+        if not isinstance(place, ast.Call):
+            return False
+        for keyword in place.keywords:
+            if keyword.arg == "Type" and isinstance(keyword.value, ast.Constant) and keyword.value.value == "String":
+                return True
+            if keyword.arg is None and isinstance(keyword.value, ast.Call) and ast.unparse(keyword.value.func).split(".")[-1] in KEY_HELPERS:
+                return True
+        return any(named(argument) for argument in place.args if isinstance(argument, ast.List | ast.Tuple))
+
+    def visit(node: ast.AST, function: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.Expr) and isinstance(child.value, ast.Constant):
+                continue
+            method = isinstance(child, ast.Attribute) and child.attr == "put_parameter"
+            text = isinstance(child, ast.Constant) and isinstance(child.value, str) and PARAMETER_WRITE.search(child.value)
+            if isinstance(child, ast.expr) and (method or text):
+                called = not method or (isinstance(node, ast.Call) and node.func is child)
+                found.append((function, child.lineno, called and named(node)))
+            visit(child, child.name if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef) else function)
+
+    visit(ast.parse(source), "<module>")
+    return found
+
+
+def test_every_secret_write_of_the_repository_names_the_data_key() -> None:
+    sites = [
+        (path, function, line, named)
+        for path in tracked("*.py")
+        if not TEST_FILE.search(path) and path not in NOT_PRODUCTION
+        for function, line, named in parameter_sites((ROOT / path).read_text(encoding="utf-8"))
+    ]
+    unkeyed = {(path, function): line for path, function, line, named in sites if not named}
+    missed = [f"{path}:{line} in {function}" for (path, function), line in unkeyed.items() if (path, function) not in UNKEYED_PARAMETERS]
+    check(not missed, "these writes of a secret name no data key, so the secret goes to the AWS managed key:\n" + "\n".join(missed))
+    check(set(UNKEYED_PARAMETERS) <= set(unkeyed), "an entry of UNKEYED_PARAMETERS matches no write any more; remove it")
+    scripts = [path for path in tracked("*.sh", ".github/workflows/*.yml") for text in [(ROOT / path).read_text(encoding="utf-8")] if "SecureString" in text]
+    check(not scripts, f"a shell script or workflow writes a SecureString: {scripts}")
+
+
+@pytest.mark.parametrize(
+    "call,named",
+    [
+        ('client.put_parameter(Name="n", Value=v, Type="SecureString")', False),
+        ('client.put_parameter(Name="n", Value=v, Type=kind, **tags)', False),
+        ('self.call("ssm", "put_parameter", Name="n", Value=v, Type="SecureString")', False),
+        ('cli.call("ssm", "put-parameter", ["--type", "SecureString", "--value", v])', False),
+        ('client.put_parameter(Name="n", Value=v, Type="SecureString", **data_key.parameter_arguments())', True),
+        ('client.put_parameter(Name="n", Value=v, Type="String")', True),
+        ('call("put-parameter", ["--type", "String", "--value", v])', True),
+    ],
+    ids=["boto3", "another-spread", "bounded-client", "cli-adapter", "keyed", "string", "cli-string"],
+)
+def test_a_planted_parameter_write_is_judged_by_its_key(call: str, named: bool) -> None:
+    check([site[2] for site in parameter_sites(f"def save(client, v):\n    {call}\n")] == [named], f"{call}: {parameter_sites(call)}")
+
+
+@pytest.mark.parametrize(
+    "source,named",
+    [
+        ('def save(client, v):\n    key = key_arguments("n")\n    client.put_parameter(Name="n", Value=v, **key)\n', False),
+        ('def outer():\n    key = key_arguments("n")\n\n    def save(client, key):\n        client.put_parameter(Name="n", **key)\n\n    save(c, {})\n', False),
+        (
+            'def outer():\n    key = key_arguments("n")\n\n    def save(client, v):\n        key: dict = {}\n        client.put_parameter(Name="n", **key)\n',
+            False,
+        ),
+        ('def save(client, v):\n    write = client.put_parameter\n    write(Name="n", Value=v)\n', False),
+        ('def save(client, v):\n    getattr(client, "put_parameter")(Name="n", Value=v)\n', False),
+        ('def save(v):\n    args = ["aws", "ssm", "put-parameter", "--type", "SecureString", "--value", v]\n    subprocess.run(args)\n', False),
+        (
+            'def save(v):\n    prefix = ["aws", "ssm"]\n    args = [*prefix, "put-parameter", "--type", "SecureString"]\n    subprocess.run(args)\n',
+            False,
+        ),
+        ('def save(v):\n    subprocess.run("aws ssm put-parameter --type SecureString".split())\n', False),
+        ('def save(v):\n    subprocess.run([*prefix, "put-parameter", "--type", "SecureString", "--key-id", arn])\n', True),
+        ('def save(v):\n    subprocess.run([*prefix, "put-parameter", "--type", "SecureString", "--key-id", ""])\n', False),
+    ],
+    ids=[
+        "a-key-in-a-variable",
+        "a-key-argument",
+        "an-annotated-key",
+        "a-renamed-method",
+        "a-method-by-name",
+        "a-list-before-the-call",
+        "a-shared-prefix",
+        "a-command-text",
+        "a-keyed-list",
+        "an-empty-key",
+    ],
+)
+def test_a_parameter_write_names_the_key_in_the_call_itself(source: str, named: bool) -> None:
+    check([site[2] for site in parameter_sites(source)] == [named], f"{source}: {parameter_sites(source)}")
+
+
 CLI_WRITE = re.compile(r"\baws\b.*?(\bs3api\s+(put-object|copy-object|create-multipart-upload)\b|\bs3\s+(cp|mv|sync)\b.*\"s3://[^\"]*\"\s+--)")
 
 
@@ -560,13 +687,17 @@ def test_an_image_that_copies_a_writer_also_copies_the_shared_helper() -> None:
     [
         ("eb83bd1ad275b66d01fc28f51d702df2a21a9a56caa0af8ef70b1ed8cf2bb0a7", "key"),
         ("702e2de7fccab2722793ba4ff8e1ae11198d53a17213cbe52a4ea39ad567eb5f", "roles_named"),
+        ("6ee0a500b29d62097ddf3a36d008cf8e91894c16f18adcb6843495e5f133f230", "services_named"),
     ],
 )
 def test_service_prefix(digest: str, stage: str) -> None:
     check(hashlib.sha256((ROOT / f"infra/tests/data_key_policy_{stage}.golden.json").read_bytes()).hexdigest() == digest, stage)
 
 
-@pytest.mark.parametrize("family,service", [("host", "ec2"), ("role", "logs"), ("role", "sns"), ("launch", "logs"), ("catalog", "sns")])
+@pytest.mark.parametrize(
+    "family,service",
+    [("host", "ec2"), ("role", "logs"), ("role", "sns"), ("launch", "logs"), ("catalog", "sns"), ("role", "ssm"), ("launch", "ssm"), ("catalog", "ssm")],
+)
 def test_service_boundary(family: str, service: str) -> None:
     from scripts.infrastructure import policy_cases, run_policy_e2e
     from scripts.infrastructure.policy_evaluator import build_request, decide
@@ -576,6 +707,7 @@ def test_service_boundary(family: str, service: str) -> None:
         "ec2": ["Decrypt", "DescribeKey", "GenerateDataKeyWithoutPlaintext", "ReEncryptFrom", "ReEncryptTo", "CreateGrant"],
         "logs": ["Encrypt", "Decrypt", "ReEncryptTo", "GenerateDataKey", "DescribeKey"],
         "sns": ["GenerateDataKey", "Decrypt"],
+        "ssm": ["Decrypt"] if family == "role" else ["Encrypt", "Decrypt"],
     }
     via = {"kms:ViaService": f"{service}.{policy_cases.R}.amazonaws.com"}
     for action in actions[service]:
@@ -583,6 +715,49 @@ def test_service_boundary(family: str, service: str) -> None:
             check(not decide([document], build_request("kms:CreateGrant", policy_cases.DATA_KEY, extra=via)).allowed, "unconditional grant")
             via["kms:GrantIsForAWSResource"] = "true"
         check(decide([document], build_request("kms:" + action, policy_cases.DATA_KEY, extra=via)).allowed, action)
+
+
+def test_each_parameter_role_uses_the_key_through_parameter_store_inside_its_boundary() -> None:
+    """A role of the two parameter lists has the key only for a parameter in the project's folder: the key policy allows the action and the role's own family
+    boundary holds it. The host and the ingest family have no such role, and their boundaries hold no use through Parameter Store."""
+    from scripts.infrastructure import data_key_policy, policy_cases, run_policy_e2e
+    from scripts.infrastructure.policy_evaluator import build_request, decide
+
+    documents = run_policy_e2e.load_all()
+    families = json.loads((ROOT / "tests/fixtures/iam_role_families.json").read_text(encoding="utf-8"))
+    facts = data_key_policy.Facts(policy_cases.A, policy_cases.R, policy_cases.P, policy_cases.E, "example_project_dev", ())
+    tables = data_key_policy.load(ROOT)
+    rows = data_key_policy.render(tables, facts, data_key_policy.PARAMETERS_NAMED)["Statement"]
+    through = {
+        "kms:ViaService": f"ssm.{facts.region}.amazonaws.com",
+        "kms:CallerAccount": facts.account,
+        "kms:EncryptionContext:PARAMETER_ARN": policy_cases.arn("ssm", f"parameter/{facts.project}/redis_password"),
+    }
+    refused = {
+        "another folder": {**through, "kms:EncryptionContext:PARAMETER_ARN": policy_cases.arn("ssm", "parameter/another_project/redis_password")},
+        "another service": {**through, "kms:ViaService": f"secretsmanager.{facts.region}.amazonaws.com"},
+        "another region": {**through, "kms:ViaService": "ssm.us-east-1.amazonaws.com"},
+        "another account": {**through, "kms:CallerAccount": "2" * 12},
+        "no parameter": {name: value for name, value in through.items() if name != "kms:EncryptionContext:PARAMETER_ARN"},
+    }
+    uses = {"parameter_reader_role": {"kms:Decrypt"}, "parameter_writer_role": {"kms:Decrypt", "kms:Encrypt"}}
+    seen = set()
+    for kind, allowed in uses.items():
+        for suffix in tables.services[kind]:
+            role = f"arn:aws:iam::{facts.account}:role/{facts.project}_{suffix}_{facts.environment}"
+            named = {"Statement": [{field: row[field] for field in row if field != "Principal"} for row in rows if role in row["Principal"].get("AWS", [])]}
+            boundary = documents[families.get(suffix, "role") + "_boundary"]
+            seen.add(families.get(suffix, "role"))
+            for action in ("kms:Decrypt", "kms:Encrypt"):
+                call = build_request(action, policy_cases.DATA_KEY, extra=through)
+                both = decide([named], call).allowed and decide([boundary], call).allowed
+                check(both is (action in allowed), f"{suffix}: {action} through Parameter Store")
+                for name, context in refused.items():
+                    check(not decide([named], build_request(action, policy_cases.DATA_KEY, extra=context)).allowed, f"{suffix}: {action} with {name}")
+    check(seen == {"role", "launch", "catalog"}, f"the families of the parameter roles: {seen}")
+    for family in ("host", "ingest"):
+        call = build_request("kms:Decrypt", policy_cases.DATA_KEY, extra=through)
+        check(not decide([documents[f"{family}_boundary"]], call).allowed, f"the {family} boundary holds a use that no role of it needs")
 
 
 def test_service_user_key() -> None:

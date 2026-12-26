@@ -186,7 +186,8 @@
       "Condition": {
         "StringEquals": {
           "kms:ViaService": [
-            "logs.${AWS_REGION}.amazonaws.com"
+            "logs.${AWS_REGION}.amazonaws.com",
+            "ssm.${AWS_REGION}.amazonaws.com"
           ]
         }
       }

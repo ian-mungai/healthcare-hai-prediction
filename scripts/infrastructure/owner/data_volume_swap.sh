@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Service encryption, Amazon EBS: move the host data volume to the project key through a snapshot and replace the scratch volume.
 #
-# Nothing in this script has run against AWS. Run it when the stage services-named is recorded (docs/terraform_state_migration.md, Service encryption). It stops the host, renames the
+# Nothing in this script has run against AWS. Run it when the stage services-named or a later one is recorded (docs/terraform_state_migration.md, Service encryption). It stops the host, renames the
 # old volume to <project>_host_data_pre_kms_<attempt>_<environment> so that boot finds only the new one, takes it out of the Terraform state, makes one snapshot with the same name,
 # plans and applies both volumes on the key, starts the host and reads both volumes back. The first saved plan must create aws_ebs_volume.data and replace aws_ebs_volume.scratch (job
 # work folders only) and must destroy nothing else: read the change lines before you type the confirmation, which names the first 12 characters of the plan file's SHA-256.

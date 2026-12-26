@@ -2730,10 +2730,12 @@ DELIVERY_WIDE_POLICY = {
 
 
 def data_key_boundary_cases() -> Iterator[Case]:
-    """Check the S3 grants on the project key. Refuse direct requests, a different key or region, and requests through SSM, Secrets Manager
-    or Athena. The deploy boundary grants no key use."""
+    """Check the S3 grants on the project key. Refuse direct requests, a different key or region, and requests through Secrets Manager or Athena. Only the
+    families whose roles use a project parameter (role, launch and catalog) hold a use through SSM. The deploy boundary grants no key use."""
     through_s3 = {"kms:ViaService": f"s3.{R}.amazonaws.com"}
     other_key = DATA_KEY[:-1] + "1"
+    services_use = ("kms:Decrypt", "kms:Encrypt", "kms:GenerateDataKey")
+    parameter_use = {"bounded role family": services_use, "bounded launch family": services_use, "bounded catalog family": services_use[:2]}
     carriers = {
         "bounded role family": WIDE_ROLE,
         **{f"bounded {family} family": wide for family, wide in WIDE_FAMILY_ROLES.items()},
@@ -2745,11 +2747,15 @@ def data_key_boundary_cases() -> Iterator[Case]:
             yield Case(f"{name}: {action} on the data key through S3", request(action, DATA_KEY, extra=through_s3), True, None, principal)
             yield Case(f"{name}: {action} on the data key outside S3", request(action, DATA_KEY), False, None, principal)
             yield Case(f"{name}: {action} on another key through S3", request(action, other_key, extra=through_s3), False, None, principal)
-            for service in ("ssm", "secretsmanager", "athena"):
+            for service in ("secretsmanager", "athena"):
                 via = {"kms:ViaService": f"{service}.{R}.amazonaws.com"}
                 yield Case(f"{name}: {action} on the data key through {service}", request(action, DATA_KEY, extra=via), False, None, principal)
             elsewhere = {"kms:ViaService": "s3.us-east-1.amazonaws.com"}
             yield Case(f"{name}: {action} on the data key through S3 of another region", request(action, DATA_KEY, extra=elsewhere), False, None, principal)
+        for action in services_use:
+            via, allowed = {"kms:ViaService": f"ssm.{R}.amazonaws.com"}, action in parameter_use.get(name, ())
+            yield Case(f"{name}: {action} on the data key through SSM", request(action, DATA_KEY, extra=via), allowed, None, principal)
+            yield Case(f"{name}: {action} on another key through SSM", request(action, other_key, extra=via), False, None, principal)
         for action in ("kms:Encrypt", "kms:CreateGrant", "kms:DescribeKey", "kms:ReEncryptFrom"):
             yield Case(f"{name}: {action} on the data key through S3", request(action, DATA_KEY, extra=through_s3), False, None, principal)
     for action in ("kms:Decrypt", "kms:GenerateDataKey", "kms:Encrypt", "kms:CreateGrant"):
@@ -5586,6 +5592,18 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
             f"the {family} boundary encrypts with the data key": (
                 f"{label}: kms:Encrypt on the data key through S3",
                 boundary_edit(boundary, key_sid, with_action("kms:Encrypt")),
+            ),
+        }
+    for family, sid in (
+        ("role", "UseTheKey"),
+        ("launch", "UseTheKeyThroughProjectServices"),
+        ("catalog", "UseTheKeyThroughParameterStore"),
+    ):
+        boundary, label = key_boundaries[family]
+        data_key_defects |= {
+            f"the {family} boundary lacks the key use through Parameter Store": (
+                f"{label}: kms:Decrypt on the data key through SSM",
+                boundary_without(boundary, sid),
             ),
         }
 

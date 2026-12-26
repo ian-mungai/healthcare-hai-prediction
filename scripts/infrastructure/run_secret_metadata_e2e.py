@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
+from scripts import data_key
 from scripts.command_flags import Once
 from scripts.infrastructure import secret_metadata_root_cases, secret_store
 from scripts.infrastructure.case_cleanup import exit_code
@@ -316,6 +317,7 @@ def main(argv: list[str] | None = None) -> int:
     selection.add_argument("--combine", type=int, metavar="N", help="run nothing: require the manifests of N shards under --out to hold every name once")
     parser.add_argument("--plugin-dir", type=Path, help="a folder with the pinned provider package (a filesystem mirror or a plugin cache) for every init")
     arguments = parser.parse_args(argv)
+    os.environ[data_key.VARIABLE] = data_key.MANAGED_KEY  # a write of a secret names its key
     # Terraform starts in a private folder of its own, so a relative run folder would name another place there.
     arguments.out = arguments.out.resolve()
     if arguments.plugin_dir is not None:

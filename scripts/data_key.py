@@ -1,8 +1,9 @@
-"""The data key that every write to the project bucket names.
+"""The data key that every write to the project bucket and every write of a project secret names.
 
 The bucket default stays SSE-S3, so a write that names nothing is stored SSE-S3, and the bucket policy denies it. Each writer therefore sends SSE-KMS with the
 data key of the storage stack (its output ``data_key_arn``, passed to the writer as ``DATA_KEY_ARN``) on every put, every start of a multipart upload and every
-copy. A writer without the key refuses to write: ``data_key`` raises, so no write goes out unencrypted by the key.
+copy. A writer without the key refuses to write: ``data_key`` raises, so no write goes out unencrypted by the key. One exception is asked for by name: an owner
+command that writes a secret takes ``MANAGED_KEY`` as the setting while the secrets stay on the AWS managed key (``secret_store.key_arguments``).
 
 One function per way a writer sends the key, each with the property names of the installed library (checked by ``tests/test_data_key_writes.py``):
 
@@ -18,6 +19,8 @@ One function per way a writer sends the key, each with the property names of the
   (``javap -constants``) holds ``SSE_TYPE`` = ``s3.sse.type``, ``SSE_TYPE_KMS`` = ``kms`` and ``SSE_KEY`` = ``s3.sse.key``, and no Bucket Key property.
 - ``fsspec_properties``: the catalog properties of pyiceberg 0.12.0's ``FsspecFileIO`` (``s3.server-side-encryption`` and ``s3.sse-kms-key-id`` of
   ``pyiceberg/io/__init__.py``; the PyArrow FileIO reads neither).
+- ``parameter_arguments``: the keyword argument of boto3 ``put_parameter`` for a SecureString (``KeyId`` of ``PutParameterRequest``). Parameter Store puts a
+  secret that is written without it on the AWS managed key ``aws/ssm``, also one that was on the data key.
 """
 
 from __future__ import annotations
@@ -29,6 +32,7 @@ from collections.abc import Mapping
 from typing import Any
 
 VARIABLE = "DATA_KEY_ARN"
+MANAGED_KEY = "alias/aws/ssm"  # the AWS managed key of Parameter Store, by its alias
 ENCRYPTION = "aws:kms"
 KEY_ARN = re.compile(r"arn:aws:kms:[a-z0-9-]+:[0-9]{12}:key/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
@@ -48,6 +52,11 @@ def data_key(environ: Mapping[str, str] | None = None) -> str:
 def put_arguments(environ: Mapping[str, str] | None = None) -> dict[str, Any]:
     """The keyword arguments that make a boto3 put, a multipart upload start or a copy name the data key, with the S3 Bucket Key requested."""
     return {"ServerSideEncryption": ENCRYPTION, "SSEKMSKeyId": data_key(environ), "BucketKeyEnabled": True}
+
+
+def parameter_arguments(environ: Mapping[str, str] | None = None) -> dict[str, str]:
+    """The keyword argument that makes a boto3 ``put_parameter`` of a SecureString name the data key."""
+    return {"KeyId": data_key(environ)}
 
 
 def upload_extra_args(environ: Mapping[str, str] | None = None) -> dict[str, Any]:

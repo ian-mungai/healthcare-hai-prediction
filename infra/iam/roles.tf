@@ -101,8 +101,8 @@ resource "aws_iam_role_policy" "lakehouse_writer" {
 }
 
 # The task execution role injects the control plane's parameters with ssm:GetParameters on exactly those parameter ARNs.
-# The ECS documentation requires kms:Decrypt only for a customer-managed key; these SecureString parameters use the
-# AWS-managed key aws/ssm, so the role holds no KMS permission and no Secrets Manager permission.
+# Its policy holds no KMS permission and no Secrets Manager permission. A parameter under the AWS managed key aws/ssm needs none.
+# For one under the project's data key, the key policy names this role (parameter_reader in infra/kms_key_roles.json).
 # https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html#task-execution-secrets
 # The host role holds only what the ECS agent and the boot script call. Every task definition names the execution role,
 # so image pulls and awslogs use that role instead (the boot script turns on the agent's awslogs override). A Resource of

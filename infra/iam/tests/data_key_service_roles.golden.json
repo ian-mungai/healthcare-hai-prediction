@@ -13,5 +13,17 @@
     "healthcare_hai_prediction_control_plane_task_dev",
     "healthcare_hai_prediction_job_train_task_dev",
     "healthcare_hai_prediction_job_write_bronze_task_dev"
+  ],
+  "parameter_reader_role": [
+    "healthcare_hai_prediction_job_execution_dev",
+    "healthcare_hai_prediction_job_write_features_task_dev",
+    "healthcare_hai_prediction_mlflow_user_task_dev",
+    "healthcare_hai_prediction_serving_execution_dev",
+    "healthcare_hai_prediction_task_execution_dev"
+  ],
+  "parameter_writer_role": [
+    "healthcare_hai_prediction_host_catalog_setup_task_dev",
+    "healthcare_hai_prediction_job_write_bronze_task_dev",
+    "healthcare_hai_prediction_openmetadata_host_task_dev"
   ]
 }

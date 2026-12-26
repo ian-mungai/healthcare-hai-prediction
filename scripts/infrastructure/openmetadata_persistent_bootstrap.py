@@ -1,8 +1,8 @@
 """Prepare the persistent OpenMetadata server for its callers: set the administrator password and issue one bot token per caller into Parameter Store.
 
 Runs in the ingestion image as the one-shot ``openmetadata_bootstrap`` host task: ``python openmetadata_persistent_bootstrap.py``.
-It reads ``OM_API``, ``OM_ADMIN_PASSWORD`` (injected from Parameter Store by the task definition) and ``OM_BOT_PARAMETERS``
-(a JSON object that names the token parameter of the callers lineage and ingestion).
+It reads ``OM_API``, ``OM_ADMIN_PASSWORD`` (injected from Parameter Store by the task definition), ``OM_BOT_PARAMETERS``
+(a JSON object that names the token parameter of the callers lineage and ingestion) and ``DATA_KEY_ARN`` (the key that a token is written with).
 It waits for the server within a deadline, replaces the factory administrator password, makes sure each caller has a bot with its role,
 writes each bot's token straight to that caller's SecureString parameter, and turns ``autoCreateEntities`` off in the OpenLineage settings
 (owner decision of Nov 7 2026: the OpenLineage API resolves only tables the Glue connector cataloged and never invents a table or a pipeline).
@@ -40,14 +40,20 @@ from typing import Any
 try:
     base = importlib.import_module("scripts.infrastructure.openmetadata_bootstrap")
     sdk_logs = importlib.import_module("scripts.sdk_logs")
+    data_key = importlib.import_module("scripts.data_key")
 except ImportError:
     base = importlib.import_module("openmetadata_bootstrap")
-    # The task runs this file by its path, so the repository root is not on the import path; load the standard-library-only guard from the mounted checkout.
-    _spec = importlib.util.spec_from_file_location("sdk_logs", Path(__file__).resolve().parents[1] / "sdk_logs.py")
-    if _spec is None or _spec.loader is None:
-        raise
-    sdk_logs = importlib.util.module_from_spec(_spec)
-    _spec.loader.exec_module(sdk_logs)
+
+    def beside(name: str) -> Any:
+        """The task runs this file by its path, so the repository root is not on the import path: load a standard-library-only module of the checkout."""
+        spec = importlib.util.spec_from_file_location(name, Path(__file__).resolve().parents[1] / f"{name}.py")
+        if spec is None or spec.loader is None:
+            raise ImportError(f"{name}.py is not in the checkout") from None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    sdk_logs, data_key = beside("sdk_logs"), beside("data_key")
 
 CALLER_ROLES = {"lineage": "IngestionBotRole", "ingestion": "IngestionBotRole"}
 RETIRED_CALLERS = ("comparison",)
@@ -76,10 +82,10 @@ def read_parameter(ssm: Any, name: str) -> str | None:
     return value
 
 
-def write_parameter(ssm: Any, name: str, value: str) -> None:
-    """Replace the SecureString parameter with the value."""
+def write_parameter(ssm: Any, name: str, value: str, environ: Mapping[str, str] | None = None) -> None:
+    """Replace the SecureString parameter with the value, on the data key: a write that names no key would move it to the AWS managed key."""
     with sdk_logs.quiet_sdk_logs():
-        ssm.put_parameter(Name=name, Value=value, Type="SecureString", Overwrite=True)
+        ssm.put_parameter(Name=name, Value=value, Type="SecureString", Tier="Standard", Overwrite=True, **data_key.parameter_arguments(environ))
 
 
 def bot_names(raw: str) -> dict[str, str] | None:
@@ -250,6 +256,10 @@ def main(argv: list[str], env: Mapping[str, str] | None = None, ssm: Any = None)
         return fail("OM_API and OM_ADMIN_PASSWORD must be set", 2)
     if parameters is None:
         return fail("OM_BOT_PARAMETERS must name one distinct absolute parameter for each of the callers lineage and ingestion", 2)
+    try:
+        data_key.data_key(environment)
+    except data_key.DataKeyError as error:
+        return fail(str(error), 2)
     limit = time.monotonic() + options.deadline_seconds
     while base.call("GET", f"{api}/v1/system/version")[0] != 200:
         if time.monotonic() >= limit:
@@ -282,7 +292,7 @@ def main(argv: list[str], env: Mapping[str, str] | None = None, ssm: Any = None)
         try:
             token = ensure_bot(api, session, caller)
             if read_parameter(ssm, name) != token:
-                write_parameter(ssm, name, token)
+                write_parameter(ssm, name, token, environment)
                 sys.stdout.write(f"openmetadata_persistent_bootstrap: {caller} token written\n")
             else:
                 sys.stdout.write(f"openmetadata_persistent_bootstrap: {caller} token current\n")

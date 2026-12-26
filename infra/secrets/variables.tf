@@ -50,6 +50,18 @@ variable "expected_account_id" {
   }
 }
 
+variable "writes" {
+  description = "KMS key and value_wo_version of each secret, by the keys of local.secret_names, as scripts/infrastructure/secret_metadata_apply.py chooses them. Empty: every secret is taken over on the AWS managed key of Parameter Store."
+  type        = map(object({ key_id = string, value_wo_version = number }))
+  default     = {}
+  nullable    = false
+
+  validation {
+    condition     = alltrue([for write in var.writes : write.key_id == "alias/aws/ssm" || can(regex("^arn:aws:kms:${var.aws_region}:${var.expected_account_id}:key/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", write.key_id))])
+    error_message = "Use alias/aws/ssm or the ARN of a key in the project account and region, as arn:aws:kms:REGION:ACCOUNT:key/KEY_ID."
+  }
+}
+
 variable "postgres_password_name" {
   description = "Parameter Store name of one project secret; Terraform owns the metadata of the parameter and never its value."
   type        = string

@@ -2,7 +2,7 @@
 
 The managed names are the committed defaults of the root variables in ``infra/iam/variables.tf``; ``terraform_defaults`` reads them back so a check
 can compare the two. Each is a SecureString parameter named ``/healthcare_hai_prediction/<name_with_underscores>`` on the standard tier, encrypted with
-the AWS managed key ``aws/ssm``. The five shared secrets stay in Secrets Manager, created by hand; this module only reads them. The project profile and
+the key of ``key_arguments``. The five shared secrets stay in Secrets Manager, created by hand; this module only reads them. The project profile and
 region come from the rendered ``infra/deployment.auto.tfvars.json``. Errors name the secret and the action, never a value.
 
 A write takes the services apply lock (``APPLY_LOCK``) with its own token, checks the token just before it sends the value and gives the lock back once the
@@ -33,6 +33,7 @@ from typing import Any
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError
 
+from scripts import data_key
 from scripts.infrastructure.aws_answers import error_code, refusal_code, refused
 from scripts.sdk_logs import guard_client, quiet_sdk_logs, request_deadline
 
@@ -374,6 +375,18 @@ def project_settings(root: Path) -> dict[str, str]:
         raise SecretStoreError(f"{DEPLOYMENT} is missing or incomplete; render the configuration first") from None
 
 
+def key_arguments(name: str) -> dict[str, str]:
+    """The key that a write of the secret names: the data key of ``DATA_KEY_ARN``, or the AWS managed key when the setting says so by its alias, as before the
+    stage ``parameters-named`` and after a rollback. A setting that is missing or anything else is refused, so no secret leaves the data key unnoticed."""
+    if os.environ.get(data_key.VARIABLE) == data_key.MANAGED_KEY:
+        return {"KeyId": data_key.MANAGED_KEY}
+    try:
+        return data_key.parameter_arguments()
+    except data_key.DataKeyError as error:
+        way = f"; to write it on the AWS managed key while the secrets are there, set {data_key.VARIABLE}={data_key.MANAGED_KEY}"
+        raise SecretStoreError(f"writing secret {name} is refused: {error}{way}") from None
+
+
 class SecretStore:
     """The managed secrets through one Parameter Store client; the shared secrets, read only, through a Secrets Manager client made on first use.
 
@@ -546,7 +559,7 @@ class SecretStore:
             raise
 
     def send(self, name: str, value: str, overwrite: bool, tags: list[dict[str, str]] | None = None, token: str | None = None) -> bool:
-        """One ``put_parameter`` call: a SecureString on the standard tier under the AWS managed key; false when ``overwrite`` is off and the name exists.
+        """One ``put_parameter`` call: a standard SecureString under the key of ``key_arguments``; false when ``overwrite`` is off and the name exists.
 
         ``tags`` go with a create only: the service refuses tags together with an overwrite, so that pair is refused here before any request. After the
         write ``present`` reads the parameter back and requires a SecureString; the callers of a create that finds the name taken read the winner back the
@@ -560,11 +573,18 @@ class SecretStore:
             raise SecretStoreError(f"secret {name} cannot hold an empty value")
         if len(value.encode()) > MAX_VALUE_BYTES:
             raise SecretStoreError(f"secret {name} value is larger than {MAX_VALUE_BYTES} bytes")
+        key_arguments(name)  # a write without a key ends here, before the lock is taken
         with self.locked(name, token or lock_token(LOCK_HOLDER)):
             try:
                 with quiet_sdk_logs():
                     self.writer.put_parameter(
-                        Name=name, Value=value, Type=PARAMETER_TYPE, Tier=PARAMETER_TIER, Overwrite=overwrite, **({"Tags": tags} if tags else {})
+                        Name=name,
+                        Value=value,
+                        Type=PARAMETER_TYPE,
+                        Tier=PARAMETER_TIER,
+                        Overwrite=overwrite,
+                        **key_arguments(name),
+                        **({"Tags": tags} if tags else {}),
                     )
             except Exception as error:
                 if not overwrite and refusal_code(error) == "ParameterAlreadyExists":

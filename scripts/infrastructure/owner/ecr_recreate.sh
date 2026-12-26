@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Service encryption, Amazon ECR: move every image repository to the project key. ECR cannot change the encryption of a repository, so each one is deleted and created again.
 #
-# Nothing in this script has run against AWS. Run it when the stage services-named is recorded (docs/terraform_state_migration.md, Service encryption). Docker must run and use the
+# Nothing in this script has run against AWS. Run it when the stage services-named or a later one is recorded (docs/terraform_state_migration.md, Service encryption). Docker must run and use the
 # containerd image store. The script stops new work and the host, copies every image out of ECR into plans/ecr_kms/copies and proves each copy offline. It then moves postgres alone,
 # pushes it, pulls it back and moves the others. It ends with a running host on the recorded digests. Every command uses the project profile.
 # The only deletion it runs is aws ecr delete-repository, one repository at a time, each after the check of its copy and after you typed the confirmation. The saved platform plans must

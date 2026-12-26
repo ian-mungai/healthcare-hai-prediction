@@ -1577,6 +1577,7 @@
     "infra/services/variables.tf",
     "infra/services/versions.tf",
     "infra/tests/data_key_policy_key.golden.json",
+    "infra/tests/data_key_policy_parameters_named.golden.json",
     "infra/tests/data_key_policy_roles_named.golden.json",
     "infra/tests/data_key_policy_services_named.golden.json",
     "infra/tests/storage.tftest.hcl",

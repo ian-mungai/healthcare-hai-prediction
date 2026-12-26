@@ -58,5 +58,17 @@
     "control_plane_task",
     "job_train_task",
     "job_write_bronze_task"
+  ],
+  "parameter_reader_role": [
+    "job_execution",
+    "job_write_features_task",
+    "mlflow_user_task",
+    "serving_execution",
+    "task_execution"
+  ],
+  "parameter_writer_role": [
+    "host_catalog_setup_task",
+    "job_write_bronze_task",
+    "openmetadata_host_task"
   ]
 }

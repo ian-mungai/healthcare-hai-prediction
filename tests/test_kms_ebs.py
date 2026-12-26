@@ -712,7 +712,7 @@ def test_migration_guide_calls_the_wrapper_with_bash_in_the_service_encryption_p
 def test_migration_guide_brings_the_platform_stack_to_this_code_before_the_first_service() -> None:
     text = MIGRATION_GUIDE.read_text(encoding="utf-8")
     before = text.split("\n## Service encryption\n", 1)[1].split("\n### CloudWatch Logs\n", 1)[0]
-    record = before.find("record services-named")
+    record = before.find("record parameters-named")
     calls = [(found.start(), found[1]) for found in re.finditer(r"`bash scripts/infrastructure/terraform\.sh --platform (\w+[^`]*)`", before)]
     order = [call.split()[0] for place, call in calls if place > record >= 0]
     check(order == ["plan", "apply"], f"a platform plan and apply without a service option follow the record and precede the first service: {calls}")

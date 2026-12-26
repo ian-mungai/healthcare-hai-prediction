@@ -26,7 +26,7 @@ import time
 import zipfile
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
 from types import FrameType, SimpleNamespace
@@ -40,7 +40,7 @@ from scripts.infrastructure import secret_metadata_apply as wrapper
 from scripts.infrastructure import secret_metadata_proof as proof
 from scripts.infrastructure import secret_store
 from scripts.infrastructure.case_cleanup import CleanupFailed, Register, cleaned_up, failed_checks, launched
-from scripts.infrastructure.secret_store_stand_in import ACCOUNT, DESCRIBE_PAGE, StandIn, StandInHandler
+from scripts.infrastructure.secret_store_stand_in import ACCOUNT, DESCRIBE_PAGE, MANAGED_KEY, StandIn, StandInHandler
 from scripts.process import CompletedProcess, TimeoutExpired, run_command, start
 
 REPO = Path(__file__).resolve().parents[2]
@@ -72,6 +72,7 @@ UNHANDLED = -1
 GROUP_NAME = f"{PROJECT}_host_dev"
 CLUSTER_NAME = f"{PROJECT}_cluster_dev"
 DEPLOYMENT = {"aws_profile": f"{PROJECT}_dev", "aws_region": "us-west-2", "environment": "dev", "expected_account_id": ACCOUNT, "project_name": PROJECT}
+DATA_KEY = f"arn:aws:kms:us-west-2:{ACCOUNT}:key/0a1b2c3d-1111-2222-3333-444455556666"
 
 
 OTHER_ACCOUNT = "999988887777"
@@ -118,6 +119,22 @@ class Scene:
         code, output = wrapper.terraform(self.root, ["init", "-input=false"], 180)
         if code != 0:
             raise RuntimeError("terraform init failed; check TF_CLI_ARGS_init names the plugin directory")
+
+    def use_key(self, key: str) -> None:
+        """Put the root's secrets on this key from now on, as the command does by the recorded stage or by its option."""
+        self.root = replace(self.root, key=key)
+
+    def key_plan(self) -> tuple[str, str]:
+        """The text and the digest of the command's own plan, which chooses what each secret needs."""
+        code, text, _ = run_command_apply(self, None)
+        return text, text.partition("Plan digest: ")[2].split("\n")[0] if code == wrapper.DONE else ""
+
+    def writes_from(self, since: int) -> dict[str, list[tuple[str, bool]]]:
+        """Of each parameter, the writes after the first ``since`` ones: the key each one named and whether the stored value is still the setup's own."""
+        found: dict[str, list[tuple[str, bool]]] = {}
+        for item in self.stand_in.writes_seen[since:]:
+            found.setdefault(item["name"], []).append((item["key"], self.stand_in.values.get(item["name"]) == self.sentinels.get(item["name"])))
+        return found
 
     def make_root(self, environment: Mapping[str, str]) -> wrapper.Root:
         """The scene's root with the settings that its inputs were rendered from."""
@@ -208,7 +225,7 @@ class PartialAnswerHandler(StandInHandler):
             return
         every = stand_in.values
         stand_in.values = {name: value for name, value in every.items() if name not in partial.hidden_names}
-        again = [{"Name": name, "Type": "SecureString", "Version": version} for name, version in partial.second_page.items()]
+        again = [{"Name": name, "Type": "SecureString", "KeyId": MANAGED_KEY, "Version": version} for name, version in partial.second_page.items()]
         plain = self.reply
 
         def as_the_second_page(status: int, body: dict[str, Any], error: str = "") -> None:
@@ -396,7 +413,7 @@ def case_plan_missing_names(work: Path) -> dict[str, bool]:
             "complete plan includes its digest": ok == 0
             and "plan" in commands
             and "Plan: " in reviewed_text
-            and digest.strip() == wrapper.digest_of(reviewed_text),
+            and digest.splitlines() == [wrapper.digest_of(reviewed_text), "This plan puts every secret on the AWS managed key."],
             "both missing names are reported": code == 2 and text.strip() == expected,
             "no plan or value read": "plan" not in ran and not any(action == "GetParameter" for action, _ in calls),
             "no state or writes": not (item.folder / "terraform.tfstate").exists() and item.terraform_puts() == 0 and not item.holders(plan + text),
@@ -454,6 +471,238 @@ def case_import_apply_refresh_repeat(work: Path) -> dict[str, bool]:
         }
 
 
+def case_the_secrets_move_to_the_data_key_and_back(work: Path) -> dict[str, bool]:
+    """The root that already owns every secret moves each one to the data key with one write of its own value, and the same root with the key input off moves
+    each one back with one write. A repeat of either writes nothing. The state holds the key and no value."""
+    results: dict[str, bool] = {}
+    with scene(work, "rekey") as item:
+        quiet_deployment(item.stand_in)
+        _, digest = reviewed(item)
+        results["the first apply takes every secret over on the AWS managed key"] = run_command_apply(item, digest)[0] == wrapper.DONE and set(
+            item.stand_in.keys.values()
+        ) == {MANAGED_KEY}
+        printed = ""
+        for label, key, version in (("to the data key", DATA_KEY, 3), ("back to the AWS managed key", MANAGED_KEY, 4)):
+            item.use_key(key)
+            start_at = len(item.stand_in.writes_seen)
+            text, digest = item.key_plan()
+            code, report, _ = run_command_apply(item, digest)
+            writes = item.writes_from(start_at)
+            results[f"{label}: the plan changes every secret in place"] = f"Plan: 0 to add, {len(item.names)} to change, 0 to destroy." in text
+            results[f"{label}: the apply is done and names no parameter"] = code == wrapper.DONE and not any(
+                f"{name}: version" in report for name in item.names
+            )
+            results[f"{label}: each secret is written once with its own value and the key"] = writes == {name: [(key, True)] for name in item.names}
+            results[f"{label}: every secret is on the key"] = {name: item.stand_in.keys.get(name) for name in item.names} == dict.fromkeys(item.names, key)
+            results[f"{label}: every version rose by one"] = {item.stand_in.versions.get(name) for name in item.names} == {version}
+            state = json.loads((item.folder / "terraform.tfstate").read_text())
+            held = {instance["attributes"]["key_id"] for instance in state["resources"][0]["instances"]}
+            results[f"{label}: the state holds the key"] = held == {key} and wrapper.read_state(item.root).status == wrapper.VERIFIED
+            verified, answer, _ = run_command_apply(item, None, command=["verify"])
+            results[f"{label}: verify passes"] = verified == wrapper.DONE
+            again_text, again = item.key_plan()
+            repeated, more, _ = run_command_apply(item, again)
+            results[f"{label}: a repeat writes nothing"] = (
+                repeated == wrapper.DONE and "No changes" in again_text and len(item.stand_in.writes_seen) == start_at + len(item.names)
+            )
+            printed += text + report + answer + again_text + more
+            results[f"{label}: no value is in any file or text"] = item.holders(printed) == []
+        results["the stored values are unchanged"] = item.values_intact()
+    return results
+
+
+def case_the_first_import_writes_each_secret_with_the_data_key(work: Path) -> dict[str, bool]:
+    """A root that takes the secrets over and moves them in one apply writes each one once: with the key and its own value."""
+    with scene(work, "import_keyed") as item:
+        quiet_deployment(item.stand_in)
+        item.use_key(DATA_KEY)
+        start_at = len(item.stand_in.writes_seen)
+        text, digest = item.key_plan()
+        code, report, _ = run_command_apply(item, digest)
+        return {
+            "the apply is done": code == wrapper.DONE,
+            "each secret is written once with its own value and the key": item.writes_from(start_at) == {name: [(DATA_KEY, True)] for name in item.names},
+            "the state is verified and no value is in any file or text": wrapper.read_state(item.root).status == wrapper.VERIFIED
+            and item.holders(text + report) == [],
+        }
+
+
+def case_a_secret_that_is_on_the_data_key_already_is_taken_over_in_two_steps(work: Path) -> dict[str, bool]:
+    """The provider writes an imported parameter without naming a key that did not change, which would move the secret off the data key and leave the state
+    unpublished for good. So the first apply takes such a secret over on the AWS managed key and says so, and the second one moves it to the data key."""
+    results: dict[str, bool] = {}
+    early = secret_store.POSTGRES_PASSWORD
+    with scene(work, "import_on_key") as item:
+        quiet_deployment(item.stand_in)
+        item.stand_in.keys[early] = DATA_KEY
+        item.use_key(DATA_KEY)
+        expected = f"run plan and apply once more after this apply to put {early} on the data key"
+        text, digest = item.key_plan()
+        code, report, _ = run_command_apply(item, digest)
+        results["the first apply is done and its plan and report name the secret"] = code == wrapper.DONE and expected in text and expected in report
+        results["the first apply puts every other secret on the key"] = {name for name in item.names if item.stand_in.keys[name] != DATA_KEY} == {early}
+        verified, answer, _ = run_command_apply(item, None, command=["verify"])
+        results["verify fails and names the secret"] = verified == wrapper.FAILED and early in answer
+        start_at = len(item.stand_in.writes_seen)
+        text, digest = item.key_plan()
+        code, report, _ = run_command_apply(item, digest)
+        results["the second apply writes that secret alone, with the key and its own value"] = (
+            code == wrapper.DONE and item.writes_from(start_at) == {early: [(DATA_KEY, True)]} and expected not in text + report
+        )
+        results["verify passes then"] = run_command_apply(item, None, command=["verify"])[0] == wrapper.DONE
+        results["no value is in any file or text"] = item.holders(text + report + answer) == []
+    return results
+
+
+def case_a_move_that_stops_half_way_is_finished_or_taken_back(work: Path) -> dict[str, bool]:
+    """One refused write stops the move: nothing is published and every parameter is named, because no outcome is known. The next plan and apply write only the
+    secret that is not on the key yet, and the way back from the same point writes only the others. A secret that someone else changes meanwhile is named."""
+    results: dict[str, bool] = {}
+    refused = secret_store.REDIS_PASSWORD
+    foreign = "SENTINEL-written-by-someone-else"
+    with scene(work, "rekey_stopped") as item:
+        quiet_deployment(item.stand_in)
+        _, digest = reviewed(item)
+        results["the first apply is done"] = run_command_apply(item, digest)[0] == wrapper.DONE
+        before = (item.folder / "terraform.tfstate").read_bytes()
+        item.use_key(DATA_KEY)
+        first, digest = item.key_plan()
+        item.stand_in.refused_names = {refused}
+        code, stopped, _ = run_command_apply(item, digest)
+        results["the stopped move exits 1 and publishes nothing"] = code == wrapper.FAILED and (item.folder / "terraform.tfstate").read_bytes() == before
+        results["the stopped move names every parameter"] = all(f"{name}: version 2 before the apply" in stopped for name in item.names)
+        item.stand_in.refused_names = set()
+        moved = {name for name in item.names if item.stand_in.keys[name] == DATA_KEY}
+        with item.stand_in.lock:
+            kept = dict(item.stand_in.keys)
+        results["the stopped move left the secrets on two keys"] = refused not in moved and bool(moved)
+        for label, key, left in (("the way back", MANAGED_KEY, moved), ("the next move", DATA_KEY, set(item.names) - moved)):
+            with item.stand_in.lock:
+                item.stand_in.keys.update(kept)
+            (item.folder / "terraform.tfstate").write_bytes(before)
+            item.use_key(key)
+            start_at = len(item.stand_in.writes_seen)
+            text, digest = item.key_plan()
+            if key == DATA_KEY:
+                item.stand_in.writes_before = {refused: foreign}
+            code, report, _ = run_command_apply(item, digest)
+            named = [name for name in item.names if f"{name}: version" in report]
+            results[f"{label} writes only what is not on its key"] = {
+                name: [used for used, _ in writes] for name, writes in item.writes_from(start_at).items()
+            } == {name: [key] for name in left}
+            results[f"{label} names a write by someone else and nothing more"] = (code, named) == (
+                (wrapper.FAILED, [refused]) if key == DATA_KEY else (wrapper.DONE, [])
+            )
+            results[f"{label} publishes the state with its key"] = wrapper.read_state(item.root).status == wrapper.VERIFIED
+            results[f"{label}: no value is in any file or text"] = item.holders(first + stopped + text + report) == [] and foreign not in report
+    return results
+
+
+def case_verify_names_each_secret_that_is_off_the_data_key(work: Path) -> dict[str, bool]:
+    """``verify`` reads the key of every SecureString in the project's folder: a secret off the data key is named and fails it, whoever wrote it. The
+    pseudonym key versions that stay on the AWS managed key are listed and fail nothing. A listing that cannot be read fails."""
+    results: dict[str, bool] = {}
+    moved_back, unknown = secret_store.POSTGRES_PASSWORD, secret_store.PREFIX + "made_by_hand"
+    pseudonym, plain = secret_store.PREFIX + "pseudonym_key_v1", secret_store.PREFIX + "host_launch_hold"
+    lookalike = secret_store.PREFIX + "pseudonym_key_backup"
+    with scene(work, "off_the_key") as item:
+        quiet_deployment(item.stand_in)
+        item.use_key(DATA_KEY)
+        _, digest = item.key_plan()
+        results["the move is done"] = run_command_apply(item, digest)[0] == wrapper.DONE
+        client = stand_in_client(item.stand_in.endpoint)(item.deployment, "ssm")
+        client.put_parameter(Name=pseudonym, Type="SecureString", Value=sentinel(pseudonym))
+        item.stand_in.values[plain], item.stand_in.types[plain] = "held", "String"
+
+        def verified() -> tuple[int, str]:
+            code, text, _ = run_command_apply(item, None, command=["verify"])
+            return code, text
+
+        code, text = verified()
+        results["every secret on the key: verify passes"] = code == wrapper.DONE
+        results["the pseudonym key version is listed and fails nothing"] = pseudonym in text and plain not in text
+        client.put_parameter(Name=lookalike, Type="SecureString", Value=sentinel(lookalike))
+        code, text = verified()
+        results["a name that only starts like a key version is no key version: verify names it"] = (
+            code == wrapper.FAILED and f"not on the data key: {lookalike};" in text
+        )
+        with item.stand_in.lock:
+            item.stand_in.forget(lookalike)
+        client.put_parameter(Name=moved_back, Type="SecureString", Value=item.sentinels[moved_back], Overwrite=True)
+        code, text = verified()
+        results["a write that names no key moves the secret back and verify names it alone"] = code == wrapper.FAILED and [
+            name for name in item.names if name in text
+        ] == [moved_back]
+        results["verify prints no value"] = item.holders(text) == []
+        start_at = len(item.stand_in.writes_seen)
+        _, digest = item.key_plan()
+        repaired = run_command_apply(item, digest)[0] == wrapper.DONE and item.writes_from(start_at) == {moved_back: [(DATA_KEY, True)]}
+        results["the next plan and apply move that secret back to the key and write no other"] = repaired and verified()[0] == wrapper.DONE
+        client.put_parameter(Name=unknown, Type="SecureString", Value=sentinel(unknown))
+        code, text = verified()
+        results["a secret that the root does not own is named too"] = code == wrapper.FAILED and unknown in text and moved_back not in text
+        with item.stand_in.lock:
+            item.stand_in.forget(unknown)
+        item.stand_in.denied = {"DescribeParameters"}
+        code, text = verified()
+        results["a listing that cannot be read is no pass"] = code != wrapper.DONE and "could not be read" in text
+    first = {"Name": moved_back, "Type": "SecureString", "KeyId": wrapper.MANAGED_KEY, "Version": 4}
+    for label, second, passes in (
+        ("the same twice", first, True),
+        ("another key", {**first, "KeyId": DATA_KEY}, False),
+        ("another version", {**first, "Version": 5}, False),
+        ("another type", {**first, "Type": "String"}, False),
+    ):
+        reads = wrapper.DeploymentReads(dict(DEPLOYMENT), lambda *_: None)
+        pages = [{"Parameters": [first], "NextToken": "2"}, {"Parameters": [second]}]
+        with mock.patch.object(wrapper.DeploymentReads, "call", side_effect=pages):
+            try:
+                outcome = str(reads.secret_keys())
+            except wrapper.MetadataApplyError as error:
+                outcome = f"refused: {error}"
+        wanted = str({moved_back: wrapper.MANAGED_KEY}) if passes else "listed twice with different answers"
+        results[f"two pages that name one secret with {label}: {'read' if passes else 'refused'}"] = wanted in outcome and moved_back in outcome
+    return results
+
+
+def case_the_command_takes_the_key_from_the_recorded_stage(work: Path) -> dict[str, bool]:
+    """The command takes the data key only from the stage ``parameters-named`` on. Before it, and with ``--aws-managed-key``, the secrets stay on or go
+    back to the AWS managed key. A record that cannot be read refuses, except for the way back, which needs none."""
+    results: dict[str, bool] = {}
+    record = wrapper.cutover.Record
+    settings = {**DEPLOYMENT, "data_bucket_name": "example-bucket"}
+    repo = work / "stages"
+    (repo / wrapper.ROOT_FOLDER).mkdir(parents=True)
+
+    def rendered(held: Any, managed_key: bool = False) -> str:
+        def load(root: Path, target: Any) -> Any:
+            if isinstance(held, Exception):
+                raise held
+            return held
+
+        with (
+            mock.patch.object(wrapper, "load_configuration", lambda env_file: (settings, {})),
+            mock.patch.object(wrapper, "verify_project_identity", lambda storage: None),
+            mock.patch.object(wrapper.cutover, "load_deployment", lambda root: None),
+            mock.patch.object(wrapper.cutover, "load", load),
+        ):
+            root, _ = wrapper.render_inputs(repo / ".env", managed_key, repo=repo)
+        return root.key
+
+    for stage in ("key", "roles-named", "services-named"):
+        results[f"the stage {stage} keeps the AWS managed key"] = rendered(record(stage, DATA_KEY)) == MANAGED_KEY
+    results["no record keeps the AWS managed key"] = rendered(None) == MANAGED_KEY and rendered(record("pre-key", "")) == MANAGED_KEY
+    results["the stage parameters-named gives the recorded key"] = rendered(record("parameters-named", DATA_KEY)) == DATA_KEY
+    unreadable = wrapper.cutover.Refused("the record could not be read")
+    results["the way back needs no record"] = rendered(record("parameters-named", DATA_KEY), True) == MANAGED_KEY == rendered(unreadable, True)
+    try:
+        rendered(unreadable)
+        results["a record that cannot be read refuses"] = False
+    except (wrapper.MetadataApplyError, wrapper.ConfigurationError):
+        results["a record that cannot be read refuses"] = True
+    return results
+
+
 def case_refusals(work: Path) -> dict[str, bool]:
     """No confirmation, another digest, a Terraform log level and a missing parameter are each refused with nothing written and nothing created."""
     results: dict[str, bool] = {}
@@ -471,6 +720,10 @@ def case_refusals(work: Path) -> dict[str, bool]:
         results["another digest is refused"] = refused(lambda: run_apply(item, "0" * 64))
         logged = wrapper.Root(item.folder, {**item.root.environment, "TF_LOG": "TRACE"})
         results["a Terraform log level is refused"] = refused(lambda: run_apply(item, digest, root=logged))
+        wanted = wrapper.expectation(item.root)
+        results["a secret whose key could not be read is refused"] = wanted is not None and refused(
+            lambda: wrapper.chosen_writes(item.root, wanted, wrapper.VersionReading())
+        )
         results["a refused run wrote no parameter and left no state"] = item.terraform_puts() == 0 and wrapper.state_addresses(item.root) == []
     with scene(work, "missing", missing=secret_store.POSTGRES_PASSWORD) as item:
         code, _ = wrapper.plan(item.root)
@@ -905,7 +1158,10 @@ def case_state_reading_is_three_valued(work: Path) -> dict[str, bool]:
             "an instance named after another parameter", lambda doc: first_instance(doc)["attributes"].update({"name": "/healthcare_hai_prediction/other"})
         )
         changed_state_is_verified("an instance of the String type", lambda doc: first_instance(doc)["attributes"].update({"type": "String"}))
-        changed_state_is_verified("an instance with another write-only version", lambda doc: first_instance(doc)["attributes"].update({"value_wo_version": 2}))
+        changed_state_is_verified("an instance with write-only version 0", lambda doc: first_instance(doc)["attributes"].update({"value_wo_version": 0}))
+        changed_state_is_verified(
+            "an instance whose write-only version is a truth value", lambda doc: first_instance(doc)["attributes"].update({"value_wo_version": True})
+        )
         changed_state_is_verified(
             "an instance whose write-only mode is a string", lambda doc: first_instance(doc)["attributes"].update({"has_value_wo": "true"})
         )
@@ -1717,13 +1973,14 @@ def run_command_apply(
     apply_seconds: float | None = None,
     alter: Mapping[str, Callable[[Any], Any]] | None = None,
     stdout: io.StringIO | None = None,
+    command: Sequence[str] | None = None,
 ) -> tuple[int, str, list[str]]:
-    """``secret_metadata_apply apply`` (plan when digest is None) against the stand-in: the exit code, everything it printed and the Terraform
-    subcommands that it ran. ``before_plan`` runs before ``terraform plan`` starts, which is after the versions were recorded, and ``after_apply`` as soon as
-    ``terraform apply`` has ended; either may raise ``KeyboardInterrupt`` as a signal at that moment would. ``apply_seconds`` shortens the deadline of
-    ``terraform apply``. ``alter`` gives, by client operation, a function that takes the client's answer and returns another one or raises. ``stdout`` takes
-    the place of standard output. An exit that is raised gives the status that the process would end with, and any other exception that the command does not
-    handle gives exit code ``UNHANDLED`` and its type in the text."""
+    """``secret_metadata_apply apply`` (plan when digest is None, or the arguments ``command``) against the stand-in: the exit code, everything it printed
+    and the Terraform subcommands that it ran. ``before_plan`` runs before ``terraform plan`` starts, which is after the versions were recorded, and
+    ``after_apply`` as soon as ``terraform apply`` has ended; either may raise ``KeyboardInterrupt`` as a signal at that moment would. ``apply_seconds``
+    shortens the deadline of ``terraform apply``. ``alter`` gives, by client operation, a function that takes the client's answer and returns another one or
+    raises. ``stdout`` takes the place of standard output. An exit that is raised gives the status that the process would end with, and any other exception that
+    the command does not handle gives exit code ``UNHANDLED`` and its type in the text."""
     ran: list[str] = []
     real = wrapper.run_command
 
@@ -1751,7 +2008,7 @@ def run_command_apply(
         return client
 
     with (
-        mock.patch.object(wrapper, "render_inputs", lambda env_file: (item.root, dict(settings or item.deployment))),
+        mock.patch.object(wrapper, "render_inputs", lambda env_file, managed_key: (item.root, dict(settings or item.deployment))),
         mock.patch.object(wrapper, "aws_client", altered),
         mock.patch.object(wrapper, "run_command", recording),
         mock.patch.dict(os.environ, {wrapper.CONFIRM_VARIABLE: wrapper.CONFIRM_VALUE}),
@@ -1759,7 +2016,7 @@ def run_command_apply(
         contextlib.redirect_stderr(printed),
     ):
         try:
-            code = wrapper.main(["plan"] if digest is None else ["apply", "--digest", digest])
+            code = wrapper.main(command or (["plan"] if digest is None else ["apply", "--digest", digest]))
         except SystemExit as stopped:
             code = stopped.code if isinstance(stopped.code, int) else int(stopped.code is not None)
         except BaseException as error:
@@ -1926,6 +2183,7 @@ def case_only_the_exact_state_record_is_verified(work: Path) -> dict[str, bool]:
             "an allowed pattern": lambda doc: values(doc).update({"allowed_pattern": "x"}),
             "an overwrite flag": lambda doc: values(doc).update({"overwrite": True}),
             "another key": lambda doc: values(doc).update({"key_id": "alias/other"}),
+            "the data key while the key input is off": lambda doc: values(doc).update({"key_id": DATA_KEY}),
             "another tier": lambda doc: values(doc).update({"tier": "Advanced"}),
             "another data type": lambda doc: values(doc).update({"data_type": "aws:ec2:image"}),
             "another region": lambda doc: values(doc).update({"region": "eu-west-1"}),
@@ -2829,7 +3087,7 @@ class PlayedClient:
         page = list(self.versions.items())[begin : begin + DESCRIBE_PAGE]
         self.pages.append({name for name, _ in page})
         more = {"NextToken": str(begin + DESCRIBE_PAGE)} if begin + DESCRIBE_PAGE < len(self.versions) else {}
-        return {"Parameters": [{"Name": name, "Version": version} for name, version in page]} | more
+        return {"Parameters": [{"Name": name, "KeyId": MANAGED_KEY, "Version": version} for name, version in page]} | more
 
 
 @dataclass
@@ -2953,7 +3211,7 @@ class PlayedApply:
         try:
             with (
                 killing_signals((signal.SIGTERM, signal.SIGHUP, signal.SIGINT), ended),
-                mock.patch.object(wrapper, "render_inputs", lambda env_file: (self.item.root, dict(self.item.deployment))),
+                mock.patch.object(wrapper, "render_inputs", lambda env_file, managed_key: (self.item.root, dict(self.item.deployment))),
                 mock.patch.object(wrapper, "aws_client", lambda settings, service: client),
                 mock.patch.object(wrapper, "run_command", run),
                 mock.patch.object(os, "open", opening),
@@ -3014,7 +3272,7 @@ class PlayedApply:
 
 
 # The frames of the command around the apply: its argument parsing and the guard that gives every exception a failure status.
-OUTSIDE_THE_APPLY = frozenset({"main", "run", "fails_closed"})
+OUTSIDE_THE_APPLY = frozenset({"main", "command_line", "run", "fails_closed"})
 
 
 def case_a_stop_at_any_line_is_reported(work: Path) -> dict[str, bool]:
@@ -3421,6 +3679,12 @@ CASES: dict[str, Callable[[Path], dict[str, bool]]] = {
     "the_proof_takes_only_a_folder_that_it_created": case_the_proof_takes_only_a_folder_that_it_created,
     "a_value_the_proof_does_not_own_is_left_to_the_ownership_checked_rerun": case_a_value_the_proof_does_not_own_is_left_to_the_ownership_checked_rerun,
     "import_apply_refresh_repeat": case_import_apply_refresh_repeat,
+    "the_secrets_move_to_the_data_key_and_back": case_the_secrets_move_to_the_data_key_and_back,
+    "the_first_import_writes_each_secret_with_the_data_key": case_the_first_import_writes_each_secret_with_the_data_key,
+    "a_secret_that_is_on_the_data_key_already_is_taken_over_in_two_steps": case_a_secret_that_is_on_the_data_key_already_is_taken_over_in_two_steps,
+    "a_move_that_stops_half_way_is_finished_or_taken_back": case_a_move_that_stops_half_way_is_finished_or_taken_back,
+    "verify_names_each_secret_that_is_off_the_data_key": case_verify_names_each_secret_that_is_off_the_data_key,
+    "the_command_takes_the_key_from_the_recorded_stage": case_the_command_takes_the_key_from_the_recorded_stage,
     "refusals": case_refusals,
     "failed_write_after_import": case_failed_write_after_import,
     "one_write_refused": case_one_write_refused,

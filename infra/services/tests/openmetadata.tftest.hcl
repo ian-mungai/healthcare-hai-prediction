@@ -370,6 +370,11 @@ run "bootstrap_reads_one_password_and_names_the_token_parameters" {
   }
 
   assert {
+    condition     = [for entry in jsondecode(aws_ecs_task_definition.one_shot["openmetadata_bootstrap"].container_definitions)[0].environment : entry.value if entry.name == "DATA_KEY_ARN"] == [coalesce(var.data_key_arn, "-")]
+    error_message = "The bootstrap is told the ARN of the data key, so it writes each bot token with it. A stack without the key gives the placeholder, which the bootstrap refuses."
+  }
+
+  assert {
     condition     = jsondecode(aws_ecs_task_definition.one_shot["openmetadata_bootstrap"].container_definitions)[0].entryPoint[0] == "python" && strcontains(jsondecode(aws_ecs_task_definition.one_shot["openmetadata_bootstrap"].container_definitions)[0].entryPoint[1], "openmetadata_persistent_bootstrap.py")
     error_message = "The bootstrap runs the tracked bootstrap script from the mounted checkout."
   }
