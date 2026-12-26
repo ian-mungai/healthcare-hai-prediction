@@ -370,7 +370,7 @@
       "file_sha256": "b6b8d6495f8bee82a20a498d0d75fbce25147e80358afd5a8ac696b314d0ea96",
       "dependencies": {
         "scripts/infrastructure/stack_settings.py": "sha256:c71e9d77d78e0350cf99b69285c9bf57ffa94cfbeefd2d441fd63b0a693a5225",
-        "scripts/infrastructure/state_migration_s3_stand_in.py": "sha256:d5421660776552583267e1a9c9e871b17c7f8cd97f630c8d790048cf0a47110d",
+        "scripts/infrastructure/state_migration_s3_stand_in.py": "sha256:7058306df60833b6ad58cc42478edcd9c331ce68ae1d85f350a159ac7a8f5f1c",
         "scripts/infrastructure/state_protection.py": "sha256:7a4c9174534be0d523f7f13f0a24f4674c1804ff652c35b1fb38d9e6a525749f",
         "scripts/infrastructure/synthetic_workspace.py": "sha256:93c9515c41876390eb0685ed9709a2f1a88fcae39358456f4f2e33236a9e3db5",
         "scripts/infrastructure/systemd_model.py": "sha256:243c2005d72cbc71203b570d16c75c4324fd80524a6959b27abcb0ea9fb23ec2",
@@ -1607,7 +1607,7 @@
       "occurrences": 4,
       "file_sha256": "027aceb90a6187eeeea0d42ff804b409b9708d206814946a18a834c89f62aea1",
       "dependencies": {
-        "scripts/infrastructure/data_key_cutover.py": "sha256:61d6d7606991e7c8232ef6a16cfeff70839c5a9defde02ff3eda8268ca1e262c",
+        "scripts/infrastructure/data_key_cutover.py": "sha256:e03fd259cd834eb27c5078aafc35277abd7bc9a082a585782843673782161a96",
         "scripts/infrastructure/render_jobs_config.py": "sha256:7f2e29c779104277d288289b9b27f5ca17f71089a3af0e22d2f48d0a2d02df60",
         "scripts/infrastructure/render_project_config.py": "sha256:7b42476df561918e0b0663407d14dc1d06bacd018ec85ac686f4c33b4bc0c6ed",
         "scripts/infrastructure/secret_store.py": "sha256:4d33808bc8840b77c730c38ff20518b7489835849c800c86640438a9ed022b1e",
@@ -1624,7 +1624,7 @@
       "occurrences": 1,
       "file_sha256": "027aceb90a6187eeeea0d42ff804b409b9708d206814946a18a834c89f62aea1",
       "dependencies": {
-        "scripts/infrastructure/data_key_cutover.py": "sha256:61d6d7606991e7c8232ef6a16cfeff70839c5a9defde02ff3eda8268ca1e262c",
+        "scripts/infrastructure/data_key_cutover.py": "sha256:e03fd259cd834eb27c5078aafc35277abd7bc9a082a585782843673782161a96",
         "scripts/infrastructure/render_jobs_config.py": "sha256:7f2e29c779104277d288289b9b27f5ca17f71089a3af0e22d2f48d0a2d02df60",
         "scripts/infrastructure/render_project_config.py": "sha256:7b42476df561918e0b0663407d14dc1d06bacd018ec85ac686f4c33b4bc0c6ed",
         "scripts/infrastructure/secret_store.py": "sha256:4d33808bc8840b77c730c38ff20518b7489835849c800c86640438a9ed022b1e",
