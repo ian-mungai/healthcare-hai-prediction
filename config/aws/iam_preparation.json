@@ -22,7 +22,7 @@
   "bronze_qualification_collection": "california_cdph/infection_prevention",
   "bronze_writer_prepared": true,
   "data_key_enabled": true,
-  "data_key_services": ["host_root"],
+  "data_key_services": ["host_root", "budget_alerts"],
   "drift_prepared": true,
   "evidently_ui_prepared": true,
   "host_catalog_setup_prepared": true,
