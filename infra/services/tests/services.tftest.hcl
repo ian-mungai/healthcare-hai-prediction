@@ -737,7 +737,7 @@ run "database_passwords_stay_out_of_statement_logs" {
 
   assert {
     condition = (
-      can(regex("(?s)\nroles\\(\\) \\{\n  printf '%s\\\\n' '\\\\set ON_ERROR_STOP on' '\\\\set VERBOSITY terse' 'SET track_activities = off;' \"SET log_statement = 'none';\" \"SET log_min_error_statement = 'panic';\" 'SET log_min_duration_statement = -1;'\n.*getenv pw_\\$role \\$variable\"\n.*ALTER ROLE \\$role PASSWORD :'pw_\\$role';\"\n.*\nroles \\| guarded \\| psql -X\n", jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].command[0]))
+      can(regex("(?s)\nroles\\(\\) \\{\n  printf '%s\\\\n' '\\\\set ON_ERROR_STOP on' '\\\\set VERBOSITY terse' 'SET track_activities = off;' \"SET log_statement = 'none';\" \"SET log_min_error_statement = 'panic';\" 'SET log_min_duration_statement = -1;'\n.*getenv pw_\\$role \\$variable\"\n.*ALTER ROLE \\$role PASSWORD :'pw_\\$role';\"\n.*\nroles \\| guarded \\| psql -X \\|\\| \\{\n", jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].command[0]))
       && contains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].environment, { name = "PG_ROLES", value = "airflow:AIRFLOW_DB_PASSWORD polaris_service:POLARIS_DB_PASSWORD" })
     )
     error_message = "The databases script must read each password with \\getenv, switch statement and error-statement logging off before the first ALTER ROLE and keep error reports terse."
@@ -1294,8 +1294,8 @@ run "container_definitions_match_the_approved_versions" {
       "host_prepare/host_prepare"                   = "2429e837019e419107a3b87c3df556c09d82643c94c98c4ce0640ee04f285c2f"
       "polaris/polaris"                             = "313dcd43710a25f90d64389be4ac93ca6a2fdda5d4335ff4db92cf6adaa865c8"
       "polaris_bootstrap/polaris_bootstrap"         = "04b507146928d2ff715597bac458162038e76f8b825dba11e122433255346425"
-      "postgres/postgres"                           = "700a10c04c3315adf2f5425e7dbc0eba7e707a6bc8db66b8ec0d9e6a839231dd"
-      "postgres/postgres_databases"                 = "d4e8cf1adcfea9551f5c89b3b6cec7343aa07c62dfb525d2701be60bf38af1bf"
+      "postgres/postgres"                           = "7ca08d6586421f04f31b1479c2cf0e0f5f4a0cd4350b94bec1e757001bc67135"
+      "postgres/postgres_databases"                 = "496fb0fde0e03ea3054d138d12802aab977b1f4a37080ba1d4e38f2ef32f3671"
       "redis/redis"                                 = "61cef9b8d040ae40bce6a832a7f545d91e8edd2f548d4b207ad2f8666e411dcf"
     }
     error_message = "A container script changed from its reviewed version. Review the change, then record its digest here. Current digests: ${jsonencode(output.execution_digests)}"

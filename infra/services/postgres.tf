@@ -7,7 +7,10 @@ locals {
       memory            = local.memory_profile.postgres.limit
       memoryReservation = local.memory_profile.postgres.reservation
       stopTimeout       = 120
+      # The script writes the sign-in rules to PG_HBA_FILE, which is not on the data volume, and hands the arguments and that file to the entry point of the image.
+      entryPoint = ["sh", "-ec"]
       command = [
+        file("${path.module}/scripts/pg_start.sh"), "pg_start",
         "postgres",
         "-c", "listen_addresses=127.0.0.1",
         "-c", "max_connections=200",
@@ -15,8 +18,9 @@ locals {
         "-c", "effective_cache_size=1GB",
       ]
       environment = [
+        { name = "PG_HBA_FILE", value = "/tmp/pg_hba.conf" },
         { name = "POSTGRES_DB", value = "polaris" },
-        { name = "POSTGRES_INITDB_ARGS", value = "--encoding UTF8 --data-checksums" },
+        { name = "POSTGRES_INITDB_ARGS", value = "--encoding UTF8 --data-checksums --auth-host=scram-sha-256" },
         { name = "POSTGRES_USER", value = "polaris" },
       ]
       secrets      = [{ name = "POSTGRES_PASSWORD", valueFrom = local.secret_arn["postgres_password"] }]

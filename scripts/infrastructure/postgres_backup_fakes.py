@@ -109,6 +109,9 @@ if statement is None:
     script = sys.stdin.read()
     if "\\\\getenv" in script and "PASSWORD" in script:
         log.write("psql roles\\n")
+        if "roles_exit" in faults:
+            sys.stderr.write(faults["roles_text"] + "\\n")
+            sys.exit(faults["roles_exit"])
         open(os.environ["FAKE_LOG"] + ".roles", "w").write(script)
         for role in re.findall(r"CREATE ROLE (\\w+) LOGIN", script):
             if role not in state["roles"]:
@@ -205,6 +208,13 @@ echo "pg_isready $PGHOST $PGUSER $3" >> "$FAKE_LOG"
 """
 
 
+# The entry point of the postgres image: it logs the process ID of its parent and each argument on a line of its own.
+ENTRY_POINT = """#!/bin/sh
+echo "entry point of $PPID" >> "$FAKE_LOG"
+printf 'argument %s\\n' "$@" >> "$FAKE_LOG"
+"""
+
+
 class TrackedBody:
     """A response body that records the size of every read, so a case can prove that a dump is read in bounded chunks."""
 
@@ -296,10 +306,10 @@ def fake_dump(tables: int) -> bytes:
 
 
 def install_fakes(folder: Path) -> Path:
-    """Write the four fake programs into ``folder/bin`` and return that folder."""
+    """Write the five fake programs into ``folder/bin`` and return that folder."""
     bin_folder = folder / "bin"
     bin_folder.mkdir(parents=True, exist_ok=True)
-    for name, text in (("pg_dump", PG_DUMP), ("pg_restore", PG_RESTORE), ("psql", PSQL), ("pg_isready", PG_ISREADY)):
+    for name, text in (("pg_dump", PG_DUMP), ("pg_restore", PG_RESTORE), ("psql", PSQL), ("pg_isready", PG_ISREADY), ("docker-entrypoint.sh", ENTRY_POINT)):
         path = bin_folder / name
         path.write_text(text, encoding="utf-8")
         path.chmod(path.stat().st_mode | stat.S_IXUSR)

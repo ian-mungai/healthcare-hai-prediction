@@ -396,3 +396,104 @@ run "the_mlflow_user_task_needs_mlflow_and_its_own_role" {
 
   expect_failures = [var.mlflow_user_task_role_arn]
 }
+
+# Failure modes pinned before the change:
+# - the postgres container starts without the script that writes the sign-in rules, or loses an argument of the server;
+# - the server is not told the rules file, so it reads pg_hba.conf of the data volume, which trusts loopback on an older volume;
+# - the rules file has no path, or a path on the data volume, where initdb refuses a new volume that is not empty;
+# - the root file system is read-only, so the rules file cannot be written and the server never starts;
+# - the unused pg_hba.conf of a new volume trusts loopback, because initdb is not told the method;
+# - the change of the start also changes the user, the memory, the stop timeout or the health check of the container.
+run "postgres_asks_for_a_password_on_loopback" {
+  command = plan
+
+  assert {
+    condition = (
+      jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[0].entryPoint == ["sh", "-ec"]
+      && jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[0].command == [
+        file("${path.module}/scripts/pg_start.sh"), "pg_start", "postgres",
+        "-c", "listen_addresses=127.0.0.1", "-c", "max_connections=200", "-c", "shared_buffers=512MB", "-c", "effective_cache_size=1GB",
+      ]
+      && endswith(file("${path.module}/scripts/pg_start.sh"), "\nexec docker-entrypoint.sh \"$@\" -c \"hba_file=$PG_HBA_FILE\"\n")
+    )
+    error_message = "The postgres container starts through scripts/pg_start.sh, which hands every argument of the server and the rules file to the entry point of the image with exec."
+  }
+
+  assert {
+    condition = length([
+      for item in jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[0].environment : item
+      if item.name == "PG_HBA_FILE" && startswith(item.value, "/") && alltrue([
+        for mount in jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[0].mountPoints : !startswith(item.value, "${mount.containerPath}/")
+      ])
+    ]) == 1
+    error_message = "PG_HBA_FILE must name the rules file by an absolute path outside every mount of the postgres container."
+  }
+
+  assert {
+    condition     = contains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[0].environment, { name = "POSTGRES_INITDB_ARGS", value = "--encoding UTF8 --data-checksums --auth-host=scram-sha-256" })
+    error_message = "initdb must write scram-sha-256 on every host line of the pg_hba.conf of a new volume, which an earlier revision of the stack reads."
+  }
+}
+
+run "the_start_of_postgres_keeps_its_container_settings" {
+  command = plan
+
+  assert {
+    condition = (
+      jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[0].user == "999:999"
+      && jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[0].memory == 2048
+      && jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[0].stopTimeout == 120
+      && jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[0].readonlyRootFilesystem == false
+      && jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[0].healthCheck.command == ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U polaris -d polaris"]
+      && jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[0].mountPoints == [{ sourceVolume = "postgres_data", containerPath = "/var/lib/postgresql/data", readOnly = false }]
+    )
+    error_message = "The postgres container keeps its user, memory, stop timeout, writable root file system, health check and data folder."
+  }
+}
+
+# Every container that names the host database holds the password of its account, in the variable that its program reads. An earlier revision of the stack passes
+# this run too, so it also works on a new volume of this one, whose own pg_hba.conf asks for the password. A container that is missing here, or new, fails the run.
+run "every_client_of_the_host_database_sends_a_password" {
+  command = plan
+
+  variables {
+    postgres_backup_enabled        = true
+    postgres_backup_task_role_arn  = "arn:aws:iam::111111111111:role/example_project_postgres_backup_task_dev"
+    postgres_restore_enabled       = true
+    postgres_restore_task_role_arn = "arn:aws:iam::111111111111:role/example_project_postgres_restore_task_dev"
+    postgres_backup_bucket_name    = "example-project-data-dev"
+  }
+
+  # The databases container also holds the password that it gives to airflow.
+  assert {
+    condition = {
+      for item in flatten([
+        for key, definition in merge(aws_ecs_task_definition.service, aws_ecs_task_definition.one_shot) : [
+          for container in jsondecode(definition.container_definitions) : {
+            id = "${key}/${container.name}"
+            passwords = join(" ", [
+              for secret in lookup(container, "secrets", []) : "${secret.name}=${reverse(split("/", secret.valueFrom))[0]}"
+              if contains(["AIRFLOW_DB_PASSWORD", "DATA_SOURCE_PASS", "DB_USER_PASSWORD", "PGPASSWORD", "QUARKUS_DATASOURCE_PASSWORD"], secret.name)
+            ])
+          } if can(regex(":5432|\"(PGHOST|DB_HOST)\"", jsonencode([lookup(container, "environment", []), lookup(container, "command", []), lookup(container, "entryPoint", [])])))
+        ]
+      ]) : item.id => item.passwords
+      } == {
+      "airflow_apiserver/airflow_apiserver"         = "AIRFLOW_DB_PASSWORD=airflow_db_password"
+      "airflow_apiserver/airflow_migrate"           = "AIRFLOW_DB_PASSWORD=airflow_db_password"
+      "airflow_dag_processor/airflow_dag_processor" = "AIRFLOW_DB_PASSWORD=airflow_db_password"
+      "airflow_scheduler/airflow_scheduler"         = "AIRFLOW_DB_PASSWORD=airflow_db_password"
+      "airflow_triggerer/airflow_triggerer"         = "AIRFLOW_DB_PASSWORD=airflow_db_password"
+      "mlflow/mlflow"                               = "PGPASSWORD=mlflow_db_password"
+      "monitoring/postgres_exporter"                = "DATA_SOURCE_PASS=postgres_exporter_password"
+      "openmetadata/openmetadata_migrate"           = "DB_USER_PASSWORD=openmetadata_db_password"
+      "openmetadata/openmetadata_server"            = "DB_USER_PASSWORD=openmetadata_db_password"
+      "polaris/polaris"                             = "QUARKUS_DATASOURCE_PASSWORD=polaris_db_password"
+      "polaris_bootstrap/polaris_bootstrap"         = "QUARKUS_DATASOURCE_PASSWORD=polaris_db_password"
+      "postgres/postgres_databases"                 = "AIRFLOW_DB_PASSWORD=airflow_db_password PGPASSWORD=postgres_password"
+      "postgres_backup/postgres_backup_dump"        = "PGPASSWORD=postgres_password"
+      "postgres_final_backup/postgres_backup_dump"  = "PGPASSWORD=postgres_password"
+    }
+    error_message = "Every client of the host database needs the password of its account: a container that names the database has none, has another one or is not listed here."
+  }
+}

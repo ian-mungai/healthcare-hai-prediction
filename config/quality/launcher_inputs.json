@@ -1549,6 +1549,7 @@
     "infra/services/scripts/pg_backup_upload.py",
     "infra/services/scripts/pg_databases.sh",
     "infra/services/scripts/pg_restore_fetch.py",
+    "infra/services/scripts/pg_start.sh",
     "infra/services/streamlit.tf",
     "infra/services/tests/all_services_memory.tftest.hcl",
     "infra/services/tests/catalog_setup.tftest.hcl",

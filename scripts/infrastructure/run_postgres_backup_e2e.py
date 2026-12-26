@@ -1,9 +1,10 @@
 """Run the Postgres backup and restore scripts of the services stack against stand-ins and keep the report under data/e2e/postgres_backup/.
 
 Run from the repository root: ``.venv/bin/python -m scripts.infrastructure.run_postgres_backup_e2e``. The scripts are the ones the services stack puts in the
-task definitions (``infra/services/scripts/pg_backup_dump.sh``, ``pg_backup_upload.py``, ``pg_restore_fetch.py`` and ``pg_databases.sh``). The two Python
-scripts run in this process against a stand-in S3 client with write-once keys. The two shell scripts run as the real ``sh`` programs with fake ``pg_dump``,
-``pg_restore`` and ``psql`` programs first on ``PATH`` (``postgres_backup_fakes``). No AWS service is contacted, no container starts and no Postgres runs.
+task definitions (``infra/services/scripts/pg_backup_dump.sh``, ``pg_backup_upload.py``, ``pg_restore_fetch.py``, ``pg_databases.sh`` and ``pg_start.sh``). The
+two Python scripts run in this process against a stand-in S3 client with write-once keys. The three shell scripts run as the real ``sh`` programs with fake
+``pg_dump``, ``pg_restore`` and ``psql`` programs and a fake entry point of the image first on ``PATH`` (``postgres_backup_fakes``). No AWS service is
+contacted, no container starts and no Postgres runs.
 The real programs are proved by ``run_postgres_restore_real_e2e`` against a disposable server that it starts itself.
 """
 
@@ -1193,6 +1194,121 @@ def case_setup_refuses_a_polaris_account_that_is_not_limited() -> dict[str, bool
     return checks
 
 
+def case_setup_names_a_stored_administrator_password_that_does_not_fit() -> dict[str, bool]:
+    """psql exits with 2 when it has no connection, and with 3 when a statement failed. Only the first can come from the stored password."""
+    refusal = (
+        "postgres_databases: setup refused: the administrator session ended without a connection (psql exit 2). If the text above says password authentication"
+        " failed, the parameter postgres_password does not hold the password of this data volume"
+    )
+    server_text = 'psql: error: connection to server at "127.0.0.1", port 5432 failed: FATAL:  password authentication failed for user "polaris"'
+    checks: dict[str, bool] = {"the refusal fits in the 240 characters that host_session shows": len(refusal) <= 240}
+    for label, status, text in (
+        ("no sign-in", 2, server_text),
+        ("a session that was cut", 2, "psql:<stdin>:9: server closed the connection unexpectedly"),
+        ("a failed statement", 3, "psql:<stdin>:9: ERROR:  a statement failed"),
+    ):
+        folder = Path(tempfile.mkdtemp(prefix="pg_restore_run_"))
+        environment = restore_environment(folder, FRESH, {}, PGPASSWORD="synthetic-value-in-no-output")
+        path = Path(environment["FAKE_SERVER"])
+        path.write_text(json.dumps({**server_state(path), "faults": {"roles_exit": status, "roles_text": text}}), encoding="utf-8")
+        code, output = databases_shell(environment, folder)
+        checks[f"{label}: the setup fails"] = code != 0 and CLOSING_LINE not in output
+        checks[f"{label}: the text of the server is in the log"] = text in output
+        if status == 2:
+            checks[f"{label}: the last line says what is known and when the parameter is the cause"] = output.strip().splitlines()[-1] == refusal
+        else:
+            checks[f"{label}: no line names the parameter"] = "postgres_password" not in output
+        checks[f"{label}: no output holds the value"] = "synthetic-value-in-no-output" not in output
+        checks[f"{label}: no database is made"] = sorted(server_state(path)["databases"]) == sorted(FRESH)
+    return checks
+
+
+SERVER_ARGUMENTS = ("postgres", "-c", "listen_addresses=127.0.0.1", "-c", "a value with blanks")
+SERVER_RULES = b"""# Written on every start by pg_start.sh of the services stack. The server reads only this file. Change the rules in that script.
+local all all trust
+host all all 127.0.0.1/32 scram-sha-256
+"""
+
+
+def start_shell(folder: Path, rules: Path | None) -> tuple[int, str, list[str]]:
+    """Run ``pg_start.sh`` with the arguments of the server, the data folder ``folder/pgdata`` and ``rules`` as PG_HBA_FILE (None leaves the variable out).
+    Returns the exit code, everything it printed and the log of the fake entry point."""
+    environment = shell_environment({"PGDATA": str(folder / "pgdata")}, folder)
+    environment.pop("PG_HBA_FILE", None)
+    if rules is not None:
+        environment["PG_HBA_FILE"] = str(rules)
+    (folder / "fake.log").unlink(missing_ok=True)
+    result = run_command("sh", ["-e", "pg_start.sh", *SERVER_ARGUMENTS], cwd=SCRIPTS, env=environment, timeout=60)
+    return result.returncode, result.stdout + result.stderr, log_lines(folder / "fake.log")
+
+
+def data_folder(folder: Path, own_rules: str | None) -> Path:
+    """The data folder of a volume: with its own pg_hba.conf for an older one, empty for a new one."""
+    data = folder / "pgdata"
+    data.mkdir()
+    if own_rules is not None:
+        (data / "pg_hba.conf").write_text(own_rules, encoding="utf-8")
+    return data
+
+
+def contents(data: Path) -> dict[str, tuple[bytes, int, int]]:
+    """Every file of a data folder with its bytes, its inode and its change time."""
+    return {item.name: (item.read_bytes(), item.stat().st_ino, item.stat().st_ctime_ns) for item in data.iterdir()}
+
+
+def case_start_names_a_fixed_rules_file_to_the_server() -> dict[str, bool]:
+    checks: dict[str, bool] = {}
+    for label, own_rules in (
+        ("an older volume", "local all all trust\nhost all all 127.0.0.1/32 trust\nhost all all all scram-sha-256\n"),
+        ("a new volume", None),
+    ):
+        folder = Path(tempfile.mkdtemp(prefix="pg_start_"))
+        data = data_folder(folder, own_rules)
+        before = contents(data)
+        rules = folder / "rules.conf"
+        code, _, log = start_shell(folder, rules)
+        first = rules.read_bytes() if rules.is_file() else b""
+        with rules.open("ab") as file:
+            file.write(b"host all all all trust\n")
+        again, _, second_log = start_shell(folder, rules)
+        expected = [*SERVER_ARGUMENTS, "-c", f"hba_file={rules}"]
+        checks[f"{label}: the exit code is 0"] = code == 0 and again == 0
+        checks[f"{label}: the rules file holds the two rules and nothing else"] = first == SERVER_RULES
+        for start, lines in (("the first start", log), ("the second start", second_log)):
+            given = [line.removeprefix("argument ") for line in lines if line.startswith("argument ")]
+            checks[f"{label}, {start}: the entry point gets every argument and the rules file last"] = given == expected
+        checks[f"{label}: exec: the entry point replaced the script, so its parent is this process and signals reach it"] = log[:1] == [
+            f"entry point of {os.getpid()}"
+        ]
+        checks[f"{label}: a second start puts a changed rules file back"] = rules.read_bytes() == SERVER_RULES
+        checks[f"{label}: the data folder is unchanged"] = contents(data) == before
+    return checks
+
+
+def case_start_refuses_when_the_rules_file_cannot_be_written() -> dict[str, bool]:
+    checks: dict[str, bool] = {}
+    for label, place in (
+        ("the folder is missing", "absent/rules.conf"),
+        ("the parent is a file", "file/rules.conf"),
+        ("the path is a folder", "folder"),
+        ("the variable is not set", None),
+    ):
+        folder = Path(tempfile.mkdtemp(prefix="pg_start_"))
+        (folder / "file").write_bytes(b"")
+        (folder / "folder").mkdir()
+        data = data_folder(folder, "host all all 127.0.0.1/32 trust\n")
+        before = contents(data)
+        rules = folder / place if place else None
+        code, output, log = start_shell(folder, rules)
+        reason = f"pg_start: refused: the rules file {rules} cannot be written" if rules else "PG_HBA_FILE is not set"
+        checks[f"{label}: the start is refused with one line that says why"] = (
+            code != 0 and [line.endswith(reason) for line in output.splitlines()].count(True) == 1
+        )
+        checks[f"{label}: the server does not start"] = not log
+        checks[f"{label}: the data folder is unchanged"] = contents(data) == before
+    return checks
+
+
 def failed_restore(former: str | None, dumps: dict[str, int], faults: dict[str, Any], fail_restore: str = "") -> tuple[int, str, dict[str, Any]]:
     """A setup that fails on a new disk whose record holds the ID ``former``, under the ``faults`` of the fake server and with a failing ``pg_restore`` of the
     database ``fail_restore``; returns the exit code, the output and the databases."""
@@ -1379,6 +1495,9 @@ CASES: dict[str, Callable[[], dict[str, bool]]] = {
     "restore_gives_the_monitoring_role_its_grant_and_limit": case_restore_gives_the_monitoring_role_its_grant_and_limit,
     "setup_gives_the_polaris_service_its_limited_account": case_setup_gives_the_polaris_service_its_limited_account,
     "setup_refuses_a_polaris_account_that_is_not_limited": case_setup_refuses_a_polaris_account_that_is_not_limited,
+    "setup_names_a_stored_administrator_password_that_does_not_fit": case_setup_names_a_stored_administrator_password_that_does_not_fit,
+    "start_names_a_fixed_rules_file_to_the_server": case_start_names_a_fixed_rules_file_to_the_server,
+    "start_refuses_when_the_rules_file_cannot_be_written": case_start_refuses_when_the_rules_file_cannot_be_written,
     "restore_never_touches_a_database_with_data": case_restore_never_touches_a_database_with_data,
     "restore_only_fills_the_empty_ones": case_restore_only_fills_the_empty_ones,
     "restore_that_was_cut_off_is_done_again_by_the_next_task": case_restore_that_was_cut_off_is_done_again_by_the_next_task,

@@ -17,6 +17,7 @@ After a teardown or the loss of the host data volume, `host_session start` resto
 - [Start on a data volume from a snapshot](#start-on-a-data-volume-from-a-snapshot)
 - [Update an older services stack](#update-an-older-services-stack)
 - [Start with new databases](#start-with-new-databases)
+- [Sign-in on the host](#sign-in-on-the-host)
 - [Enable the backup and restore (owner order)](#enable-the-backup-and-restore-owner-order)
 - [Drill (first live proof)](#drill-first-live-proof)
 - [Proof against a real server](#proof-against-a-real-server)
@@ -175,6 +176,23 @@ bash scripts/host.sh start --new-databases --keep-on
 - The option skips only this refusal. When a completed backup exists, `start` still restores it. A failed setup still fails.
 - The catalog is empty too, so the start can fail later, at the online store reload. `--keep-on` then leaves the host on for the next steps.
 - Next, run `bash scripts/host.sh bootstrap --again` and the `catalog-setup` steps. Then run `bash scripts/host.sh start --catalog-recovery`.
+
+## Sign-in on the host
+
+PostgreSQL asks for the password of the account on every connection to `127.0.0.1:5432`. The services share the network of the host, so a server that trusts loopback would let each of them sign in as the administrator.
+
+- **Rules:** the `postgres` container starts through `infra/services/scripts/pg_start.sh`. On every start it writes two fixed rules to the file that `PG_HBA_FILE` names, outside the data volume. The server reads only that file. The socket inside the container needs no password.
+- **Older volume:** the volume keeps its own `pg_hba.conf`, which trusts loopback. Only a services revision before this one reads that file.
+- **Way back:** an earlier services revision runs on the same volume with no extra step. On an older volume it trusts loopback again, as it did before.
+- **Refused start:** when the rules file cannot be written, the server does not start. The log of the `postgres` container holds `pg_start: refused: the rules file <PATH> cannot be written`. When the server cannot use the file, the log holds `could not load <PATH>`.
+
+When the setup has no connection to the server as the administrator, it fails. `start` then stops with this reason:
+
+```text
+postgres_databases: setup refused: the administrator session ended without a connection (psql exit 2). If the text above says password authentication failed, the parameter postgres_password does not hold the password of this data volume
+```
+
+The text above it in the log of the `postgres_databases` container names the cause. For `password authentication failed for user "polaris"`, put the password of the data volume back in the parameter and run `start` again. A new value in the parameter does not change the password in the database. The project has no command that sets it in the database.
 
 ## Enable the backup and restore (owner order)
 

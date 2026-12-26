@@ -480,7 +480,7 @@
         "orchestration/pipeline_session.py": "sha256:2d3f02af924d814ab3a3987c8bb2be185f9feefd7e4ab5a7aadb8b5df6a11376",
         "orchestration/training_contract.py": "sha256:c145ea45f90919fd770309b01b508ce3418f282ccf911aaecb7c0358e491990b",
         "scripts/data_key.py": "sha256:c3513071a38a41037e5088a2eab4a8519c6e59d721a15ea3f03e3b7998380c66",
-        "scripts/infrastructure/postgres_backup_fakes.py": "sha256:dd437058a1a99077c50e3cd6a6e54316f5b51bc0ace35fc45084daf21e68d3a2",
+        "scripts/infrastructure/postgres_backup_fakes.py": "sha256:995b23280565eedb5443ee0832f1989dc557527f3f12194beb7621f1fdaa8689",
         "scripts/infrastructure/secret_store.py": "sha256:eb3a6b0b0477522d30a692e0ad44174574852799c41c029ee8470f2ff0d8c775",
         "scripts/infrastructure/secret_store_stand_in.py": "sha256:8e1e2fdcd816ec1cc5685f3b2d27306595a74a4f79f72b23e4e3fc7d4b73979a",
         "scripts/infrastructure/sts_stand_in.py": "sha256:2892a7d92971696bcf4d2c05580d8dfb38de1f92eac66c94d2606561cfb08914",

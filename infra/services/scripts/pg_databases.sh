@@ -145,7 +145,12 @@ verify() {
   if [ "$expected" -lt 1 ] || [ "$expected" != "$found" ]; then refuse "database $3: the restored database has $found tables, the dump lists $expected"; fi
 }
 
-roles | guarded | psql -X
+# psql exits with 2 when it has no connection: the sign-in failed, the server did not answer or the session was cut. Its text above this line says which.
+roles | guarded | psql -X || {
+  status=$?
+  if [ "$status" = 2 ]; then stop "the administrator session ended without a connection (psql exit 2). If the text above says password authentication failed, the parameter postgres_password does not hold the password of this data volume"; fi
+  exit "$status"
+}
 close_postgres
 
 if [ -n "$restore_dir" ]; then missing="no completed dump"; else missing="restore is off"; fi
