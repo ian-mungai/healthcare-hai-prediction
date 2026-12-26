@@ -69,7 +69,7 @@ def check_bls(payload: dict, plan: dict) -> str | None:
             return "bls_invalid_period"
         if len(keys) != len(set(keys)) or not expected <= set(keys):
             return "bls_missing_or_duplicate_periods"
-        if any(not year.isdigit() or not plan["start_year"] <= int(year) <= plan["end_year"] for year, _ in keys):
+        if any(not re.fullmatch("[0-9]{4}", year) or not plan["start_year"] <= int(year) <= plan["end_year"] for year, _ in keys):
             return "bls_unrequested_year"
     return None
 

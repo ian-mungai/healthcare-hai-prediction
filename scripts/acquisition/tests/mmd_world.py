@@ -32,8 +32,8 @@ CONDITIONS = {
     API_MEASURE: {"condition_code": "3", "condition_label": "Atrial Fibrillation", "domain_label": "Primary chronic conditions"},
     MOVED_MEASURE: {"condition_code": "4", "condition_label": "Asthma", "domain_label": "Primary chronic conditions"},
 }
-COUNTIES = {1001: "Autauga", 1003: "Baldwin", 1005: "Barbour", 72001: "Adjuntas"}
-RATES = ["10.5", "11.5", "12.5", "13.5"]
+COUNTIES = {1001: "Autauga", 1003: "Baldwin", 1005: "Barbour", 72001: "Adjuntas", 1007: "Bibb", 1009: "Blount"}
+RATES = ["10.5", "11.5", "12.5", "13.5", "14.5", "15.5"]
 PLAN_FOLDER = Path("data/mmd")
 PLAN_FILE = PLAN_FOLDER / "collection_plan.json"
 TEMPLATE_FILE = PLAN_FOLDER / "template_plan.json"

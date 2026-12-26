@@ -42,6 +42,7 @@ from scripts.acquisition import census_acs_tables_transport as tables
 from scripts.acquisition import collect_mmd_api as mmd
 from scripts.acquisition.bls_api_transport import RetryableRequest
 from scripts.acquisition.s3_store import AwsCli
+from scripts.acquisition.tests.test_approved_hosts import SIGNED_QUERY, SIGNED_SOURCE
 from scripts.acquisition.tests.test_collector_hosts import MMD_URL, hosts
 from scripts.acquisition.tests.test_mmd_fetch_retry import FakeSocket
 from scripts.acquisition.tests.test_source_cooldown import CLIENT, SHORT_CASES
@@ -1127,6 +1128,49 @@ def test_a_redirect_to_a_port_that_is_none_is_refused_with_the_address(raw_repli
     check(not wrong, f"{len(wrong)} ports, the first: {wrong[:5]}")
 
 
+# The seconds that a signed address lives: 1 to 5 digits of ASCII, from 1 to 86400 (a day). The last three texts pass ``str.isdigit``.
+EXPIRIES = {"1": True, "60": True, "00060": True, "86400": True, "0": False, "86401": False, "99999": False, "000060": False, "": False}
+EXPIRIES |= {"-1": False, "1.5": False, "6_0": False, "60%20": False, "60%0A": False, "9" * 4400: False, "%C2%B2": False, "%D9%A6%D9%A0": False}
+
+
+def test_a_signed_address_is_followed_only_with_a_plain_expiry(raw_replies: Any, tmp_path: Path) -> None:
+    wrong = []
+    for number, (expiry, right) in enumerate(EXPIRIES.items()):
+        query = SIGNED_QUERY.replace("X-Amz-Expires=60&", f"X-Amz-Expires={expiry}&")
+        moved = raw_reply(b"", f"Location: {transport.SIGNED_REDIRECT_ROUTES[SIGNED_SOURCE]}{query}", "Content-Length: 0", status="302 Found")
+        asked = raw_replies(moved, typed_reply(LIST, ("application/octet-stream",)))
+        result = transport.download(SIGNED_SOURCE, tmp_path / str(number), "file.json", "json", "data", transport.Limits(attempts=1))
+        if (len(asked), result.failure) != ((2, None) if right else (1, "CaptureError")):
+            wrong.append((expiry[:9], result.failure, len(asked)))
+    check(not wrong, f"{len(wrong)} expiries, the first: {wrong[:5]}")
+
+
+# The file name that a reply gives, and the one that is recorded. The parser of the standard library raises a ValueError for the damaged ones: a number of more
+# digits than Python converts, a character set with a zero byte in its name, and the two character sets that refuse to replace a wrong byte.
+FILE_NAMES = {
+    "none": (None, "file.json"),
+    "plain": ('attachment; filename="table.csv"', "table.csv"),
+    "encoded": ("attachment; filename*=UTF-8''t%C3%A9.csv", "t\xe9.csv"),
+    "unknown_character_set": ("attachment; filename*=none''table.csv", "table.csv"),
+    "most_digits": (f"attachment; filename*{'9' * 4300}=table.csv", "table.csv"),
+    "too_many_digits": (f"attachment; filename*{'9' * 4400}=table.csv", "file.json"),
+    "too_many_digits_beside_a_name": (f"attachment; filename=table.csv; note*{'9' * 4400}=x", "file.json"),
+    "zero_byte": ("attachment; filename*=%00''table.csv", "file.json"),
+    "idna": ("attachment; filename*=idna''table.csv", "file.json"),
+    "undefined": ("attachment; filename*=undefined''table.csv", "file.json"),
+}
+
+
+@pytest.mark.parametrize("form", sorted(FILE_NAMES))
+def test_a_file_is_kept_with_the_name_of_its_address_when_the_name_in_the_reply_is_damaged(raw_replies: Any, tmp_path: Path, form: str) -> None:
+    field, name = FILE_NAMES[form]
+    raw_replies(raw_reply(LIST, *([f"Content-Disposition: {field}"] if field else []), f"Content-Length: {len(LIST)}"))
+    result = transport.download(FILE_URL, tmp_path, "stored.json", "json", "data", transport.Limits(attempts=1))
+    check((result.failure, result.original_file_name) == (None, name), f"failure {result.failure}, name {result.original_file_name!r}")
+    recorded = json.loads((tmp_path / "attempt_01" / "transport.json").read_bytes())
+    check(result.path.read_bytes() == LIST and recorded["original_file_name"] == name, f"recorded {recorded['original_file_name']!r}")
+
+
 @pytest.mark.parametrize("address", NO_ADDRESSES)
 def test_a_redirect_to_a_text_that_is_no_whole_address_is_not_followed(raw_replies: Any, tmp_path: Path, address: str) -> None:
     asked = raw_replies(raw_reply(b"", f"Location: {address}", "Content-Length: 0", status="302 Found"), raw_reply(LIST, f"Content-Length: {len(LIST)}"))
@@ -1577,8 +1621,8 @@ def test_the_check_of_header_reads_sees_each_form(form: str) -> None:
     check(single_field_reads(source) == reads, f"{single_field_reads(source)}")
 
 
-# Each place that may read a header so, with the number of its reads: the file download only records the two fields, and each API reader looks for JSON in the
-# joined media types before its parser decides.
+# Each place that may read a header so, with the number of its reads: the file download only records the media type and the file name that they give, and each
+# API reader looks for JSON in the joined media types before its parser decides.
 ALLOWED_READS = {
     ("transport.py", "download", "Content-Type"): 1,
     ("transport.py", "download", "Content-Disposition"): 1,

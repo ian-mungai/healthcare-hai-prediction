@@ -507,7 +507,8 @@ class HeaderSet(urllib.request.BaseHandler):
 
 def redirect_address(response: Any) -> str:
     """The address that every Location field of RESPONSE names (RFC 9110, section 10.2.2), or an empty text when it has none. The fields are judged as they
-    came, with a blank at their end: different addresses, a text that is not one whole address and a port above 65535 are refused."""
+    came: different addresses, a text that is not one whole address and a port above 65535 are refused. A blank or a tab at the end of a field is refused too,
+    which is stricter than RFC 9110, section 5.5, where a reader leaves it out of the value."""
     addresses = {value for name, value in rate_limit.headers_of(response).items() if name.lower() == "location"} or {""}
     form = ADDRESS.fullmatch(addresses.pop()) if len(addresses) == 1 else None
     if form is None or int(form["port"] or 0) > 65535:
@@ -629,7 +630,7 @@ class ReviewedRedirects(HeaderSet, urllib.request.HTTPRedirectHandler):
                 or parameters["X-Amz-SignedHeaders"] != "host"
                 or not re.fullmatch(r"[a-f0-9]{64}", parameters["X-Amz-Signature"])
                 or not re.fullmatch(r"\d{8}T\d{6}Z", parameters["X-Amz-Date"])
-                or not parameters["X-Amz-Expires"].isdigit()
+                or not re.fullmatch("[0-9]{1,5}", parameters["X-Amz-Expires"])
                 or not 1 <= int(parameters["X-Amz-Expires"]) <= 86400
             ):
                 raise CaptureError("Signed redirect differs from the exact reviewed publisher resource.")
@@ -894,7 +895,10 @@ def download(url: str, dest: Path, file_name: str, expected_format: str, role: s
                 failure = "unexpected_signed_response_media_type"
             disposition = Message()
             disposition["Content-Disposition"] = "" if resolved_redacted else headers.get("Content-Disposition", "")
-            original_name = disposition.get_filename()
+            # For a header text the library raises a ValueError only: for a parameter number of more digits than Python converts, for a zero byte in the name
+            # of a character set and, as a UnicodeError, for the sets ``idna`` and ``undefined``. A field that it cannot read names no file.
+            with contextlib.suppress(ValueError):
+                original_name = disposition.get_filename()
             if original_name is None:
                 last_segment = urllib.parse.unquote(urllib.parse.urlsplit(resolved).path.rsplit("/", 1)[-1])
                 original_name = last_segment if "." in last_segment else None

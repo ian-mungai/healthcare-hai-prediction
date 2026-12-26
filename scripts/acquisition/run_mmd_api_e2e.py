@@ -1,9 +1,8 @@
-"""Exercise the MMD collector's real offline CLI against disposable pilot copies.
+"""Exercise the MMD collector's real offline CLI against disposable captures of a made-up publisher.
 
-The retained captures of the pilot years were made under the two plans that the registry rewrite retired, and the collector refuses them by name. The runner
-therefore keeps them for two jobs only: the refusal of a retired plan, and the stored responses from which it rebuilds a disposable capture under the current
-plan. Every success, replay and mutation case runs on that disposable capture. What the runner still needs from the local data folder: the plan inputs as the
-publisher stages them (``host_inputs.prepare``) and the retained capture of C258.07 2023 with its raw page and evidence.
+The plan, its references, the publisher's rows and the stored captures come from the synthetic world of the tests (``tests/mmd_world.py``), so the runner reads
+no local data. One capture stands for a year that was stored under a retired plan, which the collector refuses by name. The runner rebuilds a second capture
+under the current plan from the responses that the first one stored, and every success, replay and mutation case runs on that one.
 """
 
 import argparse
@@ -18,9 +17,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 from scripts.acquisition import mmd_api_contract as contract
 from scripts.acquisition.cli_tools import run_argv
-from scripts.acquisition.data_paths import current
 from scripts.acquisition.mmd_api_contract import (
     PLAN_PATH,
     PRIOR_CODE_FILES,
@@ -28,13 +28,14 @@ from scripts.acquisition.mmd_api_contract import (
     RETIRED_PLAN_SHA256S,
     condition_for,
     current_code_hashes,
-    load_plan,
+    plan_for,
     reconstruct,
     reviewed_code_versions,
 )
 from scripts.acquisition.run_mmd_api_collection import ATTEMPTS, with_retries
 from scripts.acquisition.s3_store import StorageError, encoded_json, fingerprint, write_once
-from scripts.acquisition.source_registry import RegistryError, read_json, require
+from scripts.acquisition.source_registry import REPO_ROOT, RegistryError, read_json, require
+from scripts.acquisition.tests.mmd_world import API_MEASURE, MOVED_MEASURE, PLAN_FILE, PLAN_FOLDER, World
 
 RETIRED_PLAN = "97f72f7b82b39bfbb8afec75778fe335aceb59f57c0b5fa72c773517377fbfe4"
 RETIRED_ADDITIONS_PLAN = "1525659d4da7ffd41ce12e4513dc2e04b0e4122a93b21439af2653e19f8656a8"
@@ -57,18 +58,21 @@ NEGATIVE_EXPECTED = {
     "core_file_missing": "MMD code binding is incomplete",
     "current_file_set_unreviewed": "MMD capture implementation changed; review before reuse",
 }
-# These cases edit county codes past the probe window, so they need the real rows of a retained year.
-NEEDS_STORED_ROWS = frozenset({"fips_three_digit", "fips_padding_collision", "fips_four_digit"})
-# The disposable capture is checked with the current collector code approved in memory only, because the list that names it follows the E2E.
+# The child process works in the folder of the made-up world. It gets the world's plans, and the current collector code is approved in memory only.
 APPROVED_CLI = """
+import json
 import sys
+from pathlib import Path
 from unittest.mock import patch
 
+sys.path[0] = sys.argv[1]
 from scripts.acquisition import collect_mmd_api, mmd_api_contract
 
-approved = [*mmd_api_contract.reviewed_code_versions(), mmd_api_contract.current_code_hashes()]
-sys.argv = ["collect_mmd_api", *sys.argv[1:]]
+plans = {digest: Path(path) for digest, path in json.loads(sys.argv[2]).items()}
+approved = [mmd_api_contract.current_code_hashes()]
+sys.argv = ["collect_mmd_api", *sys.argv[3:]]
 with (
+    patch.object(mmd_api_contract, "PLANS", plans),
     patch.object(collect_mmd_api, "reviewed_code_versions", lambda: approved),
     patch.object(mmd_api_contract, "reviewed_code_versions", lambda: approved),
 ):
@@ -82,12 +86,10 @@ def plan_status(lineage: dict) -> str:
     return "retired" if plan in RETIRED_PLAN_SHA256S else "current" if plan in contract.PLANS else "unknown"
 
 
-def command(arguments: list[str], approve_current: bool = False) -> tuple[int, str]:
-    """Run the actual local CLI without network or cloud flags; ``approve_current`` approves the current collector code in the child process only."""
-    if approve_current:
-        result = run_argv([sys.executable, "-c", APPROVED_CLI, *arguments], capture_output=True, text=True, check=False)
-    else:
-        result = run_argv([sys.executable, "-m", "scripts.acquisition.collect_mmd_api", *arguments], capture_output=True, text=True, check=False)
+def command(arguments: list[str]) -> tuple[int, str]:
+    """Run the actual local CLI without network or cloud flags, on the plans of the made-up world."""
+    plans = json.dumps({digest: str(path) for digest, path in contract.PLANS.items()})
+    result = run_argv([sys.executable, "-c", APPROVED_CLI, str(REPO_ROOT), plans, *arguments], capture_output=True, text=True, check=False)
     return result.returncode, (result.stdout + result.stderr).strip()
 
 
@@ -122,20 +124,18 @@ def retained_rows(source: Path) -> list[dict]:
 
 
 def unknown_county_case(name: str, replacement: str | None, rows: list[dict]) -> dict:
-    """Rebuild the CSV from real rows with one row at a state's unknown-county code (990), or at another code that no lookup knows.
+    """Rebuild the CSV with one row at a state's unknown-county code (990), or at another code that no lookup knows.
 
-    CMS uses state code + 990 for beneficiaries whose county is unknown, and the contract accepts that code only. The rule does not depend on the measure,
-    so the rows are the retained pilot year's.
+    CMS uses state code + 990 for beneficiaries whose county is unknown, and the contract accepts that code only.
     """
-    plan = load_plan()
-    require(not any(r["fips"] == "49990" for r in rows), "Retained C258.07 2023 evidence changed")
-    rows = [dict(r, fips=replacement or "49990") if index == 4 else r for index, r in enumerate(rows)]
+    _, plan = plan_for("C258.07")
+    rows = [dict(r, fips=replacement or "01990") if index == 4 else r for index, r in enumerate(rows)]
     try:
         derived, _ = reconstruct(plan, condition_for(plan, "C258.07", 2023), 2023, rows)
     except (ValueError, OSError, KeyError, TypeError, StopIteration) as error:
         return {"name": name, "observed": f"{type(error).__name__}: {error}", "derived_sha256": None}
-    unknown = next(line for line in derived.decode().split("\r\n") if ",49990," in line)
-    return {"name": name, "observed": "reconstructed", "derived_sha256": hashlib.sha256(derived).hexdigest(), "row_49990": unknown}
+    unknown = next(line for line in derived.decode().split("\r\n") if ",1990," in line)
+    return {"name": name, "observed": "reconstructed", "derived_sha256": hashlib.sha256(derived).hexdigest(), "row_1990": unknown}
 
 
 def retry_case(name: str, failures: list[Exception], expect_success: bool, expect_attempts: int) -> dict:
@@ -231,8 +231,6 @@ def pilot_case(source: Path, directory: Path) -> tuple[dict, Path | None]:
         (transport / f"probe_{offset}_metadata.json").write_bytes(encoded_json({k: v for k, v in probe.items() if k != "body_utf8"}))
     from scripts.acquisition import collect_mmd_api, mmd_api_contract
 
-    # Approve the current fingerprint in memory only, so the capture reaches verify_capture; the real catalog is never written.
-    approved = [*reviewed_code_versions(), current_code_hashes()]
     calls: list[dict] = []
 
     def verify(receipt: dict, source: dict, lineage: dict, folder: Path, evidence_only: bool) -> None:
@@ -241,11 +239,7 @@ def pilot_case(source: Path, directory: Path) -> tuple[dict, Path | None]:
 
     path: Path | None = None
     try:
-        with (
-            patch.object(collect_mmd_api, "reviewed_code_versions", lambda: approved),
-            patch.object(mmd_api_contract, "reviewed_code_versions", lambda: approved),
-            patch.object(collect_mmd_api, "verify_capture", verify),
-        ):
+        with patch.object(collect_mmd_api, "verify_capture", verify):
             path = capture("C258.07", 2023, False, root=root)
         fresh = json.loads(read_json(path)["lineage"]["extraction_or_query"])
         observed = "valid"
@@ -262,51 +256,43 @@ def pilot_case(source: Path, directory: Path) -> tuple[dict, Path | None]:
     return scenario, (path if passed else None)
 
 
-@contextmanager
-def current_code_approved() -> Iterator[None]:
-    """Approve the current collector code in memory only, so a disposable capture reaches the checks; the real catalog is never written."""
-    from scripts.acquisition import collect_mmd_api
-
-    approved = [*reviewed_code_versions(), current_code_hashes()]
-    with patch.object(collect_mmd_api, "reviewed_code_versions", lambda: approved), patch.object(contract, "reviewed_code_versions", lambda: approved):
-        yield
-
-
-def rerun_scenarios(root: Path, pilot: Path) -> list[dict]:
-    """A finished year of the disposable root is re-verified and returned: the rerun adds no file, requests no data and stores nothing."""
+def rerun_scenarios(root: Path, pilot: Path, requests: list[str]) -> list[dict]:
+    """A finished year of the disposable root is re-verified and returned: the rerun adds no file, requests no data and stores nothing. The made-up publisher
+    answers every request and adds it to ``requests``, which already holds those of the first capture."""
     from scripts.acquisition.collect_mmd_api import execute
 
     scenarios = []
-    before = branch_files(root, "c258_07", 2023)
-    with current_code_approved():
-        result = execute("C258.07", 2023, False, False, root=root)
+    require(bool(requests), "The made-up publisher recorded no request of the first capture")
+    before, asked = branch_files(root, "c258_07", 2023), len(requests)
+    result = execute("C258.07", 2023, False, False, root=root)
     scenarios.append(
         {
             "name": "finished_year_rerun_offline",
             "observed_status": result["status"],
             "files_unchanged": branch_files(root, "c258_07", 2023) == before,
-            "passed": result["status"] == "capture_ready" and branch_files(root, "c258_07", 2023) == before,
+            "new_requests": requests[asked:],
+            "passed": result["status"] == "capture_ready" and branch_files(root, "c258_07", 2023) == before and len(requests) == asked,
         }
     )
     # A stored year carries a completion record; the replay returns it without a request or an upload.
     done = {"measure_id": "C258.07", "year": 2023, "receipt_path": str(pilot), "status": "stored", "model_eligible": False}
     write_once(pilot.parents[2] / "completed.json", encoded_json(done))
-    before = branch_files(root, "c258_07", 2023)
-    with current_code_approved():
-        result = execute("C258.07", 2023, False, True, root=root)
+    before, asked = branch_files(root, "c258_07", 2023), len(requests)
+    result = execute("C258.07", 2023, False, True, root=root)
     scenarios.append(
         {
             "name": "finished_year_replay_returns_the_completion_record",
             "observed_status": result["status"],
             "files_unchanged": branch_files(root, "c258_07", 2023) == before,
-            "passed": result["status"] == "stored" and branch_files(root, "c258_07", 2023) == before,
+            "new_requests": requests[asked:],
+            "passed": encoded_json(result) == encoded_json(done) and branch_files(root, "c258_07", 2023) == before and len(requests) == asked,
         }
     )
     return scenarios
 
 
-def refusal(name: str, path: Path, expected: str, temporary: str, baseline: list[str], approve_current: bool = False) -> dict:
-    code, output = command([*baseline, "--validate-receipt", str(path)], approve_current)
+def refusal(name: str, path: Path, expected: str, temporary: str, baseline: list[str]) -> dict:
+    code, output = command([*baseline, "--validate-receipt", str(path)])
     return {
         "name": name,
         "expected_exit": "nonzero",
@@ -317,14 +303,27 @@ def refusal(name: str, path: Path, expected: str, temporary: str, baseline: list
     }
 
 
-def main() -> None:
-    """Retain bounded evidence for actual CLI replay and refusal scenarios."""
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, required=True)
-    args = parser.parse_args()
-    ready = read_json(PLAN_PATH.parent / "c258_07/2023/capture_ready.json")
-    # The record keeps the path it was written with; the path map gives where it lives now.
-    source = Path(current(ready["receipt_path"]))
+@contextmanager
+def made_up_capture() -> Iterator[tuple[Path, list[str]]]:
+    """The receipt of a finished year of the made-up world and the list of the publisher's requests. The receipt is stored where the collector looks for it and
+    named as made under a retired plan. The world has a second plan with one more measure. The process works in the folder of the world until the block ends.
+    """
+    with tempfile.TemporaryDirectory(prefix="mmd_cli_world_") as folder, pytest.MonkeyPatch.context() as patched:
+        world = World(Path(folder), patched)
+        plan = read_json(PLAN_FILE)
+        second = encoded_json(plan | {"conditions": [c | {"measure_id": "C258.80"} for c in plan["conditions"] if c["measure_id"] == MOVED_MEASURE]})
+        write_once(PLAN_FOLDER / "second_plan.json", second)
+        contract.PLANS[contract.digest(second)] = PLAN_FOLDER / "second_plan.json"
+        path = world.capture_api(API_MEASURE, PLAN_PATH.parent)
+        receipt = read_json(path)
+        lineage = json.loads(receipt["lineage"]["extraction_or_query"]) | {"plan_sha256": RETIRED_PLAN}
+        receipt["lineage"]["extraction_or_query"] = json.dumps(lineage)
+        path.write_bytes(encoded_json(receipt))
+        yield path, world.cms.requests
+
+
+def exercise(source: Path, requests: list[str]) -> list[dict]:
+    """Run every scenario on the stored capture SOURCE and on disposable copies of it. ``requests`` is the list of the publisher's requests."""
     retained = json.loads(read_json(source)["lineage"]["extraction_or_query"])
     before = {str(p): fingerprint(p) for p in source.parent.rglob("*") if p.is_file()}
     scenarios = []
@@ -353,15 +352,15 @@ def main() -> None:
         if pilot is not None:
             # Every success, replay and mutation case runs on the disposable capture under the current plan.
             for name in ("current_capture_valid_one", "current_capture_valid_two"):
-                code, output = command([*baseline, "--validate-receipt", str(pilot)], True)
+                code, output = command([*baseline, "--validate-receipt", str(pilot)])
                 scenarios.append(
                     {"name": name, "expected_exit": 0, "observed_exit": code, "passed": code == 0 and '"status": "valid"' in output, "output": output}
                 )
             for name, error in NEGATIVE_EXPECTED.items():
                 path = negative_copy(pilot, name, workspace / "negative")
-                scenarios.append(refusal(name, path, error, temporary, baseline, True))
+                scenarios.append(refusal(name, path, error, temporary, baseline))
             path = negative_copy(pilot, "fips_four_digit", workspace / "negative")
-            code, output = command([*baseline, "--validate-receipt", str(path)], True)
+            code, output = command([*baseline, "--validate-receipt", str(path)])
             scenarios.append(
                 {
                     "name": "fips_four_digit_accepted",
@@ -371,11 +370,11 @@ def main() -> None:
                     "output": output.replace(temporary, "<disposable copy>"),
                 }
             )
-            scenarios += rerun_scenarios(workspace / "pilot_root", pilot)
+            scenarios += rerun_scenarios(workspace / "pilot_root", pilot, requests)
     pilot_rows = retained_rows(source)
     accepted = unknown_county_case("unknown_county_990_accepted", None, pilot_rows)
-    accepted["passed"] = accepted["observed"] == "reconstructed" and ",49990," in accepted["row_49990"]
-    rejected = unknown_county_case("unknown_non_990_rejected", "49991", pilot_rows)
+    accepted["passed"] = accepted["observed"] == "reconstructed" and ",1990," in accepted["row_1990"]
+    rejected = unknown_county_case("unknown_non_990_rejected", "01991", pilot_rows)
     rejected["passed"] = "New missing geographic lookup requires review" in rejected["observed"]
     scenarios += [accepted, rejected]
     transient_error = StorageError("head-object", "request_failed")
@@ -386,8 +385,8 @@ def main() -> None:
     ]
     for name, mid, year, error in (
         ("unregistered_measure", "C258.99", "2023", "not in the approved locked registry"),
-        ("unavailable_year", "C258.06", "2021", "availability_hold"),
-        # C258.80 resolves through the additions plan; 2020 predates CMS's behavioral-health menu for code 136.
+        ("unavailable_year", "C258.07", "2021", "availability_hold"),
+        # C258.80 resolves through the second plan.
         ("addition_unavailable_year", "C258.80", "2020", "availability_hold"),
     ):
         code, output = command(["--measure-id", mid, "--year", year])
@@ -396,14 +395,21 @@ def main() -> None:
     code, output = command(["--measure-id", "C258.07", "--year", "2022", "--validate-receipt", str(source)])
     scenarios.append({"name": "validation_year_mismatch", "observed_exit": code, "passed": code != 0 and "Validation year differs" in output, "output": output})
     scenarios.append({"name": "original_snapshot_unchanged", "passed": before == after})
+    return scenarios
+
+
+def main() -> None:
+    """Retain bounded evidence for actual CLI replay and refusal scenarios."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    with made_up_capture() as (source, requests):
+        scenarios = exercise(source, requests)
     result = {
         "status": "passed" if all(s["passed"] for s in scenarios) else "failed",
         "created_at_utc": datetime.now(UTC).isoformat(),
-        "scope": "Real offline collector CLI, public pilot copies, no API requests or AWS calls",
+        "scope": "Real offline collector CLI, made-up publisher rows and plan, no API requests or AWS calls",
         "scenarios": scenarios,
-        "input_receipt": str(source),
-        "input_receipt_sha256": fingerprint(source)[0],
-        "input_receipt_plan_status": plan_status(retained),
         "python_version": sys.version,
         "runner_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
         "collector_code_sha256": current_code_hashes(),
@@ -412,6 +418,7 @@ def main() -> None:
         "reproduce": f".venv/bin/python -m scripts.acquisition.run_mmd_api_e2e --output {args.output.parent}/rerun_{args.output.name}",
         "untested": [
             "Live S3 path is verified separately",
+            "The committed plans, their references, the rows of a real year and the years in which a single measure is available are not read",
             "Live 2012-2018 county-code capture is verified by the resumed queue run",
             "No suppressed/non-numeric input accepted; those stop for review",
             "No other-source API route change",

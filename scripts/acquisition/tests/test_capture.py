@@ -449,6 +449,20 @@ def test_bls_success_http_does_not_prove_requested_scope(setup_capture: tuple, t
     check(receipt["acquisition"]["pagination"]["termination_verified"] is False, 'receipt["acquisition"]["pagination"]["termination_verified"] is False')
 
 
+@pytest.mark.parametrize(
+    "year",
+    ["\N{SUPERSCRIPT TWO}", "9" * 4400, "\N{ARABIC-INDIC DIGIT TWO}\N{ARABIC-INDIC DIGIT ZERO}" * 2, "02020"],
+    ids=["superscript", "too_many_digits", "other_digits", "zero_first"],
+)
+def test_a_bls_year_that_is_not_four_plain_digits_is_refused_as_not_requested(setup_capture: tuple, tmp_path: Path, year: str) -> None:
+    configure_api(setup_capture, "BLS", "bls_api")
+    plan = setup_capture[1]
+    plan.update({"series_ids": ["LAUCN999990000000003"], "start_year": 2020, "end_year": 2020, "expected_periods": ["M13"]})
+    rows = [{"year": text, "period": "M13", "value": "3.0"} for text in ("2020", year)]
+    _, receipt, _ = run_capture(setup_capture, tmp_path, bls_response(plan["series_ids"][0], data=rows))
+    check(receipt["quality_profile"]["checks_failed"] == ["bls_unrequested_year"], f"{receipt['quality_profile']['checks_failed']}")
+
+
 def il_response(page: int, total: int = 101, duplicate: bool = False) -> Response:
     last = max(1, (total + 99) // 100)
     rows = [{"entity_id": str(index)} for index in range((page - 1) * 100, min(page * 100, total))]

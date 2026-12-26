@@ -1,8 +1,7 @@
 """The expectations of the MMD E2E runner hold for the real collector CLI, over a synthetic capture made under the current plan.
 
-The runner needs the retained captures of the pilot years, so this case checks its expectation table without them: every refusal it expects, the named
-refusal of a retired plan and the acceptance of a current-plan capture. The three county-code cases need the real rows of a retained year, so they stay
-with the runner.
+The runner starts a new process for each case. This module checks its expectation table inside one process: every refusal it expects, the named refusal of a
+retired plan and the acceptance of a current-plan capture.
 """
 
 from __future__ import annotations
@@ -22,7 +21,7 @@ from scripts.acquisition.tests.mmd_world import API_MEASURE, YEAR, World
 from tests.support import check
 
 REFUSALS = (RegistryError, CaptureError, ValueError, KeyError, OSError)
-CHECKED_KINDS = sorted((set(runner.NEGATIVE_EXPECTED) - runner.NEEDS_STORED_ROWS) | set(runner.RETIRED_EXPECTED))
+CHECKED_KINDS = sorted(set(runner.NEGATIVE_EXPECTED) | set(runner.RETIRED_EXPECTED))
 
 
 def validate(monkeypatch: pytest.MonkeyPatch, receipt: Path) -> None:
