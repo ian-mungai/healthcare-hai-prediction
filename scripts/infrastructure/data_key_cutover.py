@@ -80,7 +80,7 @@ import os
 import re
 import sys
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -352,12 +352,24 @@ def expected_policy(tables: data_key_policy.Tables, storage: Mapping[str, str], 
         raise Refused(str(error)) from None
 
 
+def sorted_principals(statements: tuple[PolicyStatement, ...]) -> tuple[PolicyStatement, ...]:
+    """The statements with the names of each principal type sorted: ``GetKeyPolicy`` returns them in an order that changes between two reads. A name written
+    twice stays twice, and nothing else changes its order."""
+    return tuple(
+        replace(statement, principal={kind: tuple(sorted(names)) for kind, names in statement.principal.items()})
+        if isinstance(statement.principal, dict)
+        else statement
+        for statement in statements
+    )
+
+
 def policy_refusal(text: object, expected: tuple[PolicyStatement, ...], where: str) -> list[str]:
     """Why the key policy ``text`` is not ``expected``: nothing when the two are equal whole in the closed form of ``parse_policy`` (every statement, in
-    order), else one reason. The reason names the Sids of ``expected`` whose statement differs or is missing and counts the statements of another Sid or of
-    none. It takes no value from ``text``."""
+    order, with the names of each principal type in any order), else one reason. The reason names the Sids of ``expected`` whose statement differs or is
+    missing and counts the statements of another Sid or of none. It takes no value from ``text``."""
+    expected = sorted_principals(expected)
     try:
-        found = parse_policy(text, "resource") if isinstance(text, str) else None
+        found = sorted_principals(parse_policy(text, "resource")) if isinstance(text, str) else None
     except PolicyFormError:
         found = None
     if found == expected:

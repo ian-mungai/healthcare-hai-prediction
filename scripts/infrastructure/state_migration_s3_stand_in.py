@@ -158,6 +158,20 @@ def untrusted(text: str, principals: Mapping[str, set[str]]) -> str:
     return ""
 
 
+def kms_answer(policy: str) -> str:
+    """A key policy as GetKeyPolicy answers it. KMS returns the names of one principal type in an order of its own that changes between two reads, here the
+    written order reversed. The statements and every other list keep their order. A text that is no JSON, writes a key
+    twice or holds no list of statement objects is answered as it is."""
+    try:
+        document = json.loads(policy, object_pairs_hook=unique_keys, parse_constant=no_constant)
+        principals = [statement["Principal"] for statement in document["Statement"] if isinstance(statement.get("Principal"), dict)]
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return policy
+    for principal in principals:
+        principal.update({kind: names[::-1] for kind, names in principal.items() if isinstance(names, list)})
+    return json.dumps(document)
+
+
 class Refused(ValueError):
     """A request that does not decode into the input of its operation or breaks a constraint of the model, named by the member's path and the constraint."""
 
@@ -830,7 +844,7 @@ class Handler(BaseHTTPRequestHandler):
         if policy is None:
             return failed(400, "NotFoundException")
         if action == "GetKeyPolicy":
-            return self.reply(200, json.dumps({"Policy": policy, "PolicyName": "default"}).encode(), kind)
+            return self.reply(200, json.dumps({"Policy": kms_answer(policy), "PolicyName": "default"}).encode(), kind)
         metadata = {"AWSAccountId": ACCOUNT, "Arn": request["KeyId"], "KeyId": request["KeyId"].rsplit("/", 1)[1], "Enabled": True, "KeyState": "Enabled"}
         return self.reply(200, json.dumps({"KeyMetadata": metadata}).encode(), kind)
 
