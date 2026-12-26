@@ -83,7 +83,7 @@ def probe_refusal_holds(observed: dict[str, Any], env: Env, wait_seconds: float 
     The launcher records each probe as an attempt with a ``probe`` field, and an acknowledged probe carries the ``probe_done`` cancel intent and is followed
     by a scan (the ``GET /volumes`` call). So the refusal holds when the CLI failed with no plan, a probe attempt exists and none was acknowledged, and no
     scan ran. The text of the error changes while the launcher closes its own stream (``not acknowledged`` or ``the event stream dropped``), so only its
-    stable prefix is read.
+    stable prefix is read. On a busy machine the client writes a line about a slow exchange before it.
     """
 
     def probes() -> list[dict[str, Any]]:
@@ -93,14 +93,16 @@ def probe_refusal_holds(observed: dict[str, Any], env: Env, wait_seconds: float 
         env.wait(probes, wait_seconds, "the probe attempt is recorded")
     except CaseFailure:
         return False
-    refused = observed["exit"] != 0 and observed["payload"] is None and observed["error"].startswith("memory budget: degraded:")
+    refused = (
+        observed["exit"] != 0 and observed["payload"] is None and any(line.startswith("memory budget: degraded:") for line in observed["error"].splitlines())
+    )
     acknowledged = any((attempt.get("cancel_intent") or {}).get("reason") == "probe_done" for attempt in probes())
     return refused and not acknowledged and not env.daemon.calls_matching("GET", "/volumes")
 
 
 def probe_refusal_contracts(out: Path) -> dict[str, bool]:
     """The refusal of an unacknowledged probe holds, and the same check refuses to pass a launcher that serves a plan after an acknowledged probe."""
-    observed, env, _ = scenario(out, "probe_never_acknowledged", never_acknowledge=True, timings={"probe_timeout": 1.5})
+    observed, env, _ = scenario(out, "probe_never_acknowledged", never_acknowledge=True, timings={"probe_timeout": 1.5, "slow_exchange": 0.001})
     refused = probe_refusal_holds(observed, env)
     env.close()
     # The planted defect: a launcher that serves the plan, as one that ignored the missed probe would.
