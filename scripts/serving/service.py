@@ -22,9 +22,10 @@ in the same step as the replacement: an instance that serves and is below the fa
 the pass loads it and chooses again, so it loads each version once at most. A pass holds the lock that a request needs only for the choice and for the
 replacement, so no request waits for a load.
 
-The service has no stop. After the web server has ended, the process sends the waiting rows until the sink took them or 35 s passed, closes the sink within
-5 s and exits with 0. Nothing in that path waits for, locks against or tells the background refresh; the end of the process ends it. Until then a pass may
-still load a model or take a deployment that nobody can use.
+The service has no stop. After the web server has ended, the process sends the waiting rows until the sink took them or 35 s passed, waits for an append
+that still runs until 38 s after the server ended, and ends. The rows of an append that needs longer can be lost, and a process that still runs 39.5 s after
+the server is ended with a failure (main.py). Nothing in that path waits for, locks against or tells the background refresh; the end of the process ends it.
+Until then a pass may still load a model or take a deployment that nobody can use.
 
 The first load of every version (the stable and the canary model of every served type) can run after the web server started: ``defer_first_load``
 leaves the constructor without a load. The service is first ready when a pass read the record of every listed type, at least one type has a deployment and

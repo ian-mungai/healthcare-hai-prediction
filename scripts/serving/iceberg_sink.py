@@ -4,7 +4,8 @@ Each append gets a fresh token and a fresh catalog handle, because the server ru
 thread with a deadline for the caller. Python cannot stop a thread, so a worker that outlives its deadline keeps running and may still commit. Three
 rules keep that from duplicating rows. Only one worker runs at a time, so a second append waits (and fails at its own deadline) until the first ends.
 A worker that finishes after its caller gave up leaves the IDs of its rows in a memory, and the next append skips those rows. And the thread is a daemon,
-so a stuck call cannot hold the process open at shutdown. ``close`` stops new appends and reports whether the worker ended within its deadline. The S3
+so Python does not wait for it at its exit. Python does wait for the threads of the executor in which PyIceberg writes, so the server is ended by force
+when such a write hangs (``forced_end`` in main.py). ``close`` stops new appends and reports whether the worker ended within its deadline. The S3
 file system has connect and request timeouts. PyIceberg has no verified timeout for its REST calls, so the one-worker rule is what bounds them. A
 commit whose answer is lost to a failure may be sent again. A row is known by its ``answer_id``, here and by a reader that removes such repeats, because the
 service makes that ID once for each answer. The caller may choose ``request_id`` and use it again. The table must exist with every column of the contract, or

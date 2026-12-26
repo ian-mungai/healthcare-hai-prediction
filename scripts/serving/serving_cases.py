@@ -8,6 +8,7 @@ only in the serving image and are not exercised here. Canary proof is replayed r
 from __future__ import annotations
 
 import ast
+import atexit
 import contextlib
 import hashlib
 import http.client
@@ -27,6 +28,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, tzinfo
 from functools import partial
@@ -2127,12 +2129,17 @@ def sink_rows(*names: str) -> list[dict[str, Any]]:
 
 # The data key every write of the sink names (the bucket policy denies one that does not); the sink refuses to start without it.
 SINK_DATA_KEY = "arn:aws:kms:us-west-2:111111111111:key/00000000-0000-0000-0000-000000000000"
+SINK_ENVIRONMENT = {
+    "POLARIS_URI": "http://127.0.0.1:1/api/catalog",
+    "POLARIS_CLIENT_ID": "writer",
+    "POLARIS_CLIENT_SECRET": "x",
+    "DATA_KEY_ARN": SINK_DATA_KEY,
+}
 
 
 def late_commits(c: Checker, w: World) -> None:
-    environ = {"POLARIS_URI": "http://127.0.0.1:1/api/catalog", "POLARIS_CLIENT_ID": "writer", "POLARIS_CLIENT_SECRET": "x", "DATA_KEY_ARN": SINK_DATA_KEY}
     crashes, writer = w.crashes, SlowWriter()
-    sink = iceberg_sink.IcebergSink(environ, writer=crashes.guard(writer))
+    sink = iceberg_sink.IcebergSink(SINK_ENVIRONMENT, writer=crashes.guard(writer))
     timed_out = False
     try:
         sink.append(sink_rows("a", "b", "c"), 0.2)
@@ -2154,7 +2161,7 @@ def late_commits(c: Checker, w: World) -> None:
     failing = SlowWriter()
     failing.blocking = False
     failing.fail = planned(OSError("synthetic commit failure"))
-    other = iceberg_sink.IcebergSink(environ, writer=crashes.guard(failing))
+    other = iceberg_sink.IcebergSink(SINK_ENVIRONMENT, writer=crashes.guard(failing))
     raised = False
     try:
         other.append(sink_rows("x"), 1.0)
@@ -2171,7 +2178,7 @@ def late_commits(c: Checker, w: World) -> None:
         closed = True
     c.check("a closed sink refuses new appends", closed)
     stuck = SlowWriter()
-    hanging = iceberg_sink.IcebergSink(environ, writer=crashes.guard(stuck))
+    hanging = iceberg_sink.IcebergSink(SINK_ENVIRONMENT, writer=crashes.guard(stuck))
     with contextlib.suppress(TimeoutError):
         hanging.append(sink_rows("g"), 0.1)
     c.check("close reports a worker that does not stop within its deadline", hanging.close(0.2) is False)
@@ -2185,7 +2192,7 @@ def late_commits(c: Checker, w: World) -> None:
         slow(rows, timeout)
         kept.extend(dict(row) for row in rows)
 
-    shared = iceberg_sink.IcebergSink(environ, writer=crashes.guard(write))
+    shared = iceberg_sink.IcebergSink(SINK_ENVIRONMENT, writer=crashes.guard(write))
 
     def ask_as(request_id: str, key: str) -> service.Reply:
         ccn, _, year = key.partition(":")
@@ -2222,7 +2229,6 @@ class SameMoment(datetime):
 
 def case_answer_identity(c: Checker) -> None:
     """Each answer has an ID that the server made, so a reader tells an answer that was sent twice from two equal answers, whatever the append reported."""
-    environ = {"POLARIS_URI": "http://127.0.0.1:1/api/catalog", "POLARIS_CLIENT_ID": "writer", "POLARIS_CLIENT_SECRET": "x", "DATA_KEY_ARN": SINK_DATA_KEY}
     table: list[dict[str, Any]] = []
     replies_lost = iter((True,))
 
@@ -2232,7 +2238,7 @@ def case_answer_identity(c: Checker) -> None:
             raise planned(TimeoutError("synthetic: the commit happened and its reply was lost"))
 
     with world() as w, mock.patch.object(service, "datetime", SameMoment):
-        sink = iceberg_sink.IcebergSink(environ, writer=w.crashes.guard(commit))
+        sink = iceberg_sink.IcebergSink(SINK_ENVIRONMENT, writer=w.crashes.guard(commit))
         buffer = predictions.PredictionBuffer(sink, columns=CONTRACT["columns"], capacity=10, batch=1, deadline_seconds=5.0, clock=w.clock)
         w.api.buffer = buffer
         ccn, _, year = online_cases.KEYS[0].partition(":")
@@ -3419,11 +3425,13 @@ GATE_SECONDS = 20.0
 START_DEADLINE = 30.0
 # The time a new process of a stop case has to import, start and load its model, and the time after the signal until it is killed.
 PROCESS_START_SECONDS = 90.0
-PROCESS_STOP_SECONDS = 40.0
+PROCESS_STOP_SECONDS = 60.0
 # The time that main() has to end once its server ended: less than the five seconds that one join of a thread that does not end takes.
 MAIN_END_SECONDS = 4.0
 # The time of the last flush in the cases of a blocked log: more than the join of a blocked thread that the first form of that flush had.
 BLOCKED_FLUSH_SECONDS = 8.0
+# A process whose write hangs ends within this: far more than its own waits need, and less than the full time of the last flush.
+HUNG_WRITE_SECONDS = 15.0
 
 
 class BlockingLoader(Loader):
@@ -4156,17 +4164,18 @@ def main_environment(*types: str) -> dict[str, str]:
 
 def run_main(s: SimpleNamespace, fake: FakeUvicorn, environment: Mapping[str, str], stop: threading.Event | None = None) -> int:
     """Run the real main() over the service of ``s`` and the stand-in web server, with ``stop`` as its stop signal when it is given. ``s.sink_closed`` keeps
-    each close of the prediction sink."""
+    each close of the prediction sink. The process of the cases goes on, so nothing ends it after main()."""
     from scripts.serving import main as model_main
 
     s.sink_closed = []
-    sink = SimpleNamespace(close=lambda seconds: s.sink_closed.append(True) or True)
+    sink = SimpleNamespace(wait_idle=lambda seconds: True, close=lambda seconds: s.sink_closed.append(True) or True)
     fake_api = SimpleNamespace(create_app=lambda api: api)
     signals = SimpleNamespace(Event=threading.Event if stop is None else lambda: stop, Thread=threading.Thread)
     with (
         mock.patch.dict(os.environ, environment),
         mock.patch.object(model_main, "build", return_value=(s.api, sink)),
         mock.patch.object(model_main, "threading", signals),
+        mock.patch.object(model_main, "end_at_the_limit"),
         mock.patch.dict(sys.modules, {"scripts.serving.api": fake_api, "uvicorn": SimpleNamespace(Config=fake.Config, Server=fake.Server)}),
     ):
         return model_main.main()
@@ -4217,12 +4226,13 @@ def case_main_binds_before_the_load(c: Checker) -> None:
         c.check("a failed first load fails the liveness route", seen.get("failed") is True)
         c.check("the background retry loads the model once it can and the service recovers", seen.get("recovered") is True)
     with startup_world((HAI,), BlockingLoader(), defer_first_load=True) as s:
-        sink = SimpleNamespace(close=lambda seconds: True)
+        sink = SimpleNamespace(wait_idle=lambda seconds: True, close=lambda seconds: True)
         never = SimpleNamespace(Config=lambda app, **settings: SimpleNamespace(app=app), Server=lambda config: SimpleNamespace(started=False, run=lambda: None))
         with (
             mock.patch.dict(os.environ, environment),
             mock.patch.object(model_main, "build", return_value=(s.api, sink)),
             mock.patch.object(model_main, "SERVER_START_SECONDS", 0.5),
+            mock.patch.object(model_main, "end_at_the_limit"),
             mock.patch.dict(sys.modules, {"scripts.serving.api": SimpleNamespace(create_app=lambda api: api), "uvicorn": never}),
         ):
             model_main.main()
@@ -4543,7 +4553,6 @@ def check_blocked_log(c: Checker, log_a_line: Callable[[Running], None], lines_o
     flush is long over."""
     from scripts.serving import main as model_main
 
-    environ = {"POLARIS_URI": "http://127.0.0.1:1/api/catalog", "POLARIS_CLIENT_ID": "writer", "POLARIS_CLIENT_SECRET": "x", "DATA_KEY_ARN": SINK_DATA_KEY}
     rows_taken: list[Any] = []
     calls, taken = iter(range(1_000_000)), threading.Event()
 
@@ -4555,7 +4564,7 @@ def check_blocked_log(c: Checker, log_a_line: Callable[[Running], None], lines_o
         rows_taken.extend(row["answer_id"] for row in rows)
         taken.set()
 
-    sink = iceberg_sink.IcebergSink(environ, writer=write)
+    sink = iceberg_sink.IcebergSink(SINK_ENVIRONMENT, writer=write)
     buffer = predictions.PredictionBuffer(sink, columns=CONTRACT["columns"], capacity=10, batch=1, deadline_seconds=1.0, clock=time.monotonic)
     with contextlib.ExitStack() as stack:
         stack.enter_context(mock.patch.object(model_main, "LAST_FLUSH_SECONDS", BLOCKED_FLUSH_SECONDS))
@@ -4618,11 +4627,40 @@ def row_for(number: int) -> dict[str, Any]:
     return dict.fromkeys(CONTRACT["columns"], None) | {"request_id": f"row{number}", "answer_id": f"answer{number}"}
 
 
+FORCED_END = "did not end within its stop time"
+
+
+class RaisingLog(logging.Handler):
+    """A log destination that raises at each line that holds the text."""
+
+    def __init__(self, text: str) -> None:
+        super().__init__()
+        self.text = text
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if self.text in record.getMessage():
+            raise RuntimeError("synthetic")
+
+
+def full_pipe() -> int:
+    """The writing end of a pipe that nothing reads and that takes no more bytes, so a write to it does not return."""
+    _, write = os.pipe()
+    os.set_blocking(write, False)
+    for size in (65536, 1):
+        with contextlib.suppress(BlockingIOError):
+            while True:
+                os.write(write, bytes(size))
+    os.set_blocking(write, True)
+    return write
+
+
 class SignalServer:
     """A stand-in for uvicorn.Server that treats signals as the pinned release does (``capture_signals`` in uvicorn/server.py): while it serves it takes SIGINT
     and SIGTERM over, and after its own stop it puts the earlier handlers back and raises each signal that it received again, before ``run`` returns."""
 
     early: signal.Signals | None = None  # a signal that arrives before the server takes the signals over
+    failure: BaseException | None = None  # what ends ``run`` after the stop
+    threads: bool = True  # False lets no thread start once the server has ended
 
     def __init__(self, config: Any) -> None:
         self.started, self.should_exit = False, False
@@ -4645,6 +4683,10 @@ class SignalServer:
                 signal.signal(number, handler)
         for received in reversed(self.received):
             signal.raise_signal(received)
+        if not self.threads:
+            mock.patch.object(threading.Thread, "start", side_effect=RuntimeError("can't start new thread")).start()
+        if self.failure is not None:
+            raise self.failure
 
 
 @dataclass(frozen=True)
@@ -4658,17 +4700,29 @@ class StopPlan:
     early: signal.Signals | None = None
     load_ends: bool = True  # False holds the first load for good
     flusher_ends: bool = False  # True lets the flusher of main end by SystemExit
+    # The real sink, and a thread of an executor that never ends: from the "start", in each "append", or in a "sibling" of the first append, which fails.
+    hangs: str | None = None
+    write_seconds: float = 0.0  # the real sink, and an append that commits its rows after this time
+    close: str | None = None  # the real sink, whose close "raises" or "hangs"
+    log_blocks: bool = False  # True gives the process one more log destination, which takes no line
+    log_raises: str | None = None  # one more log destination, which raises at a line that holds this text
+    stderr_blocks: bool = False  # True makes descriptor 2 a pipe that takes no byte
+    threads: bool = True  # False lets no thread start once the stand-in server has ended
+    failure: BaseException | None = None  # what ends the stand-in server after the stop
     port: int | None = None  # the port of the real uvicorn and the real FastAPI app; None is the stand-in server
     settings: Mapping[str, float] = field(default_factory=dict)  # constants of main to replace
 
 
 def stopping_api(plan: StopPlan) -> None:
     """Run main() in the process of a stop case, over the service of a startup world with rows that no append took yet. The files in the folder of the plan
-    tell the case what happened: ``loaded`` once the server listens and the model is loaded, ``appends`` with the time limit and the rows of each append."""
+    tell the case what happened: ``loaded`` once the server listens and the model is loaded, ``appends`` with the time limit and the rows of each append,
+    ``exited`` when Python itself ended the process, ``stderr`` with what descriptor 2 got."""
     from scripts.serving import main as model_main
 
     folder = Path(plan.folder)
     logging.basicConfig(filename=folder / "log", level=logging.INFO)
+    os.dup2(full_pipe() if plan.stderr_blocks else os.open(folder / "stderr", os.O_WRONLY | os.O_CREAT), 2)
+    atexit.register((folder / "exited").touch)
     environment = {
         "MODEL_API_KEY_HASHES": json.dumps({"ops": keys.hash_key(KEY_A)}),
         "MODEL_API_HAI_TYPES": HAI,
@@ -4689,9 +4743,28 @@ def stopping_api(plan: StopPlan) -> None:
         if not taken:
             raise planned(TimeoutError("synthetic"))
 
+    pool, writes = ThreadPoolExecutor(), iter(range(1_000_000))
+    if plan.hangs == "start":
+        pool.submit(threading.Event().wait)
+
+    def write(rows: Sequence[Mapping[str, Any]], timeout: float) -> None:
+        """An append of the real sink that starts its writes in the threads of an executor, as PyIceberg does, or that takes the time of the plan."""
+        time.sleep(plan.write_seconds)
+        first = plan.hangs == "sibling" and next(writes) == 0
+        if first or plan.hangs == "append":
+            hanging = pool.submit(threading.Event().wait)
+            if plan.hangs == "append":
+                hanging.result()
+            raise OSError("synthetic: another write of the append failed")
+        append(rows, timeout)
+
     with contextlib.ExitStack() as stack:
         crashed = stack.enter_context(thread_crashes())
         s = stack.enter_context(startup_world((HAI,), Loader(), canary=False, defer_first_load=True))
+        sink: Any = SimpleNamespace(wait_idle=lambda seconds: True, close=lambda seconds: True)
+        if plan.hangs is not None or plan.write_seconds or plan.close is not None:
+            sink = iceberg_sink.IcebergSink(SINK_ENVIRONMENT, writer=write)
+            s.api.buffer = predictions.PredictionBuffer(sink, columns=CONTRACT["columns"], capacity=10, batch=1, deadline_seconds=1.0, clock=time.monotonic)
         for number in range(plan.rows):
             s.api.buffer.reserve()
             s.api.buffer.add(row_for(number))
@@ -4711,13 +4784,20 @@ def stopping_api(plan: StopPlan) -> None:
         stack.enter_context(mock.patch.object(s.loader, "load", marked))
         stack.enter_context(mock.patch.object(s.sink, "append", append))
         stack.enter_context(mock.patch.dict(os.environ, environment))
-        stack.enter_context(mock.patch.object(model_main, "build", return_value=(s.api, SimpleNamespace(close=lambda seconds: True))))
+        stack.enter_context(mock.patch.object(model_main, "build", return_value=(s.api, sink)))
         for name, value in plan.settings.items():
             stack.enter_context(mock.patch.object(model_main, name, value))
         if plan.port is None:
-            SignalServer.early = plan.early
+            SignalServer.early, SignalServer.failure, SignalServer.threads = plan.early, plan.failure, plan.threads
             uvicorn = SimpleNamespace(Config=lambda app, **settings: app, Server=SignalServer)
             stack.enter_context(mock.patch.dict(sys.modules, {"scripts.serving.api": SimpleNamespace(create_app=lambda api: api), "uvicorn": uvicorn}))
+        if plan.log_blocks:
+            stack.enter_context(blocked_log())
+        if plan.log_raises is not None:
+            logging.getLogger().addHandler(RaisingLog(plan.log_raises))
+        if plan.close is not None:
+            closes = {"raises": mock.Mock(side_effect=RuntimeError("synthetic")), "hangs": lambda *call: threading.Event().wait()}
+            stack.enter_context(mock.patch.object(iceberg_sink.IcebergSink, "close", closes[plan.close]))
         code = model_main.main()
     if crashed:
         raise AssertionError(crashed[0][0])
@@ -4753,7 +4833,7 @@ def signal_twice(process: Any, number: signal.Signals, port: int, stack: context
 def stop_api(number: signal.Signals, rows: int, twice: bool = False, **options: Any) -> SimpleNamespace:
     """Start the process of a stop case, send it the signal once it serves (an early signal it sends itself; ``twice`` sends it again in the shutdown of the
     real uvicorn) and return its exit code (negative for a signal that ended it, None when it had to be killed), the seconds from the signal to its end, its
-    appends and its log."""
+    appends, its log, what its descriptor 2 got and whether Python itself ended it."""
     with tempfile.TemporaryDirectory(prefix="serving_stop_") as name:
         folder, plan = Path(name), StopPlan(name, rows, **options)
         process = multiprocessing.get_context("spawn").Process(target=stopping_api, args=(plan,))
@@ -4778,6 +4858,8 @@ def stop_api(number: signal.Signals, rows: int, twice: bool = False, **options: 
             limits=[item["timeout"] for item in appends],
             rows=[row for item in appends for row in item["taken"]],
             logs=(folder / "log").read_text(),
+            stderr=(folder / "stderr").read_text() if (folder / "stderr").exists() else "",
+            ended_itself=(folder / "exited").exists(),
         )
 
 
@@ -4791,6 +4873,7 @@ def check_stop(c: Checker, number: signal.Signals, port: Callable[[], int | None
     c.check(f"the process then exits with 0, not by {number.name} (exit code {found.exit})", found.exit == 0)
     c.check(f"a stop by {number.name} that sent every row reports no lost row", "not confirmed" not in found.logs)
     c.check("the log tells the appends that failed before, in one line at the end", found.logs.count("TimeoutError") == 1 and "2 appends failed" in found.logs)
+    c.check(f"Python itself ends the process at {number.name}, with its exit hooks", found.ended_itself and FORCED_END not in found.logs + found.stderr)
 
 
 def case_stop_signal(c: Checker) -> None:
@@ -4805,22 +4888,76 @@ def case_stop_signal(c: Checker) -> None:
     c.check("no try is given more time than the stop has left", bool(down.limits) and max(down.limits) <= 1.0)
     c.check(
         "a sink that stays down cannot hold the stop open, and the exit code is still 0",
-        down.exit == 0 and down.seconds < model_main.SERVER_STOP_SECONDS + 1.0 + model_main.SINK_CLOSE_SECONDS,
+        down.exit == 0 and down.seconds < HUNG_WRITE_SECONDS,
     )
     c.check("the log counts the rows that can be lost", "2 prediction rows were not confirmed" in down.logs)
     c.check("and tells once why no append took them", down.logs.count("TimeoutError") == 1)
     loading = stop_api(signal.SIGTERM, 3, load_ends=False)
     c.check(
         f"a load that never ends holds neither the rows nor the exit with 0 (exit code {loading.exit}, {loading.seconds:.1f} s)",
-        loading.served and loading.exit == 0 and loading.rows == ["row0", "row1", "row2"],
+        loading.served and loading.exit == 0 and loading.rows == ["row0", "row1", "row2"] and loading.ended_itself,
     )
     early = stop_api(signal.SIGTERM, 0, early=signal.SIGTERM)
     c.check("a signal that comes before the server takes the signals over still stops it, with 0 and no append", early.exit == 0 and early.limits == [])
-    limits = re.findall(r"stopTimeout\s*=\s*(\d+)", (ROOT / "infra/services/model_api.tf").read_text())
+    exited = stop_api(signal.SIGTERM, 1, failure=SystemExit(3))
     c.check(
-        "the server's own stop, the last flush and the close end inside the container's stop limit, with five seconds to spare",
-        len(limits) == 1 and int(limits[0]) >= model_main.SERVER_STOP_SECONDS + model_main.LAST_FLUSH_SECONDS + model_main.SINK_CLOSE_SECONDS + 5,
+        f"a server that exits with 3 gives the process that code when it ends by itself (exit code {exited.exit})",
+        exited.exit == 3 and exited.ended_itself and exited.rows == ["row0"],
     )
+    task = (ROOT / "infra/services/model_api.tf").read_text()
+    work, forced = model_main.LAST_WORK_SECONDS, model_main.FORCED_END_SECONDS
+    c.check(
+        "the server's own stop, the time until the forced end and one more alarm take 50 s at most, ten less than the container's stop limit",
+        re.findall(r"stopTimeout\s*=\s*(\d+)", task) == ["60"] and model_main.SERVER_STOP_SECONDS + forced + model_main.ALARM_REPEAT_SECONDS <= 50,
+    )
+    c.check("the last flush ends before the wait for a running append, and that wait before the forced end", model_main.LAST_FLUSH_SECONDS < work < forced)
+    c.check("the task runs an init process, so the program is not process 1", re.findall(r"initProcessEnabled\s*=\s*(\w+)", task) == ["true"])
+
+
+def case_stop_while_a_write_hangs(c: Checker) -> None:
+    """A process that something still holds at the end of its stop time is ended, always with a failure. Python waits at its exit for the threads of every
+    executor, so a write that hangs in one, as a storage call of PyIceberg can, holds it. So does a log destination or a close that does not return."""
+    short = {"FLUSH_PAUSE_SECONDS": 0.05, "LAST_FLUSH_SECONDS": 1.0, "LAST_WORK_SECONDS": 1.5, "FORCED_END_SECONDS": 3.0}
+    hung: dict[str, Any] = {"hangs": "append", "settings": short}
+    ends: tuple[tuple[str, dict[str, Any]], ...] = (
+        ("an append hangs", hung),
+        ("a write of an append that failed hangs", hung | {"hangs": "sibling"}),
+        ("an append hangs after the server exited with 3", hung | {"failure": SystemExit(3)}),
+        ("an append hangs and the log takes no line", hung | {"log_blocks": True}),
+        ("the log raises in the last flush and the close does not return", hung | {"log_raises": "were not confirmed", "close": "hangs"}),
+        ("a write hangs and no thread can start after the server ended", hung | {"hangs": "start", "threads": False}),
+        ("an append hangs and descriptor 2 takes no byte", hung | {"stderr_blocks": True}),
+    )
+    with ThreadPoolExecutor(5) as pool:
+        ended = list(pool.map(lambda end: stop_api(signal.SIGTERM, 2, **end[1]), ends))
+    for (name, options), found in zip(ends, ended, strict=True):
+        code, line = (-signal.SIGALRM, 0) if "stderr_blocks" in options else (1, 1)
+        c.check(f"{name}: the process ends with a failure, {code} (exit code {found.exit})", found.served and found.exit == code)
+        c.check(f"{name}: it ends in time ({found.seconds:.1f} s)", found.seconds < HUNG_WRITE_SECONDS)
+        c.check(
+            f"{name}: descriptor 2 gets the line of that end {line} times, and the log never",
+            found.stderr.count(FORCED_END) == line and FORCED_END not in found.logs,
+        )
+        c.check(f"{name}: no exit hook of Python runs", not found.ended_itself)
+        c.check(f"{name}: the rows are taken only by an append that works", found.rows == (["row0", "row1"] if options["hangs"] == "sibling" else []))
+
+
+def case_stop_while_a_write_is_slow(c: Checker) -> None:
+    """An append that still runs when the last flush is over has all the time that the flush did not use, whatever the flush and the close do. The process then
+    ends by itself, with a failure when a step raised."""
+    soon: dict[str, Any] = {"write_seconds": 4.3, "settings": {"LAST_FLUSH_SECONDS": 0.5}}
+    ends: tuple[tuple[str, int, dict[str, Any]], ...] = (
+        ("the last flush ends early", 0, soon),
+        ("the close raises", 1, soon | {"close": "raises"}),
+        ("the log line of the last flush and the close raise", 1, soon | {"close": "raises", "log_raises": "were not confirmed"}),
+        ("the last flush uses all its time and its log line raises", 1, {"write_seconds": 36.5, "log_raises": "were not confirmed"}),
+    )
+    with ThreadPoolExecutor(len(ends)) as pool:
+        ended = list(pool.map(lambda end: stop_api(signal.SIGTERM, 2, **end[2]), ends))
+    for (name, code, _), found in zip(ends, ended, strict=True):
+        c.check(f"{name}: the slow append commits each row once", found.served and found.rows == ["row0", "row1"])
+        c.check(f"{name}: Python itself ends the process, with {code} (exit code {found.exit})", found.exit == code and found.ended_itself)
+        c.check(f"{name}: nothing ends the process by force", FORCED_END not in found.logs + found.stderr)
 
 
 def case_last_flush_limit(c: Checker) -> None:
@@ -5888,6 +6025,8 @@ CASES: dict[str, tuple[Callable[[Checker], None], str]] = {
     "answer_identity": (case_answer_identity, "iceberg api"),
     "table_follows_the_contract": (case_table_follows_the_contract, "iceberg"),
     "stop_signal": (case_stop_signal, "iceberg api"),
+    "stop_while_a_write_hangs": (case_stop_while_a_write_hangs, "iceberg api timeout monitoring"),
+    "stop_while_a_write_is_slow": (case_stop_while_a_write_is_slow, "iceberg api timeout"),
     "last_flush_limit": (case_last_flush_limit, "iceberg timeout"),
     "thread_crash_fails_its_case": (case_thread_crash_fails_its_case, "harness"),
     "sink_requests_no_vended_credentials": (case_sink_requests_no_vended_credentials, "iceberg polaris"),

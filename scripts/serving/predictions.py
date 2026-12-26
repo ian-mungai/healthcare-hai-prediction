@@ -10,7 +10,8 @@ each row an ``answer_id`` once, every attempt keeps it, and a reader removes rep
 may choose it and use it again.
 
 The buffer is memory only, so answered rows can be lost in two cases. A crash or a kill loses every row that no append took yet, up to the capacity. A stop
-sends the pending rows again until its time is over (``main.py``) and then loses the rows that no append took, and the log counts them.
+sends the pending rows again until its time is over and waits a little longer for an append that still runs (``main.py``). It then loses the rows that no
+append took and those of an append that did not end, and the log counts the rows that no append confirmed when the sending ended.
 """
 
 from __future__ import annotations
