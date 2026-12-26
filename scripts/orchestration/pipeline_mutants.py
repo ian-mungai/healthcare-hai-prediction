@@ -1,8 +1,9 @@
 """The first DAG's cases, held to what they claim: for each behaviour the suite claims, a change that removes it must make at least one case fail.
 
 Each mutant is one change in memory to one source file (``source_mutants.mutated``) and the suites of cases that claim the behaviour. ``run`` returns, for each
-mutant, the cases that failed with it on; a mutant with no failing case is a claim that nothing proves. ``unchanged`` runs the suites on the real code and must
-return no failure, so that a failing case under a mutant is the mutant's doing.
+mutant, the first case that failed with it on. A mutant with no failing case is a claim that nothing proves. ``unchanged`` runs the suites on the real code and
+must return no failure, so that a failing case under a mutant is the mutant's doing. One failing case is the proof, so a mutant runs no case after it. The
+quickest cases of the unchanged run come first, so the slow cases run only for the mutants that no quick case notices.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 from orchestration.training_contract import PIPELINE_DAG
 from scripts.orchestration import airflow_mode_cases, ecs_chain_cases, ingestion_schedule_cases, pipeline_cases, source_mutants, trigger_dag, trigger_dag_cases
@@ -676,19 +678,24 @@ MUTANTS = (
 )
 
 
-def unchanged() -> dict[str, list[str]]:
-    """The cases that fail on the real code, by suite: none."""
-    return {name: failed for name, cases in SUITES.items() if (failed := source_mutants.failing(cases))}
+def unchanged() -> tuple[dict[str, list[str]], dict[str, dict[str, Callable[[], Any]]]]:
+    """The cases that fail on the real code, by suite (none), and the suites with their quickest cases first."""
+    failed, ordered = {}, {}
+    for name, cases in SUITES.items():
+        broken, ordered[name] = source_mutants.timed_order(cases)
+        if broken:
+            failed[name] = broken
+    return failed, ordered
 
 
-def run(only: tuple[str, ...] = ()) -> dict[str, list[str]]:
-    """The cases that fail with each mutant on, by behaviour. A behaviour with an empty list is not proven by any case."""
+def run(suites: dict[str, dict[str, Callable[[], Any]]], only: tuple[str, ...] = ()) -> dict[str, list[str]]:
+    """The first case of ``suites`` that fails with each mutant on, by behaviour. A behaviour with an empty list is not proven by any case."""
     results = {}
     for mutant in MUTANTS:
         if only and mutant.behaviour not in only:
             continue
         with source_mutants.mutated(mutant.path, mutant.old, mutant.new):
-            results[mutant.behaviour] = source_mutants.failing(SUITES[mutant.suite])
+            results[mutant.behaviour] = source_mutants.first_failing(suites[mutant.suite])
     return results
 
 
@@ -712,10 +719,32 @@ def the_removed_wait_for_a_running_child_is_noticed_and_the_real_code_passes() -
 
 def every_behaviour_the_suites_claim_has_a_mutant_that_a_case_catches() -> None:
     """The suites pass on the real code, and every mutant (one removed behaviour each) makes at least one case fail."""
-    require(not unchanged(), f"a case fails on the real code: {unchanged()}")
-    survivors = [behaviour for behaviour, broken in run().items() if not broken]
+    failed, ordered = unchanged()
+    require(not failed, f"a case fails on the real code: {failed}")
+    survivors = [behaviour for behaviour, broken in run(ordered).items() if not broken]
     require(not survivors, f"no case notices that these behaviours are removed: {survivors}")
-    require(not unchanged(), "a mutant left the real code changed")
+    failed, _ = unchanged()
+    require(not failed, f"a mutant left the real code changed: {failed}")
+
+
+def a_mutant_that_no_case_notices_is_named_and_the_rest_stops_at_its_first_case() -> None:
+    """The search for a failing case runs every case before it says that there is none, and no case after the first that fails."""
+    ran: list[str] = []
+
+    def case(name: str, fails: bool) -> Callable[[], None]:
+        def body() -> None:
+            ran.append(name)
+            require(not fails, name)
+
+        return body
+
+    require(source_mutants.first_failing({"a": case("a", False), "b": case("b", False)}) == [] and ran == ["a", "b"], f"no failing case: ran {ran}")
+    ran.clear()
+    found = source_mutants.first_failing({"a": case("a", False), "b": case("b", True), "c": case("c", True)})
+    require(found == ["b"] and ran == ["a", "b"], f"a failing case: found {found}, ran {ran}")
+    with mock.patch.object(source_mutants, "monotonic", side_effect=(0.0, 5.0, 5.0, 6.0)):
+        broken, ordered = source_mutants.timed_order({"slow": case("slow", False), "quick": case("quick", True)})
+    require(broken == ["quick"] and list(ordered) == ["quick", "slow"], f"the timed run: {broken}, {list(ordered)}")
 
 
 def a_mutant_leaves_no_saved_bytecode_of_its_change() -> None:
@@ -732,5 +761,6 @@ def a_mutant_leaves_no_saved_bytecode_of_its_change() -> None:
 CASES: dict[str, Callable[[], None]] = {
     "a_mutant_leaves_no_saved_bytecode_of_its_change": a_mutant_leaves_no_saved_bytecode_of_its_change,
     "the_removed_wait_for_a_running_child_is_noticed_and_the_real_code_passes": the_removed_wait_for_a_running_child_is_noticed_and_the_real_code_passes,
+    "a_mutant_that_no_case_notices_is_named_and_the_rest_stops_at_its_first_case": a_mutant_that_no_case_notices_is_named_and_the_rest_stops_at_its_first_case,
     "every_behaviour_the_suites_claim_has_a_mutant_that_a_case_catches": every_behaviour_the_suites_claim_has_a_mutant_that_a_case_catches,
 }

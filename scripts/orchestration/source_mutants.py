@@ -15,6 +15,7 @@ import sys
 from collections.abc import Callable, Iterator
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
+from time import monotonic
 from typing import Any
 from unittest import mock
 
@@ -80,3 +81,21 @@ def failing(cases: dict[str, Callable[[], Any]]) -> list[str]:
         except BaseException:
             broken.append(name)
     return broken
+
+
+def timed_order(cases: dict[str, Callable[[], Any]]) -> tuple[list[str], dict[str, Callable[[], Any]]]:
+    """The names of the cases that fail when run now, and the same cases with the quickest of this run first."""
+    broken, seconds = [], {}
+    for name, case in cases.items():
+        began = monotonic()
+        broken += failing({name: case})
+        seconds[name] = monotonic() - began
+    return broken, {name: cases[name] for name in sorted(cases, key=seconds.__getitem__)}
+
+
+def first_failing(cases: dict[str, Callable[[], Any]]) -> list[str]:
+    """The name of the first case that fails when run now, in order, or an empty list. The cases after it do not run."""
+    for name, case in cases.items():
+        if failing({name: case}):
+            return [name]
+    return []

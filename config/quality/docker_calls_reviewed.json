@@ -13,10 +13,7 @@
         "orchestration/interface.py": "sha256:1b42a78e7c86b6357f59ba7ec6ef83e733a0e3c4c2c91e92dbf217fc1f966892",
         "orchestration/training_contract.py": "sha256:571c3e1dfbf1636a54f55d2625bd21e8f30b39953aef9716373f87ac66947073"
       },
-      "reason": "loads the step launcher (orchestration/airflow_steps.py) by the fixed name LAUNCH_MODULE when a step runs, so a container without it still parses the DAGs; that module and the ones it imports call S3, ECS, Logs and Parameter Store clients and start no process",
-      "lines": [
-        75
-      ]
+      "reason": "loads the step launcher (orchestration/airflow_steps.py) by the fixed name LAUNCH_MODULE when a step runs, so a container without it still parses the DAGs; that module and the ones it imports call S3, ECS, Logs and Parameter Store clients and start no process"
     },
     {
       "path": "scripts/acquisition/collect_bls_api.py",
@@ -38,10 +35,7 @@
         "scripts/acquisition/source_registry.py": "sha256:8a201611c371ecfc2982f80473d2a94107db8ed2c8be33278503c6e8a60e1e94",
         "scripts/infrastructure/render_project_config.py": "sha256:7b42476df561918e0b0663407d14dc1d06bacd018ec85ac686f4c33b4bc0c6ed"
       },
-      "reason": "aws_runner is handed to AwsCli as its runner; AwsCli builds every command as a list that starts with the literal aws, and aws_runner runs run_command(command[0], ...)",
-      "lines": [
-        248
-      ]
+      "reason": "aws_runner is handed to AwsCli as its runner; AwsCli builds every command as a list that starts with the literal aws, and aws_runner runs run_command(command[0], ...)"
     },
     {
       "path": "scripts/acquisition/collect_census_acs_api.py",
@@ -63,10 +57,7 @@
         "scripts/acquisition/source_registry.py": "sha256:8a201611c371ecfc2982f80473d2a94107db8ed2c8be33278503c6e8a60e1e94",
         "scripts/infrastructure/render_project_config.py": "sha256:7b42476df561918e0b0663407d14dc1d06bacd018ec85ac686f4c33b4bc0c6ed"
       },
-      "reason": "aws_runner is handed to AwsCli as its runner; AwsCli builds every command as a list that starts with the literal aws",
-      "lines": [
-        252
-      ]
+      "reason": "aws_runner is handed to AwsCli as its runner; AwsCli builds every command as a list that starts with the literal aws"
     },
     {
       "path": "scripts/acquisition/collect_hud_api.py",
@@ -90,10 +81,7 @@
         "scripts/acquisition/source_registry.py": "sha256:8a201611c371ecfc2982f80473d2a94107db8ed2c8be33278503c6e8a60e1e94",
         "scripts/infrastructure/render_project_config.py": "sha256:7b42476df561918e0b0663407d14dc1d06bacd018ec85ac686f4c33b4bc0c6ed"
       },
-      "reason": "aws_runner (imported from the Census collector) is handed to AwsCli; AwsCli builds every command as a list that starts with the literal aws",
-      "lines": [
-        263
-      ]
+      "reason": "aws_runner (imported from the Census collector) is handed to AwsCli; AwsCli builds every command as a list that starts with the literal aws"
     },
     {
       "path": "scripts/acquisition/redownload.py",
@@ -132,10 +120,7 @@
         "scripts/infrastructure/render_project_config.py": "sha256:7b42476df561918e0b0663407d14dc1d06bacd018ec85ac686f4c33b4bc0c6ed",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
       },
-      "reason": "aws_runner (imported from the BLS collector) is handed to AwsCli; AwsCli builds every command as a list that starts with the literal aws",
-      "lines": [
-        90
-      ]
+      "reason": "aws_runner (imported from the BLS collector) is handed to AwsCli; AwsCli builds every command as a list that starts with the literal aws"
     },
     {
       "path": "scripts/acquisition/redownload.py",
@@ -238,16 +223,7 @@
         "scripts/infrastructure/render_project_config.py": "sha256:7b42476df561918e0b0663407d14dc1d06bacd018ec85ac686f4c33b4bc0c6ed",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
       },
-      "reason": "every call runs sys.executable -m scripts.acquisition.verify_storage_records: each list starts with that literal module; the check cannot follow it because the function rewrites list elements by computed index",
-      "lines": [
-        95,
-        121,
-        127,
-        137,
-        198,
-        257,
-        267
-      ]
+      "reason": "every call runs sys.executable -m scripts.acquisition.verify_storage_records: each list starts with that literal module; the check cannot follow it because the function rewrites list elements by computed index"
     },
     {
       "path": "scripts/acquisition/run_storage_records_e2e.py",
@@ -261,11 +237,7 @@
         "scripts/infrastructure/render_project_config.py": "sha256:7b42476df561918e0b0663407d14dc1d06bacd018ec85ac686f4c33b4bc0c6ed",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
       },
-      "reason": "every call runs sys.executable -m scripts.acquisition.verify_storage_records: each list starts with that literal module; the check cannot follow it because the function rewrites list elements by computed index",
-      "lines": [
-        149,
-        182
-      ]
+      "reason": "every call runs sys.executable -m scripts.acquisition.verify_storage_records: each list starts with that literal module; the check cannot follow it because the function rewrites list elements by computed index"
     },
     {
       "path": "scripts/acquisition/run_storage_records_e2e.py",
@@ -279,10 +251,7 @@
         "scripts/infrastructure/render_project_config.py": "sha256:7b42476df561918e0b0663407d14dc1d06bacd018ec85ac686f4c33b4bc0c6ed",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
       },
-      "reason": "every call runs sys.executable -m scripts.acquisition.verify_storage_records: each list starts with that literal module; the check cannot follow it because the function rewrites list elements by computed index",
-      "lines": [
-        167
-      ]
+      "reason": "every call runs sys.executable -m scripts.acquisition.verify_storage_records: each list starts with that literal module; the check cannot follow it because the function rewrites list elements by computed index"
     },
     {
       "path": "scripts/acquisition/run_storage_records_e2e.py",
@@ -296,11 +265,7 @@
         "scripts/infrastructure/render_project_config.py": "sha256:7b42476df561918e0b0663407d14dc1d06bacd018ec85ac686f4c33b4bc0c6ed",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
       },
-      "reason": "every call runs sys.executable -m scripts.acquisition.verify_storage_records: each list starts with that literal module; the check cannot follow it because the function rewrites list elements by computed index",
-      "lines": [
-        218,
-        223
-      ]
+      "reason": "every call runs sys.executable -m scripts.acquisition.verify_storage_records: each list starts with that literal module; the check cannot follow it because the function rewrites list elements by computed index"
     },
     {
       "path": "scripts/acquisition/run_storage_records_e2e.py",
@@ -314,10 +279,7 @@
         "scripts/infrastructure/render_project_config.py": "sha256:7b42476df561918e0b0663407d14dc1d06bacd018ec85ac686f4c33b4bc0c6ed",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
       },
-      "reason": "every call runs sys.executable -m scripts.acquisition.verify_storage_records: each list starts with that literal module; the check cannot follow it because the function rewrites list elements by computed index",
-      "lines": [
-        248
-      ]
+      "reason": "every call runs sys.executable -m scripts.acquisition.verify_storage_records: each list starts with that literal module; the check cannot follow it because the function rewrites list elements by computed index"
     },
     {
       "path": "scripts/acquisition/s3_store.py",
@@ -343,10 +305,7 @@
         "scripts/infrastructure/render_project_config.py": "sha256:7b42476df561918e0b0663407d14dc1d06bacd018ec85ac686f4c33b4bc0c6ed",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
       },
-      "reason": "AwsCli keeps cli_tools.run_argv as its default runner; every AwsCli.call builds a list that starts with the literal aws",
-      "lines": [
-        96
-      ]
+      "reason": "AwsCli keeps cli_tools.run_argv as its default runner; every AwsCli.call builds a list that starts with the literal aws"
     },
     {
       "path": "scripts/acquisition/tests/test_committed_plans.py",
@@ -362,10 +321,7 @@
         "scripts/acquisition/redownload.py": "sha256:771f88edf12e4047cc6be20d4512a94a32e23057c1c575916ce9d624f3a78cc4",
         "scripts/acquisition/source_registry.py": "sha256:8a201611c371ecfc2982f80473d2a94107db8ed2c8be33278503c6e8a60e1e94"
       },
-      "reason": "imports a plan module named in the PLANNED table; the plan loaders read and validate plans and start no process",
-      "lines": [
-        24
-      ]
+      "reason": "imports a plan module named in the PLANNED table; the plan loaders read and validate plans and start no process"
     },
     {
       "path": "scripts/acquisition/tests/test_offline_e2e.py",
@@ -380,10 +336,7 @@
         "scripts/acquisition/source_registry.py": "sha256:8a201611c371ecfc2982f80473d2a94107db8ed2c8be33278503c6e8a60e1e94",
         "tests/support.py": "sha256:3d2e07dfb959c8670c79fa35e4a3b143958b5ac9e30d12014e4fc8945191d4ec"
       },
-      "reason": "imports one of the scripts.acquisition run_<suite>_e2e runners named by the test parameter; they start the Python CLI, aws stubs, xattr (HUD workbook suite) and git check-ignore (single-copy index suite), never Docker",
-      "lines": [
-        98
-      ]
+      "reason": "imports one of the scripts.acquisition run_<suite>_e2e runners named by the test parameter; they start the Python CLI, aws stubs, xattr (HUD workbook suite) and git check-ignore (single-copy index suite), never Docker"
     },
     {
       "path": "scripts/infrastructure/host_session.py",
@@ -406,10 +359,7 @@
         "scripts/infrastructure/render_project_config.py": "sha256:7b42476df561918e0b0663407d14dc1d06bacd018ec85ac686f4c33b4bc0c6ed",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
       },
-      "reason": "tolerant_runner is handed to AwsCli as its runner; AwsCli builds every command as a list that starts with the literal aws, and tolerant_runner runs run_argv(command, ...) and only replaces an empty successful output with an empty JSON object",
-      "lines": [
-        325
-      ]
+      "reason": "tolerant_runner is handed to AwsCli as its runner; AwsCli builds every command as a list that starts with the literal aws, and tolerant_runner runs run_argv(command, ...) and only replaces an empty successful output with an empty JSON object"
     },
     {
       "path": "scripts/infrastructure/run_e2e.py",
@@ -426,10 +376,7 @@
         "scripts/infrastructure/systemd_model.py": "sha256:243c2005d72cbc71203b570d16c75c4324fd80524a6959b27abcb0ea9fb23ec2",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
       },
-      "reason": "Evidence.run receives the Python configuration-renderer and Bash-wrapper commands that run_suite builds",
-      "lines": [
-        366
-      ]
+      "reason": "Evidence.run receives the Python configuration-renderer and Bash-wrapper commands that run_suite builds"
     },
     {
       "path": "scripts/infrastructure/services_apply.py",
@@ -450,10 +397,7 @@
         "scripts/infrastructure/secret_store.py": "sha256:4d33808bc8840b77c730c38ff20518b7489835849c800c86640438a9ed022b1e",
         "scripts/infrastructure/stack_settings.py": "sha256:c71e9d77d78e0350cf99b69285c9bf57ffa94cfbeefd2d441fd63b0a693a5225"
       },
-      "reason": "tolerant_runner (imported from host_session) is handed to AwsCli as its runner; AwsCli builds every command as a list that starts with the literal aws, and tolerant_runner runs run_argv(command, ...) and only replaces an empty successful output with an empty JSON object",
-      "lines": [
-        240
-      ]
+      "reason": "tolerant_runner (imported from host_session) is handed to AwsCli as its runner; AwsCli builds every command as a list that starts with the literal aws, and tolerant_runner runs run_argv(command, ...) and only replaces an empty successful output with an empty JSON object"
     },
     {
       "path": "scripts/lakehouse/run_duckdb_view_e2e.py",
@@ -471,9 +415,6 @@
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
       },
       "reason": "the duckdb helper passes DuckDB SQL text to scripts/lakehouse/query.sh after -c (SQL, not a shell command); query.sh asks the launcher's query template",
-      "lines": [
-        80
-      ],
       "ast_sha256": "61b0d6cdcad8576fe8a139e0cdb338f80e8f39df4f1c11f25114b8c46b53b15a"
     },
     {
@@ -492,9 +433,6 @@
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
       },
       "reason": "the duckdb helper passes DuckDB SQL text to scripts/lakehouse/query.sh after -c (SQL, not a shell command); query.sh asks the launcher's query template",
-      "lines": [
-        131
-      ],
       "ast_sha256": "fc898c77ed67a3ef5a6a4a8504ae896c8e6adff16e213f9d119c64742f211820"
     },
     {
@@ -513,9 +451,6 @@
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
       },
       "reason": "the duckdb helper passes DuckDB SQL text to scripts/lakehouse/query.sh after -c (SQL, not a shell command); query.sh asks the launcher's query template",
-      "lines": [
-        138
-      ],
       "ast_sha256": "d6c78e23a47e40fdb4287cbd2e06f90169ca4ae32413f5d6f97ef8a21d3df461"
     },
     {
@@ -557,9 +492,6 @@
         "scripts/training/step_records.py": "sha256:ebf3160636fefcd3584ed3dc3a9d9eea39cef87e325e1e14e409bfa954544c4d"
       },
       "reason": "detached_python runs a Python snippet given by a launcher E2E case (sys.executable -c); both callers' snippets call orchestration.launcher client methods only",
-      "lines": [
-        2535
-      ],
       "ast_sha256": "c9b44d5510e8d42f5a2a4882202dc303b63fb3c56372194ef50f3dfba9b166e6"
     },
     {
@@ -576,9 +508,6 @@
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
       },
       "reason": "the shell line is the quoted sys.executable and run_lock CLI arguments followed by true, from internal callers only",
-      "lines": [
-        46
-      ],
       "ast_sha256": "2c3cd6aaada8fc94288e434898456009b94a1ef64be446108c54c7e26ff8bb43"
     },
     {
@@ -605,9 +534,6 @@
       },
       "file_sha256": "91879cad300e10a286752ec29bdba7c1b7d6c9fc2e11c988a1f55472bf60d038",
       "line": 110,
-      "lines": [
-        109
-      ],
       "occurrences": 1,
       "path": "scripts/lakehouse/run_storage_single_copy_e2e.py",
       "problem": "whose program the check cannot prove",
@@ -637,9 +563,6 @@
       },
       "file_sha256": "91879cad300e10a286752ec29bdba7c1b7d6c9fc2e11c988a1f55472bf60d038",
       "line": 111,
-      "lines": [
-        110
-      ],
       "occurrences": 1,
       "path": "scripts/lakehouse/run_storage_single_copy_e2e.py",
       "problem": "is used as a value",
@@ -669,9 +592,6 @@
       },
       "file_sha256": "91879cad300e10a286752ec29bdba7c1b7d6c9fc2e11c988a1f55472bf60d038",
       "line": 115,
-      "lines": [
-        114
-      ],
       "occurrences": 1,
       "path": "scripts/lakehouse/run_storage_single_copy_e2e.py",
       "problem": "whose program the check cannot prove",
@@ -701,10 +621,6 @@
       },
       "file_sha256": "91879cad300e10a286752ec29bdba7c1b7d6c9fc2e11c988a1f55472bf60d038",
       "line": 730,
-      "lines": [
-        718,
-        1061
-      ],
       "occurrences": 2,
       "path": "scripts/lakehouse/run_storage_single_copy_e2e.py",
       "problem": "whose program the check cannot prove",
@@ -734,9 +650,6 @@
       },
       "file_sha256": "91879cad300e10a286752ec29bdba7c1b7d6c9fc2e11c988a1f55472bf60d038",
       "line": 733,
-      "lines": [
-        721
-      ],
       "occurrences": 1,
       "path": "scripts/lakehouse/run_storage_single_copy_e2e.py",
       "problem": "whose program the check cannot prove",
@@ -766,9 +679,6 @@
       },
       "file_sha256": "91879cad300e10a286752ec29bdba7c1b7d6c9fc2e11c988a1f55472bf60d038",
       "line": 784,
-      "lines": [
-        772
-      ],
       "occurrences": 1,
       "path": "scripts/lakehouse/run_storage_single_copy_e2e.py",
       "problem": "is used as a value",
@@ -798,9 +708,6 @@
       },
       "file_sha256": "91879cad300e10a286752ec29bdba7c1b7d6c9fc2e11c988a1f55472bf60d038",
       "line": 786,
-      "lines": [
-        774
-      ],
       "occurrences": 1,
       "path": "scripts/lakehouse/run_storage_single_copy_e2e.py",
       "problem": "is used as a value",
@@ -830,9 +737,6 @@
       },
       "file_sha256": "91879cad300e10a286752ec29bdba7c1b7d6c9fc2e11c988a1f55472bf60d038",
       "line": 789,
-      "lines": [
-        777
-      ],
       "occurrences": 1,
       "path": "scripts/lakehouse/run_storage_single_copy_e2e.py",
       "problem": "is used as a value",
@@ -862,9 +766,6 @@
       },
       "file_sha256": "91879cad300e10a286752ec29bdba7c1b7d6c9fc2e11c988a1f55472bf60d038",
       "line": 800,
-      "lines": [
-        786
-      ],
       "occurrences": 1,
       "path": "scripts/lakehouse/run_storage_single_copy_e2e.py",
       "problem": "is used as a value",
@@ -894,9 +795,6 @@
       },
       "file_sha256": "91879cad300e10a286752ec29bdba7c1b7d6c9fc2e11c988a1f55472bf60d038",
       "line": 802,
-      "lines": [
-        788
-      ],
       "occurrences": 1,
       "path": "scripts/lakehouse/run_storage_single_copy_e2e.py",
       "problem": "is used as a value",
@@ -926,9 +824,6 @@
       },
       "file_sha256": "91879cad300e10a286752ec29bdba7c1b7d6c9fc2e11c988a1f55472bf60d038",
       "line": 948,
-      "lines": [
-        834
-      ],
       "occurrences": 1,
       "path": "scripts/lakehouse/run_storage_single_copy_e2e.py",
       "problem": "is used as a value",
@@ -958,9 +853,6 @@
       },
       "file_sha256": "91879cad300e10a286752ec29bdba7c1b7d6c9fc2e11c988a1f55472bf60d038",
       "line": 1031,
-      "lines": [
-        918
-      ],
       "occurrences": 1,
       "path": "scripts/lakehouse/run_storage_single_copy_e2e.py",
       "problem": "whose program the check cannot prove",
@@ -990,9 +882,6 @@
       },
       "file_sha256": "91879cad300e10a286752ec29bdba7c1b7d6c9fc2e11c988a1f55472bf60d038",
       "line": 1068,
-      "lines": [
-        944
-      ],
       "occurrences": 1,
       "path": "scripts/lakehouse/run_storage_single_copy_e2e.py",
       "problem": "whose program the check cannot prove",
@@ -1022,9 +911,6 @@
       },
       "file_sha256": "91879cad300e10a286752ec29bdba7c1b7d6c9fc2e11c988a1f55472bf60d038",
       "line": 1071,
-      "lines": [
-        947
-      ],
       "occurrences": 1,
       "path": "scripts/lakehouse/run_storage_single_copy_e2e.py",
       "problem": "whose program the check cannot prove",
@@ -1054,9 +940,6 @@
       },
       "file_sha256": "91879cad300e10a286752ec29bdba7c1b7d6c9fc2e11c988a1f55472bf60d038",
       "line": 1105,
-      "lines": [
-        976
-      ],
       "occurrences": 1,
       "path": "scripts/lakehouse/run_storage_single_copy_e2e.py",
       "problem": "whose program the check cannot prove",
@@ -1086,11 +969,6 @@
       },
       "file_sha256": "91879cad300e10a286752ec29bdba7c1b7d6c9fc2e11c988a1f55472bf60d038",
       "line": 1140,
-      "lines": [
-        1011,
-        1193,
-        1283
-      ],
       "occurrences": 3,
       "path": "scripts/lakehouse/run_storage_single_copy_e2e.py",
       "problem": "whose program the check cannot prove",
@@ -1120,9 +998,6 @@
       },
       "file_sha256": "91879cad300e10a286752ec29bdba7c1b7d6c9fc2e11c988a1f55472bf60d038",
       "line": 1221,
-      "lines": [
-        1092
-      ],
       "occurrences": 1,
       "path": "scripts/lakehouse/run_storage_single_copy_e2e.py",
       "problem": "is used as a value",
@@ -1152,9 +1027,6 @@
       },
       "file_sha256": "91879cad300e10a286752ec29bdba7c1b7d6c9fc2e11c988a1f55472bf60d038",
       "line": 1230,
-      "lines": [
-        1101
-      ],
       "occurrences": 1,
       "path": "scripts/lakehouse/run_storage_single_copy_e2e.py",
       "problem": "is used as a value",
@@ -1184,9 +1056,6 @@
       },
       "file_sha256": "91879cad300e10a286752ec29bdba7c1b7d6c9fc2e11c988a1f55472bf60d038",
       "line": 1331,
-      "lines": [
-        1202
-      ],
       "occurrences": 1,
       "path": "scripts/lakehouse/run_storage_single_copy_e2e.py",
       "problem": "is used as a value",
@@ -1216,9 +1085,6 @@
       },
       "file_sha256": "91879cad300e10a286752ec29bdba7c1b7d6c9fc2e11c988a1f55472bf60d038",
       "line": 1425,
-      "lines": [
-        1292
-      ],
       "occurrences": 1,
       "path": "scripts/lakehouse/run_storage_single_copy_e2e.py",
       "problem": "whose program the check cannot prove",
@@ -1248,9 +1114,6 @@
       },
       "file_sha256": "91879cad300e10a286752ec29bdba7c1b7d6c9fc2e11c988a1f55472bf60d038",
       "line": 1426,
-      "lines": [
-        1293
-      ],
       "occurrences": 1,
       "path": "scripts/lakehouse/run_storage_single_copy_e2e.py",
       "problem": "whose program the check cannot prove",
@@ -1266,9 +1129,6 @@
       },
       "file_sha256": "7f6716be198412cf7d0a5b260e4ffa9e1be1fb81f3e8301bd20aca258e42aff2",
       "line": 41,
-      "lines": [
-        40
-      ],
       "occurrences": 1,
       "path": "scripts/lakehouse/storage_metadata_comparison.py",
       "problem": "whose program the check cannot prove",
@@ -1723,10 +1583,7 @@
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
         "scripts/quality/lint_sources.py": "sha256:9d3a6aa0d99f10d3d91ed3f3934a5cd42cf266dcc83d0679eff5e90d4702aeda"
       },
-      "reason": "runs the Terraform check table built in the same function: terraform, tflint, checkov through sys.executable -m and trivy",
-      "lines": [
-        145
-      ]
+      "reason": "runs the Terraform check table built in the same function: terraform, tflint, checkov through sys.executable -m and trivy"
     },
     {
       "path": "scripts/training/run_training_e2e.py",
@@ -1757,13 +1614,7 @@
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
         "tests/support.py": "sha256:3d2e07dfb959c8670c79fa35e4a3b143958b5ac9e30d12014e4fc8945191d4ec"
       },
-      "reason": "/bin/bash runs scripts/infrastructure/terraform.sh (checked by the shell rules) with test arguments and synthetic tool commands",
-      "lines": [
-        428,
-        460,
-        503,
-        519
-      ]
+      "reason": "/bin/bash runs scripts/infrastructure/terraform.sh (checked by the shell rules) with test arguments and synthetic tool commands"
     },
     {
       "path": "tests/test_project_config.py",
