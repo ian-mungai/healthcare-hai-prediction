@@ -3,7 +3,7 @@
  "grouped_units": [],
  "kind": "bootstrap_predecessors",
  "queue_sha256": "e256b17de89c6711177b6f47d0915e187c5a5558ef765a5ec4f18af51bea800d",
- "specs_sha256": "4eff06cb6430b79556709974ec4f5223d24cb75d11a6f573738395a11b9167b4",
+ "specs_sha256": "9699ae4d01b0d16c4e5b67e8e0005f12710e222b621b6c0c0561546aa96b4011",
  "uncovered_collections": [
   "california_cdph/infection_prevention",
   "illinois/hospital_report_card",

@@ -32,7 +32,7 @@
     },
     {
       "path": "config/acquisition/baseline_run/capture_specs.json",
-      "sha256": "4eff06cb6430b79556709974ec4f5223d24cb75d11a6f573738395a11b9167b4"
+      "sha256": "9699ae4d01b0d16c4e5b67e8e0005f12710e222b621b6c0c0561546aa96b4011"
     },
     {
       "path": "config/acquisition/baseline_run/expected_plan_inputs.json",
@@ -44,7 +44,7 @@
     },
     {
       "path": "config/acquisition/baseline_run/inputs.lock.json",
-      "sha256": "d12992841f4e1d6d59f2c49c68c53bf50dd53135f30a48286005881795f11117"
+      "sha256": "3a4dfbe146b8761ebdcca6c64b528083fa5b8e071f7ec226e36f60aa70c036b7"
     },
     {
       "path": "config/acquisition/baseline_run/plan_inputs/data/acquisition_planning/registry_legacy_20260929/registry_additions.json",

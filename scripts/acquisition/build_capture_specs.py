@@ -1,12 +1,13 @@
 """One-time development step: derive the capture specification from the kept stored receipts, job files and reconciliation files.
 
 A bootstrap capture compares nothing with an old download, but it still needs facts the stored files hold: the stored data file names a collector must
-produce, the expected format, reviewed unsigned redirect and receipt template of a file unit, the reviewed archive member map, the planned item of a
-collector unit (its batch, release, year or file ID, or an MMD unit's measure and year) and the newest stored capture of a manual HUD or WONDER unit (object
-keys and versions, without the bucket). A Census table unit has no stored receipt: its spec comes from the locked plan. A previous specification can
-supply the specs of units that stay, for a queue that changed only in swapped units. The result has one entry per queue unit and no bucket name or local
-path. The stored files are local only, so hosted CI cannot run this script. A receipt template carries the free text of old job plans: legacy agent-home
-pointers are rewritten as in the registry, phone examples of a public dataset profile are redacted, and the document header counts both.
+produce, the expected format, reviewed unsigned redirect and receipt template of a file unit, the reviewed archive member map, the planned item of a collector
+unit (its batch, release, year or file ID, or an MMD unit's measure and year) and the newest stored capture of a manual HUD or WONDER unit (object keys and
+versions, without the bucket). A Census table unit has no stored receipt: its spec comes from the locked plan. A previous specification can supply the specs
+of units that stay, for a queue that changed only in swapped units. A stored capture that names a removed duplicate names the kept copy instead. The result
+has one entry per queue unit and no bucket name or local path. The stored files are local only, so hosted CI cannot run this script. A receipt template
+carries the free text of old job plans: legacy agent-home pointers are rewritten as in the registry, phone examples of a public dataset profile are redacted,
+and the document header counts both.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ import json
 import re
 import sys
 from collections import Counter
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +37,7 @@ PLAN_ITEM_KEYS = {
     "hcai_util_workbook": "year_id",
     "onc_mu_hospital": "file_id",
 }
+RETIRED = Path("config/lakehouse/retired_objects.json")
 MMD_API_FLAG = "browser_export_moved_to_api"
 TABLES_MODE = "census_acs_tables"
 # A job plan binds a held source's reference document to a dated release record by that file's SHA-256. The specification names the record instead:
@@ -167,6 +170,43 @@ def last_capture(receipt_path: Path, receipt: dict[str, Any]) -> dict[str, Any] 
     return {"read_root": root, "artifacts": sorted(artifacts, key=lambda item: (item["role"], item["key"]))}
 
 
+def with_kept_copies(specs: Mapping[str, dict[str, Any]], retired: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
+    """The specifications with each stored-capture pointer to a removed duplicate moved to the kept copy: the same read root, digest and size in another unit.
+
+    Only the key and the version change: the retrieval time stays the unit's own. A removed pointer without a kept copy is refused with its unit.
+    """
+    removed = {(item["key"], item["version_id"]) for item in retired}
+    kept: dict[tuple[Any, ...], tuple[str, str]] = {}
+
+    def content(root: str, item: Mapping[str, Any]) -> tuple[Any, ...]:
+        return root, item["sha256"], item["byte_count"]
+
+    for spec in specs.values():
+        capture = spec.get("last_capture") or {"read_root": "", "artifacts": []}
+        for item in capture["artifacts"]:
+            place = (item["key"], item["version_id"])
+            if place not in removed:
+                name = content(capture["read_root"], item)
+                kept[name] = min(place, kept.get(name, place))
+
+    def moved(snapshot_id: str, root: str, item: dict[str, Any]) -> dict[str, Any]:
+        if (item["key"], item["version_id"]) not in removed:
+            return item
+        if (copy := kept.get(content(root, item))) is None:
+            raise ValueError(f"Unit {snapshot_id} names a removed object that has no kept copy: {item['key']}")
+        return {**item, "key": copy[0], "version_id": copy[1]}
+
+    result = {}
+    for snapshot_id, spec in specs.items():
+        capture = spec.get("last_capture")
+        if capture is None:
+            result[snapshot_id] = spec
+            continue
+        artifacts = [moved(snapshot_id, capture["read_root"], item) for item in capture["artifacts"]]
+        result[snapshot_id] = {**spec, "last_capture": {**capture, "artifacts": sorted(artifacts, key=lambda item: (item["role"], item["key"]))}}
+    return result
+
+
 def tables_spec(unit: dict[str, Any], plan: dict[str, Any] | None) -> dict[str, Any]:
     """The specification of a Census table unit: the plan batch its snapshot ID names, with the one stored data file the collector writes."""
     found = [batch for batch in (plan or {"batches": []})["batches"] if tables_contract.queue_snapshot_id(batch) == unit["snapshot_id"]]
@@ -224,10 +264,12 @@ def derive(
     conditions: list[dict[str, Any]] | None = None,
     tables_plan: dict[str, Any] | None = None,
     previous: dict[str, Any] | None = None,
+    retired: Sequence[Mapping[str, Any]] = (),
 ) -> bytes:
     """The capture specification bytes for UNITS: one entry per snapshot ID, sorted, bound to the queue's digest.
 
     CONDITIONS: the MMD plans'. TABLES_PLAN: the locked Census table plan. PREVIOUS: an earlier specification whose specs stay for the units it names.
+    RETIRED: the objects removed from storage, which no stored capture may name.
     """
     counts: Counter = Counter()
     kept = (previous or {}).get("specs", {})
@@ -235,6 +277,7 @@ def derive(
         unit["snapshot_id"]: kept[unit["snapshot_id"]] if unit["snapshot_id"] in kept else derive_unit(unit, base, conditions, counts, tables_plan)
         for unit in sorted(units, key=lambda item: item["snapshot_id"])
     }
+    specs = with_kept_copies(specs, retired)
     rewrites = (previous or {}).get("template_rewrites") or {"pointers": counts["pointers"], "phone_examples": counts["phone_examples"]}
     document = {"kind": "capture_specs", "queue_sha256": queue_sha256, "units": len(specs), "template_rewrites": rewrites, "specs": specs}
     return (json.dumps(document, indent=1, sort_keys=True) + "\n").encode()
@@ -254,7 +297,15 @@ def main() -> None:
     body = args.queue.read_bytes()
     conditions = [item for plan in args.mmd_plan for item in read_json(plan)["conditions"]]
     previous = read_json(args.previous) if args.previous else None
-    result = derive(json.loads(body)["queue"], args.mirror, hashlib.sha256(body).hexdigest(), conditions, tables_contract.load_plan(), previous)
+    result = derive(
+        json.loads(body)["queue"],
+        args.mirror,
+        hashlib.sha256(body).hexdigest(),
+        conditions,
+        tables_contract.load_plan(),
+        previous,
+        read_json(RETIRED)["objects"],
+    )
     args.output.write_bytes(result)
     sys.stdout.write(json.dumps({"units": json.loads(result)["units"], "bytes": len(result), "sha256": hashlib.sha256(result).hexdigest()}) + "\n")
 

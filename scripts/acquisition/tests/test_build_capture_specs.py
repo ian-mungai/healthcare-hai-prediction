@@ -275,6 +275,38 @@ def test_a_manual_unit_names_its_newest_stored_capture_and_one_without_records_h
     check(BUCKET not in json.dumps(result), "no bucket name")
 
 
+def pointer(key: str, digest: str, role: str = "layout") -> dict[str, Any]:
+    return {"role": role, "key": key, "version_id": f"v_{key}", "sha256": digest * 64, "byte_count": 7, "retrieved_at_utc": f"2026-09-28T21:36:{len(key):02d}Z"}
+
+
+def captured(*artifacts: dict[str, Any], read_root: str = "") -> dict[str, Any]:
+    return {"mode": "hud_xlsx", "stored_data_files": ["h.xlsx"], "last_capture": {"read_root": read_root, "artifacts": list(artifacts)}}
+
+
+def test_a_pointer_to_a_removed_duplicate_names_the_kept_copy_of_the_same_bytes() -> None:
+    gone, kept, own = pointer("hud/a/scope.json", "a"), pointer("hud/bb/scope.json", "a"), pointer("hud/a/h.xlsx", "b", "data")
+    before = {"U1": captured(own, gone), "U2": captured(kept), "U3": {"mode": "file"}}
+    after = specs.with_kept_copies(before, [gone])
+    moved = {**gone, "key": kept["key"], "version_id": kept["version_id"]}
+    check(after["U1"]["last_capture"]["artifacts"] == [own, moved], f"only key and version change: {after['U1']}")
+    check(after["U2"] == before["U2"] and after["U3"] == before["U3"], "the other specifications stay")
+    check(before["U1"]["last_capture"]["artifacts"] == [own, gone], "the input is not changed")
+    check(specs.with_kept_copies(after, [gone]) == after, "a second pass changes nothing")
+
+
+@pytest.mark.parametrize("other", ["other bytes", "another size", "another root", "none"])
+def test_a_removed_pointer_without_a_kept_copy_is_refused_with_its_unit(other: str) -> None:
+    gone = pointer("hud/a/scope.json", "a")
+    second = {
+        "other bytes": captured(pointer("hud/bb/scope.json", "b")),
+        "another size": captured({**pointer("hud/bb/scope.json", "a"), "byte_count": 8}),
+        "another root": captured(pointer("raw/hud/bb/scope.json", "a"), read_root="raw/"),
+        "none": {"mode": "file"},
+    }[other]
+    with pytest.raises(ValueError, match="U1.*no kept copy"):
+        specs.with_kept_copies({"U1": captured(gone), "U2": second}, [gone])
+
+
 def test_a_template_loses_agent_home_pointers_and_phone_examples_and_the_header_counts_them(tmp_path: Path) -> None:
     phone = f"({'1' * 3}) {'2' * 3}-{'3' * 4}"
     history = f'[{{"file": "{POINTER_FROM}a/b.csv", "other": "{POINTER_FROM}c.csv", "examples": ["{phone}", "keep"]}}]'

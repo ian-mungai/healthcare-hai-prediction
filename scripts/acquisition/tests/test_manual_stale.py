@@ -178,6 +178,15 @@ def test_the_tracked_bundles_fifty_units_left_to_a_person_have_distinct_keys_and
     check(all(manual_units.pointers(specs[unit["snapshot_id"]]) for unit in manual), "every manual unit's spec names its last capture")
 
 
+def test_no_last_capture_pointer_of_the_tracked_bundle_names_a_version_that_was_removed_from_storage() -> None:
+    """The removal of byte-identical duplicates kept one version of each file. A pointer to a removed version stops every bootstrap into an empty root."""
+    specs = json.loads(Path("config/acquisition/baseline_run/capture_specs.json").read_text())["specs"]
+    retired = {(item["key"], item["version_id"]) for item in json.loads(Path("config/lakehouse/retired_objects.json").read_text())["objects"]}
+    named = [(item["key"], item["version_id"]) for spec in specs.values() for item in manual_units.pointers(spec)]
+    gone = sorted(set(named) & retired)
+    check(len(named) == 200 and not gone, f"{len(named)} pointers, {len(gone)} of them removed: {gone[:3]}")
+
+
 def test_a_capture_run_writes_a_record_for_each_manual_unit_of_its_queue_and_none_for_the_other_units(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from scripts.acquisition import collection_layout, s3_store
     from scripts.acquisition.tests.test_capture_mode import World
