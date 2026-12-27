@@ -34,7 +34,7 @@ locals {
         { sourceVolume = "code_monitoring_package", containerPath = "/opt/hai/monitoring", readOnly = true },
       ]
       linuxParameters = {
-        capabilities = { drop = ["ALL"] }
+        capabilities = { add = [], drop = ["ALL"] }
         tmpfs        = [{ containerPath = "/tmp", size = 16, mountOptions = ["rw", "noexec", "nosuid"] }]
       }
       restartPolicy    = local.restart_policy

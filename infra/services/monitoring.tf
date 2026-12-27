@@ -220,7 +220,7 @@ locals {
       ]
       portMappings = [{ containerPort = 9103, hostPort = 9103, protocol = "tcp" }]
       linuxParameters = {
-        capabilities = { drop = ["ALL"] }
+        capabilities = { add = [], drop = ["ALL"] }
         tmpfs        = [{ containerPath = "/tmp", size = 16, mountOptions = ["rw", "noexec", "nosuid"] }]
       }
       healthCheck = {
@@ -319,7 +319,7 @@ locals {
         { sourceVolume = "node_scratch", containerPath = "/host/scratch", readOnly = true },
       ]
       portMappings     = [{ containerPort = 9100, hostPort = 9100, protocol = "tcp" }]
-      linuxParameters  = { capabilities = { drop = ["ALL"] } }
+      linuxParameters  = { capabilities = { add = [], drop = ["ALL"] } }
       restartPolicy    = local.restart_policy
       logConfiguration = lookup(local.log_configuration, "node_exporter", null)
     }),

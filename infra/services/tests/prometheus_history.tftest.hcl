@@ -3,7 +3,7 @@ mock_provider "aws" {
 }
 
 # Prometheus history in S3: a shipper service and a restore one-shot, each with its own task role, and the two Prometheus block-duration flags. Off while the role ARNs
-# are null. With every service on and the shipper reserving 48 MiB, the reservations are 8128 MiB and the host job cap is at most 22592 MiB. Every case reads the plan only.
+# are null. With every service on and the shipper reserving 64 MiB, the reservations are 8640 MiB and the host job cap is at most 22080 MiB. Every case reads the plan only.
 variables {
   aws_profile                      = "example_project_dev"
   environment                      = "dev"
@@ -117,6 +117,17 @@ run "the_history_service_is_the_shipper_with_its_own_role_and_a_read_only_data_m
       && jsondecode(aws_ecs_task_definition.service["prometheus_history"].container_definitions)[0].linuxParameters.capabilities.drop == ["ALL"]
     )
     error_message = "The shipper runs the reviewed module as the Prometheus user on a read-only root file system with no capability, every 300 seconds, 64 MiB reserved and 128 MiB at most."
+  }
+
+  # ECS stores an omitted capability list as an empty one, so a definition that omits it differs on every plan and is replaced each time.
+  assert {
+    condition = alltrue(flatten([
+      for definition in merge(aws_ecs_task_definition.service, aws_ecs_task_definition.one_shot) : [
+        for container in jsondecode(definition.container_definitions) :
+        !can(container.linuxParameters.capabilities) || can(concat(container.linuxParameters.capabilities.add, container.linuxParameters.capabilities.drop))
+      ]
+    ]))
+    error_message = "A container that sets capabilities names both lists, add and drop, also when one is empty."
   }
 
   assert {

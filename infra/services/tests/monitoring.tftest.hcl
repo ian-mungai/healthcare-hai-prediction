@@ -994,6 +994,17 @@ run "the_node_exporter_reads_the_two_volumes_read_only_and_asks_for_no_privilege
     )
     error_message = "The node exporter mounts the data folder and the job scratch folder read-only, mounts nothing else (no /proc, no pid namespace) and drops every capability."
   }
+
+  # ECS stores an omitted capability list as an empty one, so a definition that omits it differs on every plan and is replaced each time.
+  assert {
+    condition = alltrue(flatten([
+      for definition in merge(aws_ecs_task_definition.service, aws_ecs_task_definition.one_shot) : [
+        for container in jsondecode(definition.container_definitions) :
+        !can(container.linuxParameters.capabilities) || can(concat(container.linuxParameters.capabilities.add, container.linuxParameters.capabilities.drop))
+      ]
+    ]))
+    error_message = "A container that sets capabilities names both lists, add and drop, also when one is empty."
+  }
 }
 
 run "redis_gets_the_exporter_user_with_the_verified_rules_and_the_password_from_the_secret_store" {
