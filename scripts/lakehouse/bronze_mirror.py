@@ -127,9 +127,10 @@ def loader_snapshots(spark: Any, namespace: str, tables: Sequence[str]) -> tuple
     found: dict[str, int] = {}
     waiting: list[str] = []
     for table in tables:
-        if not spark.catalog.tableExists(f"{namespace}.{table}"):
-            continue
-        snapshot = bronze.latest_snapshot(spark, namespace, table)
+        with glue_mirror.catalog_read(f"reading the committed snapshot of {namespace}.{table}"):
+            if not spark.catalog.tableExists(f"{namespace}.{table}"):
+                continue
+            snapshot = bronze.latest_snapshot(spark, namespace, table)
         if snapshot is None:
             waiting.append(table)
         else:

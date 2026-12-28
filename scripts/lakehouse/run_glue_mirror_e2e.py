@@ -30,7 +30,7 @@ from unittest import mock
 from botocore.awsrequest import AWSResponse, HTTPHeaders
 from botocore.exceptions import ClientError, ConnectionClosedError, ConnectTimeoutError, EndpointConnectionError, ReadTimeoutError
 
-from scripts.lakehouse import glue_mirror, gold_publish
+from scripts.lakehouse import bronze_mirror, glue_mirror, gold_publish
 from scripts.lakehouse.gold_publish_record import PublishError
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -2959,6 +2959,49 @@ def case_layer_dictionary_mirror_names_the_class_of_a_failed_read() -> Check:
     }
 
 
+class RefusingSpark:
+    """A Spark session whose catalog fails every read of ``fails`` (``pointer``, ``columns`` or ``exists``) with a message that holds a response body."""
+
+    def __init__(self, fails: str) -> None:
+        self.fails = fails
+        self.catalog = SimpleNamespace(tableExists=lambda fq: self.read("exists", True))
+
+    def read(self, name: str, answer: Any) -> Any:
+        if name == self.fails:
+            raise RuntimeError("stand-in response body")
+        return answer
+
+    def sql(self, statement: str) -> Any:
+        return SimpleNamespace(collect=lambda: self.read("pointer", [(f"s3://{BUCKET}/lakehouse/gold/{PILOT}/metadata/00001-eeee.metadata.json",)]))
+
+    def table(self, fq: str) -> Any:
+        return SimpleNamespace(dtypes=self.read("columns", list(COLUMNS)))
+
+
+def case_a_failed_catalog_read_is_named_by_its_class() -> Check:
+    """The catalog fails a read that the mirror, the check or the bronze hook makes through Spark: the report names the read and the class of the failure and
+    not its message."""
+    checks: Check = {}
+    config = enabled()
+    reads = {"pointer": f"reading the metadata file of {PILOT} failed (RuntimeError)", "columns": f"reading the columns of {PILOT} failed (RuntimeError)"}
+    for fails, text in reads.items():
+        glue = FakeGlue()
+        source = glue_mirror.SparkSource(RefusingSpark(fails), "hai_lakehouse", "gold")
+        report = glue_mirror.mirror(config, "gold", "real", ids([PILOT]), source, glue, RUN_ID)
+        checks[f"mirror_names_the_failed_{fails}_read"] = report["status"] == "failed" and text in report["tables"][PILOT] and text in report["reason"]
+        checks[f"mirror_{fails}_message_is_not_in_the_report"] = "response body" not in json.dumps(report)
+        checks[f"mirror_{fails}_registers_nothing"] = glue.writes() == []
+    source = glue_mirror.SparkSource(RefusingSpark("pointer"), "hai_lakehouse", "gold")
+    checked = glue_mirror.check(config, "gold", ids([PILOT]), source, FakeGlue(), RUN_ID)
+    checks["check_names_the_failed_read_without_its_message"] = checked["tables"] == {PILOT: f"unreadable: {reads['pointer']}"}
+    loaded = bronze_mirror.mirror_after_load(
+        RefusingSpark("exists"), "bronze", ["acs_dp"], {"acs_dp": 10}, run_id="bronze_89abcdef", glue=FakeGlue(), config=config
+    )
+    checks["bronze_hook_names_the_failed_read"] = loaded["status"] == "failed" and "reading the committed snapshot of bronze." in str(loaded.get("reason"))
+    checks["bronze_hook_message_is_not_in_the_report"] = "response body" not in json.dumps(loaded)
+    return checks
+
+
 def case_layer_dictionaries_are_written_only_by_their_publish() -> Check:
     document = json.loads(glue_mirror.CONFIG.read_text())["layers"]
     checks: Check = {}
@@ -3561,6 +3604,7 @@ CASES: dict[str, Callable[[], Check]] = {
     "layer_dictionaries_of_a_test_publish_touch_nothing": case_layer_dictionaries_of_a_test_publish_touch_nothing,
     "layer_dictionary_mirror_failure_is_reported_not_raised": case_layer_dictionary_mirror_failure_is_reported_not_raised,
     "layer_dictionary_mirror_names_the_class_of_a_failed_read": case_layer_dictionary_mirror_names_the_class_of_a_failed_read,
+    "a_failed_catalog_read_is_named_by_its_class": case_a_failed_catalog_read_is_named_by_its_class,
     "layer_dictionaries_are_written_only_by_their_publish": case_layer_dictionaries_are_written_only_by_their_publish,
     "second_gold_table_is_mirrored": case_second_gold_table_is_mirrored,
     "other_layers_touch_nothing": case_other_layers_touch_nothing,

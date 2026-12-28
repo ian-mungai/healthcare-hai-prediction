@@ -563,6 +563,8 @@ def check_stored_committed_snapshot(job: Job, bucket: str, client: Any) -> None:
     try:
         stored = client.get_object(Bucket=bucket, Key=f"{prefix}{committed_name(job.run)}")["Body"].read()
         document = json.loads(stored)
+    except StepError:  # the task deadline's alarm may land here: it ends the phase, as anywhere else in it
+        raise
     except Exception:
         raise StepError("the recovery snapshot of this run cannot be read from the bucket or is not JSON") from None
     wanted = commit.get("snapshot_set")
@@ -1351,6 +1353,8 @@ def upload_dbt_artifacts(job: Job, bucket: str, client: Any, tables: Mapping[str
                 rewritten = Path(folder) / name
                 rewritten.write_bytes(body)
                 client.upload_file(str(rewritten), bucket, DBT_ARTIFACT_PREFIX + name, ExtraArgs=data_key.upload_extra_args())
+        except StepError:  # the task deadline's alarm may land here: it ends the phase, as anywhere else in it
+            raise
         except Exception as error:
             sys.stderr.write(f"layer_run: the dbt file {name} was not uploaded for the catalog: {type(error).__name__}\n")
         else:
@@ -1392,6 +1396,8 @@ def upload_mirror_record(job: Job, bucket: str, client: Any) -> bool:
     key = DBT_RUN_PREFIX.format(layer=job.layer, run=job.run) + MIRROR_RECORD
     try:
         client.upload_file(str(path), bucket, key, ExtraArgs=data_key.upload_extra_args())
+    except StepError:  # the task deadline's alarm may land here: it ends the phase, as anywhere else in it
+        raise
     except Exception as error:
         sys.stderr.write(f"layer_run: the mirror record was not copied to {key}: {type(error).__name__}\n")
         return False

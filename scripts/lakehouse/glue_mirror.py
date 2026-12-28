@@ -47,7 +47,7 @@ import re
 import sys
 import threading
 import time
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, NamedTuple, Protocol
@@ -204,6 +204,23 @@ class Source(Protocol):
     def columns(self, table: str) -> list[tuple[str, str]]: ...
 
 
+def error_kind(error: Exception) -> str:
+    """The simple class name of an exception, of the Java exception behind a Py4J error when there is one. Its message can hold a catalog response body."""
+    java = getattr(error, "java_exception", None)
+    return str(java.getClass().getSimpleName()) if java is not None else type(error).__name__
+
+
+@contextlib.contextmanager
+def catalog_read(action: str) -> Iterator[None]:
+    """Refuse a failed catalog read of the block with the action and the exception's class only (``error_kind``): the mirror report is printed and stored."""
+    try:
+        yield
+    except MirrorError:
+        raise
+    except Exception as error:
+        raise MirrorError(f"{action} failed ({error_kind(error)})") from error
+
+
 class SparkSource:
     """Polaris read through the publish step's Spark session."""
 
@@ -218,11 +235,13 @@ class SparkSource:
         return f"{self.catalog}.{self.namespace}.{table}"
 
     def pointer(self, table: str, snapshot_id: int) -> str | None:
-        rows = self.spark.sql(COMMITTED_METADATA_FILE.format(table=self.fq(table), snapshot=int(snapshot_id))).collect()
+        with catalog_read(f"reading the metadata file of {table}"):
+            rows = self.spark.sql(COMMITTED_METADATA_FILE.format(table=self.fq(table), snapshot=int(snapshot_id))).collect()
         return str(rows[0][0]) if rows else None
 
     def columns(self, table: str) -> list[tuple[str, str]]:
-        return [(str(name), "timestamp" if kind == "timestamp_ntz" else str(kind)) for name, kind in self.spark.table(self.fq(table)).dtypes]
+        with catalog_read(f"reading the columns of {table}"):
+            return [(str(name), "timestamp" if kind == "timestamp_ntz" else str(kind)) for name, kind in self.spark.table(self.fq(table)).dtypes]
 
 
 def glue_type(kind: Any, path: str = "type") -> str:

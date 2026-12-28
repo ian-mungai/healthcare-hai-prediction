@@ -1097,12 +1097,6 @@ def run_record(ctx: Context, manifest_sha: str, backup: Mapping[str, Any], snaps
     }
 
 
-def error_kind(error: Exception) -> str:
-    """The simple class name of an exception, of the Java exception behind a Py4J error when there is one. Its message can hold a catalog response body."""
-    java = getattr(error, "java_exception", None)
-    return str(java.getClass().getSimpleName()) if java is not None else type(error).__name__
-
-
 @contextlib.contextmanager
 def named_failure(table: str, action: str) -> Iterator[None]:
     """Refuse a failure of the block with the table, the action and the exception's class only. The exception stays chained, so its message (which can hold a
@@ -1112,7 +1106,7 @@ def named_failure(table: str, action: str) -> Iterator[None]:
     except PublishError:
         raise
     except Exception as error:
-        raise PublishError(f"{table}: {action} failed ({error_kind(error)})") from error
+        raise PublishError(f"{table}: {action} failed ({glue_mirror.error_kind(error)})") from error
 
 
 def table_metadata(ctx: Context, name: str) -> tuple[Any, Any]:
@@ -1198,7 +1192,7 @@ def remove_run_branch(ctx: Context, name: str, candidate: int) -> int | None:
         ops.commit(base, updated)
     except Exception as failure:
         _, now = table_metadata(ctx, name)
-        with named_failure(name, f"the removal of the run branch failed ({error_kind(failure)}) and reading its head back"):
+        with named_failure(name, f"the removal of the run branch failed ({glue_mirror.error_kind(failure)}) and reading its head back"):
             ref = now.ref(ctx.branch)
             return None if ref is None else int(ref.snapshotId())
     return None
@@ -1432,7 +1426,7 @@ def cause(error: Exception) -> str:
     """One line for a failed dictionary step. This module's own refusals and an error that names a local file say what is wrong; any other error is named by
     its class only, because its message can hold a catalog response body."""
     local = isinstance(error, OSError) and error.filename is not None
-    return str(error) if local or isinstance(error, PublishError | glue_mirror.MirrorError) else error_kind(error)
+    return str(error) if local or isinstance(error, PublishError | glue_mirror.MirrorError) else glue_mirror.error_kind(error)
 
 
 def mirror_dictionaries(

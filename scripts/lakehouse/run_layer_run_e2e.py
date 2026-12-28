@@ -1058,6 +1058,40 @@ def case_dbt_upload_failure_does_not_fail_the_gold_upload(case: Case) -> None:
     require("dbt" in case.err and "not uploaded" in case.err, f"the failure must be reported: {case.err}")
 
 
+class AlarmingS3(FakeS3):
+    """A bucket where the task deadline's alarm goes off during the call for a key that ends with ``ending``."""
+
+    def __init__(self, ending: str) -> None:
+        super().__init__()
+        self.ending = ending
+
+    def alarm(self, key: str) -> None:
+        if key.endswith(self.ending):
+            signal.pthread_kill(threading.main_thread().ident or 0, signal.SIGALRM)
+            time.sleep(1)
+
+    def get_object(self, Bucket: str, Key: str) -> dict[str, Any]:
+        self.alarm(Key)
+        return super().get_object(Bucket, Key)
+
+    def upload_file(self, filename: str, bucket: str, key: str, ExtraArgs: dict[str, Any]) -> None:
+        self.alarm(key)
+        super().upload_file(filename, bucket, key, ExtraArgs)
+
+
+def case_the_task_alarm_during_an_upload_ends_the_phase(case: Case) -> None:
+    """The task deadline passes while the upload reads the recovery snapshot or sends a best-effort copy: the phase fails by the deadline's name, and the alarm
+    is not taken for a failed read or copy."""
+    require(case.chain("silver") == [0] * 7, case.err)
+    require(case.chain("gold") == [0] * 7, case.err)
+    for ending in (f"catalog_committed_{GOLD_RUN}.json", f"{layer_run.DBT_ARTIFACT_PREFIX}manifest.json", f"gold/{GOLD_RUN}/mirror.json"):
+        with mock.patch.object(layer_run, "s3_client", functools.partial(AlarmingS3, ending)), mock.patch.object(layer_run, "kill_descendants", lambda: None):
+            before = len(case.err)
+            code = case.phase("gold", "upload")
+        said = case.err[before:]
+        require(code != 0 and "the task deadline passed during the phase" in said, f"{ending}: {code} {said}")
+
+
 def case_retry_of_a_run_is_refused_at_the_pin(case: Case) -> None:
     """A run ID that already has state in the bucket is not resumed: the review scenario, where bronze moves from snapshot 11 to 12 between two tasks."""
     require(case.phase("silver", "pin", label="first") == 0, case.err)
@@ -3141,6 +3175,7 @@ CASES: dict[str, Callable[[Case], None]] = {
     "the archive builder writes the same bytes every time": case_builder_output_is_the_same_bytes_every_time,
     "a dry run leaves no state that blocks the real run": case_dry_run_leaves_no_state_that_blocks_the_real_run,
     "a refused dbt upload does not fail the gold upload": case_dbt_upload_failure_does_not_fail_the_gold_upload,
+    "the task alarm during an upload ends the phase": case_the_task_alarm_during_an_upload_ends_the_phase,
     "a wrong code digest stops the first phase": case_wrong_code_digest,
     "gold and features refuse a missing input run": case_missing_input_run,
     "gold refuses a silver run that was never committed": case_input_run_not_published,
