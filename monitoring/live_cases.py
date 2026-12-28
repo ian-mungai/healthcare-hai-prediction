@@ -9,6 +9,7 @@ publish phase gets an in-memory S3 client (a declared substitution). The DAG cas
 from __future__ import annotations
 
 import hashlib
+import html
 import importlib
 import json
 import re
@@ -54,22 +55,28 @@ def write_baseline(
     hai_type: str = "HAI_1",
     null_before_newest: tuple[str, ...] = (),
     null_in_newest: tuple[str, ...] = (),
+    new_hospitals: bool = False,
+    numbers: tuple[str, str] = ("", ""),
 ) -> dict[str, Path]:
     """A baseline matrix of ``years`` with ``per_year`` rows each plus ``current_rows`` rows of 2024, the manifest that names 2024 as its newest year and the
     feature list. A feature in ``shifted`` moves only in the 2024 rows. A feature in ``null_before_newest`` has no value before 2024 (the shape of a measure
-    first published in the newest year) and one in ``null_in_newest`` has none in 2024."""
+    first published in the newest year) and one in ``null_in_newest`` has none in 2024. Each year holds the same hospitals, or 2024 other
+    ones (``new_hospitals``). ``numbers`` is the SQL of every numeric feature before 2024 and in 2024, in place of the uniform draw."""
     reference_rows = per_year * len(years)
     year = f"CASE WHEN i < {reference_rows} THEN ({years[0] if years else 2024} + i // {per_year}) ELSE 2024 END" if years else "2024"
+
+    hospital = f"CASE WHEN {new_hospitals} AND i >= {reference_rows} THEN 900000 + i ELSE i % {per_year} END"
+    key = drift_cases.SPINE_KEY_SQL.format(hospital=hospital, year=year)
 
     def missing(name: str) -> str:
         return "NULL::VARCHAR" if name == "f_cat" else "NULL::DOUBLE"
 
     columns = [
-        f"CASE WHEN i >= {reference_rows} THEN {missing(name) if name in null_in_newest else drift_cases.column_sql(name, name in shifted)} "
-        f"ELSE {missing(name) if name in null_before_newest else drift_cases.column_sql(name, False)} END AS {name}"
+        f"CASE WHEN i >= {reference_rows} THEN {missing(name) if name in null_in_newest else drift_cases.column_sql(name, name in shifted, number=numbers[1])} "
+        f"ELSE {missing(name) if name in null_before_newest else drift_cases.column_sql(name, False, number=numbers[0])} END AS {name}"
         for name in FEATURES
     ]
-    projection = f"'k' || i::VARCHAR AS spine_key, {year} AS window_year, (hash('label' || i::VARCHAR) % 1000) / 500.0 AS label_value, {', '.join(columns)}"
+    projection = f"{key} AS spine_key, {year} AS window_year, (hash('label' || i::VARCHAR) % 1000) / 500.0 AS label_value, {', '.join(columns)}"
     matrix = folder / "matrix.parquet"
     duckdb.sql("SELECT range AS i FROM range(?)", params=[reference_rows + current_rows]).project(projection).write_parquet(str(matrix))
     manifest = {"hai_type": hai_type, "population": population} | ({} if newest is None else {"newest_window_year": newest})
@@ -175,6 +182,41 @@ def excludes_a_feature_without_reference_values(folder: Path) -> Problems:
         problems.append("the Evidently report holds the excluded feature")
     if projects_of(workspace) != {"m2 Elastic Net HAI_1 CLABSI": [RUN]}:
         problems.append(f"the workspace holds {projects_of(workspace)}")
+    return problems
+
+
+def report_of_a_saved_snapshot(snapshot: Path) -> str:
+    """The HTML that another process builds from the saved snapshot, as the Evidently UI does. It has none of this project's modules."""
+    code = "import sys; from evidently.legacy.suite.base_suite import Snapshot; print(Snapshot.load(sys.argv[1]).as_report().get_html())"
+    done = run_command(EVIDENTLY_PROGRAM, ["-I", "-c", code, str(snapshot)], cwd=snapshot.parent, timeout=drift_cases.TIMEOUT)
+    return done.stdout if done.returncode == 0 else f"exit {done.returncode}: {done.stderr[-400:]}"
+
+
+def the_report_shows_the_verdict_of_the_record(folder: Path) -> Problems:
+    """The report and the UI snapshot give one dataset verdict, the record's: a very small change that the test alone rejects is no drift in any of them. Both
+    name the measure of the size that decided."""
+    problems, evidently = [], drift_cases.need_evidently()
+    two_values, distance = "(i % 2) * 2.0::DOUBLE", "Wasserstein distance (normed)"
+    for name, numbers, drifted, measure in (
+        ("small", (two_values, f"{two_values} + 0.05"), 0, distance),
+        ("large", (two_values, f"{two_values} + 0.3"), len(NUMERIC), distance),
+        ("one_value", ("3.0", "3.0 + i % 2"), len(NUMERIC), drift_cases.CHANGED_ROWS),
+    ):
+        paths = baseline_in(folder, name, features=NUMERIC, numbers=numbers)
+        code, text, out, _ = run_live(folder / name, paths, evidently=evidently)
+        if code != 0:
+            return [f"{name}: exit {code}: {text[:400]}"]
+        record = drift_cases.read_record(out)
+        if record["drifted_count"] != drifted or any(item["score"] >= item["threshold"] for item in record["features"]):
+            problems.append(f"{name}: expected that the test rejects on each feature and that {drifted} drifted, got {record['features']}")
+        verdict = "Dataset Drift is detected" if drifted else "Dataset Drift is NOT detected"
+        pages = {"report": (out / "report_HAI_1.html").read_text(), "snapshot": report_of_a_saved_snapshot(out / "snapshot_HAI_1.json")}
+        for place, page in pages.items():
+            shown = re.findall(r"Dataset Drift is (?:NOT )?detected", page)
+            if shown != [verdict]:
+                problems.append(f"{name}: the {place} shows {shown or page[:300]}, expected one time {verdict!r}")
+            if set(re.findall(r"K-S p_value, and ([a-zA-Z ()-]+?) >= 0\.1", html.unescape(page).replace("\\u003e", ">"))) != {measure}:
+                problems.append(f"{name}: the {place} does not name {measure} beside the test")
     return problems
 
 
@@ -1281,6 +1323,10 @@ def cases() -> list[tuple[str, Callable[[Path], Problems]]]:
     refusals: list[tuple[str, Callable[[Path], Problems]]] = [
         ("live_refuses_when_no_row_is_of_the_newest_year", refused("no_current_window", lambda f: write_baseline(f, current_rows=0), "2024")),
         ("live_refuses_below_the_minimum_of_100_rows", refused("too_few_current_rows", lambda f: write_baseline(f, current_rows=99), "100")),
+        (
+            "live_refuses_a_newest_year_of_other_hospitals",
+            refused("too_few_current_rows", lambda f: write_baseline(f, new_hospitals=True), "0 rows of window year 2024 from hospitals of the years before"),
+        ),
         ("live_refuses_when_no_row_is_older", refused("no_reference_rows", lambda f: write_baseline(f, years=()), "2023")),
         ("live_refuses_the_sensitivity_population", refused("population_not_monitored", lambda f: write_baseline(f, population="sensitivity"))),
         ("live_refuses_a_manifest_without_the_newest_year", refused("manifest_invalid", lambda f: write_baseline(f, newest=None), "newest_window_year")),
@@ -1303,6 +1349,7 @@ def cases() -> list[tuple[str, Callable[[Path], Problems]]]:
         ("live_names_the_missing_dependency", names_the_missing_dependency),
         ("live_splits_by_year_and_checks", splits_by_year_and_checks),
         ("live_excludes_a_feature_without_reference_values", excludes_a_feature_without_reference_values),
+        ("live_report_shows_the_verdict_of_the_record", the_report_shows_the_verdict_of_the_record),
         ("live_rerun_with_an_excluded_feature_reuses_the_bytes", a_rerun_with_an_excluded_feature_reuses_the_bytes),
         ("live_stays_below_the_share_without_a_shift", stays_below_the_share_without_a_shift),
         ("live_writes_the_record_and_html_to_the_demo_folder_only", writes_the_record_and_the_html_to_the_demo_folder_only),

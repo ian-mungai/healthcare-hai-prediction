@@ -1,11 +1,14 @@
 {
+  "categorical_size_measure": "jensenshannon",
   "categorical_test": "chisquare",
   "deadline_seconds": 600,
   "drift_share": 0.5,
   "minimum_current_rows": 100,
+  "numeric_size_measure": "wasserstein",
   "numeric_test": "ks",
-  "schema_version": 1,
+  "schema_version": 2,
   "share_boundary_inclusive": true,
+  "size_threshold": 0.1,
   "test_threshold": 0.05,
   "trigger_populations": [
     "primary"

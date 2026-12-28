@@ -17,10 +17,10 @@ files are written atomically, and a snapshot file that an interrupted write left
 
 A feature with no value in any reference row is not compared: the record lists it under ``excluded_features`` and the snapshot's metadata names it. A check
 that cannot compare is refused with exit 2 and writes nothing: a baseline with no row of the manifest's newest year, with rows newer than it, with fewer rows
-of it than the drift configuration's minimum, with no row before it or of a population that is not monitored, with a feature that has reference values and
-none in the newest year, or with no feature that has a reference value. Exit 3 means that Evidently is missing. Each sink of
-``record_sinks`` gets the record once, when it is first computed. The drift task passes none: its metrics hold the latest scheduled checks, so a live check
-is read in the Evidently UI and in its S3 folder.
+of it, from hospitals of the earlier years, than the drift configuration's minimum, with no row before it or of a population that is not monitored, with a
+feature that has reference values and none in the newest year, or with no feature that has a reference value. Exit 3 means that Evidently is missing. Each
+sink of ``record_sinks`` gets the record once, when it is first computed. The drift task passes none: its metrics hold the latest scheduled checks, so a
+live check is read in the Evidently UI and in its S3 folder.
 """
 
 from __future__ import annotations
@@ -73,11 +73,6 @@ class Plan:
     current: Any
 
 
-def count_of(rows: Any) -> int:
-    counted = rows.aggregate("count(*)").fetchone()
-    return int(counted[0]) if counted else 0
-
-
 def maximum_year(rows: Any) -> int | None:
     found = rows.aggregate(f"max({YEAR})").fetchone()
     return None if not found or found[0] is None else int(found[0])
@@ -100,14 +95,16 @@ def split_plan(arguments: Namespace) -> Plan:
     if data_newest is None or data_newest < newest:
         raise CheckError("no_current_window", f"the baseline has no row of window year {newest}, so there is no current window to compare")
     current, reference = matrix.filter(f"{YEAR} = {newest}"), matrix.filter(f"{YEAR} < {newest}")
-    rows = count_of(current)
-    if rows < config["minimum_current_rows"]:
-        raise CheckError(
-            "too_few_current_rows", f"the baseline has {rows} rows of window year {newest} and the drift configuration needs {config['minimum_current_rows']}"
-        )
     reference_newest = maximum_year(reference)
     if reference_newest is None:
         raise CheckError("no_reference_rows", f"the baseline has no row of window year {newest - 1} or earlier, so there is no reference to compare with")
+    _, rows, _ = drift_check.rows_of_reference_hospitals(reference, current)
+    if rows < config["minimum_current_rows"]:
+        raise CheckError(
+            "too_few_current_rows",
+            f"the baseline has {rows} rows of window year {newest} from hospitals of the years before it and the drift configuration needs "
+            f"{config['minimum_current_rows']}",
+        )
     return Plan(config, config_sha, manifest, newest, reference_newest, reference, current)
 
 

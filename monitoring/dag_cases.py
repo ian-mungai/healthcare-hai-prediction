@@ -206,10 +206,10 @@ def record(
     excluded: tuple[str, ...] = (),
     legacy: bool = False,
 ) -> dict[str, Any]:
-    """A drift record in the shape the drift task writes now (schema version 2, with ``excluded_features``); ``legacy`` is the version 1 shape of a run
+    """A drift record in the shape the drift task writes now (schema version 3); ``legacy`` is the version 1 shape of a run
     stored before the field existed."""
     found = {
-        "schema_version": 1 if legacy else 2,
+        "schema_version": 1 if legacy else 3,
         "kind": "drift_record",
         "run_id": run,
         "hai_type": hai_type,
@@ -889,8 +889,8 @@ def the_bucket_client_makes_one_bounded_try(folder: Path) -> Problems:
 
 
 def replays_a_legacy_record(folder: Path) -> Problems:
-    """A run stored by the drift task before ``excluded_features`` existed (schema version 1) is read again by ``decide`` as it always was: the decision is the
-    gate's, and no notice names an exclusion."""
+    """A run stored by the drift task before the hospital rule (schema version 2) or before ``excluded_features`` existed (version 1) is read again by
+    ``decide`` as it always was: the decision is the gate's, and no notice names an exclusion."""
     lines: list[str] = []
 
     class Capture(logging.Handler):
@@ -904,7 +904,7 @@ def replays_a_legacy_record(folder: Path) -> Problems:
         logger.addHandler(handler)
         logger.setLevel(logging.INFO)
         try:
-            quiet = decide(module, bucket_with([record("HAI_1", legacy=True), record("HAI_2", legacy=True, triggered=True)]))
+            quiet = decide(module, bucket_with([record("HAI_1", legacy=True), record("HAI_2", triggered=True) | {"schema_version": 2}]))
         finally:
             logger.removeHandler(handler)
             logger.setLevel(previous)
@@ -1906,12 +1906,12 @@ def cases() -> list[tuple[str, Callable[[Path], Problems]]]:
             "dag_refuses_a_current_record_without_its_excluded_features",
             refuses("excluded features", lambda: bucket_with([{key: value for key, value in record("HAI_1").items() if key != "excluded_features"}])),
         ),
-        ("dag_replays_a_legacy_record_without_the_field", replays_a_legacy_record),
+        ("dag_replays_records_of_the_earlier_versions", replays_a_legacy_record),
         (
             "dag_refuses_a_legacy_record_with_a_malformed_field",
             refuses("excluded features", lambda: bucket_with([record("HAI_1", legacy=True) | {"excluded_features": "c142"}])),
         ),
-        ("dag_refuses_an_unknown_schema_version", refuses("schema version", lambda: bucket_with([record("HAI_1") | {"schema_version": 3}]))),
+        ("dag_refuses_an_unknown_schema_version", refuses("schema version", lambda: bucket_with([record("HAI_1") | {"schema_version": 4}]))),
         ("dag_reads_the_native_fixture_records", reads_the_native_fixture_records),
         ("dag_replays_the_native_fixture_in_its_legacy_shape", replays_the_native_fixture_in_its_legacy_shape),
         (

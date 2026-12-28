@@ -2,16 +2,21 @@
 
 ``python -m monitoring.drift_check --reference-matrix P --reference-manifest P --current-matrix P --current-manifest P --features P --run-id ID --out DIR``
 reads two Parquet matrices (the Production run's DVC baseline and the latest features), the manifests that name their HAI type and population, and the
-JSON list of the model's feature columns. The current rows are those of a window year after the baseline's ``newest_window_year``. The check refuses mixed
-HAI types and mixed populations, skips (and never triggers) for a population that is not monitored, with no newer window or with too few current rows, and
-otherwise runs Evidently's dataset drift report on the compared features. A listed feature with no value in any reference row is not compared: the model cannot
-have learned it (training drops a feature that is missing in more than half the rows), so the record names it under ``excluded_features`` with the reason
+JSON list of the model's feature columns. The current rows are those of a window year after the baseline's ``newest_window_year`` whose hospital (the CCN in
+``spine_key``) is in the baseline. A model learns only from hospitals with a published result, so a comparison with every hospital would report the difference
+between two groups of hospitals as drift. The record counts the hospitals that were left out. The check refuses mixed HAI types and mixed populations, skips
+(and never triggers) for a population that is not monitored, with no newer window or with too few current rows of the baseline's hospitals, and otherwise
+runs Evidently's dataset drift report on the compared features. A listed feature with no value in any reference row is not compared: the model cannot have
+learned it (training drops a feature that is missing in more than half the rows), so the record names it under ``excluded_features`` with the reason
 ``all_missing_in_reference``. A number that is not finite (NaN or infinity) is no value. A feature that has reference values and none in the current window is
 refused by name (``feature_all_missing``), and a list with nothing left to compare is refused (``no_comparable_feature``). ``feature_count``, ``drifted_count``
 and ``drift_share`` count the compared features only.
+
+A feature drifted when its test rejects and the size of its change reaches the configured size (``monitoring.evidently_report``).
 Retraining is triggered when the share of drifted features reaches the configured share. The record ``drift_<HAI type>.json`` in ``--out`` is written
-atomically and holds no clock value, so a rerun on the same inputs writes the same bytes. It is schema version 2, which requires ``excluded_features``; a
-record of version 1 (stored before the field existed) lacks it and is only read, never written.
+atomically and holds no clock value, so a rerun on the same inputs writes the same bytes. It is schema version 3,
+which holds the size of each change and the count of the hospitals left out. Stored records of version 2 lack both and those of version 1 also lack
+``excluded_features``: they are only read, never written.
 
 Exit codes: 0 record written (checked or skipped), 2 an input is refused (the message names the failure and the column or file), 3 a package is missing.
 Run it from the repository root as a module, in an environment with DuckDB and, for a real report, Evidently.
@@ -46,6 +51,7 @@ NUMERIC_TYPES = ("TINYINT", "SMALLINT", "INTEGER", "BIGINT", "FLOAT", "DOUBLE", 
 CATEGORICAL_TYPES = ("VARCHAR", "BOOLEAN")
 ALL_MISSING_IN_REFERENCE = "all_missing_in_reference"
 YEAR = "window_year"
+SPINE_KEY = "spine_key"  # <CCN>:<window year>
 HAI_TYPES = tuple(f"HAI_{index}" for index in range(1, 7))
 # The refusals that come from the data of one infection type. The drift task (monitoring.aws_run) writes them as that type's record and goes on. Any other
 # refusal is a fault of the task and ends its phase. The first group says that the Production baseline is absent or damaged (one that could not be read is a
@@ -188,15 +194,34 @@ def feature_kinds(reference: DuckDBPyRelation, current: DuckDBPyRelation, featur
     return kinds
 
 
+def count_of(rows: DuckDBPyRelation) -> int:
+    counted = rows.aggregate("count(*)").fetchone()
+    return int(counted[0]) if counted else 0
+
+
 def window_of(matrix: DuckDBPyRelation, newest: int | None) -> tuple[DuckDBPyRelation, int, list[int]]:
     """Return the rows after the baseline's newest window year (all rows when it is None), their count and their window years."""
     if YEAR not in matrix.columns:
         raise CheckError("column_missing", f"{YEAR} is not a column of the matrix")
     rows = matrix if newest is None else matrix.filter(f"{YEAR} > {int(newest)}")
-    counted = rows.aggregate("count(*)").fetchone()
-    count = int(counted[0]) if counted else 0
+    count = count_of(rows)
     years = [int(row[0]) for row in rows.project(YEAR).distinct().order(YEAR).fetchall()] if count else []
     return rows, count, years
+
+
+def hospitals_of(rows: DuckDBPyRelation, name: str) -> DuckDBPyRelation:
+    """The distinct hospitals (CCN) of the rows as one column ``ccn`` of a relation called ``name``."""
+    if SPINE_KEY not in rows.columns:
+        raise CheckError("column_missing", f"{SPINE_KEY} is not a column of the matrix")
+    return rows.project(f"split_part({SPINE_KEY}, ':', 1) AS ccn").distinct().set_alias(name)
+
+
+def rows_of_reference_hospitals(reference: DuckDBPyRelation, window: DuckDBPyRelation) -> tuple[DuckDBPyRelation, int, int]:
+    """Return the window's rows whose hospital is in the reference, their count and the count of the other hospitals."""
+    known = hospitals_of(reference, "known")
+    others = hospitals_of(window, "held").join(known, "held.ccn = known.ccn", how="anti")
+    rows = window.set_alias("held").join(known, f"split_part(held.{SPINE_KEY}, ':', 1) = known.ccn", how="semi")
+    return rows, count_of(rows), count_of(others)
 
 
 def present_in(rows: DuckDBPyRelation, features: list[str]) -> dict[str, bool]:
@@ -244,7 +269,7 @@ def write_record(out: Path, record: dict[str, Any]) -> Path:
 def empty_record(run_id: str, hai_type: str, config_sha: str) -> dict[str, Any]:
     """The record of a type for which nothing was compared, before its status, its reason and its inputs are filled in."""
     return {
-        "schema_version": 2,
+        "schema_version": 3,
         "kind": "drift_record",
         "run_id": run_id,
         "hai_type": hai_type,
@@ -281,15 +306,16 @@ def build_record(arguments: argparse.Namespace, on_report: Callable[[Any], None]
     newest = reference_manifest["newest_window_year"]
     reference, current = open_matrix(arguments.reference_matrix, "reference"), open_matrix(arguments.current_matrix, "current")
     _, reference_rows, _ = window_of(reference, None)
-    window, current_rows, years = window_of(current, newest)
+    window, window_rows, years = window_of(current, newest)
+    window, current_rows, left_out = rows_of_reference_hospitals(reference, window)
     record = empty_record(arguments.run_id, reference_manifest["hai_type"], config_sha) | {
         "population": reference_manifest["population"],
         "reference": {"matrix_sha256": sha256_of(arguments.reference_matrix), "newest_window_year": newest, "rows": reference_rows},
-        "current": {"matrix_sha256": sha256_of(arguments.current_matrix), "rows": current_rows, "window_years": years},
+        "current": {"matrix_sha256": sha256_of(arguments.current_matrix), "rows": current_rows, "hospitals_left_out": left_out, "window_years": years},
     }
     if record["population"] not in config["trigger_populations"]:
         record["skip_reason"] = "population_not_monitored"
-    elif current_rows == 0:
+    elif window_rows == 0:
         record["skip_reason"] = "no_new_window"
     elif current_rows < config["minimum_current_rows"]:
         record["skip_reason"] = "too_few_current_rows"
@@ -299,7 +325,7 @@ def build_record(arguments: argparse.Namespace, on_report: Callable[[Any], None]
         kinds = feature_kinds(reference, current, compared)
         try:
             evidently_report.ensure()
-            frames = [rows.project(", ".join(quote(name) for name in compared)).df() for rows in (reference, window)]
+            frames = [rows.project(", ".join(quote(name) for name in compared)).df() for rows in (reference, window.order(SPINE_KEY))]
             version, found = evidently_report.run(
                 frames[0],
                 frames[1],

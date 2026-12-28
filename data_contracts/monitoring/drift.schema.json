@@ -2,6 +2,9 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
+    "categorical_size_measure": {
+      "const": "jensenshannon"
+    },
     "categorical_test": {
       "const": "chisquare"
     },
@@ -17,14 +20,20 @@
       "minimum": 2,
       "type": "integer"
     },
+    "numeric_size_measure": {
+      "const": "wasserstein"
+    },
     "numeric_test": {
       "const": "ks"
     },
     "schema_version": {
-      "const": 1
+      "const": 2
     },
     "share_boundary_inclusive": {
       "const": true
+    },
+    "size_threshold": {
+      "const": 0.1
     },
     "test_threshold": {
       "const": 0.05
@@ -44,7 +53,10 @@
     "test_threshold",
     "minimum_current_rows",
     "trigger_populations",
-    "deadline_seconds"
+    "deadline_seconds",
+    "numeric_size_measure",
+    "categorical_size_measure",
+    "size_threshold"
   ],
   "type": "object"
 }

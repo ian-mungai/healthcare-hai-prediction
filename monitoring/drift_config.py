@@ -1,9 +1,9 @@
 """Read and check the tracked drift configuration.
 
 ``python -m monitoring.drift_config --check [--config PATH]`` validates the file against ``data_contracts/monitoring/drift.schema.json`` and exits 0, or exits 1
-and names the file and the key that is wrong. The schema pins the decision's values (drift share 0.5, the Kolmogorov-Smirnov and chi-square tests, p below 0.05,
-only the primary population triggers), so changing one of them needs a change to the decision and to the schema in the same commit. Run it from the repository
-root as a module.
+and names the file and the key that is wrong. The schema pins the decision's values (drift share 0.5, the Kolmogorov-Smirnov and chi-square tests at 0.05,
+the Wasserstein and Jensen-Shannon distances at 0.1, only the primary population triggers), so changing one of them needs a change to the decision and to
+the schema in the same commit. Run it from the repository root as a module.
 """
 
 from __future__ import annotations

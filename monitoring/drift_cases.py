@@ -34,6 +34,7 @@ TIMEOUT = 600
 RUN_ID = "drift_elastic_net_0a1b2c3d"
 NUMERIC = ("f_num_a", "f_num_b", "f_num_c", "f_num_d")
 FEATURES = (*NUMERIC, "f_cat")
+SPINE_KEY_SQL = "printf('%06d:%d', {hospital}, {year})"  # <CCN>:<window year>, as the feature store writes it
 Problems = list[str]
 
 
@@ -43,11 +44,18 @@ class Blocked(Exception):
 
 @dataclass
 class Fixture:
-    """The knobs of one synthetic pair of matrices."""
+    """The knobs of one synthetic pair of matrices. Row ``i`` of each side is hospital ``i``, so the current rows are hospitals of the reference. The
+    ``other_rows`` are more current rows, of hospitals that the reference does not hold, whose values lie far off. ``draw`` names another random draw of the
+    current values, and ``shift_sd`` moves every current number by that many standard deviations. ``numbers`` is the SQL of every numeric feature on the
+    reference side and on the current side, in place of the uniform draw."""
 
     shifted: tuple[str, ...] = ()
     reference_rows: int = 1500
     current_rows: int = 1200
+    other_rows: int = 0
+    draw: str = ""
+    shift_sd: float = 0.0
+    numbers: tuple[str, str] | None = None
     reference_newest_year: int = 2021
     current_year: int = 2022
     population: str = "primary"
@@ -68,12 +76,19 @@ class Fixture:
     extra: dict[str, Any] = field(default_factory=dict)
 
 
-def column_sql(name: str, shifted: bool) -> str:
+CHANGED_ROWS = "share of changed rows"  # the measure of the size when the reference of a number holds one value only
+UNIFORM_SD = 12**-0.5  # the standard deviation of a uniform draw between 0 and 1
+
+
+def column_sql(name: str, shifted: bool, draw: str = "", shift_sd: float = 0.0, number: str = "") -> str:
+    if number and name != "f_cat":
+        return number
+    drawn = f"hash('{name}{draw}' || i::VARCHAR)"
     if name == "f_cat":
-        draw = f"hash('{name}' || i::VARCHAR)"
-        return f"CASE WHEN {draw} % 10 < 8 THEN 'x' ELSE 'y' END" if shifted else f"(['x', 'y', 'z'])[({draw} % 3)::BIGINT + 1]"
-    unit = f"(hash('{name}' || i::VARCHAR) % 1000000) / 1000000.0"
-    return f"{unit} + 0.5" if shifted else unit
+        return f"CASE WHEN {drawn} % 10 < 8 THEN 'x' ELSE 'y' END" if shifted else f"(['x', 'y', 'z'])[({drawn} % 3)::BIGINT + 1]"
+    unit = f"({drawn} % 1000000) / 1000000.0"
+    moved = 0.5 if shifted else shift_sd * UNIFORM_SD
+    return f"{unit} + {moved}" if moved else unit
 
 
 def write_matrix(
@@ -86,21 +101,28 @@ def write_matrix(
     numeric_cat: bool = False,
     mostly_null: str | None = None,
     nan: tuple[str, ...] = (),
+    other_rows: int = 0,
+    draw: str = "",
+    shift_sd: float = 0.0,
+    number: str = "",
 ) -> None:
     columns = []
     for name in FEATURES:
         if name == drop:
             continue
-        expression = ("NULL::VARCHAR" if name == "f_cat" else "NULL::DOUBLE") if name in null else column_sql(name, name in shifted)
+        expression = ("NULL::VARCHAR" if name == "f_cat" else "NULL::DOUBLE") if name in null else column_sql(name, name in shifted, draw, shift_sd, number)
         if name in nan:
             expression = "'NaN'::DOUBLE"
         if name == mostly_null:
             expression = f"CASE WHEN i % 10 = 0 THEN {expression} ELSE NULL END"
         if numeric_cat and name == "f_cat":
             expression = "(hash('f_cat' || i::VARCHAR) % 3)::DOUBLE"
+        if other_rows:
+            expression = f"CASE WHEN i < {rows} THEN {expression} ELSE {"'w'" if name == 'f_cat' else '9.0'} END"
         columns.append(f"{expression} AS {name}")
-    projection = f"'k' || i::VARCHAR AS spine_key, {year_of} AS window_year, (hash('label' || i::VARCHAR) % 1000) / 500.0 AS label_value, {', '.join(columns)}"
-    duckdb.sql("SELECT range AS i FROM range(?)", params=[rows]).project(projection).write_parquet(str(path))
+    key = SPINE_KEY_SQL.format(hospital=f"CASE WHEN i < {rows} THEN i ELSE 900000 + i END", year=year_of)
+    projection = f"{key} AS spine_key, {year_of} AS window_year, (hash('label' || i::VARCHAR) % 1000) / 500.0 AS label_value, {', '.join(columns)}"
+    duckdb.sql("SELECT range AS i FROM range(?)", params=[rows + other_rows]).project(projection).write_parquet(str(path))
 
 
 def corrupt(path: Path, mode: str) -> None:
@@ -122,6 +144,7 @@ def write_inputs(folder: Path, fixture: Fixture) -> dict[str, Path]:
         fixture.drop_from_reference,
         mostly_null=fixture.mostly_null_in_reference,
         nan=fixture.nan_in_reference,
+        number=fixture.numbers[0] if fixture.numbers else "",
     )
     write_matrix(
         current,
@@ -132,6 +155,10 @@ def write_inputs(folder: Path, fixture: Fixture) -> dict[str, Path]:
         fixture.drop_from_current,
         fixture.cat_as_number_in_current,
         nan=fixture.nan_in_current,
+        other_rows=fixture.other_rows,
+        draw=fixture.draw,
+        shift_sd=fixture.shift_sd,
+        number=fixture.numbers[1] if fixture.numbers else "",
     )
     for path, mode in ((reference, fixture.corrupt_reference), (current, fixture.corrupt_current)):
         if mode:
@@ -148,14 +175,22 @@ def write_inputs(folder: Path, fixture: Fixture) -> dict[str, Path]:
     return paths
 
 
-def run_check(folder: Path, fixture: Fixture, *, evidently: bool = False, config: Path | None = None, out: Path | None = None) -> tuple[int, str, Path]:
-    """Write the fixture, start the check on it and return its exit code, text and output folder."""
+def run_check(
+    folder: Path, fixture: Fixture, *, evidently: bool = False, config: Path | None = None, out: Path | None = None, hash_seed: str = "random"
+) -> tuple[int, str, Path]:
+    """Write the fixture, start the check on it and return its exit code, text and output folder. ``hash_seed`` is Python's seed for the hash of a text."""
     paths = write_inputs(folder, fixture)
     out = out or folder / "out"
     arguments = [f"--{name}={path}" for name, path in paths.items()] + [f"--run-id={RUN_ID}", f"--out={out}"]
     if config is not None:
         arguments.append(f"--config={config}")
-    done = run_command(EVIDENTLY_PROGRAM if evidently else PYTHON, ["-m", "monitoring.drift_check", *arguments], cwd=ROOT, timeout=TIMEOUT)
+    done = run_command(
+        EVIDENTLY_PROGRAM if evidently else PYTHON,
+        ["-m", "monitoring.drift_check", *arguments],
+        cwd=ROOT,
+        env=os.environ | {"PYTHONHASHSEED": hash_seed},
+        timeout=TIMEOUT,
+    )
     return done.returncode, done.stdout + done.stderr, out
 
 
@@ -183,8 +218,8 @@ def skipped(reason: str, fixture: Fixture) -> Callable[[Path], Problems]:
             return [f"exit {code}: {text[:300]}"]
         record = read_record(out)
         problems = schema_problems(record)
-        if record["schema_version"] != 2:
-            problems.append(f"the record is schema version {record['schema_version']}, the writer's is 2")
+        if record["schema_version"] != 3:
+            problems.append(f"the record is schema version {record['schema_version']}, the writer's is 3")
         if record["status"] != "skipped" or record["skip_reason"] != reason:
             problems.append(f"expected a skipped record with reason {reason}, got {record['status']} {record['skip_reason']}")
         if record["triggered"]:
@@ -271,8 +306,8 @@ def checked(fixture: Fixture, expect_triggered: bool, expect_drifted: int | None
             return [f"exit {code}: {text[:400]}"]
         record = read_record(out)
         problems = schema_problems(record)
-        if record["schema_version"] != 2:
-            problems.append(f"the record is schema version {record['schema_version']}, the writer's is 2")
+        if record["schema_version"] != 3:
+            problems.append(f"the record is schema version {record['schema_version']}, the writer's is 3")
         if record["status"] != "checked":
             problems.append(f"status {record['status']}")
         if record["triggered"] is not expect_triggered:
@@ -290,22 +325,84 @@ def checked(fixture: Fixture, expect_triggered: bool, expect_drifted: int | None
             problems.append(f"excluded_features is {record['excluded_features']}, expected {expected_excluded}")
         if record["drift_share"] is not None and record["drifted_count"] != round(record["drift_share"] * record["feature_count"]):
             problems.append(f"the drift share {record['drift_share']} is not drifted_count over feature_count")
+        for item in record["features"]:
+            if item["drifted"] is not (item["score"] < item["threshold"] and item["size"] >= item["size_threshold"]):
+                problems.append(f"the numbers of {item['name']} do not give its drift flag: {item}")
         return problems
 
     return case
 
 
 def tests_are_the_decided_ones(folder: Path) -> Problems:
-    """Above 1000 reference rows Evidently's own choice is Wasserstein or Jensen-Shannon, so the configured tests must be named explicitly."""
+    """Evidently's own choice depends on the row count, so the configured test and the configured measure of the size must be named explicitly."""
     code, text, out = run_check(folder, Fixture(shifted=FEATURES), evidently=need_evidently())
     if code != 0:
         return [f"exit {code}: {text[:400]}"]
     problems = []
     for item in read_record(out)["features"]:
-        expected, threshold = ("K-S p_value", 0.05) if item["column_type"] == "numerical" else ("chi-square p_value", 0.05)
-        if item["test"] != expected or item["threshold"] != threshold:
-            problems.append(f"{item['name']} used {item['test']} at {item['threshold']}, expected {expected} at {threshold}")
+        numerical = item["column_type"] == "numerical"
+        expected = ("K-S p_value", 0.05, "Wasserstein distance (normed)", 0.1) if numerical else ("chi-square p_value", 0.05, "Jensen-Shannon distance", 0.1)
+        used = (item["test"], item["threshold"], item["size_measure"], item["size_threshold"])
+        if used != expected:
+            problems.append(f"{item['name']} used {used}, expected {expected}")
     return problems
+
+
+def one_result_alone_is_no_drift(fixture: Fixture, alone: str, at_least: int) -> Callable[[Path], Problems]:
+    """At least ``at_least`` features reach their limit in the ``alone`` result (``test`` or ``size``) and none in both: nothing drifted. With that result
+    alone, this fixture would train."""
+
+    def case(folder: Path) -> Problems:
+        problems = checked(fixture, False, 0)(folder)
+        features = read_record(folder / "out")["features"] if not problems else []
+        reached = {
+            "test": sum(item["score"] < item["threshold"] for item in features),
+            "size": sum(item["size"] >= item["size_threshold"] for item in features),
+        }
+        return problems or ([] if reached[alone] >= at_least else [f"the fixture does not separate the results: {reached}, expected {at_least} of {alone}"])
+
+    return case
+
+
+def drifts_with_the_size(fixture: Fixture, triggered: bool, size: float, measure: str = "Wasserstein distance (normed)") -> Callable[[Path], Problems]:
+    """Every numeric feature gets the same values, so all of them drift or none does, and each one's recorded size is ``size`` of ``measure``."""
+
+    def case(folder: Path) -> Problems:
+        problems = checked(fixture, triggered, len(NUMERIC) if triggered else 0)(folder)
+        sizes = {(item["size"], item["size_measure"]) for item in read_record(folder / "out")["features"]} if not problems else set()
+        return problems + [
+            f"the recorded size is {found} {named}, expected {size} {measure}" for found, named in sizes if abs(found - size) > 1e-9 or named != measure
+        ]
+
+    return case
+
+
+def compares_the_reference_hospitals(fixture: Fixture, expect_triggered: bool) -> Callable[[Path], Problems]:
+    """The current window also holds hospitals that the model was not trained on, with far values. The record compares the others and counts those left out."""
+
+    def case(folder: Path) -> Problems:
+        problems = checked(fixture, expect_triggered, len(fixture.features) if expect_triggered else 0)(folder)
+        if problems:
+            return problems
+        current = read_record(folder / "out")["current"]
+        held = (current["rows"], current["hospitals_left_out"])
+        return [] if held == (fixture.current_rows, fixture.other_rows) else [f"the record compared and left out {held}"]
+
+    return case
+
+
+def other_hospitals_do_not_reach_the_minimum(current_rows: int) -> Callable[[Path], Problems]:
+    """The minimum of 100 rows counts the hospitals the model was trained on. A new window without any of them is still a new window."""
+
+    def case(folder: Path) -> Problems:
+        problems = skipped("too_few_current_rows", Fixture(current_rows=current_rows, other_rows=500))(folder)
+        if problems:
+            return problems
+        current = read_record(folder / "out")["current"]
+        held = (current["rows"], current["hospitals_left_out"], current["window_years"])
+        return [] if held == (current_rows, 500, [2022]) else [f"the record holds {held}"]
+
+    return case
 
 
 def rerun_is_identical(folder: Path) -> Problems:
@@ -318,15 +415,19 @@ def rerun_with_an_excluded_feature_is_identical(folder: Path) -> Problems:
 
 
 def rerun_with(folder: Path, fixture: Fixture) -> Problems:
+    """The order of a set of texts follows Python's hash seed. Added up in that order, the categories of f_cat give other last digits of its size with seed 1
+    than with seed 2 (and, when Evidently gets the texts themselves, than with seed 3)."""
     evidently = need_evidently()
-    code, text, out = run_check(folder, fixture, evidently=evidently)
+    code, text, out = run_check(folder, fixture, evidently=evidently, hash_seed="1")
     if code != 0:
         return [f"exit {code}: {text[:400]}"]
     first = (out / "drift_HAI_1.json").read_bytes()
-    code, text, _ = run_check(folder, fixture, evidently=evidently, out=out)
-    problems = [] if code == 0 else [f"the rerun exited {code}: {text[:300]}"]
-    if (out / "drift_HAI_1.json").read_bytes() != first:
-        problems.append("a rerun on the same inputs changed the record")
+    problems = []
+    for seed in ("2", "3"):
+        code, text, _ = run_check(folder, fixture, evidently=evidently, out=out, hash_seed=seed)
+        problems += [] if code == 0 else [f"the rerun with seed {seed} exited {code}: {text[:300]}"]
+        if (out / "drift_HAI_1.json").read_bytes() != first:
+            problems.append(f"a rerun on the same inputs with seed {seed} changed the record")
     if sorted(path.name for path in out.iterdir()) != ["drift_HAI_1.json"]:
         problems.append(f"the output folder holds more than the record: {sorted(path.name for path in out.iterdir())}")
     return problems
@@ -402,11 +503,23 @@ def readers_name_a_refused_type(folder: Path) -> Problems:
     return problems
 
 
+def two_values(high: float, shift: float) -> Fixture:
+    """A reference of half 0 and half ``high`` (its standard deviation is half of ``high``), and a current side that is ``shift`` higher."""
+    return Fixture(numbers=(f"(i % 2) * {high:.9f}::DOUBLE", f"(i % 2) * {high:.9f}::DOUBLE + {shift:.9f}::DOUBLE"), features=NUMERIC)
+
+
+def infinite(number: str) -> str:
+    """The SQL ``number`` with an infinity in every fourth row and no missing value."""
+    return f"CASE WHEN i % 4 = 0 THEN 'Infinity'::DOUBLE ELSE {number} END"
+
+
 def cases() -> list[tuple[str, Callable[[Path], Problems]]]:
     return [
         ("skips_when_no_window_is_newer", skipped("no_new_window", Fixture(current_year=2021, shifted=FEATURES))),
         ("skips_when_current_rows_are_too_few", skipped("too_few_current_rows", Fixture(current_rows=10, shifted=FEATURES))),
         ("skips_just_below_the_minimum_of_100_rows", skipped("too_few_current_rows", Fixture(current_rows=99, shifted=FEATURES))),
+        ("skips_when_other_hospitals_fill_the_window", other_hospitals_do_not_reach_the_minimum(99)),
+        ("skips_when_no_current_hospital_is_in_the_reference", other_hospitals_do_not_reach_the_minimum(0)),
         (
             "skips_the_sensitivity_population",
             skipped("population_not_monitored", Fixture(population="sensitivity", current_population="sensitivity", shifted=FEATURES)),
@@ -439,6 +552,38 @@ def cases() -> list[tuple[str, Callable[[Path], Problems]]]:
         ("stays_quiet_without_drift", checked(Fixture(), False, 0)),
         ("triggers_at_exactly_half", checked(Fixture(shifted=NUMERIC[:2], features=NUMERIC), True, 2)),
         ("checks_at_exactly_the_minimum_of_100_rows", checked(Fixture(current_rows=100, shifted=FEATURES), True, len(FEATURES))),
+        (
+            "stays_quiet_without_a_change_at_100_rows",
+            one_result_alone_is_no_drift(Fixture(reference_rows=15000, current_rows=100, draw="s1", features=NUMERIC), "size", 2),
+        ),
+        (
+            "stays_quiet_on_a_very_small_change_at_3000_rows",
+            one_result_alone_is_no_drift(Fixture(reference_rows=15000, current_rows=3000, draw="s3", shift_sd=0.05, features=NUMERIC), "test", 2),
+        ),
+        (
+            "triggers_on_a_clear_change_at_3000_rows",
+            checked(Fixture(reference_rows=15000, current_rows=3000, draw="s0", shift_sd=0.3, features=NUMERIC), True, len(NUMERIC)),
+        ),
+        ("triggers_on_a_clear_change_of_a_very_small_number", drifts_with_the_size(two_values(0.00002, 0.00005), True, 5.0)),
+        ("stays_quiet_on_a_small_change_of_two_values", drifts_with_the_size(two_values(2.0, 0.05), False, 0.05)),
+        ("stays_quiet_just_below_the_size", drifts_with_the_size(two_values(2.0, 0.0999996), False, 0.0999996)),
+        ("triggers_just_above_the_size", drifts_with_the_size(two_values(2.0, 0.1000004), True, 0.1000004)),
+        ("stays_quiet_when_one_value_stays", drifts_with_the_size(Fixture(numbers=("3.0", "3.0"), features=NUMERIC), False, 0.0, CHANGED_ROWS)),
+        ("triggers_when_one_value_becomes_another", drifts_with_the_size(Fixture(numbers=("3.0", "3.5"), features=NUMERIC), True, 1.0, CHANGED_ROWS)),
+        (
+            "triggers_when_a_quarter_leaves_the_one_value",
+            drifts_with_the_size(Fixture(numbers=("3.0", "CASE WHEN i % 4 = 0 THEN 4.0 ELSE 3.0 END"), features=NUMERIC), True, 0.25, CHANGED_ROWS),
+        ),
+        (
+            "an_infinity_beside_the_one_value_is_no_value",
+            drifts_with_the_size(Fixture(numbers=("3.0", infinite("3.0")), features=NUMERIC), False, 0.0, CHANGED_ROWS),
+        ),
+        (
+            "an_infinity_of_the_reference_is_no_value",
+            drifts_with_the_size(Fixture(numbers=(infinite("i % 4"), "i % 3 + 1.3"), features=NUMERIC), True, 0.3 / (2 / 3) ** 0.5),
+        ),
+        ("stays_quiet_when_only_other_hospitals_differ", compares_the_reference_hospitals(Fixture(other_rows=800), False)),
+        ("triggers_when_the_reference_hospitals_change", compares_the_reference_hospitals(Fixture(other_rows=800, shifted=FEATURES), True)),
         ("stays_quiet_below_half", checked(Fixture(shifted=NUMERIC[:1], features=NUMERIC), False, 1)),
         (
             "excludes_a_feature_missing_in_every_reference_row",
@@ -464,7 +609,7 @@ def cases() -> list[tuple[str, Callable[[Path], Problems]]]:
         ("excluded_feature_is_not_a_type_check", excluded_feature_is_not_a_type_check),
         ("a_feature_the_list_leaves_out_does_not_appear", a_feature_the_list_leaves_out_does_not_appear),
         ("skipped_record_excludes_nothing", skipped_record_excludes_nothing),
-        ("uses_the_decided_tests_above_1000_rows", tests_are_the_decided_ones),
+        ("uses_the_decided_tests_and_measures", tests_are_the_decided_ones),
         ("rerun_changes_nothing", rerun_is_identical),
         ("rerun_with_an_excluded_feature_changes_nothing", rerun_with_an_excluded_feature_is_identical),
         ("record_names_its_inputs", record_names_its_inputs),

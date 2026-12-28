@@ -103,7 +103,7 @@
       }
     }
   ],
-  "description": "The record the drift check writes now (schema version 2). Version 1 records, stored before excluded_features existed, lack that field; readers accept them and the writer never produces them. A refused record stands for a type that could not be judged: it names the refusal in skip_reason, holds no comparison and triggers nothing.",
+  "description": "The record the drift check writes now (schema version 3). A feature drifted when its test rejects (score against threshold) and the size of its change reaches size_threshold. For a number the size is the Wasserstein distance over the reference's standard deviation, or the share of changed rows when the reference holds one value only, and size_measure names which. The current rows are those of hospitals that the reference holds, and hospitals_left_out counts the other hospitals of the window. Version 2 records, stored before the size of a change and the hospital rule existed, lack those fields, and version 1 records also lack excluded_features. Readers accept both and the writer never produces them. A refused record stands for a type that could not be judged: it names the refusal in skip_reason, holds no comparison and triggers nothing.",
   "properties": {
     "config_sha256": {
       "pattern": "^[0-9a-f]{64}$",
@@ -112,6 +112,10 @@
     "current": {
       "additionalProperties": false,
       "properties": {
+        "hospitals_left_out": {
+          "minimum": 0,
+          "type": "integer"
+        },
         "matrix_sha256": {
           "pattern": "^[0-9a-f]{64}$",
           "type": "string"
@@ -130,6 +134,7 @@
       "required": [
         "matrix_sha256",
         "rows",
+        "hospitals_left_out",
         "window_years"
       ],
       "type": [
@@ -200,6 +205,17 @@
           "score": {
             "type": "number"
           },
+          "size": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "size_measure": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "size_threshold": {
+            "type": "number"
+          },
           "test": {
             "minLength": 1,
             "type": "string"
@@ -214,6 +230,9 @@
           "test",
           "threshold",
           "score",
+          "size_measure",
+          "size_threshold",
+          "size",
           "drifted"
         ],
         "type": "object"
@@ -264,7 +283,7 @@
       "type": "string"
     },
     "schema_version": {
-      "const": 2
+      "const": 3
     },
     "skip_reason": {
       "enum": [

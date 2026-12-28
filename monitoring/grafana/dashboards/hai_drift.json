@@ -71,7 +71,7 @@
       "id": 3,
       "type": "timeseries",
       "title": "Features that drifted, by model and HAI type",
-      "description": "Count in the latest check. A refused type has no line here. That means it was not compared, not that there is no drift.",
+      "description": "Count in the latest check. A feature drifted when its test rejects chance and the change is large enough. A refused type has no line here. That means it was not compared, not that there is no drift.",
       "datasource": {
         "type": "prometheus",
         "uid": "hai_prometheus"
@@ -137,7 +137,7 @@
       "id": 5,
       "type": "timeseries",
       "title": "Current rows, by model and HAI type",
-      "description": "Rows in the current window. A refused type has no line here. That means it was not compared, not that there is no drift.",
+      "description": "Rows of the current window from hospitals that the model was trained on. The other hospitals are not compared. A refused type has no line here. That means it was not compared, not that there is no drift.",
       "datasource": {
         "type": "prometheus",
         "uid": "hai_prometheus"
@@ -170,7 +170,7 @@
       "id": 6,
       "type": "timeseries",
       "title": "Status of the latest check, by model and HAI type",
-      "description": "Checked: the features were compared. Skipped: no new window or too few current rows. Refused, shown as error: the baseline is absent or damaged, or the features cannot be compared. The drift record holds the reason. Training can also start without drift: when a type has no Production model of this model, when its feature schema changed, or when another model of the training group (m1 OLS baseline, m2 Elastic Net, m4 Gradient boosting, m6 Fixed effects) has a type to train.",
+      "description": "Checked: the features were compared. Skipped: no new window or too few current rows from hospitals that the model was trained on. Refused, shown as error: the baseline is absent or damaged, or the features cannot be compared. The drift record holds the reason. Training can also start without drift: when a type has no Production model of this model, when its feature schema changed, or when another model of the training group (m1 OLS baseline, m2 Elastic Net, m4 Gradient boosting, m6 Fixed effects) has a type to train.",
       "datasource": {
         "type": "prometheus",
         "uid": "hai_prometheus"
