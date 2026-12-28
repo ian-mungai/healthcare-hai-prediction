@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +31,7 @@ from tests.test_bronze_completion_records import (
     UNIT_B,
     Lake,
     capture,
+    list_raw,
     pointer,
     refused,
     write_completion,
@@ -45,8 +47,9 @@ NAMES = ["hospitals", "hospital_notes"]
 
 
 @pytest.fixture(autouse=True)
-def data_key_of_the_task(monkeypatch: pytest.MonkeyPatch) -> None:
+def task_settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("DATA_KEY_ARN", SYNTHETIC_DATA_KEY)
+    list_raw(tmp_path, COLLECTION)
 
 
 def table_map(tmp_path: Path) -> dict[str, Any]:
@@ -56,7 +59,7 @@ def table_map(tmp_path: Path) -> dict[str, Any]:
     ]
     path = tmp_path / "tables.json"
     path.write_text(json.dumps({"version": 1, "namespace": "bronze", "tables": tables}))
-    return bronze.load_table_map(path)
+    return bronze.load_table_map(path) | {bronze.RAW_READ.stem: [COLLECTION]}  # a case loads the map with the raw read off and turns it on later
 
 
 def with_notes(files: list[tuple[str, str, bytes]]) -> list[tuple[str, str, bytes]]:
@@ -77,10 +80,24 @@ def step(
     chosen: tuple[str, ...] = tuple(NAMES),
 ) -> tuple[list[dict], list[dict], list[dict]]:
     """One bronze run as the entry point makes it: discovery with the published history, the metadata build and the successor check."""
+    inputs, unselected = discover_after(lake, tables, previous, retired, chosen)
+    rows = bronze_metadata.build(list(chosen), inputs, unselected, previous, NAMES, leaving=leaving)
+    bronze_metadata.validate_successor(previous, rows, leaving)
+    return inputs, unselected, rows
+
+
+def discover_after(
+    lake: bronze.Storage,
+    tables: dict[str, Any],
+    previous: list[dict[str, Any]],
+    retired: bronze.RetiredObjects | None = None,
+    chosen: tuple[str, ...] = tuple(NAMES),
+) -> tuple[list[dict], list[dict]]:
+    """The discovery of a load, which knows the published history."""
     keys = {(row["table_name"], row["sha256"]): row["_object_key"] for row in previous if row["kind"] == "object"}
     observed = {(row["table_name"], row["sha256"]): row["observation_id"] for row in previous if row["kind"] == "object"}
     retired_before = {row["observation_id"]: row["retirement_record_json"] for row in previous if row["kind"] == "observation" and row["retired"]}
-    inputs, unselected = bronze.discover(
+    return bronze.discover(
         lake,
         BUCKET,
         tables,
@@ -92,9 +109,6 @@ def step(
         retired_before=retired_before,
         previous_observations=[row for row in previous if row["kind"] == "observation"],
     )
-    rows = bronze_metadata.build(list(chosen), inputs, unselected, previous, NAMES, leaving=leaving)
-    bronze_metadata.validate_successor(previous, rows, leaving)
-    return inputs, unselected, rows
 
 
 class Published:
@@ -785,7 +799,7 @@ def test_the_care_compare_generator_skips_the_unrecorded_manifest_report_and_wri
     genuine = capture(lake, root="raw/", snapshot="CA__retry", files=files, collection=collection)
     write_completion(lake, genuine, UNIT_A, OLD)
     orphan = capture(lake, root="raw/", snapshot="CA__orphan", files=files, collection=collection)
-    tables = config(tmp_path, collection=collection)
+    tables = config(tmp_path, collection=collection) | {bronze.RAW_READ.stem: [collection]}
     table_map_path = tmp_path / "table_map.json"
     table_map_path.write_text(json.dumps({"version": 1, "namespace": "bronze", "tables": tables["tables"]}))
     monkeypatch.setenv("HAI_READ_RAW_ROOT", "true")
@@ -1308,7 +1322,7 @@ def granted_prefixes(tables: dict[str, Any]) -> tuple[str, ...]:
     """The prefixes the bronze role may list: each mapped collection at each read root and the record folders (infra/iam/bronze_writer.tf)."""
     collections = {table["collection"] for table in tables["tables"]}
     return (
-        *(prefix for collection in sorted(collections) for prefix in bronze.source_roots(collection, ("", "raw/"))),
+        *(prefix for collection in sorted(collections) for prefix in bronze.source_roots(tables, collection, ("", "raw/"))),
         *(f"raw/{f}" for f in bronze.RECORD_FOLDERS),
     )
 
@@ -1472,3 +1486,168 @@ def test_a_stage_that_leaves_out_an_empty_table_lists_each_prefix_once(monkeypat
     check(result["skipped_count"] == 1 and len(store.puts) == 3, "the stage leaves out the empty table and writes its three objects")
     check(seen == [f"{COLLECTION}/"], f"the collection is listed once: {seen}")
     check(len(world.lake.listed) == len(set(world.lake.listed)), f"each prefix is listed once: {world.lake.listed}")
+
+
+def object_key_of(snapshot: str, name: str) -> str:
+    return hashlib.sha256(f"{snapshot}\x00{json.dumps([name])}".encode()).hexdigest()[:32]
+
+
+def test_a_load_that_prefers_the_published_copy_of_the_same_bytes_agrees_with_the_inventory_of_the_stage(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The stage knows no published keys, so it picks the copy whose key sorts first; the load keeps the published one."""
+    world = Published(tmp_path, monkeypatch, [("data", "data.csv", ROWS_OLD)])
+    published = data_inputs(world.inputs)[0]["object_key"]
+    earlier = next(snapshot for snapshot in (f"CA__{number}" for number in range(64)) if object_key_of(snapshot, "data.csv") < published)
+    twin = capture(world.lake, root="raw/", snapshot=earlier, files=with_notes([("data", "data.csv", ROWS_OLD)]))
+    write_completion(world.lake, twin, UNIT_A, NEW)
+    write_stale(world.lake, UNIT_B, "bronze_aaaaaaaa", NEW, [pointer(item, OLD, "") for item in world.old["objects"]])
+    monkeypatch.setenv("HAI_READ_RAW_ROOT", "true")
+    inventory = bronze_pin.read_inventory(bronze_pin.inventory_bytes(bronze_pin.build_inventory(world.lake, BUCKET, world.tables, NAMES)))
+    root, copy = world.old["objects"][0], twin["objects"][0]
+    check([row[1] for row in inventory["objects"] if row[0] == "hospitals"] == [copy["key"]], f"the stage picks the other copy: {inventory['objects']}")
+    pinned = bronze_pin.PinnedStorage(world.lake, inventory)
+    check(root["key"] not in {key for key, _ in pinned.list_current(BUCKET, "")}, "no listing answers from the pinned copies")
+    inputs, unselected = discover_after(pinned, world.tables, world.first)
+    check([item["key"] for item in data_inputs(inputs)] == [root["key"]], "the load keeps the published copy")
+    excluded = [item["copy"] for item in unselected if item.get("identical_copy") and item["copy"]["key"] == copy["key"]]
+    check([item.get("freshness") for item in excluded] == ["current"], f"the copy the load leaves out keeps the label of its record: {excluded}")
+    bronze_pin.verify_replay(inventory, inputs)
+    pinned.download(BUCKET, root["key"], root["version_id"], tmp_path / "published_copy")
+    check((tmp_path / "published_copy").read_bytes() == ROWS_OLD, "the pinned storage serves the published copy")
+    unpinned = {**inventory, "copies": [row for row in inventory["copies"] if row[1] != root["key"]]}
+    data, notes = data_inputs(inputs)[0], next(item for item in inputs if item["table"] == "hospital_notes")
+    for label, listing, found in (
+        ("an unpinned version", unpinned, inputs),
+        ("a copy with another version ID", inventory, [{**data, "version_id": "v-other"}, notes]),
+        ("other content", inventory, [{**data, "sha256": "0" * 64}, notes]),
+        ("another length", inventory, [{**data, "byte_count": data["byte_count"] + 1}, notes]),
+        ("a missing file", inventory, [notes]),
+        ("the same content twice", inventory, [data, notes, data]),
+    ):
+        check(refused(partial(bronze_pin.verify_replay, listing, found), "differs from the pinned source inventory"), label)
+    for bad in ([root["key"]], [["hospitals", root["key"], root["version_id"]]], [["hospitals", "", root["version_id"], root["sha256"], 8]]):
+        check(refused(partial(bronze_pin.read_inventory, bronze_pin.inventory_bytes({**inventory, "copies": bad})), "inventory"), f"{bad}")
+    for name in ("objects", "copies"):
+        for version in ("", None, 7, ["v"], {"v": 1}):
+            changed = bronze_pin.inventory_bytes({**inventory, name: [["hospitals", root["key"], version, root["sha256"], 8]]})
+            check(refused(partial(bronze_pin.read_inventory, changed), "needs a key and an object version"), f"{name} with the version {version!r}")
+
+
+def test_a_replay_that_swaps_the_files_of_two_tables_with_equal_contents_is_refused(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("HAI_READ_RAW_ROOT", "true")
+    monkeypatch.setattr(bootstrap_supersession, "PREDECESSORS", tmp_path / "absent_map.json")
+    lake, tables = Lake(), table_map(tmp_path)
+    stored = capture(lake, root="raw/", snapshot="CA__new", files=[("data", "data.csv", ROWS_OLD), ("dictionary", "notes.csv", ROWS_OLD)])
+    write_completion(lake, stored, UNIT_A, NEW)
+    inventory = bronze_pin.build_inventory(lake, BUCKET, tables, NAMES)
+    inputs, _ = bronze.discover(bronze_pin.PinnedStorage(lake, inventory), BUCKET, tables, NAMES)
+    bronze_pin.verify_replay(inventory, inputs)
+    swapped = [{**item, "table": other["table"]} for item, other in zip(inputs, reversed(inputs), strict=True)]
+    check(refused(partial(bronze_pin.verify_replay, inventory, swapped), "differs from the pinned source inventory"), "each table keeps its own file")
+
+
+# The SHA-256 of the inventory that the code before the raw read list (commit 07278effb) writes for the lake below.
+GOLDEN_INVENTORY = "776c4cd57ca022a4cb22986007c002ff88d800b7b0088be9dc347ed890321272"
+
+
+@pytest.mark.parametrize("switch", ["false", "true"], ids=["raw read off", "raw read on for no collection"])
+def test_without_a_listed_collection_the_inventory_is_byte_equal_to_the_one_before_the_list_and_a_single_document_still_replays(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, switch: str
+) -> None:
+    """A document of a single-document manifest has an identical copy that only its own manifest names: the listing of the collection lacks it."""
+    monkeypatch.setenv("HAI_READ_RAW_ROOT", switch)
+    lake, tables = Lake(), table_map(tmp_path) | {bronze.RAW_READ.stem: []}
+    inventory = bronze_pin.build_inventory(document_with_a_hidden_copy(lake, monkeypatch), BUCKET, tables, NAMES)
+    check(content_digest(bronze_pin.inventory_bytes(inventory)) == GOLDEN_INVENTORY, f"the inventory changed: {inventory}")
+    inputs, _ = bronze.discover(bronze_pin.PinnedStorage(lake, inventory), BUCKET, tables, NAMES)
+    bronze_pin.verify_replay(inventory, inputs)
+
+
+def document_with_a_hidden_copy(lake: Lake, monkeypatch: pytest.MonkeyPatch) -> Lake:
+    holder = capture(lake, root="", snapshot="CA__holder", files=with_notes([("data", "data.csv", ROWS_OLD)]))
+    notes = holder["objects"][1]
+    body = {"source_id": "CA", "role": "dictionary", "sha256": notes["sha256"], "byte_count": notes["byte_count"]}
+    lake.objects.pop((holder["manifest"]["key"], holder["manifest"]["version_id"]))
+    lake.put(f"{COLLECTION}/manifests/capture_id=CA__single/ca/manifest.json", json.dumps(body).encode())
+    first = object_key_of("CA__single", "notes.csv")
+    later = next(snapshot for snapshot in (f"CA__{number}" for number in range(64)) if object_key_of(snapshot, "more_notes.csv") > first)
+    twin = capture(lake, root="", snapshot=later, files=[("data", "data.csv", ROWS_NEW), ("dictionary", "more_notes.csv", NOTES_OLD)])
+    hidden, inner = twin["objects"][1]["key"], lake.list_current
+    monkeypatch.setattr(lake, "list_current", lambda bucket, prefix: [row for row in inner(bucket, prefix) if row[0] != hidden])
+    return lake
+
+
+def test_with_the_raw_read_on_a_stage_leaves_out_a_table_without_a_file_and_the_load_still_refuses_to_drop_a_published_one(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    world = Published(tmp_path, monkeypatch, [("data", "data.csv", ROWS_OLD)])
+    world.replace(SHARED_FILES, retrieved=OLD)
+    unused = {**world.tables["tables"][0], "table": "hospital_unused", "member_pattern": r"absent\.csv$"}
+    config = {**world.tables, "tables": [*world.tables["tables"], unused]}
+    store = stage_entry(world, monkeypatch, config)
+    monkeypatch.setattr(bronze, "RETIRED", tmp_path / "no_retired.json")
+    result = bronze_run.stage_run(tmp_path, BUCKET, "bronze_cccccccc")
+    check(result["skipped_count"] == 1, f"the stage leaves the table without a file out: {result}")
+    staged = {put["Key"].rsplit("/", 1)[1]: put["Body"] for put in store.puts}
+    inventory = bronze_pin.read_inventory(staged[bronze_run.INVENTORY_FILE])
+    check(inventory["tables"] == sorted(NAMES) and json.loads(staged[bronze_run.REQUEST_FILE])["skipped_tables"] == ["hospital_unused"], "by name")
+    bronze_pin.require_objects(inventory)
+    pinned = bronze_pin.PinnedStorage(world.lake, inventory)
+    bronze.check_unsourced(pinned, BUCKET, config, NAMES, ["hospital_unused"], world.first)
+    inputs, _, _ = step(pinned, config, world.first)
+    bronze_pin.verify_replay(inventory, inputs)
+    check(
+        refused(lambda: bronze.check_unsourced(pinned, BUCKET, config, NAMES[:1], NAMES[1:], world.first), NAMES[1], "has published observations"),
+        "a published table is never left out",
+    )
+    check(
+        refused(lambda: bronze_pin.require_objects({**inventory, "tables": [*inventory["tables"], "hospital_unused"]}), "hospital_unused", "no objects"),
+        "a requested table without a file stops at the pin",
+    )
+
+
+def test_with_the_raw_read_on_the_stage_refuses_to_leave_out_a_table_whose_files_a_newer_record_replaced(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    world = Published(tmp_path, monkeypatch, [("data", "data.csv", ROWS_OLD)])
+    world.replace(SHARED_FILES, retrieved=OLD)
+    newer = capture(world.lake, root="raw/", snapshot="CA__newer", files=[("data", "data.csv", ROWS_LEGACY)])
+    write_completion(world.lake, newer, UNIT_A, NEW)
+    install(monkeypatch, tmp_path, [])
+    world.lake.objects = {identity: data for identity, data in world.lake.objects.items() if identity[0].startswith("raw/")}
+    store = stage_entry(world, monkeypatch, world.tables)
+    monkeypatch.setattr(bronze, "RETIRED", tmp_path / "no_retired.json")
+    check(
+        refused(lambda: bronze_run.stage_run(tmp_path, BUCKET, "bronze_cccccccc"), "hospital_notes", "rejected, retired or superseded observations"),
+        "its observations belong in the generation",
+    )
+    check(store.puts == [], "nothing is staged")
+
+
+@pytest.mark.parametrize("partial_run", [True, False], ids=["a partial request names the empty table", "the empty table is requested"])
+def test_the_owner_inventory_reads_the_list_of_the_code_it_stages_and_names_an_empty_table_of_a_listed_collection(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, partial_run: bool
+) -> None:
+    world = Published(tmp_path, monkeypatch, [("data", "data.csv", ROWS_OLD)])
+    new = world.replace(SHARED_FILES, retrieved=OLD)
+    unused = {**world.tables["tables"][0], "table": "hospital_unused", "member_pattern": r"absent\.csv$"}
+    code, elsewhere = tmp_path / "code", tmp_path / "elsewhere"
+    for folder, listed in ((code, [COLLECTION]), (elsewhere, [])):
+        (folder / "config/lakehouse").mkdir(parents=True)
+        list_raw(folder / "config/lakehouse", *listed)
+    tables = json.loads((tmp_path / "tables.json").read_text())
+    (code / bronze.TABLE_MAP).write_text(json.dumps({**tables, "tables": [*tables["tables"], unused]}))
+    monkeypatch.setattr(bronze_run, "owner_storage", lambda: world.lake)
+    monkeypatch.chdir(elsewhere)
+    names = NAMES if partial_run else [*NAMES, "hospital_unused"]
+    arguments = ["inventory", "--run", "bronze_cccccccc", "--code", str(code), "--bucket", BUCKET, "--tables", ",".join(names), "--target", "real"]
+    status = bronze_run.main([*arguments, "--out", str(tmp_path / "owner")])
+    if not partial_run:
+        check(status != 0 and not (tmp_path / "owner").exists(), "a requested table without a file is not staged")
+        return
+    check(status == 0, "the owner stages the run")
+    inventory = json.loads((tmp_path / "owner" / bronze_run.INVENTORY_FILE).read_bytes())
+    check({row[1] for row in inventory["objects"]} == {item["key"] for item in new["objects"]}, f"the listed collection reads raw/: {inventory['objects']}")
+    request = json.loads((tmp_path / "owner" / bronze_run.REQUEST_FILE).read_bytes())
+    check(request["skipped_tables"] == ["hospital_unused"], f"the other table without a file is named: {request}")

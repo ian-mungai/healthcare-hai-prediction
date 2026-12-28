@@ -439,6 +439,7 @@ def worker_import_closure(subject: ModuleType, journal: ModuleType, out: Path) -
         "config/lakehouse/bronze_silver_readers.json",
         "config/lakehouse/bronze_tables.json",
         "config/lakehouse/person_policies.json",
+        "config/lakehouse/raw_read_collections.json",
         "config/lakehouse/removed_tables.json",
         "config/lakehouse/retired_objects.json",
     }

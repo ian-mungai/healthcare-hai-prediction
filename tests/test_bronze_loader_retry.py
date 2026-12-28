@@ -19,7 +19,7 @@ from typing import Any
 
 import pytest
 
-from scripts.lakehouse import bronze, bronze_metadata, bronze_pin, dictionary, session
+from scripts.lakehouse import bronze, bronze_metadata, bronze_pin, dictionary, period_receipts, session
 from tests import test_bronze_completion_records as f
 from tests import test_pin_tables as sql
 from tests.support import check
@@ -35,6 +35,7 @@ def harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> types.SimpleName
     ``state`` holds the published metadata rows, ``writes`` and ``loads`` what each run wrote and loaded, ``stamped`` the load generation each run gives
     the copies it writes or counts."""
     monkeypatch.setenv("HAI_READ_RAW_ROOT", "true")
+    f.list_raw(tmp_path, f.COLLECTION)
     lake = f.Lake()
     first, _, previous = f.first_then_second(lake, tmp_path)
     f.write_completion(lake, first, f.UNIT_A, f.NEW, run=f.REVERTED)
@@ -186,6 +187,40 @@ def test_an_identical_retry_of_a_reversion_run_makes_no_write_and_no_data_load(t
     check({row["load_generation"] for row in rows} == {case.stamped[2]} and case.stamped[2] != load, "the metadata names the new load generation")
     check(case.backfilled == [sorted(f.BOTH)] * 3, f"every run, an unchanged retry too, counts the loaded copies of the whole map: {case.backfilled}")
     check(len(set(case.stamped)) == 3, f"every attempt has a load generation of its own: {case.stamped}")
+
+
+# --- a table of a listed collection without a file: a requested one stops the load, one the stage left out does not ---
+
+
+@pytest.mark.parametrize("pinned", [True, False], ids=["with an inventory", "without an inventory"])
+def test_a_newer_record_that_leaves_a_requested_table_without_a_file_stops_the_load_and_the_hand_tools(
+    pinned: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = harness(tmp_path, monkeypatch)
+    case.pinned["on"] = pinned
+    status, error = case.run()
+    check(status == 0, error)
+    published = copy.deepcopy(case.state["rows"])
+    case.writes.clear()
+    case.loads.clear()
+    f.write_completion(case.lake, f.capture(case.lake, root="raw/", snapshot="CA__third", files=[("data", "data.csv", f.ROWS_OLD)]), f.UNIT_A, f.LATER)
+    status, error = case.run()
+    refusal = "hospital_notes: no completion or stale record names an object this table loads"
+    check(status == 1 and refusal in error, f"the load retires every observation of the table: {status} {error}")
+    check(case.writes == [] and case.loads == [] and case.state["rows"] == published, f"nothing is written: {case.writes}")
+    monkeypatch.setattr(period_receipts, "source", lambda: (case.lake, f.BUCKET, case.config, bronze.RetiredObjects()))
+    check(f.refused(lambda: period_receipts.loaded(f.BOTH, []), refusal), "a hand tool that reads the loaded files stops too")
+
+
+@pytest.mark.parametrize("pinned", [True, False], ids=["with an inventory", "without an inventory"])
+def test_a_table_without_a_file_that_the_stage_left_out_does_not_stop_the_load(pinned: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    case = harness(tmp_path, monkeypatch)
+    case.pinned["on"] = pinned
+    case.config["tables"].append({**case.config["tables"][0], "table": "hospital_unused", "member_pattern": r"absent\.csv$"})
+    status, error = case.run(unsourced=("hospital_unused",))
+    check(status == 0 and case.loads == [2], f"the load passes: {status} {error}")
+    status, error = case.run(tables=[*f.BOTH, "hospital_unused"])
+    check(status == 1 and "hospital_unused: no completion or stale record" in error, f"a request that names it stops: {status} {error}")
 
 
 # --- a repair that fails after its data and copies is refused by silver, the content digest unchanged ---

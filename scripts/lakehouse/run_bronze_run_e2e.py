@@ -1073,7 +1073,7 @@ def case_the_stage_phase_writes_the_inputs_the_chain_then_runs_on(case: Case) ->
     wanted = sorted([*tables, *(f"bronze_dictionary.{name}" for name in tables)])
     require(mirror["status"] == "ok" and sorted(registered) == wanted, f"the real hook did not register the loaded tables and their dictionaries: {mirror}")
     require(
-        mirror["tables"]["empty_data"] == bronze_mirror.left_out_outcome(bronze_source_history.evidence_roots()),
+        mirror["tables"]["empty_data"] == bronze_mirror.left_out_outcome(bronze_source_history.evidence_roots({}, "org_c/set_three")),
         f"the hook did not leave the stage's skipped table out like the register: {mirror}",
     )
     require(notice_record["notice"] == "sent" and f"lakehouse/bronze_runs/{RUN}/carried_over_notice.json" not in STORAGE[0].client.puts, f"{notice_record}")
@@ -1609,12 +1609,12 @@ def case_a_raw_only_capture_is_refused_by_name(case: Case) -> None:
 def case_the_raw_location_is_one_function_and_stays_off(case: Case) -> None:
     """The raw prefix is read only after the redownload route lands. Until then every place that lists a collection asks one function for its roots, which names
     the bucket root alone. A raw-only capture is refused. Adding the raw root to that one function finds the capture, and the inventory records its raw key."""
-    require(bronze.source_roots("org_c/set_three") == ("org_c/set_three/",), f"the default roots are {bronze.source_roots('org_c/set_three')}")
+    require(bronze.source_roots({}, "org_c/set_three") == ("org_c/set_three/",), f"the default roots are {bronze.source_roots({}, 'org_c/set_three')}")
     store(case.storage, "raw/org_c/set_three", "empty", "snap_raw", b"id,value\n1,r\n")
     require(case.phase("pin", tables="empty_data", extra=["--dry-run"]) != 0 and "no objects" in case.err, "the default must not read raw")
     case.err = ""
 
-    def both(collection: str) -> tuple[str, ...]:
+    def both(config: dict[str, Any], collection: str, roots: tuple[str, ...] | None = None) -> tuple[str, ...]:
         return (f"{collection}/", f"raw/{collection}/")
 
     case.shas = None

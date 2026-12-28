@@ -17,7 +17,7 @@ from botocore.exceptions import ClientError
 from scripts.lakehouse import bronze, bronze_source_history, glue_mirror
 from scripts.lakehouse import run_glue_mirror_e2e as stand_in
 from tests.support import check
-from tests.test_bronze_glue_hook_unsourced import TABLE, run_hook, table_map
+from tests.test_bronze_glue_hook_unsourced import HCAI, TABLE, run_hook, table_map
 
 
 def granted_patterns(raw_root_enabled: bool) -> list[str]:
@@ -78,7 +78,7 @@ def test_the_hook_lists_only_the_prefixes_of_the_roots_its_task_holds_and_leaves
 def test_with_the_raw_root_on_the_hook_lists_both_roots_inside_the_grant(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HAI_READ_RAW_ROOT", "true")
     client = IamClient(granted_patterns(True))
-    report = run_hook(stand_in.FakeGlue(), bronze.S3Storage.from_client(client), [TABLE])
+    report = run_hook(stand_in.FakeGlue(), bronze.S3Storage.from_client(client), [TABLE], listed=(HCAI,))
     check(client.refused == [] and report["status"] == "ok", f"{client.refused} {report.get('reason')}")
     check(any(prefix.startswith("raw/") for prefix in client.lists), f"raw was not listed: {client.lists}")
 

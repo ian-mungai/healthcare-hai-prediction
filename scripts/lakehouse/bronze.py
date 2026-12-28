@@ -15,15 +15,16 @@ lineage back to the manifest and the stored file; ``bronze.column_map`` records 
 variable label, beside its column. After the counts pass, each loaded table's dictionary in ``bronze_dictionary`` is
 rebuilt (``scripts/lakehouse/dictionary.py``). Only S3 and the committed table map are read, so a clean checkout can
 rebuild bronze. A table may declare how its CSV is laid out (delimiter, byte-order mark, label row, preamble, unnamed
-headers) and narrow its files by capture with a snapshot pattern. While the raw read capability is on (``HAI_READ_RAW_ROOT=true``), the completion and
-stale records of the ingestion units choose what loads (``scripts/lakehouse/unit_records.py``). Every earlier capture stays a retired observation, an object no
-record names stops its table, and an object the newest record names that an earlier generation retired loads again as a new observation bound to the
-run ID of a reversion record (any other record that names it stops its table); the old observation stays retired. A stale record that points at anything
-but the unit's newest completion record's objects stops its table. Bronze never matches an object between the bucket root and ``raw/`` by name, with one
-exception: a bucket-root capture that the production bootstrap replaced is retired through the completion record of its unit, where that record provides
-the same file, and stays the loaded data, labelled stale, where it does not (``scripts/lakehouse/bootstrap_supersession.py``). Unchanged bytes keep their
-canonical object key and move to the raw version through an audited retirement. A manual unit's stale record names its bucket-root capture. Failure modes:
-plans/bronze_hai_20261002/, bronze_manifest_20261002/ and bronze_county_20261002/.
+headers) and narrow its files by capture with a snapshot pattern. While the raw read capability is on (``HAI_READ_RAW_ROOT=true``), a collection that
+``config/lakehouse/raw_read_collections.json`` lists follows the ingestion records, and every other collection loads what it loads with the capability off.
+In a listed collection the completion and stale records of the ingestion units choose what loads (``scripts/lakehouse/unit_records.py``). Every earlier
+capture stays a retired observation, an object no record names stops its table, and an object the newest record names that an earlier generation retired loads
+again as a new observation bound to the run ID of a reversion record (any other record that names it stops its table); the old observation stays retired. A
+stale record that points at anything but the unit's newest completion record's objects stops its table. Bronze never matches an object between the bucket root
+and ``raw/`` by name, with one exception: a bucket-root capture that the production bootstrap replaced is retired through the completion record of its unit,
+where that record provides the same file, and stays the loaded data, labelled stale, where it does not (``scripts/lakehouse/bootstrap_supersession.py``).
+Unchanged bytes keep their canonical object key and move to the raw version through an audited retirement. A manual unit's stale record names its bucket-root
+capture. Failure modes: plans/bronze_hai_20261002/, bronze_manifest_20261002/ and bronze_county_20261002/.
 
 Recovery from a refused load: a load is refused before its first write when it would publish a table whose metadata names no load generation, which silver
 refuses to read. The refusal names each such table and why: metadata published before load generations (a legacy catalog) that this load does not restamp, a
@@ -52,7 +53,7 @@ import sys
 import tempfile
 import uuid
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from datetime import UTC, datetime
@@ -81,6 +82,8 @@ LEAVING = Path("config/lakehouse/bronze_leaving_scope.json")
 CONSUMER_COLUMNS = Path("config/lakehouse/bronze_consumer_columns.json")
 # A manifest with these fields and no objects list records one document by checksum [153].
 SINGLE_DOCUMENT = frozenset({"role", "sha256", "byte_count", "source_id"})
+# The collections that follow the ingestion records, and so also read raw/, while the raw read capability is on. Read beside the table map.
+RAW_READ = Path("config/lakehouse/raw_read_collections.json")
 DEPLOYMENT = Path("infra/deployment.auto.tfvars.json")
 # The folders under raw/ that hold the completion and stale records of each ingestion unit.
 RECORD_FOLDERS = ("ingestion_units/", "ingestion_stale/")
@@ -232,7 +235,11 @@ class Storage(Protocol):
 
 
 def load_table_map(path: Path = TABLE_MAP) -> dict[str, Any]:
-    """Read and validate the table map: each key once in an object, unique names, one selector per table and a supported format."""
+    """Read and validate the table map: each key once in an object, unique names, one selector per table and a supported format.
+
+    While the raw read capability is on, the map carries the list of raw read collections that lies beside it (``raw_read``), so a run reads the list of the
+    code its map comes from.
+    """
     # Decoded to text, as the silver pin reader and the AWS bronze wrapper do: json.loads strips a byte-order mark from bytes and refuses it in text.
     try:
         config = json.loads(path.read_text(), object_pairs_hook=unique_object, parse_constant=reject_constant)
@@ -272,6 +279,8 @@ def load_table_map(path: Path = TABLE_MAP) -> dict[str, Any]:
                 raise BronzeError(f"{table['table']}: its dictionary must name a {', '.join(DICTIONARY_FORMATS)} table in the map")
             re.compile(table["dictionary"]["file_pattern"])
             re.compile(table["dictionary"].get("section_pattern", ""))
+    if RAW_ROOT in read_roots():
+        config[RAW_READ.stem] = load_raw_read(path.with_name(RAW_READ.name), config)
     return dict(config)
 
 
@@ -310,12 +319,45 @@ def select(table: dict[str, Any], dataset_id: str, file_name: str, snapshot_id: 
     return re.search(table["member_pattern"], file_name) is not None
 
 
-def source_roots(collection: str, roots: tuple[str, ...] | None = None) -> tuple[str, ...]:
-    """The key prefixes under which a collection's captures are read, one for each read root. Raw joins the bucket root only with the raw read grant.
+def load_raw_read(path: Path, config: dict[str, Any]) -> list[str]:
+    """The collections that the list at ``path`` names. Refuses a list that is malformed, unsorted, repeats a collection or names one that the table map
+    ``config`` does not have."""
+    try:
+        listed = json.loads(path.read_text(encoding="utf-8"))
+    except OSError:
+        raise BronzeError(f"{path} cannot be read") from None
+    except ValueError:
+        raise BronzeError(f"{path} is not JSON") from None
+    if not isinstance(listed, list) or not all(isinstance(name, str) for name in listed):
+        raise BronzeError(f"{path} is not a list of collection names")
+    for before, name in itertools.pairwise(listed):
+        if name <= before:
+            raise BronzeError(f"{path}: {name} is {'listed twice' if name == before else 'out of order'}")
+    unknown = sorted(set(listed) - {table["collection"] for table in config["tables"]})
+    if unknown:
+        raise BronzeError(f"{path}: {unknown[0]} is not a collection of the table map")
+    return listed
+
+
+def raw_read(config: Mapping[str, Any]) -> frozenset[str]:
+    """The collections that follow the ingestion records in this run: none while the raw read capability is off, otherwise those the table map ``config``
+    carries (``load_table_map``). Every rule about a listed collection asks this function."""
+    if RAW_ROOT not in read_roots():
+        return frozenset()
+    if RAW_READ.stem not in config:
+        raise BronzeError(f"the raw read is on and the table map was read without {RAW_READ.name}")
+    return frozenset(config[RAW_READ.stem])
+
+
+def source_roots(config: Mapping[str, Any], collection: str, roots: tuple[str, ...] | None = None) -> tuple[str, ...]:
+    """The key prefixes under which a collection's captures are read, one for each read root. Raw joins the bucket root only for a listed collection
+    (``raw_read``).
 
     Every listing of a collection's manifests asks this function. A document is read beside its manifest, under the same root.
     """
-    return tuple(f"{root}{collection}/" for root in (read_roots() if roots is None else roots))
+    if roots is None:
+        roots = tuple(root for root in read_roots() if root != RAW_ROOT or collection in raw_read(config))
+    return tuple(f"{root}{collection}/" for root in roots)
 
 
 def single_document(storage: Storage, bucket: str, collection: str, manifest_key: str, manifest: dict[str, Any]) -> dict[str, Any]:
@@ -574,7 +616,9 @@ def discover(
 
     Objects keep the exact key and version ID they were stored with, whichever root holds them.
 
-    With the raw read capability on, the newest record of each unit chooses the loaded objects. Manifests are still listed, so the observation
+    With the raw read capability on, the newest record of each unit chooses the loaded objects of a listed collection (``raw_read``), and every other
+    collection is read as with the capability off. A table of a listed collection for which the records name no object stops the run: a newer record that
+    leaves out its file would retire everything it loaded. Manifests are still listed, so the observation
     history stays: an object only an older record names becomes a retired observation. Before any manifest is read for observations, failed attempts or
     corrections, the selection decides once whether a record admits it (``Selection.admits``). A raw manifest no record admits, such as the one a capture leaves
     when it stops before its record, adds nothing: it is reported as an unrecorded manifest by its collection and key. One that holds an observation an
@@ -585,7 +629,8 @@ def discover(
 
     Objects on the retired list are skipped and reported as retired, matched on key, version and SHA-256; every list
     entry under a discovered collection must match a manifest object [146] to [148]. Stage (``staging``) has no published history, so there an entry
-    matches when any listed manifest names its exact version and SHA-256; the load, which has the history, keeps the full rule.
+    matches when any listed manifest names its exact version and SHA-256; the load, which has the history, keeps the full rule. Stage also decides itself which
+    tables stay out of a run for lack of an object (``check_unsourced`` and ``bronze_pin.require_objects``), so there such a table does not stop discovery.
 
     A matching copy that a later manifest supersedes is returned only when an earlier generation published it (``published_observations``), so a load never
     adds an observation of a copy that was replaced before it was ever loaded. With ``count_superseded`` every matching superseded copy is returned, whatever
@@ -622,21 +667,24 @@ def discover(
             }
         return manifest_cache[prefix]
 
-    selection = None
-    if roots is None and RAW_ROOT in read_roots():
+    follows = raw_read(config) if roots is None else frozenset()
+    recorded = {collection: group for collection, group in by_collection.items() if collection in follows}
+    records = None
+    if recorded:
         from scripts.lakehouse import unit_records
 
-        selection = unit_records.select(
+        records = unit_records.select(
             storage,
             bucket,
-            {collection: [table["table"] for table in group] for collection, group in by_collection.items()},
+            {collection: [table["table"] for table in group] for collection, group in recorded.items()},
             manifests_of,
-            by_collection,
+            recorded,
             retired_before,
             published_observations,
         )
     for collection, group in sorted(by_collection.items()):
-        prefixes = source_roots(collection) if roots is None else source_roots(collection, roots)
+        selection = records if collection in recorded else None
+        prefixes = source_roots(config, collection, roots)
         named = selection.named[collection] if selection is not None else {}
         named_manifests = selection.manifests[collection] if selection is not None else {}
         unnamed: dict[str, list[str]] = {}
@@ -735,7 +783,9 @@ def discover(
         if selection is not None:
             from scripts.lakehouse import bootstrap_supersession
 
-            bootstrap_supersession.relocate(inputs, superseded_copies, canonical_keys or {}, canonical_observations or {}, published_keys)
+            # Only this collection's inputs: an unlisted collection keeps the keys it has with the capability off.
+            own = [item for item in inputs if any(item["table"] == table["table"] for table in group)]
+            bootstrap_supersession.relocate(own, superseded_copies, canonical_keys or {}, canonical_observations or {}, published_keys)
         for item, retirement, file_name, role in superseded_copies:
             copy = {**item, "retired": True, "retirement_record_json": retirement}
             unselected.append({"collection": collection, "dataset_id": item["dataset_id"], "file_name": file_name, "role": role, "retired": True, "copy": copy})
@@ -802,18 +852,22 @@ def discover(
             raise BronzeError(f"{identity[0]}: immutable canonical key {canonical_keys[identity]} is absent or retired; reviewed mapping required")
     inputs = [item for item in inputs if kept[(item["table"], item["sha256"])] is item]
     unselected.sort(key=lambda entry: (entry["collection"], entry.get("dataset_id", ""), entry.get("file_name", ""), entry.get("manifest_key", "")))
-    if selection is not None:
+    if records is not None:
         from scripts.lakehouse import bootstrap_supersession
 
         bootstrap_supersession.keep_published_keys(
-            [entry["copy"] for entry in unselected if "copy" in entry], canonical_keys, canonical_observations, published_keys
+            [entry["copy"] for entry in unselected if "copy" in entry and tables[entry["copy"]["table"]]["collection"] in recorded],
+            canonical_keys,
+            canonical_observations,
+            published_keys,
         )
-        labels = {identity: info["label"] for group_named in selection.named.values() for identity, info in group_named.items()}
         for item in [*inputs, *(entry["copy"] for entry in unselected if "copy" in entry)]:
-            identity = (item["key"], item["version_id"])
-            item.update(labels.get(identity, {}))
-        empty = sorted(table["table"] for table in chosen if not any(item["table"] == table["table"] for item in inputs))
-        if empty:
+            info = records.named.get(tables[item["table"]]["collection"], {}).get((item["key"], item["version_id"]))
+            if info is not None:
+                item.update(info["label"])
+        loaded = {item["table"] for item in inputs}
+        empty = sorted(table["table"] for group in recorded.values() for table in group if table["table"] not in loaded)
+        if empty and not staging:
             raise BronzeError(f"{empty[0]}: no completion or stale record names an object this table loads ({len(empty)} such tables)")
     return inputs, unselected
 
@@ -1782,13 +1836,13 @@ def check_unsourced(
     unsourced: list[str],
     previous: list[dict[str, Any]],
     retired: RetiredObjects | None = None,
-    staging: bool = False,
 ) -> None:
     """Refuse a table the run leaves out unless it is a table of the map, not requested, never published and has no source object in the pinned inventory.
 
     The stage leaves a table out when no object matches it. The loader reads the same manifests for the left-out tables again, so a request that drops a table
     whose manifests it holds fails here instead of publishing a generation without that table. A table that has stored objects whose observations are rejected,
-    retired or superseded has no loadable object but its observations belong in the generation, so it is never left out.
+    retired or superseded has no loadable object but its observations belong in the generation, so it is never left out. Discovery runs as in the stage: it gets
+    no published history, and a table without an object is the expected answer.
     """
     declared = {table["table"] for table in config["tables"]}
     if len(set(unsourced)) != len(unsourced):
@@ -1802,7 +1856,7 @@ def check_unsourced(
             raise BronzeError(f"{name}: has published observations, so it cannot be left out of the load")
     if not unsourced:
         return
-    found, excluded = discover(storage, bucket, config, unsourced, retired, staging=staging)
+    found, excluded = discover(storage, bucket, config, unsourced, retired, staging=True)
     if found:
         raise BronzeError(
             f"{found[0]['table']}: a source object exists for this table ({len(found)} found), so it cannot be left out of the load: "

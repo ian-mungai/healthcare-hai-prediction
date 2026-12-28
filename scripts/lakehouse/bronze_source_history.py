@@ -10,7 +10,7 @@ these names."""
 from __future__ import annotations
 
 import re
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from typing import Any
 
 from scripts.lakehouse import bronze
@@ -69,11 +69,11 @@ def payload_matches(table: dict[str, Any], key: str) -> bool:
     return re.search(table["member_pattern"], key.rsplit("/", 1)[-1]) is not None
 
 
-def evidence_roots() -> tuple[str, ...]:
-    """The roots the evidence of a role that runs the loader lists: those the loader itself reads (``bronze.read_roots``). The ``raw/`` root joins them only
-    with ``HAI_READ_RAW_ROOT=true``, which the task definition sets together with the ``raw/`` list grant (``source_raw_root_enabled``), so a role never lists
-    a root it has no grant for."""
-    return tuple(root for root in READ_ROOTS if root in bronze.read_roots())
+def evidence_roots(config: Mapping[str, Any], collection: str) -> tuple[str, ...]:
+    """The roots under which the evidence of a role that runs the loader lists a collection: those the loader itself reads (``bronze.source_roots``). The
+    ``raw/`` root joins them only for a listed collection and with ``HAI_READ_RAW_ROOT=true``, which the task definition sets together with the ``raw/`` list
+    grant (``source_raw_root_enabled``), so a role never lists a root it has no grant for."""
+    return tuple(root for root in READ_ROOTS if f"{root}{collection}/" in bronze.source_roots(config, collection))
 
 
 def source_evidence(storage: Any, bucket: str, config: dict[str, Any], tables: Collection[str], roots: tuple[str, ...] | None = None) -> frozenset[str]:
@@ -92,10 +92,9 @@ def source_evidence(storage: Any, bucket: str, config: dict[str, Any], tables: C
     table map as ``bronze.load_table_map`` returns it (it adds the roles and encodings that discovery reads): a map without the named table or its defaults
     raises ``UnsourcedError``, so a malformed map cannot pass as a refusal. A listing or read that fails raises: nothing is guessed.
 
-    ``roots`` are the read roots to list: by default those of the loader (``evidence_roots``, so the load's own hook asks no listing its role was not granted);
-    the by-hand routes run with the owner's credentials and pass ``READ_ROOTS``, both.
+    ``roots`` are the read roots to list: by default those of the loader for each collection (``evidence_roots``, so the load's own hook asks no listing its
+    role was not granted); the by-hand routes run with the owner's credentials and pass ``READ_ROOTS``, both.
     """
-    roots = evidence_roots() if roots is None else roots
     names = list(tables)
     if not names:
         return frozenset()
@@ -114,6 +113,10 @@ def source_evidence(storage: Any, bucket: str, config: dict[str, Any], tables: C
             )
     if not callable(getattr(storage, "list_history", None)):
         raise TypeError("the source reader does not list version history, so absence cannot be proved")
+    if roots is None:
+        read = {name: evidence_roots(config, by_name[name]["collection"]) for name in names}
+        groups = [[name for name in names if read[name] == group] for group in sorted(set(read.values()))]
+        return frozenset(name for group in groups for name in source_evidence(storage, bucket, config, group, read[group[0]]))
     reader = HistoryStorage(storage)
     found, excluded = bronze.discover(reader, bucket, config, names, bronze.RetiredObjects(), roots=roots, count_superseded=True)
     evidence = {item["table"] for item in found} | {entry["copy"]["table"] for entry in excluded if "copy" in entry}

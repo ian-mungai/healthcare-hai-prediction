@@ -1,0 +1,9 @@
+[
+  "cdc/social_vulnerability",
+  "census/county_adjacency",
+  "census/sahie",
+  "census/saipe",
+  "cms/provider_of_services",
+  "usda/rural_urban_commuting",
+  "usda/rural_urban_continuum"
+]

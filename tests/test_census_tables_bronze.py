@@ -141,9 +141,8 @@ def test_the_real_capture_path_feeds_bronze_discovery_under_each_read_root(monke
     result = world.run(root=root, task_keys=keys, api_request=Requests())
     check(len(result["units"]["completed"]) == 3, f"{result['units']}")
     names = [f"acs_{batch['table'].lower()}" for batch in batches]
-    inputs, unselected = bronze.discover(
-        ManifestStorage(world.bucket.objects), BUCKET, bronze.load_table_map(), names, roots=None if root == "raw/" else (root,)
-    )
+    table_map = bronze.load_table_map() | {bronze.RAW_READ.stem: ["census/acs"]}
+    inputs, unselected = bronze.discover(ManifestStorage(world.bucket.objects), BUCKET, table_map, names, roots=None if root == "raw/" else (root,))
     check(sorted({item["table"] for item in inputs}) == sorted(names), f"every table gets an input: {sorted({item['table'] for item in inputs})}")
     check(len(inputs) == 3 and not unselected, f"{len(inputs)} inputs, {len(unselected)} unselected data objects")
     check(mode.verify_records(storage(world.bucket), root) == [], "the records verify")

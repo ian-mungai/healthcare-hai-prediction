@@ -60,6 +60,30 @@ def test_the_record_has_the_keys_the_lineage_reader_demands_and_names_the_loaded
     check(document["report_sha256"] == hashlib.sha256(body).hexdigest() and document["metadata_generation"] == "7", f"{document}")
 
 
+def test_the_record_names_the_copy_the_load_kept_when_the_stage_picked_another_stored_copy_of_the_same_bytes() -> None:
+    kept = {"table": "alpha_data", "key": "a/1.csv", "version_id": "v0", "sha256": SHA, "freshness": "stale"}
+    inventory = {**INVENTORY, "copies": [["alpha_data", "a/1.csv", "v0", SHA, 10]]}
+    document = record(report={"freshness": {"current_objects": 0, "stale_objects": 1, "objects": [kept]}}, inventory=inventory)
+    objects, _ = raw_lineage.loaded_objects(document, "check.json", RUN)
+    named = [(item["table"], item["key"], item["version_id"], item["sha256"], item["byte_count"]) for item in objects]
+    check(named == [("alpha_data", "a/1.csv", "v0", SHA, 10), ("beta_data", "raw/b/2.csv", "v2", "b" * 64, 20)], f"{named}")
+
+
+def test_the_kept_copy_is_looked_up_by_its_table_and_its_content() -> None:
+    """Two tables hold the same bytes and one table holds two contents. Each object names its own copy, whatever the order of the freshness list."""
+    loaded = [
+        ["alpha_data", "a/1.csv", "v0", SHA, 10],
+        ["alpha_data", "a/2.csv", "v4", "d" * 64, 11],
+        ["beta_data", "b/1.csv", "v5", SHA, 10],
+    ]
+    kept = [dict(zip(("table", "key", "version_id", "sha256"), row[:4], strict=True)) for row in loaded]
+    inventory = {**INVENTORY, "objects": [[row[0], f"raw/{row[1]}", "v9", *row[3:]] for row in loaded], "copies": loaded}
+    for order in (kept, kept[::-1]):
+        objects, _ = raw_lineage.loaded_objects(record(report={"freshness": {"objects": order}}, inventory=inventory), "check.json", RUN)
+        named = [[item["table"], item["key"], item["version_id"], item["sha256"], item["byte_count"]] for item in objects]
+        check(named == loaded, f"{named}")
+
+
 @pytest.mark.parametrize(
     "changes",
     [

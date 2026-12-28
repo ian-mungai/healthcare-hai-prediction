@@ -624,3 +624,10 @@ def test_a_macro_file_that_only_an_installed_package_declares_is_never_replaced(
     check("refused" in err and flag in err and "this tool wrote" in err, f"{err[-600:]}")
     check(macro.read_text() == whole, "the macro file changed")
     check(not (tmp_path / "second.json").exists(), "a refused run wrote its other output")
+
+
+def test_the_registry_reads_the_same_table_map_while_the_raw_read_is_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("HAI_READ_RAW_ROOT", raising=False)
+    off = scope.load_map(TABLE_MAP)
+    monkeypatch.setenv("HAI_READ_RAW_ROOT", "true")
+    check(scope.load_map(TABLE_MAP) == off, "the list of raw read collections is no part of the map that the registry lock pins")

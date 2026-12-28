@@ -29,12 +29,13 @@ A table the load left out for lack of a source object (``--unsourced-tables``, n
 of the hook's registration by the rule ``glue_mirror register --layer bronze`` uses (``glue_mirror.omission_decision``, one function): it stays out only when
 no silver model reads it (``config/lakehouse/bronze_silver_readers.json``, derived from the dbt sources because the Spark image has no dbt), it has no
 metadata file in S3, no Glue entry and no source history under the roots passed (``bronze_source_history.source_evidence``, a delete-marked manifest
-included). The hook passes the roots the load reads (the bucket root, and ``raw/`` only with ``HAI_READ_RAW_ROOT=true``); ``register`` passes both. A table
-that stays out is reported ``left out`` with the roots checked. A table that fails any condition is required: it is registered from its committed snapshot
-when the catalog has one, and otherwise the mirror is ``failed`` and names the table and the reason (the other tables are still registered). A check that
-cannot be read fails the mirror too. Nothing is read when the mirror is off, in a test namespace or when the load left nothing out. For the bronze tables the
-hook and the register can differ only in the inputs they read, the source roots included: while the load does not read ``raw/``, history that exists only
-there keeps a table required in ``register`` and not in the hook. The register does not take the dictionaries: only the hook registers them.
+included). The hook takes the roots the load reads (the bucket root, and ``raw/`` only for a collection that ``bronze.raw_read`` names, with
+``HAI_READ_RAW_ROOT=true``); ``register`` passes both. A table that stays out is reported ``left out`` with the roots checked. A table that fails any condition
+is required: it is registered from its committed snapshot when the catalog has one, and otherwise the mirror is ``failed`` and names the table and the reason
+(the other tables are still registered). A check that cannot be read fails the mirror too. Nothing is read when the mirror is off, in a test namespace or when
+the load left nothing out. For the bronze tables the hook and the register can differ only in the inputs they read, the source roots included: while the load
+does not read ``raw/``, history that exists only there keeps a table required in ``register`` and not in the hook. The register does not take the dictionaries:
+only the hook registers them.
 
 Before the IAM grant exists, Glue refuses every call with AccessDeniedException. The mirror is then ``unavailable`` (a status of its own: the refusal is
 named, nothing that was refused is registered and nothing is reported ok). A grant can be applied for the bronze tables and not yet for the dictionaries:
@@ -198,7 +199,7 @@ def mirror_after_load(
                     raise glue_mirror.MirrorError("the table map is not available to read the source history with")
                 from scripts.lakehouse import bronze_source_history
 
-                roots = bronze_source_history.evidence_roots()
+                collections = {table["table"]: table["collection"] for table in table_map["tables"]}
                 left_out, required = glue_mirror.omission_decision(
                     list(unsourced),
                     s3=s3 if s3 is not None else getattr(history, "client", None),
@@ -209,9 +210,8 @@ def mirror_after_load(
                     storage=history,
                     table_map=table_map,
                     budget=budget,
-                    roots=roots,
                 )
-                extra.update(dict.fromkeys(left_out, left_out_outcome(roots)))
+                extra.update({name: left_out_outcome(bronze_source_history.evidence_roots(table_map, collections[name])) for name in left_out})
                 if required:
                     found, _ = budget.run(
                         "reading the committed snapshots of the required tables", read_loader or loader_snapshots, spark, namespace, sorted(required)

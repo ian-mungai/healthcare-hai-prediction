@@ -467,7 +467,8 @@ def test_an_unexpected_failure_of_the_snapshot_read_is_still_a_failed_mirror() -
     glue = FakeGlue()
     with pyspark_functions():
         report = bronze_mirror.mirror_after_load(Broken({"column_map": [71]}), "bronze", TABLES, SNAPSHOTS, RUN, source=Source(), glue=glue, config=enabled())
-    check(report["status"] == "failed" and "catalog unreachable" in report["reason"] and glue.writes() == [], f"{report}")
+    reason = "MirrorError: reading the committed snapshot of bronze.column_map failed (RuntimeError)"
+    check(report["status"] == "failed" and report["reason"] == reason and glue.writes() == [], f"{report}")
 
 
 # The generated data dictionaries (owner decision of Nov 20 2026): the same hook registers them in the ``bronze_dictionary`` Glue database, at the snapshot the

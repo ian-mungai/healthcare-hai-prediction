@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from scripts.acquisition.raw_root import RAW_ROOT
-from scripts.lakehouse.bronze import RECORD_FOLDERS, BronzeError, RetiredObjects, Storage, discover, source_roots
+from scripts.lakehouse.bronze import RECORD_FOLDERS, BronzeError, RetiredObjects, Storage, discover, raw_read, source_roots
 
 VERSION = 1
 SHA256_HEX = 64
@@ -30,19 +30,19 @@ def read_inventory(raw: bytes) -> dict[str, Any]:
     except ValueError:
         raise BronzeError("the source inventory is not JSON") from None
     shapes = {"manifests": 3, "objects": 5, "documents": 2}
+    if isinstance(inventory, dict) and "copies" in inventory:
+        shapes["copies"] = 5
     if not isinstance(inventory, dict) or inventory.get("version") != VERSION or set(inventory) != {"version", "tables", *shapes}:
-        raise BronzeError("the source inventory needs exactly version, tables, manifests, objects and documents")
+        raise BronzeError("the source inventory needs exactly version, tables, manifests, objects and documents, and may have copies")
     if not isinstance(inventory["tables"], list) or not all(isinstance(name, str) for name in inventory["tables"]):
         raise BronzeError("the source inventory tables are not a list of names")
     for name, width in shapes.items():
         rows = inventory[name]
         if not isinstance(rows, list) or any(not isinstance(row, list) or len(row) != width for row in rows):
             raise BronzeError(f"the source inventory {name} have the wrong shape")
-    if any(
-        not isinstance(row[0], str) or not isinstance(row[1], str) or not row[1]
-        for row in [*inventory["manifests"], *inventory["objects"], *inventory["documents"]]
-    ):
-        raise BronzeError("every inventory entry needs a key and an object version")
+    named = (value for name, width in shapes.items() for row in inventory[name] for value in row[: 3 if width == 5 else 2])
+    if not all(isinstance(value, str) and value for value in named):
+        raise BronzeError("every inventory entry needs a key and an object version, and an object its table")
     return inventory
 
 
@@ -86,14 +86,24 @@ class Recorder:
         self.inner.download(bucket, key, version_id, path)
 
 
+def object_row(item: dict[str, Any]) -> list[Any]:
+    """The inventory row of one stored object of a table."""
+    return [item["table"], item["key"], item["version_id"], item["sha256"], item["byte_count"]]
+
+
 def build_inventory(storage: Storage, bucket: str, config: dict[str, Any], names: list[str], retired: RetiredObjects | None = None) -> dict[str, Any]:
     """Discover the current sources of the tables once and list every manifest and object version the run may read.
 
-    A stage passes its own ``Recorder``: the wrapper here answers from it, so every stage-side discovery reads the same listings."""
+    A stage passes its own ``Recorder``: the wrapper here answers from it, so every stage-side discovery reads the same listings.
+
+    ``objects`` holds the copy this discovery picks of each content. The load may keep another stored copy of the same bytes, because it knows the published
+    keys, so ``copies`` pins the other copies of a table of a listed collection (``bronze.raw_read``), as rows of the same form. Only ``verify_replay`` and the
+    download read them: no listing answers from them. The field is absent when there is none, so without a listed collection the inventory has the same bytes as
+    before the list."""
     recorder = Recorder(storage)
-    inputs, _ = discover(recorder, bucket, config, names, retired or RetiredObjects(), staging=True)
+    inputs, unselected = discover(recorder, bucket, config, names, retired or RetiredObjects(), staging=True)
     documents = {(key, version) for key, version in recorder.listed if key.startswith(tuple(f"{RAW_ROOT}{folder}" for folder in RECORD_FOLDERS))}
-    prefixes = {prefix for table in config["tables"] for prefix in source_roots(table["collection"])}
+    prefixes = {prefix for table in config["tables"] for prefix in source_roots(config, table["collection"])}
     for (manifest_key, _), raw in list(recorder.manifests.items()):
         manifest = json.loads(raw)
         if "objects" not in manifest and "sha256" in manifest:
@@ -101,7 +111,10 @@ def build_inventory(storage: Storage, bucket: str, config: dict[str, Any], names
             for prefix in sorted(prefix for prefix in prefixes if manifest_key.startswith(f"{prefix}manifests/")):
                 listing = recorder.list_current(bucket, prefix)
                 documents |= {(key, version) for key, version in listing if f"/{manifest['sha256']}/" in key and "/manifests/" not in key}
-    objects = [[item["table"], item["key"], item["version_id"], item["sha256"], item["byte_count"]] for item in inputs]
+    objects = [object_row(item) for item in inputs]
+    listed = {table["table"] for table in config["tables"] if table["collection"] in raw_read(config)}
+    others = {tuple(object_row(entry["copy"])) for entry in unselected if entry.get("identical_copy") and entry["copy"]["table"] in listed}
+    copies = sorted(list(row) for row in others - {tuple(row) for row in objects})
     manifests = [[key, version, hashlib.sha256(raw).hexdigest()] for (key, version), raw in recorder.manifests.items()]
     return {
         "version": VERSION,
@@ -109,6 +122,7 @@ def build_inventory(storage: Storage, bucket: str, config: dict[str, Any], names
         "manifests": sorted(manifests),
         "objects": sorted(objects),
         "documents": sorted([key, version] for key, version in documents),
+        **({"copies": copies} if copies else {}),
     }
 
 
@@ -119,6 +133,7 @@ class PinnedStorage:
         self.inner = inner
         self.manifests = {(row[0], row[1]): row[2] for row in inventory["manifests"]}
         self.objects = {(row[1], row[2]) for row in inventory["objects"]} | {(row[0], row[1]) for row in inventory["documents"]}
+        self.copies = {(row[1], row[2]) for row in inventory.get("copies", [])}
 
     def list_keys(self, bucket: str, prefix: str) -> list[tuple[str, str]]:
         return sorted(identity for identity in self.manifests if identity[0].startswith(prefix))
@@ -135,13 +150,16 @@ class PinnedStorage:
         return data
 
     def download(self, bucket: str, key: str, version_id: str, path: Path) -> None:
-        if (key, version_id) not in self.objects:
+        if (key, version_id) not in self.objects and (key, version_id) not in self.copies:
             raise BronzeError(f"{key}: not an object version of the pinned inventory")
         self.inner.download(bucket, key, version_id, path)
 
 
 def verify_replay(inventory: dict[str, Any], inputs: list[dict[str, Any]]) -> None:
-    """The replayed discovery must name exactly the pinned objects."""
-    found = sorted([item["table"], item["key"], item["version_id"], item["sha256"], item["byte_count"]] for item in inputs)
-    if found != sorted(inventory["objects"]):
+    """The replayed discovery must name, for each table, exactly the pinned contents, each as the object the stage picked or as another copy pinned for that
+    table."""
+    found = [tuple(object_row(item)) for item in inputs]
+    pinned = {tuple(row) for row in [*inventory["objects"], *inventory.get("copies", [])]}
+    contents, wanted = (sorted((table, sha256, length) for table, _, _, sha256, length in rows) for rows in (found, inventory["objects"]))
+    if contents != wanted or not pinned.issuperset(found):
         raise BronzeError("the replayed discovery differs from the pinned source inventory")

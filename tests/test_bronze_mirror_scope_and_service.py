@@ -21,14 +21,15 @@ from botocore.response import StreamingBody
 from scripts.lakehouse import bronze, bronze_source_history, glue_mirror
 from scripts.lakehouse import run_glue_mirror_e2e as stand_in
 from tests.support import check
-from tests.test_bronze_glue_hook_unsourced import TABLE, by_hand, history_reader, run_hook
+from tests.test_bronze_glue_hook_unsourced import HCAI, TABLE, by_hand, history_reader, run_hook
 from tests.test_bronze_glue_mirror_hook import SIDE_SNAPSHOTS, enabled, reader
 from tests.test_bronze_unsourced_required import BUCKET, RUN_A, Bucket, Glue, key_of, record, versioned
 
 
-def test_raw_only_history_is_omitted_by_the_hook_with_the_scoped_wording_and_kept_required_by_hand(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("HAI_READ_RAW_ROOT", raising=False)
-    report = run_hook(stand_in.FakeGlue(), history_reader("raw/", deleted=True), [TABLE])
+@pytest.mark.parametrize("switch", ["", "true"], ids=["raw read off", "raw read on for another collection"])
+def test_raw_only_history_is_omitted_by_the_hook_with_the_scoped_wording_and_kept_required_by_hand(monkeypatch: pytest.MonkeyPatch, switch: str) -> None:
+    monkeypatch.setenv("HAI_READ_RAW_ROOT", switch)
+    report = run_hook(stand_in.FakeGlue(), history_reader("raw/", deleted=True), [TABLE], listed=("census/saipe",))
     outcome = report["tables"][TABLE]
     check(report["status"] == "ok" and outcome.startswith("left out: "), f"{report['status']}: {outcome}")
     check("under the read roots: ['']" in outcome, outcome)
@@ -39,7 +40,7 @@ def test_raw_only_history_is_omitted_by_the_hook_with_the_scoped_wording_and_kep
 
 def test_with_the_raw_read_on_the_outcome_names_both_roots_and_makes_no_scope_warning(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HAI_READ_RAW_ROOT", "true")
-    outcome = run_hook(stand_in.FakeGlue(), history_reader(), [TABLE])["tables"][TABLE]
+    outcome = run_hook(stand_in.FakeGlue(), history_reader(), [TABLE], listed=(HCAI,))["tables"][TABLE]
     check(outcome.startswith("left out: ") and "under the read roots: ['', 'raw/']" in outcome and "not checked" not in outcome, outcome)
 
 

@@ -1,11 +1,11 @@
 """Choose bronze's inputs from the ingestion records of each unit instead of listing every manifest under a root.
 
-Used only while the raw read capability is on (``HAI_READ_RAW_ROOT=true``). For each unit, the newest completion record names the manifests and the
-stored objects bronze loads. A unit whose newest stale record is not older than its newest completion record loads the last capture that stale record
-points to, labelled stale. That pointer must name objects of the unit's newest completion record, or the run stops. Only the unit's newest stale record
-admits or resolves manifests; an older stale record admits none. A pointer to an object any completion record of the collection names reads only the manifests
-those records name, by exact version; only a pointer to an object no completion record names is matched against the listed manifests, and exactly one must
-list it (``admitted_manifests``). A manifest is read as bronze reads it (``bronze.resolved_manifest``). Records are read from
+Used only while the raw read capability is on (``HAI_READ_RAW_ROOT=true``), for the collections that ``bronze.raw_read`` names. For each unit, the newest
+completion record names the manifests and the stored objects bronze loads. A unit whose newest stale record is not older than its newest completion record loads
+the last capture that stale record points to, labelled stale. That pointer must name objects of the unit's newest completion record, or the run stops. Only the
+unit's newest stale record admits or resolves manifests; an older stale record admits none. A pointer to an object any completion record of the collection names
+reads only the manifests those records name, by exact version; only a pointer to an object no completion record names is matched against the listed manifests,
+and exactly one must list it (``admitted_manifests``). A manifest is read as bronze reads it (``bronze.resolved_manifest``). Records are read from
 ``raw/ingestion_units/`` and ``raw/ingestion_stale/`` alone, never from ``ingestion_test/``. A record that cannot be read, disagrees with its own key,
 or names an object its manifest does not list stops the run and is named. A malformed record stops only the tables of its own collection. The record
 schemas are ``scripts/acquisition/completion_record.py`` and ``scripts/acquisition/stale_record.py``, the modules their writers use.

@@ -303,9 +303,7 @@ def stage_run(code: Path, bucket: str, run: str) -> dict[str, Any]:
     left_out = [name for name in names if name not in present]
     if left_out and present:
         # A table with stored objects that only have rejected or retired observations has no loadable object but is not absent: it is never left out.
-        bronze.check_unsourced(
-            source, bucket, config, [name for name in names if name in present], left_out, [], bronze.load_retired(code / bronze.RETIRED), staging=True
-        )
+        bronze.check_unsourced(source, bucket, config, [name for name in names if name in present], left_out, [], bronze.load_retired(code / bronze.RETIRED))
         listed = {**listed, "tables": [name for name in listed["tables"] if name in present]}
     bronze_pin.require_objects(listed)
     raw = put_stage_object(client, bucket, inventory_key, bronze_pin.inventory_bytes(listed))
@@ -476,16 +474,25 @@ def dictionary_registrations(outcome: dict[str, Any], names: object) -> dict[str
 def run_record(job: Job, report: dict[str, Any], report_bytes: bytes, inventory: dict[str, Any], skipped: Sequence[dict[str, str]] = ()) -> dict[str, Any]:
     """The run record ``lakehouse/bronze_runs/<run>/check.json`` of a passed real run, in the shape ``orchestration.raw_lineage.loaded_objects`` reads: the
     tables, the snapshot of each (which the loader read from the catalog), the generation of the metadata it published, the digest of the loader report
-    and every object the run loaded with its version, SHA-256 and size (from the pinned inventory). A report without them gives no record."""
+    and every object the run loaded with its version, SHA-256 and size (from the pinned inventory). Where the load kept another pinned copy of the same bytes
+    than the stage picked, the record names the copy of the loader report's freshness list, which holds every object of a listed collection (the only ones
+    with such copies). A report without snapshots or a generation gives no record."""
     snapshots, index = report.get("snapshots"), report.get("metadata_index")
     if not isinstance(snapshots, dict) or set(snapshots) != set(job.tables) or any(type(value) is not int or value <= 0 for value in snapshots.values()):
         raise StepError("the loader report holds no snapshot of each requested table")
     if not isinstance(index, dict) or not isinstance(index.get("generation"), str) or not index["generation"]:
         raise StepError("the loader report names no metadata generation")
+    kept = {(item["table"], item["sha256"]): (item["key"], item["version_id"]) for item in report.get("freshness", {}).get("objects", [])}
     objects = [
-        dict(zip(("table", "bucket", "key", "version_id", "sha256", "byte_count"), (row[0], job.bucket, row[1], row[2], row[3], row[4]), strict=True))
-        for row in inventory["objects"]
-        if row[0] in job.tables
+        dict(
+            zip(
+                ("table", "bucket", "key", "version_id", "sha256", "byte_count"),
+                (table, job.bucket, *kept.get((table, sha256), named), sha256, size),
+                strict=True,
+            )
+        )
+        for table, *named, sha256, size in inventory["objects"]
+        if table in job.tables
     ]
     if not objects:
         raise StepError("the pinned inventory lists no object of the requested tables")

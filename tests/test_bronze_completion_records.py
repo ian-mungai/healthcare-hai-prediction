@@ -233,9 +233,15 @@ def discover(lake: Lake, tmp_path: Path, names: list[str] | None = None) -> list
     return bronze.discover(lake, BUCKET, config(tmp_path), names or ["hospitals"])[0]
 
 
+def list_raw(folder: Path, *collections: str) -> None:
+    """Write the list of the collections that follow the ingestion records beside the table maps of ``folder``."""
+    (folder / bronze.RAW_READ.name).write_text(json.dumps(sorted(collections)))
+
+
 @pytest.fixture(autouse=True)
-def record_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+def record_mode(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("HAI_READ_RAW_ROOT", "true")
+    list_raw(tmp_path, COLLECTION)
 
 
 def refused(action: Callable[[], object], *fragments: str) -> bool:

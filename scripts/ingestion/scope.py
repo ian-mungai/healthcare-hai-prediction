@@ -282,13 +282,13 @@ def read_deferred_models(project_dir: Path) -> frozenset[str]:
 
 def load_map(path: Path) -> dict[str, Any]:
     """Read and validate the table map with the bronze loader and then with :func:`validate_table_map`; an invalid file is a ScopeError naming it, and a
-    missing file stays an OSError."""
+    missing file stays an OSError. The list of raw read collections that the loader adds while the raw read is on is no part of the map."""
     try:
         document = bronze.load_table_map(path)
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError, re.error) as error:
         raise ScopeError(f"{path} is not a valid table map: {type(error).__name__}: {error}") from error
     validate_table_map(document, str(path))
-    return dict(document)
+    return {name: value for name, value in document.items() if name != bronze.RAW_READ.stem}
 
 
 def bronze_readers(manifest: Mapping[str, Any]) -> dict[str, list[str]]:

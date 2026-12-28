@@ -635,6 +635,7 @@
     "config/lakehouse/ipps_label_overrides.json",
     "config/lakehouse/layer_descriptions.json",
     "config/lakehouse/person_policies.json",
+    "config/lakehouse/raw_read_collections.json",
     "config/lakehouse/removed_tables.json",
     "config/lakehouse/retired_objects.json",
     "config/metadata/ingestion/dbt.json",

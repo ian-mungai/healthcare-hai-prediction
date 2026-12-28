@@ -17,7 +17,7 @@ from scripts.acquisition.tests.test_capture_mode import Bucket
 from scripts.acquisition.tests.test_task_owners import storage
 from scripts.lakehouse import bootstrap_supersession, bronze
 from tests.support import check
-from tests.test_bronze_completion_records import COLLECTION, ROWS_OLD, Lake, capture, config, refused
+from tests.test_bronze_completion_records import COLLECTION, ROWS_OLD, Lake, capture, config, list_raw, refused
 
 BUCKET = "bucket"
 NOW = datetime.datetime(2026, 11, 18, 21, 0, 0, tzinfo=datetime.UTC)
@@ -34,6 +34,7 @@ RUN = "ingestion_0a1b2c3d"
 @pytest.fixture(autouse=True)
 def raw_read(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("HAI_READ_RAW_ROOT", "true")
+    list_raw(tmp_path, COLLECTION)
     monkeypatch.setattr(bootstrap_supersession, "PREDECESSORS", tmp_path / "absent_map.json")
 
 

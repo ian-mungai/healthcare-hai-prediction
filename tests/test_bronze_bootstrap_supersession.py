@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from scripts.lakehouse import bootstrap_supersession, bronze, unit_records
+from scripts.lakehouse import bootstrap_supersession, bronze, bronze_pin, unit_records
 from tests.support import check
 from tests.test_bronze_completion_records import (
     COLLECTION,
@@ -29,6 +29,8 @@ from tests.test_bronze_completion_records import (
     Lake,
     capture,
     config,
+    list_raw,
+    plain,
     pointer,
     refused,
     write_completion,
@@ -108,6 +110,7 @@ def install(
 @pytest.fixture(autouse=True)
 def raw_read(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("HAI_READ_RAW_ROOT", "true")
+    list_raw(tmp_path, COLLECTION)
     monkeypatch.setattr(bootstrap_supersession, "PREDECESSORS", tmp_path / "absent_map.json")
 
 
@@ -437,4 +440,81 @@ def test_a_nested_archive_selector_is_tested_with_the_full_member_path_before_a_
     check(
         [(item["snapshot_id"], item["freshness"], item["stale_reason"]) for item in inputs] == [("CA__legacy", "stale", "replacement_incomplete")],
         f"the legacy member stays loaded because the table cannot select the replacement's full path: {inputs}",
+    )
+
+
+def of_table(entries: list[dict[str, Any]], table: str, collection: str) -> list[dict[str, Any]]:
+    """The unselected entries of one table: by the table of the copy, or by collection for an entry without one."""
+    return [item for item in entries if (item["copy"]["table"] == table if "copy" in item else item["collection"] == collection)]
+
+
+@pytest.mark.parametrize(
+    ("recorded", "shared"),
+    [(True, False), (False, False), (True, True)],
+    ids=["its raw capture has a record", "no queue unit covers it", "it names a stored file of the listed one"],
+)
+def test_an_unlisted_collection_loads_what_it_loads_with_the_switch_off_beside_a_listed_one(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, recorded: bool, shared: bool
+) -> None:
+    lake = Lake()
+    kept = [("data", name, b"a,b\n7,8\n") for name in ("kept_data.csv", "same_data.csv")]
+    old = capture(lake, root="", snapshot="CA__old", files=[("data", "data.csv", ROWS_OLD), *kept])
+    for snapshot in ("CA__three", "CA__four") if shared else ():
+        named = [{"role": "data", "dataset_id": "ca", "object": {"bucket": BUCKET, **plain(old["objects"][1])}}]
+        manifest = {"snapshot_id": snapshot, "source_id": "CA", "dataset_id": "ca", "release_id": "2026-01-01", "objects": named}
+        lake.put(f"{OTHER_COLLECTION}/manifests/release_date=2026-01-01/{snapshot}/ca/manifest.json", json.dumps(manifest).encode())
+    write_completion(lake, capture(lake, root="raw/", snapshot="CA__new", files=[("data", "data.csv", ROWS_NEW)]), UNIT_A, NEW)
+    for snapshot, name in (("CA__one", "data.csv"), ("CA__two", "more_data.csv")):
+        capture(lake, root="", snapshot=snapshot, files=[("data", name, ROWS_LEGACY)], collection=OTHER_COLLECTION)
+    theirs = capture(lake, root="raw/", snapshot="CA__clinics", files=[("data", "data.csv", ROWS_NEW)], collection=OTHER_COLLECTION)
+    if recorded:
+        write_completion(lake, theirs, UNIT_B, NEW)
+    install(monkeypatch, tmp_path, [entry(UNIT_A, ["CA__old"])], uncovered=[OTHER_COLLECTION])
+    tables = config(tmp_path)
+    tables["tables"].append({**tables["tables"][0], "table": "clinics", "collection": OTHER_COLLECTION})
+    monkeypatch.setenv("HAI_READ_RAW_ROOT", "false")
+    _, unselected = bronze.discover(lake, BUCKET, tables, ["clinics"])
+    history = [{**item["copy"], "_object_key": "published_key", "retired": False} for item in unselected if item.get("identical_copy")]
+    history = [{**row, "s3_key": row["key"], "s3_version_id": row["version_id"]} for row in history]
+    check(len(history) == 1 + shared, "the second file has the bytes of the first")
+    off = bronze.discover(lake, BUCKET, tables, ["clinics"], previous_observations=history)
+    monkeypatch.setenv("HAI_READ_RAW_ROOT", "true")
+    listed = bronze.discover(lake, BUCKET, tables, ["hospitals"])
+    lake.listed.clear()
+    inputs, unselected = bronze.discover(lake, BUCKET, tables, ["hospitals", "clinics"], previous_observations=history)
+    check([item for item in inputs if item["table"] == "clinics"] == off[0], "the unlisted collection loads its switch-off inputs")
+    check(of_table(unselected, "clinics", OTHER_COLLECTION) == off[1], "and reports the same other files")
+    check([item for item in inputs if item["table"] == "hospitals"] == listed[0], "the listed collection loads what it loads alone")
+    check({item["freshness"] for item in listed[0]} == {"current", "stale"}, "the listed collection labels the file its new record does not provide")
+    check(of_table(unselected, "hospitals", COLLECTION) == listed[1], "and reports the same other files")
+    check(not any(prefix.startswith(f"raw/{OTHER_COLLECTION}/") for prefix in lake.listed), f"the unlisted raw folder is never listed: {lake.listed}")
+    copies = bronze_pin.build_inventory(lake, BUCKET, tables, ["hospitals", "clinics"])["copies"]
+    check([row[0] for row in copies] == ["hospitals"], f"only the listed collection's other copy is pinned, the unlisted one has {len(history)}: {copies}")
+
+
+def test_an_empty_table_of_an_unlisted_collection_stops_no_load_of_a_listed_one(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    lake = Lake()
+    write_completion(lake, capture(lake, root="raw/", snapshot="CA__new", files=[("data", "data.csv", ROWS_NEW)]), UNIT_A, NEW)
+    tables = config(tmp_path)
+    tables["tables"].append({**tables["tables"][0], "table": "clinics", "collection": OTHER_COLLECTION})
+    monkeypatch.setenv("HAI_READ_RAW_ROOT", "false")
+    check(bronze.discover(lake, BUCKET, tables, ["clinics"])[0] == [], "with the switch off the table has no input and no stop")
+    monkeypatch.setenv("HAI_READ_RAW_ROOT", "true")
+    inputs, _ = bronze.discover(lake, BUCKET, tables, ["hospitals", "clinics"])
+    check([item["table"] for item in inputs] == ["hospitals"], f"the same with the switch on: {inputs}")
+
+
+def test_a_listed_collection_with_an_unnamed_root_file_stops_by_table_name_beside_an_unlisted_one(tmp_path: Path) -> None:
+    lake = Lake()
+    old = capture(lake, root="", snapshot="CA__old", files=[("data", "data.csv", ROWS_OLD)])
+    capture(lake, root="", snapshot="CA__clinics", files=[("data", "data.csv", ROWS_LEGACY)], collection=OTHER_COLLECTION)
+    tables = config(tmp_path)
+    tables["tables"].append({**tables["tables"][0], "table": "clinics", "collection": OTHER_COLLECTION})
+    check(
+        refused(
+            lambda: bronze.discover(lake, BUCKET, tables, ["hospitals", "clinics"]),
+            "hospitals: 1 stored objects are named by no completion or stale record",
+            old["objects"][0]["key"],
+        ),
+        "the refusal names the table of the listed collection",
     )

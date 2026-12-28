@@ -23,6 +23,7 @@ from tests.test_bronze_unsourced_required import BUCKET, RUN_A, TABLE, Bucket, G
 
 RUN = "bronze_0a1b2c3d"
 DONE = ("created", "updated", "unchanged")
+HCAI = "california_hcai/hospital_utilization"  # the collection of ``TABLE``
 
 
 def table_map() -> dict[str, Any]:
@@ -45,7 +46,8 @@ def history_reader(root: str = "", *, deleted: bool = False) -> Any:
     return bronze.S3Storage.from_client(stand_in.VersionedClient(stand_in.FakeSources(), stand_in.FakeS3()))
 
 
-def run_hook(glue: Any, history: Any, unsourced: list[str], names: list[str] | None = None, **keywords: Any) -> dict[str, Any]:
+def run_hook(glue: Any, history: Any, unsourced: list[str], names: list[str] | None = None, listed: tuple[str, ...] = (), **keywords: Any) -> dict[str, Any]:
+    """The hook of a load whose table map carries ``listed`` as the raw read collections."""
     names = loaded_names() if names is None else names
     keywords.setdefault("s3", Bucket({}))
     snapshots = {name: 100 + number for number, name in enumerate(names)}
@@ -62,7 +64,7 @@ def run_hook(glue: Any, history: Any, unsourced: list[str], names: list[str] | N
         unsourced=unsourced,
         history=history,
         bucket=BUCKET,
-        table_map=table_map(),
+        table_map=table_map() | {bronze.RAW_READ.stem: list(listed)},
         **keywords,
     )
 
@@ -106,7 +108,7 @@ def test_a_delete_marked_manifest_still_counts_as_history_for_the_hook_as_for_th
         monkeypatch.setenv("HAI_READ_RAW_ROOT", "true")  # the hook lists raw/ only on a task that holds the raw read
     history = history_reader(root, deleted=True)
     glue = stand_in.FakeGlue()
-    report = run_hook(glue, history, [TABLE])
+    report = run_hook(glue, history, [TABLE], listed=(HCAI,))
     _, left_out, kept = by_hand(history_reader(root, deleted=True))
     check(left_out == [] and kept == {TABLE: bronze_source_history.HISTORY_REASON}, f"the by-hand register left it out: {left_out} {kept}")
     outcome = report["tables"][TABLE]

@@ -17,10 +17,12 @@ from scripts.acquisition.tests.test_capture_mode import ROOT, World, flipped_wor
 from scripts.acquisition.tests.test_task_owners import BUCKET, storage
 from scripts.lakehouse import bronze, bronze_metadata, bronze_pin
 from tests.support import check
+from tests.test_bronze_completion_records import list_raw
 
 
 @pytest.fixture(autouse=True)
-def writer_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+def writer_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    list_raw(tmp_path, "cms/hospital_cost_reports")
     monkeypatch.setattr(s3_store, "load_routes", collection_layout.load_routes)
     monkeypatch.setenv("HAI_CAPTURE_ROOT", ROOT)
 
