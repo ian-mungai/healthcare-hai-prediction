@@ -15,7 +15,6 @@ import atexit
 import base64
 import contextlib
 import errno
-import fcntl
 import hashlib
 import importlib
 import io
@@ -5899,174 +5898,17 @@ def test_registry_allowed_roots(env: Env) -> dict[str, bool]:
     }
 
 
-def lock_free(registry: Path) -> bool:
-    """True when no process holds the registry's launcher lock."""
-    lock = registry / "launcher.lock"
-    if not lock.exists():
-        return True
-    with lock.open("a") as handle:
-        try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return False
-        fcntl.flock(handle, fcntl.LOCK_UN)
-    return True
-
-
-@case("kit_launcher_ownership", stub_host=True)
-def kit_launcher_ownership(env: Env) -> dict[str, bool]:
-    """919 (F24, deltas 3 to 5): the kit stops only a launcher this run started, proves that process and its lock are gone and stops it after an
-    allocation failure too; a failed ping is never taken as ownership or as proof of absence; its shutdown request reaches only that instance."""
-    from scripts.lakehouse import run_package_fixture_e2e as kit
-
-    # Methods and kit functions are replaced with mock.patch.object, which restores them on exit (no suppression comment is needed).
-    saved = (sys.argv, kit.scenarios, kit.hold_machine)
-    sys.argv = ["run_package_fixture_e2e", "--test-registry", str(env.registry)]
-    observed: dict[str, Any] = {}
-
-    def run_main() -> BaseException | None:
-        try:
-            kit.main()
-        except Exception as error:  # the allocation-failure scenario raises on purpose
-            return error
-        return None
-
-    try:
-        # A: a launcher already serves; its first ping fails (unavailable). The kit must not take it as its own.
-        before = env.start()
-        failed_once: list[bool] = []
-        real_call = launcher.LauncherClient.call
-
-        def first_ping_fails(self: launcher.LauncherClient, method: str, *args: Any, **kwargs: Any) -> Any:
-            if method == "ping" and not failed_once:
-                failed_once.append(True)
-                raise launcher.ClientError("synthetic: the first ping is lost", "unavailable")
-            return real_call(self, method, *args, **kwargs)
-
-        kit.scenarios = lambda: 0
-        with mock.patch.object(launcher.LauncherClient, "call", first_ping_fails):
-            observed["a_error"] = run_main()
-        observed["a_kept"] = env.alive(before) and env.ping().get("pid") == before
-        env.stop_launcher()
-        env.wait(lambda: lock_free(env.registry), 15, "the first launcher lock is free")
-
-        # B: the kit starts its own launcher; after the allocation is released its socket disappears while the process lives. Absence must be
-        # proved, not inferred from an unanswered socket.
-        def note_pid() -> int:
-            observed["b_pid"] = int(env.ping()["pid"])
-            return 0
-
-        real_release = launcher.LauncherClient.release_allocation
-
-        def release_then_lose_socket(self: launcher.LauncherClient, alloc_id: str) -> None:
-            real_release(self, alloc_id)
-            (env.registry / "launcher.sock").unlink()
-
-        kit.scenarios = note_pid
-        with mock.patch.object(launcher.LauncherClient, "release_allocation", release_then_lose_socket):
-            observed["b_error"] = run_main()
-        observed["b_gone"] = not env.alive(observed["b_pid"]) and lock_free(env.registry)
-        if env.alive(observed["b_pid"]):  # an unfixed kit leaves it; scenario C needs a free registry
-            os.kill(observed["b_pid"], signal.SIGKILL)
-            env.wait(lambda: lock_free(env.registry), 15, "the leftover launcher lock is free")
-
-        # C: allocation fails after this run started the launcher; the launcher is still stopped.
-        def start_then_fail() -> str:
-            launcher.load_client(str(env.registry)).connect().close()
-            observed["c_pid"] = int(env.ping()["pid"])
-            raise launcher.ClientError("synthetic allocation failure", "budget")
-
-        kit.hold_machine = start_then_fail
-        observed["c_error"] = run_main()
-        observed["c_gone"] = "c_pid" in observed and not env.alive(observed["c_pid"]) and lock_free(env.registry)
-        if "c_pid" in observed and env.alive(observed["c_pid"]):
-            os.kill(observed["c_pid"], signal.SIGKILL)
-            env.wait(lambda: lock_free(env.registry), 15, "the leftover launcher lock is free")
-
-        # D (delta recheck 4): another client starts a launcher between the kit's free-lock check and its own start. The kit must treat
-        # that launcher as not its own and leave it serving.
-        kit.hold_machine = saved[2]
-        kit.scenarios = lambda: 0
-        real_lock_free = kit.launcher_lock_free
-
-        def lock_free_then_competitor() -> bool:
-            free = real_lock_free()
-            if "d_pid" not in observed:  # the first check only: the competitor starts right after it
-                observed["d_pid"] = env.start()
-            return free
-
-        with mock.patch.object(kit, "launcher_lock_free", lock_free_then_competitor):
-            observed["d_error"] = run_main()
-        observed["d_kept"] = "d_pid" in observed and env.alive(observed["d_pid"]) and env.ping().get("pid") == observed["d_pid"]
-        env.stop_launcher()
-        env.wait(lambda: lock_free(env.registry), 15, "the competitor's lock is free")
-
-        # E (delta recheck 5): after the kit's preflight ping names its own launcher, that launcher stops and a replacement another client
-        # starts takes the registry. The shutdown request must not stop the replacement, because the kit did not start it.
-        real_ping, real_stop = kit.ping, kit.stop_owned_launcher
-        stopping: list[bool] = []
-
-        def ping_then_replace() -> dict[str, Any]:
-            reply = real_ping()
-            if stopping and "e_pid" not in observed and reply:
-                observed["e_own"] = int(reply["pid"])
-                env.stop_launcher(str(reply["launch_nonce"]))
-                env.wait(lambda: lock_free(env.registry), 15, "the kit's launcher lock is free")
-                observed["e_pid"] = env.start()
-            return reply
-
-        def stop_marked(*args: Any) -> None:
-            stopping.append(True)
-            real_stop(*args)
-
-        with mock.patch.object(kit, "ping", ping_then_replace), mock.patch.object(kit, "stop_owned_launcher", stop_marked):
-            observed["e_error"] = run_main()
-        observed["e_kept"] = "e_pid" in observed and env.alive(observed["e_pid"]) and env.ping().get("pid") == observed["e_pid"]
-        env.stop_launcher()
-        env.wait(lambda: lock_free(env.registry), 15, "the replacement's lock is free")
-
-        # F (delta recheck 6): the kit started its launcher but could not identify it (no recorded identity), the first cleanup ping is lost, the
-        # lock has a holder and the second ping answers with the kit's own nonce. Cleanup must act on that nonce and stop the launcher.
-        real_start = kit.start_own_launcher
-        cleaning: list[bool] = []
-        lost: list[bool] = []
-
-        def start_unidentified(nonce: str) -> None:
-            real_start(nonce)
-            observed["f_pid"] = int(env.ping()["pid"])
-
-        def first_cleanup_ping_lost() -> dict[str, Any]:
-            if cleaning and not lost:
-                lost.append(True)
-                return {}
-            return real_ping()
-
-        def clean_marked(*args: Any) -> None:
-            cleaning.append(True)
-            real_stop(*args)
-
-        with (
-            mock.patch.object(kit, "start_own_launcher", start_unidentified),
-            mock.patch.object(kit, "ping", first_cleanup_ping_lost),
-            mock.patch.object(kit, "stop_owned_launcher", clean_marked),
-        ):
-            observed["f_error"] = run_main()
-        observed["f_gone"] = "f_pid" in observed and not env.alive(observed["f_pid"]) and lock_free(env.registry)
-    finally:
-        sys.argv, kit.scenarios, kit.hold_machine = saved[0], saved[1], saved[2]
-        for key in ("b_pid", "c_pid", "d_pid", "e_pid", "f_pid"):
-            if key in observed and env.alive(observed[key]):
-                os.kill(observed[key], signal.SIGKILL)
+@case("shutdown_names_one_launcher")
+def shutdown_names_one_launcher(env: Env) -> dict[str, bool]:
+    """919: a shutdown request that names a launch nonce stops only the launcher that was started with it, so a client cannot stop a replacement."""
+    before = env.start()
+    foreign = expect_error(lambda: env.client(start=False).call("shutdown", {"owner": True, "launch_nonce": "another"}, {"kind": "any", "owner": True}))
+    kept = env.alive(before) and env.ping().get("pid") == before
+    env.stop_launcher()
     return {
-        "a pre-existing launcher survives a run whose first ping failed": observed["a_error"] is None and bool(observed.get("a_kept")),
-        "the run's own launcher is proved gone (process and lock) though its socket vanished": observed.get("b_error") is None and bool(observed.get("b_gone")),
-        "an allocation failure still stops the run's own launcher": refused(observed.get("c_error"), "budget") and bool(observed.get("c_gone")),
-        "a launcher another client started after the free-lock check is not taken as the run's own": observed.get("d_error") is None
-        and bool(observed.get("d_kept")),
-        "a replacement launcher that takes the registry after the preflight ping is not shut down": observed.get("e_error") is None
-        and bool(observed.get("e_kept")),
-        "a launcher with no recorded identity that answers the second cleanup ping with the run's nonce is stopped": observed.get("f_error") is None
-        and bool(observed.get("f_gone")),
+        "a request that names another launcher is refused": refused(foreign, "refused", "names another launcher instance"),
+        "the launcher keeps serving after that request": kept,
+        "a request that names this launcher stops it": not env.alive(before),
     }
 
 
@@ -8624,7 +8466,6 @@ def docker_calls_check(env: Env) -> dict[str, bool]:
         "scripts/lakehouse/run_launcher_real_fixture.py",
         "scripts/lakehouse/run_lock_e2e.py",
         "scripts/lakehouse/run_resource_checks.py",
-        "scripts/lakehouse/run_package_fixture_e2e.py",
         "scripts/quality/docker_calls.py",
     ]
     # Each call parses every tracked Python file: 23 s on the Mac, more than 60 s on a hosted runner (run 45104293134), so the deadline is about 3 times that.
@@ -11839,7 +11680,7 @@ ALL_CASES = (
     missing_mount_source_named,
     bronze_argument_schema,
     mount_containment_depth_and_case,
-    kit_launcher_ownership,
+    shutdown_names_one_launcher,
     test_registry_allowed_roots,
     real_dbt_refused_until_provenance,
     render_templates,

@@ -57,7 +57,7 @@
     "FAKE_TRUNCATE_DUMP": {"category": "test", "reason": "Set and read only by the Postgres stand-in programs of scripts/infrastructure/postgres_backup_fakes.py and its runner."},
     "GRANDCHILD_CODE": {"category": "test", "reason": "Set and read only by the stand-in programs of scripts/quality/run_process_e2e.py and run_worker_deadline_e2e.py"},
     "GRANDCHILD_MODE": {"category": "test", "reason": "Set and read only by the stand-in programs of scripts/quality/run_process_e2e.py and run_worker_deadline_e2e.py"},
-    "HAI_ALLOCATION": {"category": "test", "reason": "Set and read only by the kit command stand-ins of the package fixture and silver E2Es"},
+    "HAI_ALLOCATION": {"category": "test", "reason": "Names the allocation that a caller already holds. Read by scripts/lakehouse/package_fixture.py and run_silver_e2e.py, which then take none of their own"},
     "HISTORY_BUCKET_NAME": {"category": "container", "reason": "Set by the Prometheus history shipper and restore tasks of infra/services (prometheus_history.tf)."},
     "IAM_PREFLIGHT_INFRA": {"category": "test", "reason": "Set and read only by the IAM preflight stand-in (scripts/infrastructure/iam_preflight_stand_in.py)"},
     "IAM_PREFLIGHT_LOG": {"category": "test", "reason": "Set and read only by the IAM preflight stand-in (scripts/infrastructure/iam_preflight_stand_in.py)"},

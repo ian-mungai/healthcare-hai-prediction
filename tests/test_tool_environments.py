@@ -1568,7 +1568,7 @@ def fixture_kit(root: Path, out: Path, monkeypatch: pytest.MonkeyPatch) -> Calla
 
     def make() -> None:
         with pytest.raises(CaseReady):
-            package_fixture.make_case("case", package_fixture.Session(no_client, "none"), [])
+            package_fixture.make_case("case", package_fixture.Session(no_client, "none"))
 
     return make
 
@@ -1593,7 +1593,7 @@ def test_the_fixture_kit_compares_the_packages_of_the_case_before_each_dbt_comma
     synthetic_archive(main, OTHER_PACKAGES["another lock"])
     synthetic_archive(root, TWO_PACKAGES)
     monkeypatch.setattr(dbt_package_archive, "ROOT", root)
-    monkeypatch.setattr(package_fixture.run_lock, "main_checkout", lambda _: main)
+    monkeypatch.setattr(launcher.run_lock, "main_checkout", lambda _: main)
     fixture_kit(root, out, monkeypatch)()
     case = package_fixture.Case("case", next(out.glob("case--*")))
     folder = Path(case.params["packages_host"])
@@ -1650,7 +1650,7 @@ def recorded_kit(out: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Callable[[
 
     def make(name: str) -> Exception:
         with pytest.raises((CaseReady, package_fixture.FixtureError)) as stop:
-            package_fixture.make_case(name, package_fixture.Session(no_client, "none"), [])
+            package_fixture.make_case(name, package_fixture.Session(no_client, "none"))
         return stop.value
 
     return make, targets

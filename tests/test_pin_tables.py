@@ -1355,7 +1355,7 @@ def package_fixture_database(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(kit, "CONTAINER_OUT", str(tmp_path))
     (tmp_path / "dbt_packages" / "dbt_utils").mkdir(parents=True)
     init = FixtureInit()
-    kit.make_case("base", init, [])
+    kit.make_case("base", init)
     return init.databases[0]
 
 

@@ -124,7 +124,7 @@ def scenarios(run: Run) -> None:
         stdout=answer.stdout.strip(),
     )
 
-    case = package_fixture.make_case("l1a_real", session, [])
+    case = package_fixture.make_case("l1a_real", session)
     run.step(
         "fixture_init: the fixture bronze database is written by the pinned image",
         (case.folder / "fixture_lakehouse.duckdb").is_file(),

@@ -653,7 +653,7 @@ def fixture_stage(run: Run, args: argparse.Namespace, contract: gold_checks.Cont
         stage["reservation"] = plan.allocation
         started = time.monotonic()
         run.enter("fixture:build")
-        case = package_fixture.make_case("gold_fixture", plan, [])
+        case = package_fixture.make_case("gold_fixture", plan)
         run.cleanups.append(("remove_ge_output", lambda: shutil.rmtree(case.folder / "ge_out", ignore_errors=True)))
         project = case.folder / "project"
         for overlay in overlays:

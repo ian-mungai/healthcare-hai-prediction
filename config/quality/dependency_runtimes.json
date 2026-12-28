@@ -11,7 +11,7 @@
     "botocore-stubs": "tool: type stubs for MyPy (botocore, matches botocore)",
     "types-awscrt": "tool: required by botocore-stubs",
     "types-s3transfer": "tool: required by boto3-stubs",
-    "pyyaml": "dynamic: imported by name in repo_checks.load_yaml (front-matter check) and package_fixture.check; pre-commit installs the same version.",
+    "pyyaml": "dynamic: imported by name in repo_checks.load_yaml (front-matter check); pre-commit installs the same version.",
     "vulture": "tool: unused-code check",
     "deptry": "tool: unused-dependencies check",
     "yamllint": "tool: YAML source checks through scripts/quality/lint_sources.py",
