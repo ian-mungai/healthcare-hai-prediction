@@ -22,6 +22,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import sys
 import tempfile
 import threading
@@ -38,6 +39,7 @@ from unittest import mock
 
 import duckdb
 from botocore.exceptions import ClientError as BotoClientError
+from botocore.exceptions import ConnectionClosedError
 
 from orchestration.training_contract import MODEL_NAMES
 from scripts import data_key
@@ -2623,6 +2625,104 @@ def case_lease_a_stalled_s3_call_ends_at_the_acquisition_deadline(case: Case) ->
     require(isinstance(LOCKS[0], StalledCreateS3) and LOCKS[0].creates >= 2, "the second create of the lease stalled")
     require(code != 0 and GOLD_RUN in case.err, f"the refusal names the holder seen before the stalled call: {case.err}")
     require(waited < LEASE_WAIT + 2, f"the stalled call ended at the acquisition deadline: the wait took {waited:.2f} s")
+    require("a lease write of this run may have landed" in case.err, f"the unanswered create may still land, and the refusal says so: {case.err}")
+    require(steps_of(GOLD_OTHER) == [], f"no publish step started: {PUBLISH_CALLS}")
+
+
+class LostAnswerS3(catalog_setup_stand_in.FakeS3):
+    """The lease bucket that takes the create of the lease and then closes the connection before its answer."""
+
+    def put_object(self, **kwargs: Any) -> dict[str, Any]:
+        reply = super().put_object(**kwargs)
+        if kwargs.get("IfNoneMatch") == "*":
+            raise ConnectionClosedError(endpoint_url="stand-in")
+        return reply
+
+
+def case_lease_a_create_that_loses_its_connection_warns_of_the_write(case: Case) -> None:
+    """S3 takes the create of the lease and the connection closes before the answer. The refusal says that the write may have landed, as it did here."""
+    require(case.chain("silver") == [0] * 7, case.err)
+    gold_up_to_publish(case)
+    LOCKS[0] = LostAnswerS3()
+    code = zero_wait_publish(case)
+    require((lease_document("gold") or {}).get("run_id") == GOLD_RUN, "the create landed")
+    require(code != 0 and "a lease write of this run may have landed" in case.err, f"the refusal warns of the write: {case.err}")
+    require(steps_of(GOLD_RUN) == [], f"no publish step started: {PUBLISH_CALLS}")
+
+
+class RetriedPutS3(catalog_setup_stand_in.FakeS3):
+    """The lease bucket for a client that tries a write again: the first lease write lands, its answer is lost and the second try is refused. With
+    ``unread`` the first read after that write fails as well."""
+
+    def __init__(self, unread: bool = False) -> None:
+        super().__init__()
+        self.unread = unread
+        self.landed = False
+
+    def put_object(self, **kwargs: Any) -> dict[str, Any]:
+        answer = super().put_object(**kwargs)
+        if self.landed or not kwargs["Key"].startswith(f"{layer_run.LEASE_PREFIX}/"):
+            return answer
+        self.landed = True
+        return super().put_object(**kwargs)
+
+    def get_object(self, **kwargs: Any) -> dict[str, Any]:
+        if self.landed and self.unread:
+            self.unread = False
+            raise catalog_setup_stand_in.refusal("ServiceUnavailable", "GetObject")
+        return super().get_object(**kwargs)
+
+
+def case_lease_a_landed_write_that_is_refused_on_retry_is_the_runs_own(case: Case) -> None:
+    """The run's own lease write lands, its answer is lost and the client's second try is refused. The run reads its own token, holds the lease and
+    publishes; it does not wait for itself. This holds for the create, for the takeover of an expired lease and when the read after the takeover fails."""
+    require(case.chain("silver") == [0] * 7, case.err)
+    gold_up_to_publish(case)
+    for name, expired, unread in (("create", False, False), ("takeover", True, False), ("takeover, unread", True, True)):
+        LOCKS[0] = bucket = RetriedPutS3(unread)
+        PUBLISH_CALLS.clear()
+        if expired:
+            bucket.landed = True
+            plant_lease("gold", "gold_deadbeef", time.time() - 1)
+            bucket.landed = False
+        with (
+            mock.patch.object(layer_run, "LEASE_WAIT_RESERVE_SECONDS", LEASE_RESERVE, create=True),
+            mock.patch.dict(os.environ, launch_deadline(LEASE_RESERVE + 8)),
+        ):
+            code = case.phase("gold", "publish")
+        require(bucket.landed, f"{name}: the lease write landed and was refused on the second try")
+        require(code == 0, f"{name}: the run published under its own lease: {case.err}")
+        require(steps_of(GOLD_RUN) == ["candidates", "reconcile", "backup", "commit"], f"{name}: {PUBLISH_CALLS}")
+        require((lease_document("gold") or {}).get("released") is True, f"{name}: the lease was released: {lease_document('gold')}")
+
+
+class StalledReadS3(catalog_setup_stand_in.FakeS3):
+    """The lease bucket that refuses every create of the held lease and gives the second read of it no answer for ``STALL_SECONDS``."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.reads = 0
+
+    def get_object(self, **kwargs: Any) -> dict[str, Any]:
+        self.reads += 1
+        if self.reads == 2:
+            time.sleep(STALL_SECONDS)
+        return super().get_object(**kwargs)
+
+
+def case_lease_a_stalled_read_after_refused_writes_warns_of_no_write(case: Case) -> None:
+    """Every conditional write of the wait was refused and the last read of the lease gets no answer. No write of this run can land later, so the refusal
+    names the holder and the acquisition deadline and does not warn of a write."""
+    require(case.chain("silver") == [0] * 7, case.err)
+    gold_up_to_publish(case, "b", GOLD_OTHER)
+    LOCKS[0] = StalledReadS3()
+    plant_lease("gold", GOLD_RUN, time.time() + 3600)
+    with short_lease_wait(), mock.patch.object(layer_run, "LEASE_POLL_SECONDS", 0.2, create=True):
+        code = case.phase("gold", "publish", label="b", run=GOLD_OTHER)
+    require(isinstance(LOCKS[0], StalledReadS3) and LOCKS[0].reads == 2, "the second read of the lease stalled")
+    require(code != 0 and GOLD_RUN in case.err and "acquisition deadline" in case.err, f"the refusal names the holder and the deadline: {case.err}")
+    require("may have landed" not in case.err, f"the refusal warns of a write although every write was refused: {case.err}")
+    require((lease_document("gold") or {}).get("run_id") == GOLD_RUN, "the holder's lease is untouched")
     require(steps_of(GOLD_OTHER) == [], f"no publish step started: {PUBLISH_CALLS}")
 
 
@@ -2666,11 +2766,13 @@ def case_lease_lost_takeovers_retry_until_the_deadline(case: Case) -> None:
 
 class WonTakeoverS3(catalog_setup_stand_in.FakeS3):
     """The lease bucket where run ``GOLD_OTHER`` takes over the expired lease just before this run's takeover write: that write's version condition
-    fails. With ``stall_after_loss`` every read after the lost write gets no answer for ``STALL_SECONDS``."""
+    fails. With ``stall_after_loss`` every read after the lost write gets no answer for ``STALL_SECONDS``. With ``alarm_after_loss`` the task deadline
+    alarm goes off during that read."""
 
-    def __init__(self, stall_after_loss: bool = False, released_winner: bool = False) -> None:
+    def __init__(self, stall_after_loss: bool = False, released_winner: bool = False, alarm_after_loss: bool = False) -> None:
         super().__init__()
-        self.stall_after_loss, self.released_winner, self.lost, self.failed_read = stall_after_loss, released_winner, False, False
+        self.stall_after_loss, self.released_winner, self.alarm_after_loss = stall_after_loss, released_winner, alarm_after_loss
+        self.lost, self.failed_read = False, False
         self.taken_by: list[str | None] = []  # the run of every lease write that landed
 
     def put_object(self, **kwargs: Any) -> dict[str, Any]:
@@ -2686,6 +2788,9 @@ class WonTakeoverS3(catalog_setup_stand_in.FakeS3):
         return reply
 
     def get_object(self, **kwargs: Any) -> dict[str, Any]:
+        if self.lost and self.alarm_after_loss:
+            signal.pthread_kill(threading.main_thread().ident or 0, signal.SIGALRM)
+            time.sleep(1)
         if self.lost and self.stall_after_loss:
             time.sleep(STALL_SECONDS)
         if self.lost and self.released_winner and not self.failed_read:
@@ -2732,6 +2837,21 @@ def case_lease_an_unreadable_winner_is_reported_unknown(case: Case) -> None:
     require(isinstance(LOCKS[0], WonTakeoverS3) and LOCKS[0].lost, "the run's takeover write lost to another run's")
     require(code != 0 and "unknown" in case.err and "gold_deadbeef" not in case.err, f"the refusal reports the holder as unknown: {case.err}")
     require(waited < STALL_SECONDS + 3, f"the stalled read ended at the acquisition deadline: {waited:.2f} s")
+    require(steps_of(GOLD_RUN) == [], f"no publish step started: {PUBLISH_CALLS}")
+
+
+def case_lease_an_alarm_while_the_winner_is_read_is_the_task_deadline(case: Case) -> None:
+    """The task deadline passes while the run reads the winner of a lost takeover. The run stops for the task deadline, and it does not report an unknown
+    holder."""
+    require(case.chain("silver") == [0] * 7, case.err)
+    gold_up_to_publish(case)
+    LOCKS[0] = WonTakeoverS3(alarm_after_loss=True)
+    plant_lease("gold", "gold_deadbeef", time.time() - 1)
+    with mock.patch.object(layer_run, "kill_descendants", lambda: None):
+        code = zero_wait_publish(case)
+    require(isinstance(LOCKS[0], WonTakeoverS3) and LOCKS[0].lost, "the run's takeover write lost to another run's")
+    require(code != 0 and "the task deadline passed during the phase" in case.err, f"the refusal names the task deadline: {case.err}")
+    require("unknown run" not in case.err, f"the refusal names no unknown holder: {case.err}")
     require(steps_of(GOLD_RUN) == [], f"no publish step started: {PUBLISH_CALLS}")
 
 
@@ -3100,9 +3220,13 @@ CASES: dict[str, Callable[[Case], None]] = {
     "publish lease: R1, no second run publishes inside the first run's commit": case_lease_r1_a_second_run_cannot_publish_inside_the_first_runs_commit,
     "publish lease: inputs that change during the wait stop the publish": case_lease_inputs_that_change_during_the_wait_stop_the_publish,
     "publish lease: a stalled S3 call ends at the acquisition deadline": case_lease_a_stalled_s3_call_ends_at_the_acquisition_deadline,
+    "publish lease: a create that loses its connection warns of the write": case_lease_a_create_that_loses_its_connection_warns_of_the_write,
+    "publish lease: a landed write that is refused on retry is the run's own": case_lease_a_landed_write_that_is_refused_on_retry_is_the_runs_own,
+    "publish lease: a stalled read after refused writes warns of no write": case_lease_a_stalled_read_after_refused_writes_warns_of_no_write,
     "publish lease: lost takeovers of a free lease retry until the deadline": case_lease_lost_takeovers_retry_until_the_deadline,
     "publish lease: a lost takeover with zero wait names the winner": case_lease_a_lost_takeover_with_zero_wait_names_the_winner,
     "publish lease: a lost takeover whose winner cannot be read names no stale holder": case_lease_an_unreadable_winner_is_reported_unknown,
+    "publish lease: an alarm while the winner is read is the task deadline": case_lease_an_alarm_while_the_winner_is_read_is_the_task_deadline,
     "publish lease: a failed read after a lost takeover keeps trying": case_lease_a_failed_read_after_a_lost_takeover_keeps_trying,
     "publish lease: a local warehouse lock holds until its process dies": case_lease_local_warehouse_lock_holds_until_its_process_dies,
     "publish lease: a killed driver's lock holds until its child ends": case_lease_local_lock_outlives_a_killed_driver_until_its_child_ends,

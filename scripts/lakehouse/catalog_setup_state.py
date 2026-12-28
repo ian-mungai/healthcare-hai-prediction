@@ -82,7 +82,7 @@ Clock = Callable[[], float]
 Clients = Callable[[str, float], Any]
 
 
-class StateError(RuntimeError):
+class StateError(object_lease.StoreError):
     """A state step failed; ``code`` names the step and the message holds no value. ``unconfirmed`` is true when a write may still have happened."""
 
     def __init__(self, code: str, message: str, *, unconfirmed: bool = False) -> None:
@@ -199,29 +199,42 @@ class CatalogState:
 
     def call(self, operation: str, *, window: Deadline | None = None, **arguments: Any) -> Any:
         """One S3 call within the step deadline, or within ``window`` for a write that undoes or marks something. A call that gets no answer in time
-        raises with ``unconfirmed`` set."""
+        raises with ``unconfirmed`` set. The failure of the call is named where the call runs, so an exception that interrupts the wait for it (the alarm of a
+        task deadline) reaches the caller as it is."""
         bound = self.bound(window)
         left = bound.left(operation)
-        try:
-            return mapping(run_bounded(lambda: getattr(self.clients("s3", left), operation)(Bucket=self.bucket, **arguments), bound, operation))
-        except TIMEOUTS:
-            raise StateError("deadline", f"{operation} got no answer before the step deadline", unconfirmed=True) from None
-        except (ClientError, BotoCoreError, StateError):
-            raise
-        except Exception as error:  # an answer that the client cannot parse: the work may be done
-            raise StateError("state", f"{operation} got an unreadable answer ({type(error).__name__})", unconfirmed=True) from None
+
+        def ask() -> dict[str, Any]:
+            try:
+                return mapping(getattr(self.clients("s3", left), operation)(Bucket=self.bucket, **arguments))
+            except TIMEOUTS:
+                raise StateError("deadline", f"{operation} got no answer before the step deadline", unconfirmed=True) from None
+            except (ClientError, BotoCoreError, StateError):
+                raise
+            except Exception as error:  # an answer that the client cannot parse: the work may be done
+                raise StateError("state", f"{operation} got an unreadable answer ({type(error).__name__})", unconfirmed=True) from None
+
+        return run_bounded(ask, bound, operation)
 
     def key(self, kind: str, name: str) -> str:
         return f"{PREFIX}/{kind}/{name}.json"
 
     def read(self, key: str) -> tuple[dict[str, Any], str] | None:
-        """The record and its version, or None when S3 answers that the key is absent. A denied or failed read is never read as absent."""
+        """The record and its version, or None when S3 answers that the key is absent. A denied or failed read is never read as absent. A read that gets no
+        answer leaves no write behind, so its error is not ``unconfirmed``."""
+
+        def body() -> bytes:
+            try:
+                return body_bytes(reply)
+            except Exception as error:
+                raise StateError("state", f"reading {key} failed ({error_code(error)})") from None
+
         try:
             reply = self.call("get_object", Key=key)
-            data = run_bounded(lambda: body_bytes(reply), self.bound(), f"reading {key}", abort=lambda: hang_up(reply["Body"]))
-        except StateError:
-            raise
-        except Exception as error:
+            data = run_bounded(body, self.bound(), f"reading {key}", abort=lambda: hang_up(reply["Body"]))
+        except StateError as error:
+            raise StateError(error.code, str(error)) from None
+        except (ClientError, BotoCoreError) as error:
             if refusal_code(error) in MISSING_CODES:
                 return None
             raise StateError("state", f"reading {key} failed ({error_code(error)})") from None
@@ -234,7 +247,8 @@ class CatalogState:
         return document, version_of(reply, key, unconfirmed=False)
 
     def create(self, key: str, document: dict[str, Any]) -> str | None:
-        """Create the record only while the key is absent: its version, or None when it exists."""
+        """Create the record only while the key is absent: its version, or None when it exists. A connection that is lost after it was made
+        can hide a write that landed, so that error is ``unconfirmed`` (``write_error``), here and in ``replace``."""
         try:
             reply = self.call("put_object", Key=key, Body=json.dumps(document, sort_keys=True).encode(), IfNoneMatch="*", **data_key_arguments())
         except (ClientError, BotoCoreError) as error:
