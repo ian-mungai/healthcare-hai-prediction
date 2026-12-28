@@ -24,8 +24,8 @@ import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError, ParamValidationError
 
 from infra.iam.scripts import manage_policies, render_policy
-from scripts.infrastructure import role_boundary_checks, secret_store, state_migration, terraform_eval
-from scripts.infrastructure.policy_evaluator import Request, as_list, decide, decide_bounded
+from scripts.infrastructure import policy_cases, role_boundary_checks, secret_store, state_migration, terraform_eval
+from scripts.infrastructure.policy_evaluator import Request, as_list, decide, decide_bounded, merged_context
 from scripts.infrastructure.render_project_config import ConfigurationError, load_configuration
 from scripts.process import run_command
 from tests.support import check
@@ -38,6 +38,7 @@ SERVICE_KEY = f"arn:aws:kms:eu-west-1:{ACCOUNT}:key/{DATA_KEY_ID}"
 # A fake account ID of another owner (twelve 2s), built at run time like run_checks_e2e.py's fake IDs; ACCOUNT is the exempt synthetic ID.
 FOREIGN_ACCOUNT = "2" * 12
 USER = f"{PROJECT}_dev"
+USER_ID = "AIDAEXAMPLEEXAMPLE01"
 ENV = {
     "AWS_ACCOUNT_ID": ACCOUNT,
     "AWS_PROFILE": USER,
@@ -402,8 +403,8 @@ def test_renderer_fills_every_placeholder_and_keeps_policy_variables() -> None:
     )
     documents = render_policy.load_documents({**values, "DATA_KEY_ARN": SERVICE_KEY})
     text = json.dumps(documents)
-    check("${" not in text.replace("${aws:username}", ""), "an unresolved placeholder remains")
-    check("${aws:username}" in text, "the session policy variable was replaced")
+    check("${" not in text.replace("${aws:username}", "").replace("${aws:userid}", ""), "an unresolved placeholder remains")
+    check("${aws:username}" in text and "${aws:userid}" in text, "a session policy variable was replaced")
     check(
         "arn:aws:s3:::example-data/lakehouse/*" in text and "role/healthcare_hai_prediction_lakehouse_reader" in text and f"{PROJECT}_lakehouse" not in text,
         "the bucket or the project name was not substituted",
@@ -2224,11 +2225,12 @@ def row_derived_requests(changed: set[Row], every: set[Row]) -> list[Request]:
         for _action, _resource, theirs in matching:
             for mine_context in contexts_of(condition):
                 for their_context in contexts_of(theirs):
-                    for context in (mine_context, their_context, {**their_context, **mine_context}, {**mine_context, **their_context}):
+                    for context in (mine_context, their_context, merged_context(their_context, mine_context), merged_context(mine_context, their_context)):
                         contexts[tuple(sorted(context.items()))] = context
         for target in resources:
             for key, context in contexts.items():
-                sent = {"aws:username": (USER,), **context}
+                sent = merged_context({"aws:username": (USER,), "aws:userid": (USER_ID,)}, context)
+                sent = {name: tuple(value.replace("${aws:userid}", USER_ID) for value in values) for name, values in sent.items()}
                 found[(concrete, target or "*", key)] = Request(concrete, target or "*", sent)
     return list(found.values())
 
@@ -2277,7 +2279,12 @@ def test_every_row_derived_request_keeps_the_decision_that_the_start_and_the_end
         answers.append(decided[key])
     start, end = answers[0], answers[-1]
     check(any(start) and not all(start), "the requests must reach both decisions")
-    taken = [request for request, before, after in zip(requests, start, end, strict=True) if before and not after]
+    # The end asks for the owner tag of an own session on purpose. ``check_own_session_statements`` holds that grant word for word.
+    taken = [
+        request
+        for request, before, after in zip(requests, start, end, strict=True)
+        if before and not after and not policy_cases.covers_own_session(request.action)
+    ]
     check(not taken, f"{len(taken)} requests that the start allows are refused at the end: {taken[:5]}")
     for (call, _documents), seen in zip(states, answers, strict=True):
         broken = [request for request, before, after, now in zip(requests, start, end, seen, strict=True) if before == after != now]

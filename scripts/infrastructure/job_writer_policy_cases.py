@@ -8,7 +8,7 @@ from pathlib import Path
 from string import Template
 from typing import Any
 
-from scripts.infrastructure.policy_evaluator import Request, decide
+from scripts.infrastructure.policy_evaluator import Request, decide, merged_context
 
 BUCKET = "arn:aws:s3:::example-project-ci-bucket"
 OTHER_BUCKET = "arn:aws:s3:::another-example-bucket"
@@ -136,7 +136,7 @@ def evaluate(documents: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     }
     observations = []
     for label, actor, action, resource, expected, context in cases():
-        decision = decide(actors[actor], Request(action, resource, {"aws:userid": ("AROEXAMPLETEST:task_one",), **context}))
+        decision = decide(actors[actor], Request(action, resource, merged_context({"aws:userid": ("AROEXAMPLETEST:task_one",)}, context)))
         observations.append(
             {
                 "case": label,

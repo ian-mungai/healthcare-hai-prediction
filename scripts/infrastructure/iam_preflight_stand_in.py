@@ -57,10 +57,9 @@ def live_state() -> dict[str, dict[str, Any]]:
 
 def missing_keys(documents: list[dict[str, Any]], request: Request) -> list[str]:
     """The condition keys that an Allow statement for the action and the resource of the request needs and the request lacks."""
-    given = {key.lower() for key in request.context}
     statements = [statement for document in documents for statement in document["Statement"] if statement["Effect"] == "Allow"]
     reached = [item for item in statements if statement_matches({key: value for key, value in item.items() if key != "Condition"}, request)]
-    return sorted({key for item in reached for block in item.get("Condition", {}).values() for key in block if key.lower() not in given})
+    return sorted({key for item in reached for block in item.get("Condition", {}).values() for key in block if key.lower() not in request.context})
 
 
 def rendered_documents(kind: str, name: str) -> list[dict[str, Any]] | None:

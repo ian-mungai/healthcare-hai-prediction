@@ -19,7 +19,7 @@ from typing import Any
 from infra.iam.scripts.render_policy import PolicyRenderError, load_documents, render_template, terraform_names
 from scripts.command_flags import Once
 from scripts.infrastructure.policy_cases import DATA_KEY
-from scripts.infrastructure.policy_evaluator import Request, UnsupportedPolicyElement, decide, statement_matches
+from scripts.infrastructure.policy_evaluator import Request, UnsupportedPolicyElement, decide, merged_context, statement_matches
 from scripts.infrastructure.render_project_config import REPO_ROOT
 
 INFRA = REPO_ROOT / "infra" / "iam"
@@ -581,7 +581,7 @@ def problems(table: Mapping[str, Any], infra: Path = INFRA, values: Mapping[str,
     expanded = {**names, **values}
     for row in table["checks"]:
         label = f"{row['role']} {row['action']} {row['resource']}"
-        context = {"aws:userid": (SAMPLE_USER_ID,), **request_context(row, expanded)}
+        context = merged_context({"aws:userid": (SAMPLE_USER_ID,)}, request_context(row, expanded))
         try:
             decision = decide(documents[row["role"]], Request(row["action"], expand(row["resource"], expanded), context))
         except UnsupportedPolicyElement as error:

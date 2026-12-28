@@ -61,9 +61,15 @@
       "Effect": "Allow",
       "Action": [
         "ssm:ResumeSession",
-        "ssm:TerminateSession"
+        "ssm:TerminateSession",
+        "ssmmessages:OpenDataChannel"
       ],
-      "Resource": "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:session/${aws:username}-*"
+      "Resource": "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:session/${aws:username}-*",
+      "Condition": {
+        "StringEquals": {
+          "ssm:resourceTag/aws:ssmmessages:session-id": "${aws:userid}"
+        }
+      }
     },
     {
       "Sid": "SetHostLaunchHold",

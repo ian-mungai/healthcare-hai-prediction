@@ -66,6 +66,7 @@ COPIED = (
     "tests/support.py",
     "pyproject.toml",
     "scripts/infrastructure/policy_evaluator.py",
+    "scripts/infrastructure/policy_cases.py",
     "scripts/infrastructure/alert_email.py",
     "scripts/infrastructure/render_platform_config.py",
     "scripts/infrastructure/capture_reader.py",

@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from scripts.infrastructure.policy_evaluator import POLICY_VARIABLE, Request, as_list, build_request
+from scripts.infrastructure.policy_evaluator import Request, as_list, build_request, glob_match, merged_context, substitute
 
 R, A, P, E, B = "eu-west-1", "111111111111", "example_project", "dev", "example-project-ci-bucket"
 TAG = {"Project": P}
@@ -125,6 +125,26 @@ GENERIC_FORWARD_DOCUMENT = f"arn:aws:ssm:{R}::document/AWS-StartPortForwardingSe
 # Services that listen on the host and have no web page: no project document exists for them, so none may be named.
 INTERNAL_FORWARDS = ("postgres", "redis", "polaris", "model_api", "opensearch", "scheduler", "statsd", "pushgateway", "openmetadata_admin")
 SESSION = arn("ssm", f"session/{USER}-0123456789abcdef")
+USER_ID = "AIDAEXAMPLEEXAMPLE01"
+SESSION_OWNER = "ssm:resourceTag/aws:ssmmessages:session-id"  # the tag Session Manager puts on every session: the user ID of the caller that started it
+OWN_SESSION = {"aws:username": USER, "aws:userid": USER_ID, SESSION_OWNER: USER_ID}
+USER_CONTEXT: dict[str, tuple[str, ...]] = {"aws:username": (USER,), "aws:userid": (USER_ID,)}  # what IAM sends with every request of the project user
+OWN_SESSION_ACTIONS = ("ssm:ResumeSession", "ssm:TerminateSession", "ssmmessages:OpenDataChannel")
+# Every statement of the project user's policies that can decide one of these actions: the policy, its version and the whole statement.
+# It is written out, never derived, so no change of a policy reaches both sides of the comparison.
+APPROVED_OWN_SESSION_STATEMENTS: tuple[tuple[str, str, dict[str, Any]], ...] = (
+    (
+        "healthcare_hai_prediction_ssm_policy",
+        "2012-10-17",
+        {
+            "Sid": "EndOwnSessions",
+            "Effect": "Allow",
+            "Action": ["ssm:ResumeSession", "ssm:TerminateSession", "ssmmessages:OpenDataChannel"],
+            "Resource": arn("ssm", "session/${aws:username}-*"),
+            "Condition": {"StringEquals": {"ssm:resourceTag/aws:ssmmessages:session-id": "${aws:userid}"}},
+        },
+    ),
+)
 PUBLIC_PARAMETER = f"arn:aws:ssm:{R}::parameter/aws/service/ecs/optimized-ami/amazon-linux-2023/arm64/recommended/image_id"
 # The lakehouse roles take their names from the Terraform variable defaults, whatever PROJECT_NAME is, so the oracle names them outright.
 READER = f"arn:aws:iam::{A}:role/healthcare_hai_prediction_lakehouse_reader"
@@ -417,8 +437,8 @@ def approved_requests() -> dict[str, list[Request]]:
     )
     for document in FORWARD_DOCUMENTS:
         ops["ssm"].append(request("ssm:StartSession", document, region=None))
-    for action in ("ResumeSession", "TerminateSession"):
-        add("ssm", action, SESSION, region=None, extra={"aws:username": USER})
+    for action in OWN_SESSION_ACTIONS:
+        ops["ssm"].append(request(action, SESSION, region=None, extra=OWN_SESSION))
     for target in (READER, WRITER, ATHENA_READER):
         add("sts", "AssumeRole", target, region=None)
     add("sts", "AssumeRole", role("job_try_writer"), region=None, extra={"sts:RoleSessionName": "hai_try_example"})
@@ -744,17 +764,17 @@ def scope_cases(operations: dict[str, list[Request]]) -> Iterator[Case]:
             yield Case(f"{item.action} on {item.resource.rsplit(':', 1)[-1][:60]}", item, True)
             for label, resource, region in widen(item.resource):
                 context = dict(item.context)
-                if label == "region" and "aws:RequestedRegion" in context:
-                    context["aws:RequestedRegion"] = (region or R,)
+                if label == "region" and item.sent("aws:RequestedRegion"):
+                    context = merged_context(context, {"aws:RequestedRegion": (region or R,)})
                 if label == "project":
                     for key, values in context.items():
                         if key != "aws:username":
                             context[key] = tuple(value.replace(P, "other_project") for value in values)
                 yield Case(f"{item.action} in another {label}: {resource.rsplit(':', 1)[-1][:60]}", Request(item.action, resource, context), False)
-            if "aws:RequestedRegion" in item.context and item.resource == "*":
+            if item.sent("aws:RequestedRegion") and item.resource == "*":
                 yield Case(
                     f"{item.action} with the region of another project",
-                    Request(item.action, item.resource, {**item.context, "aws:RequestedRegion": ("us-east-1",)}),
+                    Request(item.action, item.resource, merged_context(item.context, {"aws:RequestedRegion": ("us-east-1",)})),
                     False,
                 )
 
@@ -1259,16 +1279,19 @@ def session_cases() -> Iterator[Case]:
         request("ssm:StartSession", f"arn:aws:ssm:{R}:{A}:document/{P}_airflow_forward_other", region=None),
         False,
     )
-    yield Case(
-        "session: another user's session",
-        request("ssm:TerminateSession", arn("ssm", "session/other_user-0123456789abcdef"), extra={"aws:username": USER}, region=None),
-        False,
-    )
-    yield Case(
-        "session: resume another user's session",
-        request("ssm:ResumeSession", arn("ssm", "session/other_user-0123456789abcdef"), extra={"aws:username": USER}, region=None),
-        False,
-    )
+    others = {
+        "another user's session": (arn("ssm", "session/other_user-0123456789abcdef"), {**OWN_SESSION, SESSION_OWNER: "AIDAEXAMPLEEXAMPLE02"}),
+        "session of a user whose name starts with the caller's": (
+            arn("ssm", f"session/{USER}-second-0123456789abcdef"),
+            {**OWN_SESSION, SESSION_OWNER: "AIDAEXAMPLEEXAMPLE02"},
+        ),
+        "session without an owner tag": (SESSION, {"aws:username": USER, "aws:userid": USER_ID}),
+        "session ID of another user with the caller's owner tag": (arn("ssm", "session/other_user-0123456789abcdef"), OWN_SESSION),
+        "session ID of the project user for a caller with another name": (SESSION, {**OWN_SESSION, "aws:username": "other_user"}),
+    }
+    for action in OWN_SESSION_ACTIONS:
+        for label, (session, sent) in others.items():
+            yield Case(f"session: {action.partition(':')[2]} on {label}", request(action, session, extra=sent, region=None), False)
 
 
 def console_cases() -> Iterator[Case]:
@@ -3041,10 +3064,11 @@ def delivery_cases() -> Iterator[Case]:
 def coverage_requests(statement: dict[str, Any], tag_context: dict[str, tuple[str, ...]]) -> Iterator[Request]:
     """Requests that one role statement allows: each action on each resource, with every condition value the statement accepts.
 
-    A wildcard in a resource or value becomes a sample word. IAM sends ``aws:userid`` for every role session, so a policy variable in a resource is
-    that session's identifier.
+    A wildcard in a resource or value becomes a sample word. IAM sends ``aws:userid`` for every role session. ``tag_context`` adds to what the request sends
+    or replaces it (``USER_CONTEXT`` for the project user), and a policy variable in a resource or a condition value is the value that the request sends.
     The request tags of the role's other statements for the same action are sent too, so a deny that needs them does not fire.
     """
+    sent = merged_context({"aws:RequestedRegion": (R,), "aws:userid": (SESSION_USER_ID,)}, tag_context)
     positive: list[tuple[str, list[str]]] = []
     for operator, keys in statement.get("Condition", {}).items():
         if "Not" in operator or operator.endswith("IfExists"):
@@ -3056,17 +3080,17 @@ def coverage_requests(statement: dict[str, Any], tag_context: dict[str, tuple[st
                 continue
             # Only a pattern operator reads a wildcard in its value as one. Exact comparison, such as the once condition "*", keeps it as written.
             matches = operator.startswith(("StringLike", "ArnLike"))
-            positive.append((key, [str(value).replace("*", "sample").replace("?", "a") if matches else str(value) for value in as_list(expected)]))
+            values = [substitute(str(value), sent) for value in as_list(expected)]
+            positive.append((key, [value.replace("*", "sample").replace("?", "a") if matches else value for value in values]))
     combinations: list[dict[str, tuple[str, ...]]] = [{}]
     for key, values in positive:
         combinations = [{**combination, key: (value,)} for combination in combinations for value in values]
     for action in as_list(statement["Action"]):
         for resource in as_list(statement["Resource"]):
-            concrete = POLICY_VARIABLE.sub(SESSION_USER_ID, resource)
+            concrete = substitute(resource, sent)
             concrete = concrete if concrete == "*" else concrete.replace("*", "sample").replace("?", "a")
             for combination in combinations:
-                context = {"aws:RequestedRegion": (R,), "aws:userid": (SESSION_USER_ID,), **tag_context, **combination}
-                yield Request(action, concrete, context)
+                yield Request(action, concrete, merged_context(sent, combination))
 
 
 def coverage_cases(documents: dict[str, dict[str, Any]]) -> Iterator[Case]:
@@ -3095,7 +3119,7 @@ def coverage_cases(documents: dict[str, dict[str, Any]]) -> Iterator[Case]:
                 for operator, keys in other.get("Condition", {}).items()
                 if "Not" not in operator
                 for key, expected in keys.items()
-                if key.startswith("aws:RequestTag/") or key == "aws:TagKeys"
+                if key.lower().startswith("aws:requesttag/") or key.lower() == "aws:tagkeys"
             }
             for item in coverage_requests(statement, tag_context):
                 yield Case(f"coverage: {name} {statement.get('Sid')} {item.action} {item.resource}", item, True, None, name)
@@ -3876,10 +3900,19 @@ def drop_owner(documents: dict[str, dict[str, Any]], name: str, *sids: str) -> N
     remove_statements(policy_document(documents, f"owner_{name}", f"the owner {name} policy"), f"the owner {name} policy", *sids)
 
 
+def covers_own_session(pattern: str) -> bool:
+    """True when an action name or pattern reaches an action on an own session. ``APPROVED_OWN_SESSION_STATEMENTS`` alone judges these actions."""
+    return any(glob_match(pattern, own, ignore_case=True) for own in OWN_SESSION_ACTIONS)
+
+
+def user_documents(documents: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """The policies that the project user holds, by name."""
+    return {name: document for name, document in documents.items() if name.startswith("healthcare_hai_prediction_")}
+
+
 def principals(documents: dict[str, dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
     """The policy documents each principal holds: the project user, the snapshot role, the task execution role,
     every role of the IAM stack and the wide test role."""
-    user = [document for name, document in documents.items() if name.startswith("healthcare_hai_prediction_")]
     roles = {name: [document for key, document in documents.items() if key.startswith(f"role/{name}/")] for name in ROLES}
     # A delivery role holds its inline policy and every policy attached to it. None is attached today; ``check_delivery_roles`` fails when one is.
     delivery = {f"delivery_{name}": [document for key, document in documents.items() if key.startswith(f"delivery/{name}/")] for name in DELIVERY_ROLES}
@@ -3887,7 +3920,7 @@ def principals(documents: dict[str, dict[str, Any]]) -> dict[str, list[dict[str,
     return {
         **roles,
         **research,
-        "user": user,
+        "user": list(user_documents(documents).values()),
         "snapshots": [documents["owner_snapshots"]],
         "execution": [documents["owner_task_execution"]],
         "task_execution": [documents["owner_task_execution"]],
@@ -4300,8 +4333,11 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
     def console_screenshot(documents: dict[str, dict[str, Any]]) -> None:
         add_action(documents, "ec2", "HostConsole", "ec2:GetConsoleScreenshot")
 
-    def session_of_any_user(documents: dict[str, dict[str, Any]]) -> None:
+    def session_of_any_name(documents: dict[str, dict[str, Any]]) -> None:
         by_sid(documents, "ssm", "EndOwnSessions")["Resource"] = f"arn:aws:ssm:{R}:{A}:session/*"
+
+    def session_of_any_owner(documents: dict[str, dict[str, Any]]) -> None:
+        del by_sid(documents, "ssm", "EndOwnSessions")["Condition"]
 
     def deregister_task_definitions(documents: dict[str, dict[str, Any]]) -> None:
         add_action(documents, "ecs", "Services", "ecs:DeregisterTaskDefinition")
@@ -5783,7 +5819,8 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
         "the generic port forward document is granted": ("session: generic port forward document", generic_port_forward),
         "a forward document for an internal port is granted": ("session: forward document of an internal port polaris", internal_port_forward),
         "every forward document of the project is granted": ("session: forward document of an internal port", every_forward_document),
-        "sessions of another user": ("session: another user's session", session_of_any_user),
+        "own sessions without the name check": ("session: TerminateSession on session ID of another user", session_of_any_name),
+        "own sessions without the owner check": ("session: OpenDataChannel on session of a user whose name starts", session_of_any_owner),
         "console output of any instance with the project tag": ("console: another host name", console_of_any_named_instance),
         "console output of any project's host": ("console: instance of another project", console_of_any_project),
         "console output of every instance": ("console: every instance", console_of_every_instance),

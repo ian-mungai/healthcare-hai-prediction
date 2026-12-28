@@ -12,7 +12,7 @@ from typing import Any
 from scripts.infrastructure.bronze_policy_cases import INLINE_QUOTA, INVENTORY_COLLECTIONS, KEY_PARAMETER, MANAGED_QUOTA, MARGIN, other_version
 from scripts.infrastructure.bronze_policy_cases import LARGEST_BUCKET as LARGEST_BUCKET_NAME
 from scripts.infrastructure.job_writer_policy_cases import BUCKET, OTHER_BUCKET, PARAMETER, PRODUCTION, TEST_NAMESPACES, WRITER_ACTIONS, Case
-from scripts.infrastructure.policy_evaluator import Request, decide
+from scripts.infrastructure.policy_evaluator import Request, decide, merged_context
 
 LAYERS = ("silver", "gold", "features", "bronze")
 PREFIXES = {
@@ -386,7 +386,7 @@ def evaluate(documents: dict[str, dict[str, Any]], collections: tuple[str, ...],
     }
     observations = []
     for label, actor, action, resource, expected, context in cases(collections, raw):
-        decision = decide(actors[actor], Request(action, resource, {"aws:userid": ("AROEXAMPLE:task_one",), **context}))
+        decision = decide(actors[actor], Request(action, resource, merged_context({"aws:userid": ("AROEXAMPLE:task_one",)}, context)))
         observations.append(
             {
                 "case": label,

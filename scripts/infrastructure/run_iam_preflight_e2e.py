@@ -38,6 +38,7 @@ from scripts.infrastructure.iam_preflight_policies import (
     published_form,
 )
 from scripts.infrastructure.iam_preflight_stand_in import SLOW_SECONDS
+from scripts.infrastructure.policy_cases import SESSION_OWNER
 from scripts.infrastructure.render_project_config import REPO_ROOT
 from scripts.process import run_command
 
@@ -925,6 +926,16 @@ def cases(root: Path, rows: int, silver: int) -> list[tuple[str, str, Callable[[
         simulated = any(call["operation"] == "simulate-principal-policy" for call in run.calls)
         return expect(run, 2, PASS=0, FAIL=0) + [f"{text} is not named"] * (text not in run.err) + ["simulated all the same"] * simulated
 
+    def session_table() -> list[str]:
+        """The option for the table with one more row: an own session of a caller whose user ID the row gives under another spelling of ``aws:userid``."""
+        caller = {"aws:username": "${AWS_PROFILE}", "AWS:USERID": "AROAOTHER:task", SESSION_OWNER: "AROAOTHER:task"}
+        session = "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:session/${AWS_PROFILE}-0123456789abcdef"
+        row = {"role": "project_user", "action": "ssm:TerminateSession", "resource": session, "context": caller}
+        table = load_table(TABLE)
+        path = root / "table_session.json"
+        path.write_text(json.dumps({**table, "checks": [*table["checks"], row]}), encoding="utf-8")
+        return ["--table", str(path)]
+
     silver_roles = {"job_execution", "write_silver", "project_user"}
 
     def silver_roles_only(run: Run) -> list[str]:
@@ -938,6 +949,12 @@ def cases(root: Path, rows: int, silver: int) -> list[tuple[str, str, Callable[[
             "offline real tree",
             "none",
             offline_run(INFRA),
+            lambda r: expect(r, 0),
+        ),
+        (
+            "offline row gives the user ID in another spelling",
+            "none; the row's user ID replaces the sample one",
+            offline_run(INFRA, session_table()),
             lambda r: expect(r, 0),
         ),
         (

@@ -14,7 +14,7 @@ from string import Template
 from types import ModuleType
 from typing import Any
 
-from scripts.infrastructure.policy_evaluator import Request, decide
+from scripts.infrastructure.policy_evaluator import Request, decide, merged_context
 
 ROOT = Path(__file__).resolve().parents[2]
 POLICIES = ROOT / "infra/iam/owner_policies"
@@ -144,12 +144,11 @@ def evaluate(documents: dict[str, dict[str, Any]], names: tuple[str, ...], colle
         tags: Mapping[str, tuple[str, ...]] | None = None,
     ) -> None:
         context: dict[str, tuple[str, ...]] = {} if prefix is None else {"s3:prefix": (prefix,)}
-        context.update(tags or {})
         if once is not None:
             context["s3:if-none-match"] = (once,)
         if overwrite is not None:
             context["ssm:Overwrite"] = (overwrite,)
-        if decide(list(documents.values()), Request(action, resource, context)).allowed != allowed:
+        if decide(list(documents.values()), Request(action, resource, merged_context(context, tags or {}))).allowed != allowed:
             failures.append(f"{action} {'allowed' if allowed else 'denied'} at {resource.removeprefix(BUCKET)}")
 
     for name in names:

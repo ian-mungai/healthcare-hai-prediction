@@ -103,7 +103,7 @@ def printing(text: str, exit_code: int = 0) -> str:
 
 GIT = "git version 2.54.0"
 AWS = "aws-cli/2.37.10 Python/3.13.9 Darwin/27.2.0 source/arm64"
-PLUGIN = "1.2.707.0"
+PLUGIN = "1.2.764.0"
 EXPECTED_STEPS = (
     "scripts/quality/install_tools.py",
     "-m scripts.quality.lock_env export host --output",
@@ -328,9 +328,20 @@ def test_another_terraform_release_or_output_is_refused_and_named(tmp_path: Path
         check(checkout.calls() == [], f"no step may run with {banner}")
 
 
+def test_a_later_session_manager_plugin_is_accepted(tmp_path: Path) -> None:
+    """Each part of the version counts as a number: 1.2.1000.0 is later than 1.2.764.0, and so are a later minor and a later major release."""
+    for version in ("1.2.936.0", "1.2.1000.0", "1.3.0.0", "2.0.1.0"):
+        checkout = Checkout(tmp_path / version)
+        checkout.tool("session-manager-plugin", printing(version))
+        result = checkout.run()
+        check(result.returncode == 0, f"{version} is later than 1.2.764.0: {result.returncode} {result.stdout + result.stderr}")
+
+
 PROBLEMS = {
     "no session-manager-plugin": ("session-manager-plugin", None, "session-manager-plugin"),
     "a failing session-manager-plugin": ("session-manager-plugin", printing(PLUGIN, 42), "session-manager-plugin"),
+    "a session-manager-plugin that does not sign its data channel": ("session-manager-plugin", printing("1.2.707.0"), "session-manager-plugin 1.2.764.0"),
+    "an unreadable session-manager-plugin": ("session-manager-plugin", printing("not a version"), "session-manager-plugin 1.2.764.0"),
     "AWS CLI v1": ("aws", printing("aws-cli/1.27.0 Python/3.9.6 Darwin/23.0.0 botocore/1.29.0"), "AWS CLI v2"),
     "a failing aws": ("aws", printing(AWS, 42), "aws"),
     "an old Git": ("git", printing("git version 2.53.9"), "Git 2.54"),

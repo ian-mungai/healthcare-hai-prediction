@@ -37,6 +37,7 @@ from scripts.infrastructure.policy_evaluator import (
     decide_bounded,
     glob_match,
     load_policies,
+    merged_context,
 )
 from scripts.infrastructure.policy_script_defects import default_workers, run_script_defects
 from scripts.infrastructure.policy_script_defects import passed as script_defects_passed
@@ -493,7 +494,7 @@ def check_inventory(documents: dict[str, dict[str, Any]], operations: dict[str, 
     """Policy files, allowed actions, wildcards and sizes against the approved list."""
     problems = policy_cases.tag_policy_problems(documents)
     expected_names = {f"healthcare_hai_prediction_{service}_policy" for service in policy_cases.SERVICES}
-    user_names = {name for name in documents if name.startswith("healthcare_hai_prediction_")}
+    user_names = set(policy_cases.user_documents(documents))
     if user_names != expected_names:
         extra, missing = sorted(user_names - expected_names), sorted(expected_names - user_names)
         problems.append(f"policy files differ from the {len(policy_cases.SERVICES)} approved services: extra {extra}, missing {missing}")
@@ -545,7 +546,7 @@ def check_path_scope(documents: dict[str, dict[str, Any]]) -> list[str]:
             }
             if not sampled["Action"]:
                 continue
-            for item in policy_cases.coverage_requests(sampled, {"aws:username": (policy_cases.USER,)}):
+            for item in policy_cases.coverage_requests(sampled, policy_cases.USER_CONTEXT):
                 if decide([document], item).allowed:
                     problems.append(f"path scope: {statement['Sid']} lets {item.action} reach {item.resource}")
     return problems
@@ -1232,7 +1233,10 @@ def check_same_decisions_as_baseline(documents: dict[str, dict[str, Any]], cases
     probes = [case for case in cases if case.principal == "user"]
     for version, source in (("new", documents), ("old", old)):
         for statement in source[S3_POLICY]["Statement"]:
-            probes += [Case(f"{version} {statement['Sid']} {item.action} {item.resource}", item, True) for item in coverage_requests(statement, {})]
+            probes += [
+                Case(f"{version} {statement['Sid']} {item.action} {item.resource}", item, True)
+                for item in coverage_requests(statement, policy_cases.USER_CONTEXT)
+            ]
     held_new, held_old = policy_cases.principals(documents)["user"], policy_cases.principals(old)["user"]
     return [
         f"{case.label}: {decide(held_new, case.request).effect} now, {decide(held_old, case.request).effect} before"
@@ -1309,12 +1313,8 @@ def check_same_decisions_as_merge_baseline(
     ):
         for statement in statements:
             probes += [
-                Case(
-                    f"{version} {statement['Sid']} {item.action} {item.resource}",
-                    Request(item.action, item.resource, {**item.context, "aws:username": (policy_cases.USER,)}),
-                    True,
-                )
-                for item in coverage_requests(statement, {})
+                Case(f"{version} {statement['Sid']} {item.action} {item.resource}", item, True)
+                for item in coverage_requests(statement, policy_cases.USER_CONTEXT)
             ]
     held_new, held_old = policy_cases.principals(documents)["user"], policy_cases.principals(old)["user"]
     return [
@@ -1385,7 +1385,7 @@ def ec2_merge_probes(documents: dict[str, dict[str, Any]], old: dict[str, dict[s
                 actions |= set(as_list(statement["Action"]))
             if "Resource" not in statement or (version == "new" and ":*/*" in json.dumps(statement["Resource"])):
                 continue
-            probes += [Request(item.action, item.resource, {**item.context, "aws:username": (policy_cases.USER,)}) for item in coverage_requests(statement, {})]
+            probes += coverage_requests(statement, policy_cases.USER_CONTEXT)
     tagged: dict[str, tuple[str, ...]] = {"aws:RequestTag/Project": (policy_cases.P,), "aws:TagKeys": ("Project",)}
     contexts: list[dict[str, tuple[str, ...]]] = [
         {},
@@ -1408,7 +1408,7 @@ def ec2_merge_probes(documents: dict[str, dict[str, Any]], old: dict[str, dict[s
         ]
         for kind in EC2_TYPES:
             resource = policy_cases.arn("ec2", f"{kind}/x")
-            probes += [Request(action, resource, {**context, "aws:username": (policy_cases.USER,)}) for context in sent]
+            probes += [Request(action, resource, merged_context(context, {"aws:username": (policy_cases.USER,)})) for context in sent]
     return probes
 
 
@@ -1440,7 +1440,7 @@ def check_ec2_merge_differences(documents: dict[str, dict[str, Any]], cases: lis
         if now == before:
             continue
         kind = probe.resource.rsplit(":", 1)[-1].split("/", 1)[0]
-        action_of_create = probe.context.get("ec2:CreateAction", ("",))[0]
+        action_of_create = probe.sent("ec2:CreateAction", ("",))[0]
         pinned_pair = (probe.action, kind) in pairs
         impossible_tag = (
             probe.action == "ec2:CreateTags"
@@ -1452,13 +1452,13 @@ def check_ec2_merge_differences(documents: dict[str, dict[str, Any]], cases: lis
             probe.action == "ec2:CreateTags"
             and action_of_create == "RunInstances"
             and kind in pinned["launch_tag_types"]
-            and probe.context.get("aws:RequestTag/Project") == (policy_cases.P,)
-            and "Project" in probe.context.get("aws:TagKeys", ())
+            and probe.sent("aws:RequestTag/Project") == (policy_cases.P,)
+            and "Project" in probe.sent("aws:TagKeys")
         )
         snapshot_volume = (
             [probe.action, kind] == pinned["snapshot_volume_pair"]
             and probe.resource.startswith(f"arn:aws:ec2:{policy_cases.R}::snapshot/")
-            and probe.context.get("aws:ResourceTag/Project") == (policy_cases.P,)
+            and probe.sent("aws:ResourceTag/Project") == (policy_cases.P,)
         )
         if before and not now:
             problems.append(f"narrowed: {probe.action} on {kind}: allowed before, refused now")
@@ -1509,18 +1509,14 @@ def defined_parameter_names(stack: Path | None = None) -> set[str]:
 
 def ssm_probes(documents: dict[str, dict[str, Any]], old: dict[str, dict[str, Any]], cases: list[policy_cases.Case]) -> list[Case]:
     """Every project user case, a request for each action and resource of every statement of either version, and each parameter action and each tag action
-    (without tags, with the project tags and with another tag) on each defined name."""
+    (without tags, with the project tags and with another tag) on each defined name. ``check_own_session_statements`` judges the own sessions instead."""
     probes = [case for case in cases if case.principal == "user"]
     for version, source, services in (("new", documents, (SSM_POLICY,)), ("old", old, tuple(BASELINE_SSM_FILES))):
         for name in services:
             for statement in source[name]["Statement"]:
                 probes += [
-                    Case(
-                        f"{version} {statement['Sid']} {item.action} {item.resource}",
-                        policy_cases.Request(item.action, item.resource, {**item.context, "aws:username": (policy_cases.USER,)}),
-                        True,
-                    )
-                    for item in coverage_requests(statement, {})
+                    Case(f"{version} {statement['Sid']} {item.action} {item.resource}", item, True)
+                    for item in coverage_requests(statement, policy_cases.USER_CONTEXT)
                 ]
     for name in sorted(defined_parameter_names()):
         for action in PARAMETER_ACTION_NAMES:
@@ -1533,7 +1529,7 @@ def ssm_probes(documents: dict[str, dict[str, Any]], old: dict[str, dict[str, An
             for label, tags in (("no tags", None), ("the project tags", policy_cases.SECRET_METADATA_TAGS), ("another tag", policy_cases.OTHER_TAG)):
                 request = policy_cases.request(f"ssm:{action}", parameter_arn(name), tags=tags, region=None)
                 probes.append(Case(f"defined {name} {action} with {label}", request, True))
-    return probes
+    return [case for case in probes if not policy_cases.covers_own_session(case.request.action)]
 
 
 def ssm_decision_differences(documents: dict[str, dict[str, Any]], cases: list[policy_cases.Case]) -> list[tuple[Case, bool, bool]]:
@@ -1557,7 +1553,7 @@ def is_widening(case: Case, before: bool, after: bool, defined: set[str]) -> boo
             and not before
             and after
             and case.request.action in ("ssm:GetParameter", "ssm:PutParameter", "ssm:ListTagsForResource", "ssm:AddTagsToResource")
-            and set(case.request.context.get("aws:TagKeys", ())) <= policy_cases.SECRET_METADATA_TAGS.keys()
+            and set(case.request.sent("aws:TagKeys")) <= policy_cases.SECRET_METADATA_TAGS.keys()
         )
     folder = f"parameter/{policy_cases.PARAMETER_FOLDER}/"
     resource = case.request.resource
@@ -1609,8 +1605,21 @@ def check_adoption_scope() -> list[str]:
     return problems
 
 
+def check_own_session_statements(documents: dict[str, dict[str, Any]]) -> list[str]:
+    """The project user's policies hold each approved statement about own sessions once, word for word, and no other statement that can decide one."""
+    held = [
+        (name, document["Version"], statement)
+        for name, document in policy_cases.user_documents(documents).items()
+        for statement in document["Statement"]
+        if "NotAction" in statement or any(policy_cases.covers_own_session(action) for action in as_list(statement["Action"]))
+    ]
+    approved = policy_cases.APPROVED_OWN_SESSION_STATEMENTS
+    problems = [f"session statement not approved: {json.dumps(record)}" for record in held if record not in approved]
+    return problems + [f"approved session statement held {held.count(record)} times: {json.dumps(record)}" for record in approved if held.count(record) != 1]
+
+
 def check_same_decisions_as_ssm_baseline(documents: dict[str, dict[str, Any]], cases: list[policy_cases.Case]) -> list[str]:
-    """Compare with commit 53c9b7a except for the undefined names and the six adopted names."""
+    """Compare with commit 53c9b7a, except for the undefined names and the six adopted names."""
     defined = defined_parameter_names()
     return [
         f"{case.label}: {'allowed' if after else 'refused'} now, {'allowed' if before else 'refused'} before"
@@ -1876,7 +1885,7 @@ def run_suite(output: Path, script_defects: str = "all", script_workers: int = 1
         failures = evaluate_cases(documents, cases)
     with timer.phase("request_context_cases"):
         context_checks = [
-            {"label": label, "passed": dict(item.context) == expected, "expected": expected, "observed": dict(item.context)}
+            {"label": label, "passed": item.context == merged_context(expected), "expected": expected, "observed": dict(item.context)}
             for label, item, expected in policy_cases.request_context_cases()
         ]
     input_states: dict[str, Any] = {}
@@ -1891,6 +1900,7 @@ def run_suite(output: Path, script_defects: str = "all", script_workers: int = 1
         ("check_same_rows_as_merge_baseline", lambda: check_same_rows_as_merge_baseline(documents)),
         ("check_ec2_merge_differences", lambda: check_ec2_merge_differences(documents, cases)),
         ("check_adoption_scope", check_adoption_scope),
+        ("check_own_session_statements", lambda: check_own_session_statements(documents)),
         ("check_same_decisions_as_ssm_baseline", lambda: check_same_decisions_as_ssm_baseline(documents, cases)),
         ("check_defined_parameters_are_decided", lambda: check_defined_parameters_are_decided(documents)),
         ("check_boundary_sizes", check_boundary_sizes),

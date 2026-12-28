@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 
 from scripts.infrastructure import policy_cases, policy_evaluator, run_policy_e2e
-from scripts.infrastructure.policy_evaluator import Request, decide
+from scripts.infrastructure.policy_evaluator import Request, decide, merged_context
 from tests.support import check
 
 PINNED = json.loads(run_policy_e2e.EC2_NOT_LISTED.read_text(encoding="utf-8"))
@@ -61,7 +61,7 @@ def test_the_six_listed_pairs_stay_refused_as_they_were(suite: tuple[dict[str, d
     old = run_policy_e2e.ec2_merge_baseline_documents(documents)
     held_new, held_old = policy_cases.principals(documents)["user"], policy_cases.principals(old)["user"]
     for action, kind, context in CLOSED:
-        request = Request(action, policy_cases.arn("ec2", f"{kind}/x"), {**context, "aws:username": (policy_cases.USER,)})
+        request = Request(action, policy_cases.arn("ec2", f"{kind}/x"), merged_context(context, {"aws:username": (policy_cases.USER,)}))
         check(not decide(held_old, request).allowed, f"{action} on {kind} was refused before the merge")
         check(not decide(held_new, request).allowed, f"{action} on {kind} stays refused")
 

@@ -6,12 +6,13 @@ The cases run the real planted defects on the real rendered policies. A plant wh
 from __future__ import annotations
 
 import copy
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import pytest
 
 from scripts.infrastructure import policy_cases, run_policy_e2e
+from scripts.infrastructure.policy_evaluator import Request, build_request, decide, merged_context
 from tests.support import check
 
 LOGGING_PREFIX = "s3:PutBucketLogging on example-project-ci-bucket"
@@ -51,6 +52,159 @@ def test_dropping_a_statement_that_the_policy_does_not_hold_fails_as_target_not_
         policy_cases.drop(copy.deepcopy(documents), "s3", GRANTING_SID, "NoSuchStatement")
     with pytest.raises(LookupError, match="target not found"):
         policy_cases.by_sid(copy.deepcopy(documents), "s3", "NoSuchStatement")
+
+
+Change = Callable[[dict[str, dict[str, Any]]], Any]
+SSM, LOGS, EC2, S3 = (f"healthcare_hai_prediction_{service}_policy" for service in ("ssm", "logs", "ec2", "s3"))
+OTHERS = {"StringNotEquals": {"aws:username": policy_cases.USER}}
+OWN_SESSIONS = list(policy_cases.OWN_SESSION_ACTIONS)
+OWNER = policy_cases.SESSION_OWNER
+
+
+def own_statement(documents: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    return policy_cases.by_sid(documents, "ssm", "EndOwnSessions")
+
+
+def one_more(name: str, **statement: Any) -> Change:
+    """Add a statement to the policy ``name``."""
+    return lambda documents: documents[name]["Statement"].append({"Sid": "Planted", "Effect": "Deny", "Resource": "*", **statement})
+
+
+def changed(**elements: Any) -> Change:
+    """Change elements of the approved session statement."""
+    return lambda documents: own_statement(documents).update(elements)
+
+
+def new_policy(documents: dict[str, dict[str, Any]]) -> None:
+    documents["healthcare_hai_prediction_planted_policy"] = {"Version": "2012-10-17", "Statement": []}
+    one_more("healthcare_hai_prediction_planted_policy", Action="ssm:Terminate*", Condition=OTHERS)(documents)
+
+
+def every_resource_but_one(documents: dict[str, dict[str, Any]]) -> None:
+    statement = own_statement(documents)
+    statement["NotResource"] = statement.pop("Resource")
+
+
+def moved(documents: dict[str, dict[str, Any]]) -> None:
+    documents[LOGS]["Statement"].append(own_statement(documents))
+    policy_cases.drop(documents, "ssm", "EndOwnSessions")
+
+
+# Each plant with the start of every problem it must give, and a text of the planted record that one of them must hold.
+EXTRA, LOST, TWICE = "session statement not approved", "approved session statement held 0 times", "approved session statement held 2 times"
+SESSION_PLANTS: dict[str, tuple[Change, list[str], str]] = {
+    "a conditional deny in the logs policy": (one_more(LOGS, Action="ssm:Terminate*", Condition=OTHERS), [EXTRA], LOGS),
+    "an allow of every session action in the ec2 policy": (one_more(EC2, Effect="Allow", Action="ssm:*Session"), [EXTRA], EC2),
+    "a deny with a question mark": (one_more(LOGS, Action="ssm:Resume?ession"), [EXTRA], LOGS),
+    "a deny in another case": (one_more(EC2, Action=["s3:GetObject", "SSMMESSAGES:opendatachannel"]), [EXTRA], EC2),
+    "a new user policy": (new_policy, [EXTRA], "planted_policy"),
+    "an allow of every action but some": (one_more(S3, Effect="Allow", NotAction="s3:*"), [EXTRA], S3),
+    "a deny of every action but the three": (one_more(S3, NotAction=OWN_SESSIONS), [EXTRA], S3),
+    "a deny on every resource but some": (
+        lambda documents: documents[LOGS]["Statement"].append({"Sid": "Planted", "Effect": "Deny", "Action": "ssmmessages:*", "NotResource": "arn:aws:s3:::*"}),
+        [EXTRA],
+        LOGS,
+    ),
+    "every resource but the own sessions": (every_resource_but_one, [EXTRA, LOST], "NotResource"),
+    "moved to the logs policy": (moved, [EXTRA, LOST], LOGS),
+    "held twice": (lambda documents: documents[SSM]["Statement"].append(copy.deepcopy(own_statement(documents))), [TWICE], "EndOwnSessions"),
+    "a second and wider statement": (one_more(SSM, Effect="Allow", Action=OWN_SESSIONS), [EXTRA], "Planted"),
+    "removed": (lambda documents: policy_cases.drop(documents, "ssm", "EndOwnSessions"), [LOST], "EndOwnSessions"),
+    "the old policy version": (lambda documents: documents[SSM].update(Version="2008-10-17"), [EXTRA, LOST], "2008-10-17"),
+    "renamed": (changed(Sid="Planted"), [EXTRA, LOST], "Planted"),
+    "an empty condition": (changed(Condition={}), [EXTRA, LOST], '"Condition": {}'),
+    "no condition": (lambda documents: own_statement(documents).pop("Condition"), [EXTRA, LOST], "EndOwnSessions"),
+    "a fixed user name": (changed(Resource=policy_cases.arn("ssm", f"session/{policy_cases.USER}-*")), [EXTRA, LOST], policy_cases.USER),
+    "every session": (changed(Resource=policy_cases.arn("ssm", "session/*")), [EXTRA, LOST], "session/*"),
+    "no data channel": (changed(Action=OWN_SESSIONS[:2]), [EXTRA, LOST], "EndOwnSessions"),
+    "one more action": (changed(Action=[*OWN_SESSIONS, "ssmmessages:OpenControlChannel"]), [EXTRA, LOST], "OpenControlChannel"),
+    "one caller only": (
+        changed(Condition={"StringEquals": {OWNER: "${aws:userid}", "aws:username": policy_cases.USER}}),
+        [EXTRA, LOST],
+        f'"aws:username": "{policy_cases.USER}"',
+    ),
+    "a deny": (changed(Effect="Deny"), [EXTRA, LOST], '"Deny"'),
+    "the owner key in another case": (changed(Condition={"StringEquals": {OWNER.lower(): "${aws:userid}"}}), [EXTRA, LOST], OWNER.lower()),
+}
+
+
+def test_the_shipped_session_statement_is_the_approved_one(suite: tuple[dict[str, dict[str, Any]], list[policy_cases.Case]]) -> None:
+    documents, _ = suite
+    check(not (problems := run_policy_e2e.check_own_session_statements(documents)), f"the shipped policies differ from the approved list: {problems}")
+
+
+@pytest.mark.parametrize("name", SESSION_PLANTS)
+def test_every_other_statement_about_own_sessions_is_reported(suite: tuple[dict[str, dict[str, Any]], list[policy_cases.Case]], name: str) -> None:
+    documents, _ = suite
+    mutation, expected, planted = SESSION_PLANTS[name]
+    mutated = copy.deepcopy(documents)
+    mutation(mutated)
+    problems = run_policy_e2e.check_own_session_statements(mutated)
+    check([problem.split(":", 1)[0] for problem in problems] == expected, f"{expected} expected: {problems}")
+    check(any(planted in problem for problem in problems), f"the problems do not name {planted}: {problems}")
+
+
+def test_the_comparison_with_the_old_policies_leaves_own_sessions_to_the_approved_list(
+    suite: tuple[dict[str, dict[str, Any]], list[policy_cases.Case]],
+) -> None:
+    documents, cases = suite
+    probes = run_policy_e2e.ssm_probes(documents, run_policy_e2e.ssm_baseline_documents(documents), cases)
+    actions = {case.request.action for case in probes}
+    check(not actions & set(OWN_SESSIONS), f"probes on own sessions: {sorted(actions & set(OWN_SESSIONS))}")
+    check({"ssm:StartSession", "ssm:PutParameter", "ssm:GetDocument"} <= actions, f"the other probes stay: {sorted(actions)}")
+
+
+@pytest.mark.parametrize("key", ["aws:userid", "AWS:USERID"])
+def test_a_generated_request_sends_the_given_value_in_any_spelling_of_its_key(key: str) -> None:
+    statement = {"Action": list(policy_cases.OWN_SESSION_ACTIONS), "Resource": "*"}
+    sent = [item.sent("aws:userid") for item in policy_cases.coverage_requests(statement, {key: (policy_cases.USER_ID,)})]
+    check(sent == [(policy_cases.USER_ID,)] * len(policy_cases.OWN_SESSION_ACTIONS), f"the given user ID must be sent: {sent}")
+
+
+def test_a_request_holds_each_condition_key_once_without_regard_to_case() -> None:
+    owner, mine, other = policy_cases.SESSION_OWNER, (policy_cases.USER_ID,), ("AIDAEXAMPLEEXAMPLE02",)
+    for first, second in (({owner: mine}, {owner.lower(): other}), ({owner.lower(): other}, {owner: mine})):
+        with pytest.raises(ValueError, match="gives one condition key two values"):
+            Request("ssm:TerminateSession", policy_cases.SESSION, {**first, **second})
+    request = Request("ssm:TerminateSession", policy_cases.SESSION, {owner: mine})
+    check(request.sent(owner.upper()) == mine and request.sent("aws:userid") == (), f"a key must match in any case: {request.context}")
+    twice = Request("ssm:TerminateSession", policy_cases.SESSION, {owner: mine, owner.lower(): mine})
+    check(twice == request, f"two spellings with one value are one key: {twice.context}")
+    replaced = merged_context(request.context, {owner.upper(): other})
+    for region in ("aws:RequestedRegion", "AWS:REQUESTEDREGION"):
+        built = build_request("ecs:RunTask", "*", region="eu-west-1", tags=policy_cases.TAG, extra={region: "us-east-1", "AWS:TAGKEYS": ("Other",)})
+        check(built.sent("aws:RequestedRegion") == ("us-east-1",) and built.sent("aws:TagKeys") == ("Other",), f"{region} must replace: {built.context}")
+    check(Request(request.action, request.resource, replaced).sent(owner) == other, f"the later value must replace the earlier one: {replaced}")
+
+
+@pytest.mark.parametrize("change", [str, str.lower, str.upper], ids=["as_written", "lower_case", "upper_case"])
+def test_the_scope_cases_read_the_condition_keys_in_any_case(change: Callable[[str], str]) -> None:
+    sent = {change("aws:RequestedRegion"): (policy_cases.R,), change("aws:username"): (policy_cases.USER,), change("ec2:Example"): (policy_cases.P,)}
+    listing = list(policy_cases.scope_cases({"read": [Request("ec2:DescribeInstances", "*", sent)]}))
+    check([case.allowed for case in listing] == [True, False], f"the case of another region is missing: {[case.label for case in listing]}")
+    check(listing[1].request.sent("aws:RequestedRegion") == ("us-east-1",), f"the other region must be sent: {listing[1].request.context}")
+    aimed = list(policy_cases.scope_cases({"read": [Request("logs:GetLogEvents", policy_cases.LOG_GROUP, sent)]}))
+    region = next(case.request for case in aimed if " in another region" in case.label)
+    project = next(case.request for case in aimed if " in another project" in case.label)
+    check(region.sent("aws:RequestedRegion") == ("us-east-1",), f"the other region must be sent: {region.context}")
+    check(
+        project.sent("aws:username") == (policy_cases.USER,) and project.sent("ec2:Example") == ("other_project",),
+        f"only the user name stays: {project.context}",
+    )
+
+
+def test_a_generated_request_of_the_project_user_reaches_its_session_grant(suite: tuple[dict[str, dict[str, Any]], list[policy_cases.Case]]) -> None:
+    documents, _ = suite
+    statement = policy_cases.by_sid(documents, "ssm", "EndOwnSessions")
+    requests = list(policy_cases.coverage_requests(statement, policy_cases.USER_CONTEXT))
+    refused = [item.action for item in requests if not decide([{"Version": "2012-10-17", "Statement": [statement]}], item).allowed]
+    check(sorted(item.action for item in requests) == sorted(policy_cases.OWN_SESSION_ACTIONS), f"one request per action expected: {requests}")
+    check(not refused, f"the generated requests do not reach the grant: {refused}")
+
+
+def test_the_ssm_policy_decides_as_the_old_ones_did_but_for_the_accepted_changes(suite: tuple[dict[str, dict[str, Any]], list[policy_cases.Case]]) -> None:
+    documents, cases = suite
+    check(not (problems := run_policy_e2e.check_same_decisions_as_ssm_baseline(documents, cases)), f"other differences: {problems[:5]}")
 
 
 def test_every_planted_policy_defect_finds_its_target(suite: tuple[dict[str, dict[str, Any]], list[policy_cases.Case]]) -> None:

@@ -21,17 +21,41 @@ from infra.iam.scripts.render_policy import TEMPLATE_PREFIX, load_documents
 POLICY_VARIABLE = re.compile(r"\$\{([a-zA-Z0-9:/_.-]+)\}")
 
 
+def merged_context(*contexts: Mapping[str, tuple[str, ...]]) -> dict[str, tuple[str, ...]]:
+    """The contexts in one, with the keys in lower case. A value of a later context takes the place of an earlier one.
+
+    IAM ignores the case of a key, so a context that gives two spellings of one key different values is refused: no reader could tell which value counts.
+    """
+    merged: dict[str, tuple[str, ...]] = {}
+    for context in contexts:
+        single = {key.lower(): values for key, values in context.items()}
+        if any(single[key.lower()] != values for key, values in context.items()):
+            raise ValueError(f"a request context gives one condition key two values: {sorted(context)}")
+        merged |= single
+    return merged
+
+
 class UnsupportedPolicyElement(ValueError):
     """The policy uses an element that the evaluator does not model."""
 
 
 @dataclass(frozen=True)
 class Request:
-    """One API request: the action, the resource ARN and the condition keys that AWS sends for it."""
+    """One API request: the action, the resource ARN and the condition keys that AWS sends for it.
+
+    The context holds its keys in lower case (``merged_context``).
+    """
 
     action: str
     resource: str
     context: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "context", merged_context(self.context))
+
+    def sent(self, key: str, absent: tuple[str, ...] = ()) -> tuple[str, ...]:
+        """The values the request sends for a condition key, or ``absent``."""
+        return self.context.get(key.lower(), absent)
 
 
 @dataclass(frozen=True)
@@ -60,12 +84,13 @@ def build_request(
         for key, value in tags.items():
             values[f"aws:RequestTag/{key}"] = (value,)
         values["aws:TagKeys"] = tuple(tags)
+    replacing: dict[str, tuple[str, ...]] = {}
     for key, item in (extra or {}).items():
         # RunTask omits these IAM keys: https://docs.aws.amazon.com/service-authorization/latest/reference/list_ecs.html#amazonecs-RunTask
         if action.lower() == "ecs:runtask" and key.lower() in {"ecs:propagate-tags", "ecs:enable-ecs-managed-tags"}:
             continue
-        values[key] = (item,) if isinstance(item, str) else tuple(item)
-    return Request(action, resource, values)
+        replacing[key] = (item,) if isinstance(item, str) else tuple(item)
+    return Request(action, resource, merged_context(values, replacing))
 
 
 def load_policies(directory: Path, values: Mapping[str, str], names: Mapping[str, Sequence[str]] | None = None) -> dict[str, dict[str, Any]]:
@@ -164,7 +189,7 @@ def statement_matches(statement: Mapping[str, Any], request: Request) -> bool:
     unsupported = {"Principal", "NotPrincipal"} & statement.keys()
     if unsupported:
         raise UnsupportedPolicyElement(f"statement {statement.get('Sid')} uses {', '.join(sorted(unsupported))}")
-    context = {key.lower(): value for key, value in request.context.items()}
+    context = request.context
     if "NotAction" in statement:
         if any(glob_match(action, request.action, ignore_case=True) for action in as_list(statement["NotAction"])):
             return False

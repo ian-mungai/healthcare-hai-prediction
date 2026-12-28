@@ -33,7 +33,7 @@ from scripts import data_key
 from scripts.infrastructure import policy_cases as pc
 from scripts.infrastructure import state_migration
 from scripts.infrastructure import terraform_eval as terraform
-from scripts.infrastructure.policy_evaluator import Decision, Request, as_list, build_request, decide
+from scripts.infrastructure.policy_evaluator import Decision, Request, as_list, build_request, decide, merged_context
 from scripts.infrastructure.policy_workspace import temporary_workspace
 from scripts.process import TimeoutExpired, run_command
 
@@ -579,7 +579,7 @@ def decide_as(principal: str, identity: Sequence[Mapping[str, Any]], statements:
     """Decide a request of a principal in the bucket's own account: a deny of either policy wins, else an allow of either is enough."""
     if not request.action.startswith("s3:"):
         return decide(identity, request)
-    signed = Request(request.action, request.resource, {**request.context, "aws:PrincipalArn": (principal,)})
+    signed = Request(request.action, request.resource, merged_context(request.context, {"aws:PrincipalArn": (principal,)}))
     return decide([*identity, bucket_policy_for(statements, principal)], signed)
 
 

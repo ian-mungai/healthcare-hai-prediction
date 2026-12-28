@@ -45,6 +45,8 @@ python="$environment/bin/python"
 builder_config="config/python_builder.txt"
 terraform_version="1.16.1" # the stacks require "~> 1.16.1": this release or a later 1.16 release
 node_major="22"
+# the first Session Manager plugin that signs its data channel requests; AWS refuses unsigned ones from May 28, 2027
+plugin_minimum="1.2.764.0"
 git_minimum="2.54" # the same minimum as MINIMUM_GIT in scripts/quality/pre_push.py (the push gate refuses an older Git)
 
 # Every prerequisite check is read-only. A problem goes on the list and the script names the whole list before it installs anything.
@@ -66,6 +68,13 @@ probe() {
     tool_state="failed"
   fi
   return 0
+}
+# version_order <a.b.c.d>: one number that grows with the version, or nothing for any other text. Each part is decimal (10#), so 08 is eight.
+version_order() {
+  local pattern='^([0-9]{1,4})\.([0-9]{1,4})\.([0-9]{1,4})\.([0-9]{1,4})$'
+  if [[ "$1" =~ $pattern ]]; then
+    printf '%s' "$((((10#${BASH_REMATCH[1]} * 10000 + 10#${BASH_REMATCH[2]}) * 10000 + 10#${BASH_REMATCH[3]}) * 10000 + 10#${BASH_REMATCH[4]}))"
+  fi
 }
 # unusable <name> <requirement>: add the problem found by the last probe (absent or failed) to the list.
 unusable() {
@@ -216,6 +225,11 @@ fi
 probe session-manager-plugin --version
 if [[ "$tool_state" != "ok" ]]; then
   unusable session-manager-plugin
+else
+  plugin_found="$(version_order "$tool_output")"
+  if [[ -z "$plugin_found" ]] || ((plugin_found < $(version_order "$plugin_minimum"))); then
+    missing+=("session-manager-plugin $plugin_minimum or later (found ${tool_output:-nothing})")
+  fi
 fi
 
 probe node --version
