@@ -147,6 +147,7 @@ LOG_COMPONENT = "airflow"  # the log group component of the code one-shot (infra
 ONLINE_RELOAD = "online_reload"
 ONLINE_RELOAD_SECONDS = 2400  # the features task: code fetch, then the load of one set (feast_job.JOB_SECONDS is 1800)
 RELOAD_PHASE = "reload"
+RELOAD_JOB_TAG = "key=HaiJob,value=features"  # the Airflow launch role may describe only tasks with a job tag, and its launch check lists stopped ones too
 RELOAD_LOG_STREAM = "features/feast"  # the awslogs stream prefix of the features task (its layer) and the container that runs the reload
 RELOAD_OUTCOMES = ("loaded", "already_loaded", "skipped")  # scripts.features.online_reload prints one line of JSON with one of these outcomes
 RELOAD_OUTCOME_SECONDS = 180
@@ -738,6 +739,7 @@ class Session:
             "--enable-ecs-managed-tags",
             "--tags",
             f"key=Project,value={self.names.project_tag}",
+            *([RELOAD_JOB_TAG] if key.startswith(ONLINE_RELOAD) else []),
             "--client-token",
             token,
             *extra,

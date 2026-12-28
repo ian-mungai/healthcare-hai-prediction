@@ -340,11 +340,11 @@
     },
     {
       "path": "scripts/infrastructure/host_session.py",
-      "line": 2194,
+      "line": 2196,
       "code_sha256": "b64948ae8a859f576289293f77651f3c9db7e3807837b638332ba773d64a3116",
       "problem": "is used as a value",
       "occurrences": 1,
-      "file_sha256": "9935a4b3b201249f233973948d1f4cd4bd24aef6bfd15b0b16eaf6ae230fcd53",
+      "file_sha256": "6aa115eea1c449154bda78b140347c8371d57c426511ec3a2a5f1276da200c0b",
       "dependencies": {
         "orchestration/ecs_adapter.py": "sha256:1904b3c81b2936a35e42a107872c7ac069598b3c1366685d24508acd3b4c5028",
         "orchestration/training_contract.py": "sha256:571c3e1dfbf1636a54f55d2625bd21e8f30b39953aef9716373f87ac66947073",
@@ -391,7 +391,7 @@
         "scripts/acquisition/s3_store.py": "sha256:8eda95295586f7467c6d4afd0ba95bdbe5f38c77d8f107b006eacf75b0fb9b7e",
         "scripts/infrastructure/aws_answers.py": "sha256:9dfc42eefd2a424b166460b1c161e1d7337a154a48bb66d1519a1cca0159335b",
         "scripts/infrastructure/capture_reader.py": "sha256:9f3f4c8da176a956a319ff5f7b41490f6f6cf0ad5a4f75dc358a16803c34221e",
-        "scripts/infrastructure/host_session.py": "sha256:9935a4b3b201249f233973948d1f4cd4bd24aef6bfd15b0b16eaf6ae230fcd53",
+        "scripts/infrastructure/host_session.py": "sha256:6aa115eea1c449154bda78b140347c8371d57c426511ec3a2a5f1276da200c0b",
         "scripts/infrastructure/render_jobs_config.py": "sha256:7f2e29c779104277d288289b9b27f5ca17f71089a3af0e22d2f48d0a2d02df60",
         "scripts/infrastructure/render_project_config.py": "sha256:7b42476df561918e0b0663407d14dc1d06bacd018ec85ac686f4c33b4bc0c6ed",
         "scripts/infrastructure/secret_store.py": "sha256:4d33808bc8840b77c730c38ff20518b7489835849c800c86640438a9ed022b1e",

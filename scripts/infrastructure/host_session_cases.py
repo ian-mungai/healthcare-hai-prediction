@@ -1064,8 +1064,8 @@ def start_reloads_every_online_set_after_the_services_are_stable() -> dict[str, 
             item["launch"][container].get("LAYER_PHASE", "reload") == "reload" for item in launches for container in item["launch"]
         ),
         "every set is online with the code of the start": host.online == {model: (CODE_RUN, CODE_SHA) for model in sets_online()},
-        "the launches use the Project tag, propagation and a client token": all(
-            entry["options"].get("--tags") == [f"key=Project,value={PROJECT}"] and entry["options"].get("--client-token")
+        "the launches use the Project tag, the features job tag and a client token": all(
+            entry["options"].get("--tags") == [f"key=Project,value={PROJECT}", "key=HaiJob,value=features"] and entry["options"].get("--client-token")
             for entry in host.log
             if entry["operation"] == "run-task" and entry["options"]["--task-definition"] == [RELOAD_FAMILY]
         ),
