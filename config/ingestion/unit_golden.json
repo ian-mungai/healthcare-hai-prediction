@@ -1,10 +1,10 @@
 {
   "counts": {
-    "file": 665,
+    "file": 662,
     "manual": 94,
     "plan_mode": 1290,
-    "receipt_bearing": 1866,
-    "units": 2049
+    "receipt_bearing": 1863,
+    "units": 2046
   },
   "kind": "unit_golden",
   "schema_version": 1,
@@ -2558,12 +2558,6 @@
       "kind": "unit_key",
       "receipt": true,
       "unit": "3765efe0fbb00c655ad0fb263f0d2891b119cb2bb6dda8c5fb320f51e1e6c2fe"
-    },
-    {
-      "class": "file",
-      "kind": "unit_key",
-      "receipt": true,
-      "unit": "377010c41e88838205bc93ba84d0dc030b01ec15feb4f6c588f41334d33389bc"
     },
     {
       "class": "plan_mode",
@@ -5462,12 +5456,6 @@
       "kind": "unit_key",
       "receipt": true,
       "unit": "77497ae0f4bd8a1cfdac4c3fafa67ec5aaaecb82726b903839c66dde5ab994b2"
-    },
-    {
-      "class": "file",
-      "kind": "unit_key",
-      "receipt": true,
-      "unit": "77607712984317f206600aef7fede5b63c69b813aff347ca488d0ea9e0e148bf"
     },
     {
       "class": "plan_mode",
@@ -11876,12 +11864,6 @@
       "kind": "unit_key",
       "receipt": true,
       "unit": "fb3754f2119dc85c06c97f03f1e99fc9cfcf3971a21a990ef27cd70595fc0655"
-    },
-    {
-      "class": "file",
-      "kind": "unit_key",
-      "receipt": true,
-      "unit": "fbd825bd812d713b4f15d6b3f5cf4aee6c84fa31a31c6f1057dfc7d1e4a7ff86"
     },
     {
       "class": "file",

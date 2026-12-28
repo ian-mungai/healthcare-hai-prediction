@@ -140,11 +140,11 @@ def test_unit_keys_that_repeat_or_differ_from_the_golden_list_fail_i3() -> None:
 
 
 def test_the_committed_golden_list_names_the_class_counts_of_the_design() -> None:
-    """The golden list holds 2,049 units in classes 665 + 1,290 + 94 with 1,866 receipt-bearing, and the queue gives the same. The design's 2,050
-    units less the ACS 2020 prototype README file unit, which project standard rule 26 retires from the queue."""
+    """The golden list holds 2,046 units in classes 662 + 1,290 + 94 with 1,863 receipt-bearing, and the queue gives the same. The design's 2,050
+    units less the four file units that project standard rule 26 retires from the queue."""
     golden = json.loads((registry.ROOT / GOLDEN).read_bytes())
-    check(golden["counts"] == {"units": 2049, "file": 665, "plan_mode": 1290, "manual": 94, "receipt_bearing": 1866}, f"{golden['counts']}")
-    check(len({row["unit"] for row in golden["units"]}) == 2049, "The golden list repeats a key")
+    check(golden["counts"] == {"units": 2046, "file": 662, "plan_mode": 1290, "manual": 94, "receipt_bearing": 1863}, f"{golden['counts']}")
+    check(len({row["unit"] for row in golden["units"]}) == 2046, "The golden list repeats a key")
 
 
 def test_a_migration_label_that_is_not_a_design_step_fails_i8(tmp_path: Path) -> None:

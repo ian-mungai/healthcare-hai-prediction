@@ -92,6 +92,30 @@ def exercise(root: Path) -> list[dict]:
             require(res["zips_with_zero_weight"] == 1 and res["zips_outside_tolerance"] == 0, "Residential weight profile differs")
 
         scenario("decimal_text_zeros_and_split_rows_kept", precision)
+
+        def capitals(zips_lost: int = 0, reviewed: bool = True, **changes: Any) -> None:
+            """A reply spelled ALL for a quarter whose reviewed table is the one of the fixture, with its last ZIPs lost or a cell changed."""
+            table, statistics = contract.validate_response(payload, batch, plan)
+            body = fixture()
+            body["data"]["input"] = "ALL"
+            lost = {row["zip"] for row in body["data"]["results"][-zips_lost:]} if zips_lost else set()
+            body["data"]["results"] = [row for row in body["data"]["results"] if row["zip"] not in lost]
+            body["data"]["results"][-1].update(changes)
+            with patch.dict(contract.TABLES_SPELLED_ALL, {batch["id"]: contract.digest(table)} if reviewed else {}):
+                require(contract.validate_response(encode(body), batch, plan) == (table, statistics), "The table differs")
+
+        scenario("all_in_capitals_gives_the_same_table", capitals)
+        other = "HUD reply spelled ALL is not the reviewed table of its quarter"
+        scenario("all_in_capitals_without_its_last_zip_is_refused", lambda: capitals(zips_lost=1), other)
+        scenario("all_in_capitals_with_another_ratio_is_refused", lambda: capitals(tot_ratio=0.5), other)
+        scenario("all_in_capitals_for_a_quarter_without_a_reviewed_table_is_refused", lambda: capitals(reviewed=False), other)
+
+        def reviewed_quarters() -> None:
+            named = {b["id"]: (b["year"], b["quarter"]) for b in contract.load_plan(contract.RANGE_PLAN_PATH)["batches"]}
+            require([named[i] for i in contract.TABLES_SPELLED_ALL] == [(2022, 1), (2023, 2), (2024, 1)], "The reviewed quarters differ")
+            require(all(len(value) == 64 for value in contract.TABLES_SPELLED_ALL.values()), "A reviewed table has no hash")
+
+        scenario("the_reviewed_tables_belong_to_three_quarters", reviewed_quarters)
         scenario("capture_and_version_verified_storage", lambda: execute(plan, batch, run, True, True, client, OUTPUTS, request))
         before, objects = inventory(run), copy.deepcopy(client.objects)
 
@@ -179,6 +203,7 @@ def exercise(root: Path) -> list[dict]:
                 f"HUD response scope differs: crosswalk_type expected 'zip-county', received {placeholder}",
             ),
             ("a_lowercase_state_code_is_not_shown", "input", "ca", f"HUD response scope differs: input expected 'All', received {placeholder}"),
+            ("a_lowercase_all_is_refused", "input", "all", f"HUD response scope differs: input expected 'All', received {placeholder}"),
             ("a_list_in_input_is_not_shown", "input", [hostile], f"HUD response scope differs: input expected 'All', received {placeholder}"),
         ]:
             scenario(

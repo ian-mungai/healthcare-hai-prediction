@@ -34,6 +34,19 @@ RETIREMENTS: Mapping[str, str] = {
         "the Mac on Dec 4 2026) while its sibling ACS2020_Table_Shells.csv still downloads; the stored Sep 24 2026 copy stays the latest and no dbt model "
         "reads the 2020 prototype folder."
     ),
+    "SAIPE__20261002T174141Z__3d2533d6648348529fa5e4a22526e70e": (
+        "On Dec 28 2026 the Census web firewall answered the SAIPE 2023 file layout with a 246-byte HTML 'Request Rejected' page (reproduced from the Mac on "
+        "the same day) while the 2021 and 2022 layouts still download; the stored Oct 2 2026 copy stays the latest."
+    ),
+    "HHS__20260924T183908Z__75a81524d9344b1f9b93d4d9cf3fe5a5": (
+        "HHS ended the HealthData.gov addresses on Dec 10 2026: the hospital capacity export answers HTTP 404 with the code healthdata.endpoint.retired. "
+        "On Dec 28 2026 the new HHS catalog (healthdata.hhs.gov/data.json) did not list the dataset and its Data.gov record still named the ended address. "
+        "The series stopped in Apr 2024 and the stored Sep 24 2026 copy stays the latest."
+    ),
+    "HHS_CAPACITY__20261002T184717Z__c6f7d34fc1cd4018b17e9698f8838950": (
+        "HHS ended the HealthData.gov addresses on Dec 10 2026: the column list of the hospital capacity dataset answers HTTP 404 with the code "
+        "healthdata.endpoint.retired; the stored Oct 2 2026 copy stays the latest."
+    ),
 }
 
 

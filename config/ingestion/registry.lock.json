@@ -32,7 +32,7 @@
     },
     {
       "path": "config/acquisition/baseline_run/capture_specs.json",
-      "sha256": "9699ae4d01b0d16c4e5b67e8e0005f12710e222b621b6c0c0561546aa96b4011"
+      "sha256": "4340b5228aa458f0d29ea878b02eee6c59d8cb75db2b2951511485a07e3096b2"
     },
     {
       "path": "config/acquisition/baseline_run/expected_plan_inputs.json",
@@ -44,7 +44,7 @@
     },
     {
       "path": "config/acquisition/baseline_run/inputs.lock.json",
-      "sha256": "3a4dfbe146b8761ebdcca6c64b528083fa5b8e071f7ec226e36f60aa70c036b7"
+      "sha256": "78efa0e28c41872c0793d85bfe19ddd16cd6ac0262baa9094f2d67faa64532c5"
     },
     {
       "path": "config/acquisition/baseline_run/plan_inputs/data/acquisition_planning/registry_legacy_20260929/registry_additions.json",
@@ -120,15 +120,15 @@
     },
     {
       "path": "config/acquisition/baseline_run/publisher_hosts_scope.json",
-      "sha256": "9c73527c78e977c93b61b8e47d453082605d8bcd2eaa7c798132b0858bf16ea4"
+      "sha256": "22eb4f2a45e70f664909af70b56ae1cb90066ed48fb4e89957a6e848e97193f4"
     },
     {
       "path": "config/acquisition/baseline_run/queue.json",
-      "sha256": "e256b17de89c6711177b6f47d0915e187c5a5558ef765a5ec4f18af51bea800d"
+      "sha256": "1c91be6be34fd11f48b3248c32f1631f854e8639133cfd94e47e90d98ae8b71a"
     },
     {
       "path": "config/acquisition/baseline_run/queue.lock.json",
-      "sha256": "25576b02bde719afdc8ff61ed567b3f1b354bb15cbf4734005337859756de4c6"
+      "sha256": "259aff1e524c7c2ffd52167d970d24236449686866e83622447e78570022c30a"
     },
     {
       "path": "config/acquisition/baseline_run/required_secrets.json",
@@ -144,7 +144,7 @@
     },
     {
       "path": "config/acquisition/bootstrap_seed/manifest.json",
-      "sha256": "a63b6330599dda38c46b12853446887029b9364b30a9e509a712700ed5dbdd5e"
+      "sha256": "a1d24468c201b2a28df3a8f1c28b458444b88d382d649cf75fa91128376cd310"
     },
     {
       "path": "config/acquisition/census_acs_api_plan.json",
@@ -244,7 +244,7 @@
     },
     {
       "path": "config/ingestion/collections.json",
-      "sha256": "6b730e00cb5d8727d58f021510b36f5c590c0a79db1874d6c7dcf68be5b7cb7c"
+      "sha256": "43dad706df3e58244da68d338625ce3802696d9115ff0b7140d86232762a8012"
     },
     {
       "path": "config/ingestion/input_evidence.json",
@@ -308,7 +308,7 @@
     },
     {
       "path": "config/ingestion/unit_golden.json",
-      "sha256": "8a05e1af825d35b5cc0da445fd03ff9beb57f8dbfa194b057e79b75550b5fdf7"
+      "sha256": "a02b2bac8d6c02f264b1447b6569a63146b16a3492a2e4f4551edbf3ac87373d"
     },
     {
       "path": "config/lakehouse/bronze_leaving_scope.json",
@@ -352,6 +352,11 @@
         "kind": "data_table",
         "step": "S9, S10",
         "table": "hcai_util_pages_csv"
+      },
+      {
+        "kind": "data_table",
+        "step": "S9",
+        "table": "hhs_capacity_csv"
       },
       {
         "kind": "data_table",

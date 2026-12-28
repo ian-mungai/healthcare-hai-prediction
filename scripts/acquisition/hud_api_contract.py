@@ -155,6 +155,14 @@ PUBLIC_FORMS = {
     "crosswalk_type": re.compile("|".join(re.escape(name) for name in CROSSWALKS.values())),
 }
 UNEXPECTED = "<unexpected value>"
+# HUD answers three quarters with ``ALL`` in the ``input`` field instead of the query ``All`` (seen Dec 28 2026). Their tables are the ones that HUD sent with
+# ``All`` on Sep 28 2026. The spelling is accepted for exactly these tables: SHA-256 of the CSV for each batch (2022 Q1, 2023 Q2 and 2024 Q1).
+ALL_IN_CAPITALS = "ALL"
+TABLES_SPELLED_ALL = {
+    "1f5c427f3cbe20fe8805f556fe224ff299979f7cc833520546d6011ed4a03230": "58d221637d0147730bfd4b5b1c5db0517d2db59e310862841b1ff1398bd2afaa",
+    "afecfa97e612db7623046a34517bb3b560f8f201ad028510af522a409c486cce": "aa4a84f8a3796c0b7a2717f2347965166bc29ed04bb451201d4e98c600d02767",
+    "9815d284cb497de6b750e7d4a63971b1a17b781813afe649a6c001c770436c4f": "4761a8bb0bd0015fb1ba4efa2ed89963451b16d178e918121ff4cc6cbb39cba3",
+}
 
 
 def shown(field: str, value: object) -> str:
@@ -173,7 +181,8 @@ def validate_response(raw: bytes, batch: dict, plan: dict) -> tuple[bytes, dict]
             str(data[name]) == str(batch[name]), f"HUD response period differs: {name} expected {shown(name, batch[name])}, received {shown(name, data[name])}"
         )
     for name, expected in (("input", batch["query"]), ("crosswalk_type", CROSSWALKS[batch["type"]])):
-        require(data[name] == expected, f"HUD response scope differs: {name} expected {shown(name, expected)}, received {shown(name, data[name])}")
+        received = "All" if name == "input" and data[name] == ALL_IN_CAPITALS else data[name]
+        require(received == expected, f"HUD response scope differs: {name} expected {shown(name, expected)}, received {shown(name, data[name])}")
     results = data["results"]
     require(isinstance(results, list) and bool(results), "HUD results missing")
     fields = sorted(results[0]) if isinstance(results[0], dict) else []
@@ -197,7 +206,10 @@ def validate_response(raw: bytes, batch: dict, plan: dict) -> tuple[bytes, dict]
     writer = csv.writer(output, lineterminator="\n")
     writer.writerow(fields)
     writer.writerows([str(r[k]) for k in fields] for r in sorted(rows, key=lambda r: (r["zip"], r["geoid"])))
-    return output.getvalue().encode(), {
+    table = output.getvalue().encode()
+    if data["input"] == ALL_IN_CAPITALS:
+        require(digest(table) == TABLES_SPELLED_ALL.get(batch["id"]), "HUD reply spelled ALL is not the reviewed table of its quarter")
+    return table, {
         "rows": len(rows),
         "zips": len({z for z, _ in seen}),
         "counties": len({g for _, g in seen if len(g) == 5}),

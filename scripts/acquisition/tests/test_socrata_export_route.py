@@ -40,6 +40,7 @@ MOVED = {
     "m35w-spkz": ("PLACES", "data.cdc.gov"),
     "anag-cw7u": ("HHS", "healthdata.gov"),
 }
+ENDED = "anag-cw7u"
 
 
 def committed() -> tuple[dict, dict]:
@@ -57,11 +58,13 @@ def retired(dataset: str) -> str:
 
 
 def moved_units(queue: dict) -> dict[str, dict]:
-    """The queue unit of each moved dataset: the one unit of its source and host whose address names the dataset, on either route."""
-    found: dict[str, list[dict]] = {dataset: [] for dataset in MOVED}
+    """The queue unit of each moved dataset that the queue still requests: the one unit of its source and host whose address names the dataset, on either
+    route. HealthData.gov ended the HHS address in Dec 2026, so that unit has left the queue (``retire_queue_units``)."""
+    found: dict[str, list[dict]] = {dataset: [] for dataset in MOVED if dataset != ENDED}
     for unit in queue["queue"]:
         parts = urllib.parse.urlsplit(unit["url"])
-        for dataset, (source, host) in MOVED.items():
+        for dataset in found:
+            source, host = MOVED[dataset]
             if unit["source_id"] == source and parts.hostname == host and f"/views/{dataset}/" in parts.path:
                 found[dataset].append(unit)
     check(all(len(units) == 1 for units in found.values()), f"each moved dataset has one unit: { {key: len(units) for key, units in found.items()} }")
@@ -78,7 +81,8 @@ def test_no_unit_of_the_bootstrap_queue_requests_the_retired_socrata_export_rout
         selections = specs["specs"][unit["snapshot_id"]]["receipt_template"].get("export_selections", {})
         check("accessType" not in selections.get("query", {}), f"{unit['snapshot_id']} records no query that the SODA3 request does not send: {selections}")
     record = queue["derived_from"].get("socrata_soda3_export", {})
-    check(record.get("moved") == sorted(unit["snapshot_id"] for unit in units.values()), f"the queue records which units moved: {record}")
+    ended = [item["unit"] for item in queue["derived_from"]["retired_units"]["units"] if item["unit"]["url"] == soda3(ENDED)]
+    check(record.get("moved") == sorted(unit["snapshot_id"] for unit in [*units.values(), *ended]), f"the queue records which units moved: {record}")
 
 
 def planted(dataset: str, query: str = "accessType=DOWNLOAD") -> tuple[bytes, bytes]:
@@ -102,7 +106,7 @@ def test_the_move_puts_a_retired_unit_on_the_soda3_export_and_a_second_run_gives
 
 def test_the_move_refuses_a_retired_unit_with_a_query_the_soda3_export_has_no_equal_for() -> None:
     with pytest.raises(ValueError, match="query"):
-        move.move(*planted("anag-cw7u", "accessType=DOWNLOAD&%24limit=5"))
+        move.move(*planted("swc5-untb", "accessType=DOWNLOAD&%24limit=5"))
 
 
 @pytest.mark.parametrize(

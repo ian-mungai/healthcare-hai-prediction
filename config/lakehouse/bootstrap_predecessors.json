@@ -2,10 +2,11 @@
  "grouped_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
  "grouped_units": [],
  "kind": "bootstrap_predecessors",
- "queue_sha256": "e256b17de89c6711177b6f47d0915e187c5a5558ef765a5ec4f18af51bea800d",
- "specs_sha256": "9699ae4d01b0d16c4e5b67e8e0005f12710e222b621b6c0c0561546aa96b4011",
+ "queue_sha256": "1c91be6be34fd11f48b3248c32f1631f854e8639133cfd94e47e90d98ae8b71a",
+ "specs_sha256": "4340b5228aa458f0d29ea878b02eee6c59d8cb75db2b2951511485a07e3096b2",
  "uncovered_collections": [
   "california_cdph/infection_prevention",
+  "hhs/hospital_capacity",
   "illinois/hospital_report_card",
   "iroquois_healthcare/workforce",
   "mississippi_hospitals/workforce",
@@ -14,7 +15,7 @@
   "texas_dshs/hospital_nurse_staffing",
   "vermont_health/hospital_reports"
  ],
- "uncovered_sha256": "eb321c227a75f0faeb6c2d1f12d22c14d615e4ab2a57228859d2b537d6fdfad4",
+ "uncovered_sha256": "03b710d82f396750c1446697d24d83bf21c60d86d9f114f099ff8bcc4acc7775",
  "units": [
   {
    "collection": "census/acs",
@@ -3431,14 +3432,6 @@
    ],
    "source_id": "CMS_MEDICARE_PROVIDER",
    "unit_sha256": "3765efe0fbb00c655ad0fb263f0d2891b119cb2bb6dda8c5fb320f51e1e6c2fe"
-  },
-  {
-   "collection": "census/saipe",
-   "snapshot_ids": [
-    "SAIPE__20261002T174141Z__3d2533d6648348529fa5e4a22526e70e"
-   ],
-   "source_id": "SAIPE",
-   "unit_sha256": "377010c41e88838205bc93ba84d0dc030b01ec15feb4f6c588f41334d33389bc"
   },
   {
    "collection": "cms/mapping_medicare_disparities",
@@ -7367,14 +7360,6 @@
    ],
    "source_id": "BLS",
    "unit_sha256": "77497ae0f4bd8a1cfdac4c3fafa67ec5aaaecb82726b903839c66dde5ab994b2"
-  },
-  {
-   "collection": "hhs/hospital_capacity",
-   "snapshot_ids": [
-    "HHS_CAPACITY__20261002T184717Z__c6f7d34fc1cd4018b17e9698f8838950"
-   ],
-   "source_id": "HHS_CAPACITY",
-   "unit_sha256": "77607712984317f206600aef7fede5b63c69b813aff347ca488d0ea9e0e148bf"
   },
   {
    "collection": "cms/mapping_medicare_disparities",
@@ -15601,14 +15586,6 @@
    "unit_sha256": "fb3754f2119dc85c06c97f03f1e99fc9cfcf3971a21a990ef27cd70595fc0655"
   },
   {
-   "collection": "hhs/hospital_capacity",
-   "snapshot_ids": [
-    "HHS__20260924T183908Z__75a81524d9344b1f9b93d4d9cf3fe5a5"
-   ],
-   "source_id": "HHS",
-   "unit_sha256": "fbd825bd812d713b4f15d6b3f5cf4aee6c84fa31a31c6f1057dfc7d1e4a7ff86"
-  },
-  {
    "collection": "cms/occupational_mix",
    "snapshot_ids": [
     "CMS_OCCMIX__20260924T173813Z__61da41b60317421e8c5c047ecf820ede"
@@ -15905,6 +15882,6 @@
    "unit_sha256": "fffafc447e7d70c7f8333061ab7ff49f34a3e5ba9e0c8f14a00a53981527e04b"
   }
  ],
- "units_sha256": "61bdfa9d4a455f8dcd5ccc5ca04e4730a74f4f175ed5a3e78322e89b1eaa4dec",
+ "units_sha256": "f9a488d419da07bacee9f2413f91d9498dedb271008ad124d8b645ab98058329",
  "version": 1
 }

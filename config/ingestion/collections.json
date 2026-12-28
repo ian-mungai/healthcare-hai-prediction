@@ -811,6 +811,11 @@
       "mode": "pending_owner",
       "step": "S9, S10"
     },
+    "hhs_capacity_csv": {
+      "class": "retained_history_no_unit",
+      "mode": "inventory_record",
+      "step": "S9"
+    },
     "hrsa_hpsa_detail": {
       "class": "unit_spec_role_mismatch",
       "mode": "unit_records",

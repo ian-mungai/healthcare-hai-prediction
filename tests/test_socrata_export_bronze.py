@@ -105,14 +105,14 @@ class SocrataWorld(World):
         return mode.capture_file(unit, spec, self.folder / "local" / dataset, run, opener(self.site))
 
 
-def test_the_eight_units_capture_through_the_soda3_export_and_store_the_file_bronze_reads(tmp_path: Path) -> None:
+def test_the_seven_units_capture_through_the_soda3_export_and_store_the_file_bronze_reads(tmp_path: Path) -> None:
     world = SocrataWorld(tmp_path)
     result = world.run()
     failed = [(item["snapshot_id"], item["reason"]) for item in result["units"]["failed"]]
     check(failed == [], f"no unit fails: {failed}")
     check(sorted(world.site.asked) == sorted(world.bodies), f"one SODA3 request per unit and nothing else: {world.site.asked}")
     found = world.records()
-    check(len(found) == len(world.units) == 8, f"one completion record per unit: {len(found)}")
+    check(len(found) == len(world.units) == 7, f"one completion record per unit: {len(found)}")
     units = {world.unit_key(index): unit for index, unit in enumerate(world.units)}
     stored_names: Counter = Counter()
     for key, body in found.items():
@@ -128,7 +128,7 @@ def test_the_eight_units_capture_through_the_soda3_export_and_store_the_file_bro
             wanted = {name for name in json.loads(CONSUMERS.read_text(encoding="utf-8"))["tables"][table["table"]]["columns"] if not name.startswith("_")}
             missing = sorted(wanted - set(bronze.column_names(read["headers"])))
             check(missing == [], f"the stored header of {unit['snapshot_id']} gives every column bronze's consumers read: missing {missing}")
-    check(stored_names["rows.csv"] == 7, f"the seven data units store rows.csv: {dict(stored_names)}")
+    check(stored_names["rows.csv"] == 6, f"the six data units store rows.csv: {dict(stored_names)}")
     check(mode.verify_records(storage(world.bucket), ROOT) == [], "the evidence check passes")
 
 

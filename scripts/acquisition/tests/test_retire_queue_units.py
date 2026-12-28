@@ -1,8 +1,9 @@
-"""The ACS 2020 prototype README leaves the fresh-capture queue (project standard rule 26, owner Dec 4 2026), and nothing else does.
+"""Four units whose publisher address serves no data leave the fresh-capture queue (project standard rule 26, owner Dec 4 2026), and nothing else does.
 
 Since Dec 3 2026 the Census web firewall answers https://www2.census.gov/programs-surveys/acs/summary_file/2020/prototype/README.txt with a 247-byte HTML
 "Request Rejected" page, while the README's sibling in the same folder (ACS2020_Table_Shells.csv) still downloads. The run cases use the tracked queue and
-specifications: the retired README is never requested and the sibling still completes, and a failed ACS unit still fails the evidence step. The step
+specifications: the retired README is never requested and the sibling still completes, and a failed ACS unit still fails the evidence step. Since
+Dec 2026 the same firewall answers the SAIPE 2023 file layout, and HealthData.gov ended its old addresses, which served the two HHS units. The step
 cases check ``retire_queue_units`` on the tracked bundle: its record, a second run that changes nothing and the queue before the step giving the tracked
 bytes again.
 """
@@ -84,7 +85,7 @@ def before_the_step(queue_bytes: bytes, specs_bytes: bytes, spec: dict) -> tuple
 
     queue, specs = json.loads(queue_bytes), json.loads(specs_bytes)
     record = queue["derived_from"].pop(step.KEY)
-    for item in record["units"]:
+    for item in reversed(record["units"]):  # each place was recorded after the earlier units had left
         queue["queue"].insert(item["index"], item["unit"])
         specs["specs"][item["unit"]["snapshot_id"]] = spec
     queue["budgets"] = budgets_with(queue["budgets"], [item["unit"] for item in record["units"]])
@@ -97,6 +98,19 @@ def before_the_step(queue_bytes: bytes, specs_bytes: bytes, spec: dict) -> tuple
     return new_queue, step.encode(specs)
 
 
+# The four retired units in the order of the record, each with its address and what its reason must say.
+UNITS = {
+    RETIRED: (RETIRED_URL, "Request Rejected"),
+    "SAIPE__20261002T174141Z__3d2533d6648348529fa5e4a22526e70e": (
+        "https://www2.census.gov/programs-surveys/saipe/technical-documentation/file-layouts/state-county/2023-estimate-layout.txt",
+        "Request Rejected",
+    ),
+    "HHS__20260924T183908Z__75a81524d9344b1f9b93d4d9cf3fe5a5": ("https://healthdata.gov/api/v3/views/anag-cw7u/export.csv", "healthdata.endpoint.retired"),
+    "HHS_CAPACITY__20261002T184717Z__c6f7d34fc1cd4018b17e9698f8838950": (
+        "https://healthdata.gov/api/views/anag-cw7u/columns.json",
+        "healthdata.endpoint.retired",
+    ),
+}
 README_SPEC = {
     "expected_format": "txt",
     "mode": "file",
@@ -105,21 +119,24 @@ README_SPEC = {
 }
 
 
-def test_the_tracked_bundle_records_the_one_retirement_with_its_address_reason_and_rule() -> None:
+def test_the_tracked_bundle_records_each_retirement_with_its_address_reason_and_rule() -> None:
     from scripts.acquisition import retire_queue_units as step
 
     queue_bytes, specs_bytes = tracked_bytes()
     queue, specs = json.loads(queue_bytes), json.loads(specs_bytes)
-    check(RETIRED not in {unit["snapshot_id"] for unit in queue["queue"]} and RETIRED not in specs["specs"], "the README unit and its spec are gone")
+    check(
+        not UNITS.keys() & {unit["snapshot_id"] for unit in queue["queue"]} and not UNITS.keys() & specs["specs"].keys(), "the units and their specs are gone"
+    )
     record = queue["derived_from"][step.KEY]
     check("rule 26 (owner Dec 4 2026)" in record["rule"], f"the record names the owner rule: {record['rule']}")
-    units = record["units"]
-    check([item["unit"]["snapshot_id"] for item in units] == [RETIRED] and units[0]["unit"]["url"] == RETIRED_URL, f"one retired unit: {units}")
-    check("Request Rejected" in units[0]["reason"] and "no dbt model" in units[0]["reason"], f"the reason is recorded: {units[0]['reason']}")
+    units = {item["unit"]["snapshot_id"]: (item["unit"]["url"], item["reason"]) for item in record["units"]}
+    check(list(units) == list(UNITS), f"the retired units in order: {list(units)}")
+    for snapshot_id, (url, words) in UNITS.items():
+        check(units[snapshot_id][0] == url and words in units[snapshot_id][1], f"the address and the reason are recorded: {units[snapshot_id]}")
     check(step.retire(queue_bytes, specs_bytes) == (queue_bytes, specs_bytes), "a second run of the step changes nothing")
 
 
-def test_the_step_on_the_queue_before_it_gives_the_tracked_bundle_and_drops_only_the_readme() -> None:
+def test_the_step_on_the_queue_before_it_gives_the_tracked_bundle_and_drops_only_the_named_units() -> None:
     from scripts.acquisition import retire_queue_units as step
 
     queue_bytes, specs_bytes = tracked_bytes()
@@ -128,7 +145,17 @@ def test_the_step_on_the_queue_before_it_gives_the_tracked_bundle_and_drops_only
     check(json.loads(after_queue) == json.loads(queue_bytes), "the step gives the tracked queue")
     check(json.loads(after_specs)["specs"] == json.loads(specs_bytes)["specs"], "the step gives the tracked specifications")
     before, after = json.loads(before_queue)["queue"], json.loads(after_queue)["queue"]
-    check([unit for unit in before if unit["snapshot_id"] != RETIRED] == after, "every other unit stays, in order and byte equal")
+    check([unit for unit in before if unit["snapshot_id"] not in UNITS] == after, "every other unit stays, in order and byte equal")
+
+
+def test_a_later_retirement_is_added_after_the_recorded_ones_and_keeps_their_record() -> None:
+    """A step that names more units than the queue records takes out the new ones only: the recorded units keep their entry, place and reason."""
+    from scripts.acquisition import retire_queue_units as step
+
+    before_queue, before_specs = before_the_step(*tracked_bytes(), README_SPEC)
+    first = {RETIRED: step.RETIREMENTS[RETIRED]}
+    one_queue, one_specs = step.retire(before_queue, before_specs, first)
+    check(step.retire(one_queue, one_specs) == tracked_bytes(), "one unit first and the others later give the tracked bundle")
 
 
 @pytest.mark.parametrize("change", ["unknown_unit", "record_differs"])

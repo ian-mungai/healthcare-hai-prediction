@@ -1,17 +1,17 @@
 {
  "budgets": {
-  "acquisition_units": 2049,
+  "acquisition_units": 2046,
   "bls_calls": 260,
   "bls_minimum_windows": 1,
   "bls_rolling_24h_limit": 450,
   "byte_cap": 137438953472,
-  "max_primary_attempts": 4098,
-  "pages_recorded": 2049,
-  "recorded_bytes": 25134140702,
+  "max_primary_attempts": 4092,
+  "pages_recorded": 2046,
+  "recorded_bytes": 24652569265,
   "units_by_route": {
    "manual_browser_download": 94,
    "publisher_api": 1297,
-   "publisher_url": 658
+   "publisher_url": 655
   }
  },
  "derived_from": {
@@ -83,6 +83,61 @@
       "source_id": "ACS",
       "url": "https://www2.census.gov/programs-surveys/acs/summary_file/2020/prototype/README.txt"
      }
+    },
+    {
+     "index": 2028,
+     "reason": "On Dec 28 2026 the Census web firewall answered the SAIPE 2023 file layout with a 246-byte HTML 'Request Rejected' page (reproduced from the Mac on the same day) while the 2021 and 2022 layouts still download; the stored Oct 2 2026 copy stays the latest.",
+     "unit": {
+      "bytes": 4350,
+      "disposition": "direct_download",
+      "flags": [
+       "amendment2_stored_after_queue_freeze_20261002"
+      ],
+      "mode": "file",
+      "pages": 1,
+      "receipt": "data/datasets/historical_acquisition/dictionary_history_other_20261002/jobs/SAIPE_history_5891c0b498909e0d/captures/SAIPE/SAIPE__20261002T174141Z__3d2533d6648348529fa5e4a22526e70e/receipt.json",
+      "receipt_sha256": "63ca07738a0c6eae470c949e5e21df0ce96057f5335d42df2d918062e251cfe2",
+      "route": "publisher_url",
+      "snapshot_id": "SAIPE__20261002T174141Z__3d2533d6648348529fa5e4a22526e70e",
+      "source_id": "SAIPE",
+      "url": "https://www2.census.gov/programs-surveys/saipe/technical-documentation/file-layouts/state-county/2023-estimate-layout.txt"
+     }
+    },
+    {
+     "index": 438,
+     "reason": "HHS ended the HealthData.gov addresses on Dec 10 2026: the hospital capacity export answers HTTP 404 with the code healthdata.endpoint.retired. On Dec 28 2026 the new HHS catalog (healthdata.hhs.gov/data.json) did not list the dataset and its Data.gov record still named the ended address. The series stopped in Apr 2024 and the stored Sep 24 2026 copy stays the latest.",
+     "unit": {
+      "bytes": 481497539,
+      "disposition": "direct_download",
+      "flags": [],
+      "mode": "file",
+      "pages": 1,
+      "receipt": "data/historical_acquisition/followup_hhs_review/captures/HHS/HHS__20260924T183908Z__75a81524d9344b1f9b93d4d9cf3fe5a5/receipt.json",
+      "receipt_sha256": "d4f23061d7f62e65d0be8915176f9499f31c19e244b2964b23ba1b882b6e382a",
+      "route": "publisher_url",
+      "snapshot_id": "HHS__20260924T183908Z__75a81524d9344b1f9b93d4d9cf3fe5a5",
+      "source_id": "HHS",
+      "url": "https://healthdata.gov/api/v3/views/anag-cw7u/export.csv"
+     }
+    },
+    {
+     "index": 1994,
+     "reason": "HHS ended the HealthData.gov addresses on Dec 10 2026: the column list of the hospital capacity dataset answers HTTP 404 with the code healthdata.endpoint.retired; the stored Oct 2 2026 copy stays the latest.",
+     "unit": {
+      "bytes": 69548,
+      "disposition": "direct_download",
+      "flags": [
+       "amendment2_stored_after_queue_freeze_20261002"
+      ],
+      "mode": "file",
+      "pages": 1,
+      "receipt": "data/datasets/historical_acquisition/dictionary_history_group1_20261002/jobs/HHS_CAPACITY_history_a308673e023f1d46/captures/HHS_CAPACITY/HHS_CAPACITY__20261002T184717Z__c6f7d34fc1cd4018b17e9698f8838950/receipt.json",
+      "receipt_sha256": "6d843ee4260673057d08389d6a555c6d6217a6420cf332b39729a40f04991b7f",
+      "route": "publisher_url",
+      "snapshot_id": "HHS_CAPACITY__20261002T184717Z__c6f7d34fc1cd4018b17e9698f8838950",
+      "source_id": "HHS_CAPACITY",
+      "url": "https://healthdata.gov/api/views/anag-cw7u/columns.json"
+     }
     }
    ]
   },
@@ -107,9 +162,9 @@
  "dispositions": {
   "api": 1297,
   "approved_manual": 94,
-  "direct_download": 658
+  "direct_download": 655
  },
- "entries": 2049,
+ "entries": 2046,
  "execution_status": "frozen_offline_no_requests_made",
  "kind": "bootstrap_capture_queue",
  "loaded_files_no_unit_covers": [
@@ -5900,19 +5955,6 @@
    "snapshot_id": "main-hai-pdc__20260924T182348Z__0089579585404e0995d8d9f59583204a",
    "source_id": "main-hai-pdc",
    "url": "https://data.cms.gov/provider-data/sites/default/files/dataset-archives/theme/hospitals/hospitals_2019-07-31.zip"
-  },
-  {
-   "bytes": 481497539,
-   "disposition": "direct_download",
-   "flags": [],
-   "mode": "file",
-   "pages": 1,
-   "receipt": "data/historical_acquisition/followup_hhs_review/captures/HHS/HHS__20260924T183908Z__75a81524d9344b1f9b93d4d9cf3fe5a5/receipt.json",
-   "receipt_sha256": "d4f23061d7f62e65d0be8915176f9499f31c19e244b2964b23ba1b882b6e382a",
-   "route": "publisher_url",
-   "snapshot_id": "HHS__20260924T183908Z__75a81524d9344b1f9b93d4d9cf3fe5a5",
-   "source_id": "HHS",
-   "url": "https://healthdata.gov/api/v3/views/anag-cw7u/export.csv"
   },
   {
    "bytes": 1265802,
@@ -26427,21 +26469,6 @@
    "url": "https://data.chhs.ca.gov/dataset/1902083c-f16a-434d-b8ac-f7a573a305df/resource/531b0df8-7842-46b2-bdf4-26546ee68681/download/hosinstrct12.pdf"
   },
   {
-   "bytes": 69548,
-   "disposition": "direct_download",
-   "flags": [
-    "amendment2_stored_after_queue_freeze_20261002"
-   ],
-   "mode": "file",
-   "pages": 1,
-   "receipt": "data/datasets/historical_acquisition/dictionary_history_group1_20261002/jobs/HHS_CAPACITY_history_a308673e023f1d46/captures/HHS_CAPACITY/HHS_CAPACITY__20261002T184717Z__c6f7d34fc1cd4018b17e9698f8838950/receipt.json",
-   "receipt_sha256": "6d843ee4260673057d08389d6a555c6d6217a6420cf332b39729a40f04991b7f",
-   "route": "publisher_url",
-   "snapshot_id": "HHS_CAPACITY__20261002T184717Z__c6f7d34fc1cd4018b17e9698f8838950",
-   "source_id": "HHS_CAPACITY",
-   "url": "https://healthdata.gov/api/views/anag-cw7u/columns.json"
-  },
-  {
    "bytes": 8691,
    "disposition": "direct_download",
    "flags": [
@@ -26920,21 +26947,6 @@
    "snapshot_id": "SAIPE__20261002T174136Z__556e81958a48463a9d6d92bfb4ab9b7c",
    "source_id": "SAIPE",
    "url": "https://www2.census.gov/programs-surveys/saipe/technical-documentation/file-layouts/state-county/2020-estimate-layout.txt"
-  },
-  {
-   "bytes": 4350,
-   "disposition": "direct_download",
-   "flags": [
-    "amendment2_stored_after_queue_freeze_20261002"
-   ],
-   "mode": "file",
-   "pages": 1,
-   "receipt": "data/datasets/historical_acquisition/dictionary_history_other_20261002/jobs/SAIPE_history_5891c0b498909e0d/captures/SAIPE/SAIPE__20261002T174141Z__3d2533d6648348529fa5e4a22526e70e/receipt.json",
-   "receipt_sha256": "63ca07738a0c6eae470c949e5e21df0ce96057f5335d42df2d918062e251cfe2",
-   "route": "publisher_url",
-   "snapshot_id": "SAIPE__20261002T174141Z__3d2533d6648348529fa5e4a22526e70e",
-   "source_id": "SAIPE",
-   "url": "https://www2.census.gov/programs-surveys/saipe/technical-documentation/file-layouts/state-county/2023-estimate-layout.txt"
   },
   {
    "bytes": 4350,
