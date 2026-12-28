@@ -20,6 +20,7 @@ from typing import Any
 import duckdb
 from jsonschema import Draft202012Validator
 
+from monitoring.drift_check import parse_record
 from scripts.process import run_command
 from scripts.quality import python_version
 
@@ -47,7 +48,7 @@ class Fixture:
     """The knobs of one synthetic pair of matrices. Row ``i`` of each side is hospital ``i``, so the current rows are hospitals of the reference. The
     ``other_rows`` are more current rows, of hospitals that the reference does not hold, whose values lie far off. ``draw`` names another random draw of the
     current values, and ``shift_sd`` moves every current number by that many standard deviations. ``numbers`` is the SQL of every numeric feature on the
-    reference side and on the current side, in place of the uniform draw."""
+    reference side and on the current side, in place of the uniform draw, and ``category`` the SQL of the categorical feature on both sides."""
 
     shifted: tuple[str, ...] = ()
     reference_rows: int = 1500
@@ -56,6 +57,7 @@ class Fixture:
     draw: str = ""
     shift_sd: float = 0.0
     numbers: tuple[str, str] | None = None
+    category: str = ""
     reference_newest_year: int = 2021
     current_year: int = 2022
     population: str = "primary"
@@ -80,7 +82,9 @@ CHANGED_ROWS = "share of changed rows"  # the measure of the size when the refer
 UNIFORM_SD = 12**-0.5  # the standard deviation of a uniform draw between 0 and 1
 
 
-def column_sql(name: str, shifted: bool, draw: str = "", shift_sd: float = 0.0, number: str = "") -> str:
+def column_sql(name: str, shifted: bool, draw: str = "", shift_sd: float = 0.0, number: str = "", category: str = "") -> str:
+    if category and name == "f_cat":
+        return category
     if number and name != "f_cat":
         return number
     drawn = f"hash('{name}{draw}' || i::VARCHAR)"
@@ -105,12 +109,15 @@ def write_matrix(
     draw: str = "",
     shift_sd: float = 0.0,
     number: str = "",
+    category: str = "",
 ) -> None:
     columns = []
     for name in FEATURES:
         if name == drop:
             continue
-        expression = ("NULL::VARCHAR" if name == "f_cat" else "NULL::DOUBLE") if name in null else column_sql(name, name in shifted, draw, shift_sd, number)
+        expression = (
+            ("NULL::VARCHAR" if name == "f_cat" else "NULL::DOUBLE") if name in null else column_sql(name, name in shifted, draw, shift_sd, number, category)
+        )
         if name in nan:
             expression = "'NaN'::DOUBLE"
         if name == mostly_null:
@@ -145,6 +152,7 @@ def write_inputs(folder: Path, fixture: Fixture) -> dict[str, Path]:
         mostly_null=fixture.mostly_null_in_reference,
         nan=fixture.nan_in_reference,
         number=fixture.numbers[0] if fixture.numbers else "",
+        category=fixture.category,
     )
     write_matrix(
         current,
@@ -159,6 +167,7 @@ def write_inputs(folder: Path, fixture: Fixture) -> dict[str, Path]:
         draw=fixture.draw,
         shift_sd=fixture.shift_sd,
         number=fixture.numbers[1] if fixture.numbers else "",
+        category=fixture.category,
     )
     for path, mode in ((reference, fixture.corrupt_reference), (current, fixture.corrupt_current)):
         if mode:
@@ -203,7 +212,7 @@ def need_evidently() -> bool:
 
 
 def read_record(out: Path, hai_type: str = "HAI_1") -> dict[str, Any]:
-    return json.loads((out / f"drift_{hai_type}.json").read_text())
+    return parse_record((out / f"drift_{hai_type}.json").read_text())
 
 
 def schema_problems(record: dict[str, Any]) -> Problems:
@@ -375,6 +384,15 @@ def drifts_with_the_size(fixture: Fixture, triggered: bool, size: float, measure
         ]
 
     return case
+
+
+def a_category_on_its_own_is_no_drift(folder: Path) -> Problems:
+    """One category in every row of both sides gives the chi-square test nothing to compare. The record holds the score 1 (no difference) and stays JSON."""
+    problems = checked(Fixture(category="'x'", features=("f_cat", *NUMERIC)), False, 0)(folder)
+    if problems:
+        return problems
+    found = [(item["score"], item["size"]) for item in read_record(folder / "out")["features"] if item["name"] == "f_cat"]
+    return [] if found == [(1.0, 0.0)] else [f"the score and the size are {found}, expected 1 and 0"]
 
 
 def compares_the_reference_hospitals(fixture: Fixture, expect_triggered: bool) -> Callable[[Path], Problems]:
@@ -582,6 +600,7 @@ def cases() -> list[tuple[str, Callable[[Path], Problems]]]:
             "an_infinity_of_the_reference_is_no_value",
             drifts_with_the_size(Fixture(numbers=(infinite("i % 4"), "i % 3 + 1.3"), features=NUMERIC), True, 0.3 / (2 / 3) ** 0.5),
         ),
+        ("a_category_on_its_own_is_no_drift", a_category_on_its_own_is_no_drift),
         ("stays_quiet_when_only_other_hospitals_differ", compares_the_reference_hospitals(Fixture(other_rows=800), False)),
         ("triggers_when_the_reference_hospitals_change", compares_the_reference_hospitals(Fixture(other_rows=800, shifted=FEATURES), True)),
         ("stays_quiet_below_half", checked(Fixture(shifted=NUMERIC[:1], features=NUMERIC), False, 1)),

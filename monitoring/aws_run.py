@@ -206,7 +206,7 @@ def check_phase(work: Path, run: str, *, config: Path = drift_config.CONFIG) -> 
         if reason is not None:
             refused[hai_type] = reason
             drift_check.refuse(folder / "records", run, hai_type, reason, config_sha)
-        push_record(json.loads((folder / "records" / f"drift_{hai_type}.json").read_bytes()))
+        push_record(drift_check.parse_record((folder / "records" / f"drift_{hai_type}.json").read_bytes()))
     return {"phase": "check", "run_id": run, "types": types, "refused": refused}
 
 
@@ -254,7 +254,7 @@ def publish_phase(client: Any, bucket: str, work: Path, run: str) -> dict[str, A
         if not path.is_file():
             raise CheckError("record_missing", f"{hai_type} is monitored and has no record at {path}")
         body = path.read_bytes()
-        records[hai_type] = json.loads(body)
+        records[hai_type] = drift_check.parse_record(body)
         if records[hai_type].get("run_id") != run:
             raise CheckError("record_stale", f"{path} belongs to another run")
         bodies[name] = body
@@ -361,7 +361,7 @@ def publish_live_phase(client: Any, bucket: str, work: Path, run: str, hai_type:
             raise CheckError("record_missing", f"the live check of {hai_type} has no {name} at {path}")
         bodies[name] = path.read_bytes()
     record_name = live_names(hai_type)[0]
-    if json.loads(bodies[record_name]).get("run_id") != run:
+    if drift_check.parse_record(bodies[record_name]).get("run_id") != run:
         raise CheckError("record_stale", f"the live record of {hai_type} belongs to another run")
     digests = {name: hashlib.sha256(body).hexdigest() for name, body in bodies.items()}
     prefix = f"{LIVE_PREFIX}/{run}/"

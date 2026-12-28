@@ -22,7 +22,7 @@ from typing import Any
 from unittest import mock
 
 from monitoring import drift_cases, reader_cases
-from monitoring.drift_check import HAI_TYPES, CheckError
+from monitoring.drift_check import HAI_TYPES, CheckError, parse_record
 from scripts import data_key, metrics_push
 from scripts.infrastructure import startup_check
 from scripts.process import run_command
@@ -289,7 +289,7 @@ def the_current_phase_refuses_a_damaged_baseline_manifest(folder: Path) -> Probl
 
 def published(s3: MemoryS3, name: str) -> dict[str, Any]:
     """An object that the publish phase of the run uploaded."""
-    document: dict[str, Any] = json.loads(s3.objects[(BUCKET, f"drift/{RUN}/{name}")])
+    document: dict[str, Any] = parse_record(s3.objects[(BUCKET, f"drift/{RUN}/{name}")])
     return document
 
 
@@ -415,7 +415,7 @@ def check_phase_gives_each_type_its_own_deadline(folder: Path) -> Problems:
         code = aws_run().main(["check", f"--run={RUN}", f"--work={work}", f"--config={config_with_deadline(folder, 3)}"])
     if code != 0:
         return [f"exit {code}: {errors.getvalue()[:300]}"]
-    records = [json.loads(path.read_text()) for path in (work / "drift" / RUN / "records").iterdir()]
+    records = [parse_record(path.read_text()) for path in (work / "drift" / RUN / "records").iterdir()]
     found = sorted((record["hai_type"], record["skip_reason"]) for record in records)
     return [] if found == [(hai_type, "no_new_window") for hai_type in HAI_TYPES] else [f"the records are {found}"]
 
@@ -471,7 +471,7 @@ def check_phase_skips_without_a_new_window(folder: Path) -> Problems:
     path = work / "drift" / RUN / "records" / "drift_HAI_1.json"
     if code != 0 or not path.is_file():
         return [f"exit {code}, record present {path.is_file()}: {text[:300]}"]
-    record = json.loads(path.read_text())
+    record = parse_record(path.read_text())
     return [] if (record["status"], record["skip_reason"], record["triggered"]) == ("skipped", "no_new_window", False) else [f"unexpected record {record}"]
 
 
@@ -479,7 +479,9 @@ def check_phase_skips_the_sensitivity_population(folder: Path) -> Problems:
     work = prepared_workspace(folder, population="sensitivity")
     code, text = run_check(work)
     path = work / "drift" / RUN / "records" / "drift_HAI_1.json"
-    return [] if code == 0 and path.is_file() and json.loads(path.read_text())["skip_reason"] == "population_not_monitored" else [f"exit {code}: {text[:300]}"]
+    return (
+        [] if code == 0 and path.is_file() and parse_record(path.read_text())["skip_reason"] == "population_not_monitored" else [f"exit {code}: {text[:300]}"]
+    )
 
 
 def check_phase_names_a_missing_phase(folder: Path) -> Problems:
@@ -493,7 +495,7 @@ def check_phase_checks_with_evidently(folder: Path) -> Problems:
     work = prepared_workspace(folder)
     code, text = run_check(work, evidently=drift_cases.need_evidently())
     path = work / "drift" / RUN / "records" / "drift_HAI_1.json"
-    return [] if code == 0 and json.loads(path.read_text())["status"] == "checked" else [f"exit {code}: {text[:300]}"]
+    return [] if code == 0 and parse_record(path.read_text())["status"] == "checked" else [f"exit {code}: {text[:300]}"]
 
 
 def check_phase_excludes_a_feature_and_the_gate_still_decides(folder: Path) -> Problems:
@@ -508,7 +510,7 @@ def check_phase_excludes_a_feature_and_the_gate_still_decides(folder: Path) -> P
         return [f"exit {code}: {text[:400]}"]
     s3 = MemoryS3()
     publish(s3, work)
-    record = json.loads(s3.objects[(BUCKET, f"drift/{RUN}/drift_HAI_1.json")])
+    record = parse_record(s3.objects[(BUCKET, f"drift/{RUN}/drift_HAI_1.json")])
     marker = json.loads(s3.objects[(BUCKET, f"drift/{RUN}/_complete.json")])
     problems = (
         []
@@ -621,6 +623,28 @@ def publish_refuses_a_record_of_another_run(folder: Path) -> Problems:
     except CheckError as error:
         return [] if "record_stale" in str(error) and not s3.objects else [f"unexpected: {error}, objects {len(s3.objects)}"]
     return ["a record of another run was published"]
+
+
+def publish_refuses_a_record_that_is_not_json(folder: Path) -> Problems:
+    """Python alone would take NaN and Infinity, and the published record would then stop every strict reader."""
+    problems: Problems = []
+    work = prepared_workspace(folder, current_year=2021)
+    run_check(work)
+    path = work / "drift" / RUN / "records" / "drift_HAI_1.json"
+    good = path.read_text()
+    for value in ("NaN", "Infinity", "-Infinity"):
+        s3 = MemoryS3()
+        path.write_text(good.replace('"triggered": false', f'"triggered": false, "note": {value}'))
+        if value not in path.read_text():
+            return ["the case changed nothing"]
+        try:
+            publish(s3, work)
+        except ValueError as error:
+            if f"the record holds {value}" not in str(error) or s3.objects:
+                problems.append(f"{value}: unexpected {error}, objects {len(s3.objects)}")
+        else:
+            problems.append(f"a record that holds {value} was published")
+    return problems
 
 
 def main_prepares_the_environment_of_the_dvc_and_mlflow_clients(folder: Path) -> Problems:
@@ -881,6 +905,7 @@ def cases() -> list[tuple[str, Callable[[Path], Problems]]]:
         ("task_publish_with_no_records_still_marks_the_run", publish_with_no_records_still_marks_the_run),
         ("task_publish_refuses_a_monitored_type_without_a_record", publish_refuses_a_monitored_type_without_a_record),
         ("task_publish_refuses_a_record_of_another_run", publish_refuses_a_record_of_another_run),
+        ("task_publish_refuses_a_record_that_is_not_json", publish_refuses_a_record_that_is_not_json),
         ("task_main_prepares_the_dvc_and_mlflow_environment", main_prepares_the_environment_of_the_dvc_and_mlflow_clients),
         ("task_current_phase_prepares_the_aws_feature_reader", current_phase_prepares_the_aws_feature_reader),
         ("task_current_phase_environment_selects_the_aws_reader_branch", current_phase_environment_selects_the_aws_branch_of_the_real_reader),

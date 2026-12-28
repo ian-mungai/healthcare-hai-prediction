@@ -71,13 +71,16 @@ def combined_test(kind: str, config: Mapping[str, Any], measured: dict[str, dict
 
     def compare(reference: Any, current: Any, feature_type: Any, threshold: float) -> tuple[float, bool]:
         name = str(reference.name)
+        numbers: dict[Any, int] = {}
         if kind == "numerical":
             size = (changed_rows if one_value else deviations)(reference, current)
         else:
             numbers = {value: number for number, value in enumerate(sorted({*reference.unique(), *current.unique()}, key=str))}
             reference, current = reference.map(numbers).astype(int), current.map(numbers).astype(int)
             size = float(measure.func(reference, current, feature_type, limit)[0])
-        score, rejects = test.func(reference, current, feature_type, threshold)
+        # A category on its own on both sides leaves the chi-square test without a degree of freedom, and its score is then no number: nothing changed.
+        alone = len(numbers) == 1
+        score, rejects = (1.0, False) if alone else test.func(reference, current, feature_type, threshold)
         measured[name] = {"test": test.display_name, "size_measure": named, "size_threshold": limit, "size": size}
         return float(score), bool(rejects) and size >= limit
 

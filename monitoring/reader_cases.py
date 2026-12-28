@@ -489,7 +489,7 @@ def kept_list_feeds_the_check(with_kept: bool) -> Callable[[Path], Problems]:
         done = run_command(EVIDENTLY_PROGRAM, ["-m", "monitoring.drift_check", *arguments], cwd=ROOT, timeout=600)
         if done.returncode:
             return [f"the check refused the reader's files (exit {done.returncode}): {(done.stdout + done.stderr)[:300]}"]
-        record = json.loads((folder / "record/drift_HAI_1.json").read_text())
+        record = drift_cases.read_record(folder / "record")
         named = {item["name"] for item in record["features"]}
         problems = [] if record["status"] == "checked" and named == {"f_num_a", "f_num_b", "f_num_c", "f_cat"} else [f"the record compares {sorted(named)}"]
         expected = [] if with_kept else [{"name": "f_num_d", "reason": "all_missing_in_reference"}]
@@ -536,7 +536,7 @@ def baseline_feeds_the_check(folder: Path) -> Problems:
     done = run_command(PYTHON, ["-m", "monitoring.drift_check", *arguments], cwd=ROOT, timeout=300)
     if done.returncode:
         return [f"the check refused the reader's files (exit {done.returncode}): {(done.stdout + done.stderr)[:300]}"]
-    record = json.loads((folder / "record/drift_HAI_1.json").read_text())
+    record = drift_cases.read_record(folder / "record")
     return (
         [] if (record["status"], record["skip_reason"]) == ("skipped", "no_new_window") else [f"unexpected record {record['status']} {record['skip_reason']}"]
     )

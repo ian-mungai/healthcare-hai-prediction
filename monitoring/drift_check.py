@@ -249,6 +249,15 @@ def comparable_features(reference: DuckDBPyRelation, window: DuckDBPyRelation, f
     return compared, excluded
 
 
+def not_json(value: str) -> Any:
+    raise ValueError(f"the record holds {value}, which is not JSON")
+
+
+def parse_record(body: str | bytes) -> Any:
+    """A drift record read as strict JSON: Python alone would also take NaN and Infinity."""
+    return json.loads(body, parse_constant=not_json)
+
+
 def write_record(out: Path, record: dict[str, Any]) -> Path:
     problems = [error.message for error in Draft202012Validator(json.loads(RECORD_SCHEMA.read_text())).iter_errors(record)]
     if problems:
@@ -258,7 +267,7 @@ def write_record(out: Path, record: dict[str, Any]) -> Path:
     handle, name = tempfile.mkstemp(dir=out, prefix=".drift_", suffix=".tmp")
     try:
         with os.fdopen(handle, "w") as stream:
-            stream.write(json.dumps(record, indent=2, sort_keys=True) + "\n")
+            stream.write(json.dumps(record, indent=2, sort_keys=True, allow_nan=False) + "\n")
         os.replace(name, target)
     finally:
         if os.path.exists(name):
