@@ -154,6 +154,8 @@ EXCHANGE_BUDGET_CAP = 4.0
 PROBE_BUDGET = 1.0
 LIVENESS_CODES = ("unavailable", "unresponsive")
 CLIENT_LOG = logging.getLogger("launcher.client")
+# The longest path of a Unix socket: ``sun_path`` holds 104 bytes on macOS and 108 on Linux, the end byte included.
+SOCKET_PATH_BYTES = 103 if sys.platform == "darwin" else 107
 
 
 class LauncherError(Exception):
@@ -313,6 +315,17 @@ class Config:
     def lock_path(self) -> Path:
         """The file whose exclusive lock marks the one launcher of the registry."""
         return self.registry.path / "launcher.lock"
+
+
+def socket_path_problem(path: Path) -> str:
+    """Why the system cannot hold ``path`` as a Unix socket and what to do, or an empty string."""
+    length = len(os.fsencode(path))
+    if length <= SOCKET_PATH_BYTES:
+        return ""
+    return (
+        f"the launcher's socket path {path} has {length} bytes; the system allows {SOCKET_PATH_BYTES}. "
+        "Move the clone (or the test registry) to a shorter folder path"
+    )
 
 
 def utc_now() -> str:
@@ -3903,6 +3916,9 @@ class Launcher:
 
     def serve(self) -> int:
         """Run the launcher until it is told to stop. Returns the process exit code."""
+        if problem := socket_path_problem(self.cfg.socket_path):
+            sys.stderr.write(f"launcher: {problem}\n")
+            return REFUSED_EXIT
         if not self.acquire_lock():
             sys.stdout.write("launcher already running\n")
             return 0
@@ -10148,7 +10164,10 @@ class LauncherClient:
         With ``budget`` seconds, every connection attempt, the wait for a started launcher and its pauses share that one limit, and a spent budget
         raises ``TimeoutError``. Cleaning up an intermediate process that outlived the budget can add up to two ``REAP_SECONDS`` waits beyond it
         (``start_launcher``). Without a budget, attempts are unbounded and the wait for a started launcher is 45 seconds.
+        A socket path that the system cannot hold is refused before any attempt.
         """
+        if problem := socket_path_problem(self.config.socket_path):
+            raise ClientError(problem, "socket_path")
         limit = None if budget is None else time.monotonic() + budget
         first = self.seconds_left(limit, "connecting to the launcher")
         try:
