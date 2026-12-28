@@ -32,6 +32,7 @@ from scripts.acquisition import (
     host_inputs,
     lane_plan,
     manual_content,
+    publisher_lanes,
     publisher_run,
     run_manual_units_e2e,
     s3_store,
@@ -150,6 +151,19 @@ class Answer(urllib.response.addinfourl):
     msg = "OK"
 
 
+class CountedBody(io.BytesIO):
+    """A reply's body that adds each byte read from it to ``release.bytes_read``."""
+
+    def __init__(self, release: Release, body: bytes) -> None:
+        super().__init__(body)
+        self.release = release
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        part = super().read(size)
+        self.release.bytes_read += len(part)
+        return part
+
+
 class Release(urllib.request.HTTPSHandler):
     """The release stand-in: the download address answers with a redirect to the asset host, which serves the bytes. ``counts`` names each address asked."""
 
@@ -157,6 +171,7 @@ class Release(urllib.request.HTTPSHandler):
         super().__init__()
         self.assets, self.redirect_to = dict(assets), redirect_to
         self.asked: list[str] = []
+        self.redirect_body, self.bytes_read = b"", 0
 
     def reply(self, request: Any, status: int, body: bytes = b"", **headers: str) -> Any:
         message = Message()
@@ -164,7 +179,7 @@ class Release(urllib.request.HTTPSHandler):
         message["Content-Length"] = str(len(body))
         for name, value in headers.items():
             message[name.replace("_", "-")] = value
-        return Answer(io.BytesIO(body), message, request.full_url, status)
+        return Answer(CountedBody(self, body), message, request.full_url, status)
 
     def https_open(self, request: Any) -> Any:
         url = request.full_url
@@ -173,7 +188,7 @@ class Release(urllib.request.HTTPSHandler):
             name = url.rsplit("/", 1)[-1]
             if name not in self.assets:
                 return self.reply(request, 404)
-            return self.reply(request, 302, Location=(self.redirect_to or ASSET_HOST_URL + name) + "?sp=r&sig=SECRET&jwt=SECRET")
+            return self.reply(request, 302, self.redirect_body, Location=(self.redirect_to or ASSET_HOST_URL + name) + "?sp=r&sig=SECRET&jwt=SECRET")
         if url.startswith(ASSET_HOST_URL):
             self.asked.append(url.split("?")[0])
             return self.reply(request, 200, self.assets[url.split("?")[0].rsplit("/", 1)[-1]])
@@ -226,6 +241,9 @@ class ManualHost(Host):
         stand_in = transport.ReviewedTransport(*base.handlers[:1], self.release, *base.handlers[1:])
         lanes = inline_lanes(self.cloud.factory, stand_in)
         publisher_run.main(self.environment(**changes), self.cloud.factory, stand_in, links_of=self.links_of, lane_runner=lanes)
+
+    def seed_bytes(self) -> int:
+        return sum(len(body) for _, _, _, body in self.units)
 
     def seeded(self) -> list[Path]:
         return sorted(self.seed.glob("manual_units/*/*.zip"))
@@ -625,9 +643,8 @@ class Trickle:
         self.thread.join(timeout=TRICKLE_SENDER + 5)
 
 
-def test_a_release_download_that_trickles_below_the_socket_timeout_stops_at_the_deadline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    manual = ManualHost(tmp_path, [1])
-    publisher = Trickle()
+def connect_to(publisher: Trickle, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Send every connection of the reviewed transport to PUBLISHER on the loopback address, without TLS."""
     monkeypatch.setattr(socket, "getaddrinfo", lambda *_a, **_k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))])
 
     def to_the_publisher(address: tuple[str, int], timeout: float | None = None, source_address: Any = None) -> socket.socket:
@@ -642,6 +659,12 @@ def test_a_release_download_that_trickles_below_the_socket_timeout_stops_at_the_
 
     monkeypatch.setattr(socket, "create_connection", to_the_publisher)
     monkeypatch.setattr(ssl, "create_default_context", PassThrough)
+
+
+def test_a_release_download_that_trickles_below_the_socket_timeout_stops_at_the_deadline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    manual = ManualHost(tmp_path, [1])
+    publisher = Trickle()
+    connect_to(publisher, monkeypatch)
     monkeypatch.setattr(capture_mode, "download_seconds", lambda _bytes: TRICKLE_DEADLINE)
     monkeypatch.chdir(manual.code)
     started = time.monotonic()
@@ -653,6 +676,74 @@ def test_a_release_download_that_trickles_below_the_socket_timeout_stops_at_the_
     elapsed = time.monotonic() - started
     check(elapsed < TRICKLE_ALLOWED, f"the download ran {elapsed:.1f} s past a {TRICKLE_DEADLINE} s deadline")
     check(manual.seeded() == [] and not (manual.seed / host_inputs.DOWNLOAD_FOLDER).exists(), "no asset was placed and the download folder is gone")
+
+
+def test_the_release_downloads_stop_at_the_job_cutoff_and_none_starts_after_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The time that the assets' sizes allow is minutes, so only the job's own cutoff can end the first download. The second asset is never asked for."""
+    manual = ManualHost(tmp_path, [1, 2])
+    publisher = Trickle()
+    connect_to(publisher, monkeypatch)
+    monkeypatch.chdir(manual.code)
+    cutoff = time.time() + publisher_lanes.DEADLINE_MARGIN + TRICKLE_DEADLINE
+    started = time.monotonic()
+    try:
+        with pytest.raises(publisher_run.PublisherError, match="the time for all the release downloads ran out"):
+            publisher_run.main(
+                manual.environment(HAI_DEADLINE_UTC=str(cutoff)), manual.cloud.factory, transport.ReviewedTransport(transport.PublicHTTPSHandler())
+            )
+    finally:
+        publisher.close()
+    elapsed = time.monotonic() - started
+    check(elapsed < TRICKLE_ALLOWED, f"the downloads ran {elapsed:.1f} s against a cutoff {TRICKLE_DEADLINE} s away")
+    check(manual.untouched() and manual.seeded() == [], "no cloud call, no write, no publisher request and no placed asset")
+
+
+def test_a_job_deadline_that_leaves_no_time_downloads_no_release_asset(manual: ManualHost, monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(publisher_lanes.LaneError, match="leaves no time"):
+        manual.run(monkeypatch, HAI_DEADLINE_UTC="0")
+    check(manual.release.asked == [] and manual.untouched(), "nothing was requested")
+
+
+def byte_shares(capsys: pytest.CaptureFixture[str]) -> int:
+    """The bytes that the run's lanes, which all start at once here, may read together."""
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.startswith("{")]
+    return sum(line["byte_share"] for line in lines if "byte_share" in line)
+
+
+def test_the_bytes_of_the_release_downloads_leave_the_byte_cap_of_the_lanes(
+    manual: ManualHost, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    manual.run(monkeypatch)
+    check(byte_shares(capsys) == capture_mode.BYTE_CAP - manual.seed_bytes(), "the lanes get the run's cap less the bytes of the seed downloads")
+    manual.run(monkeypatch, RUN_ID="ingestion_0a1b2c3e")
+    check(byte_shares(capsys) == capture_mode.BYTE_CAP, "a run whose seed is in place downloads nothing and its lanes get the whole cap")
+
+
+def test_every_byte_read_from_the_release_counts_against_the_byte_cap(
+    manual: ManualHost, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The body of a redirect's reply is not read, so it cannot pass the cap uncounted."""
+    manual.release.redirect_body = b"moved" * 1000
+    manual.run(monkeypatch)
+    check(manual.seeded() != [], "the redirect was followed and the assets are in place")
+    check(byte_shares(capsys) == capture_mode.BYTE_CAP - manual.release.bytes_read, f"{manual.release.bytes_read} bytes were read from the release")
+
+
+def test_the_release_downloads_stop_at_the_byte_cap_of_the_run(manual: ManualHost, monkeypatch: pytest.MonkeyPatch) -> None:
+    first, second = (body for _, _, _, body in manual.units)
+    monkeypatch.setattr(capture_mode, "BYTE_CAP", len(first) + len(second) // 2)
+    with pytest.raises(publisher_run.PublisherError, match=f"{manual.units[1][2]} was refused: byte_cap_exceeded") as caught:
+        manual.run(monkeypatch)
+    check(manual.units[0][2] not in str(caught.value), f"the first asset fits the cap: {caught.value}")
+    check(manual.untouched() and manual.seeded() == [], "no cloud call, no write, no publisher request and no placed asset")
+
+
+def test_a_run_whose_downloads_and_units_fit_the_byte_cap_completes(manual: ManualHost, monkeypatch: pytest.MonkeyPatch) -> None:
+    recorded = sum(capture_mode.staged_bytes(unit) for unit in manual.world.units)
+    monkeypatch.setattr(capture_mode, "BYTE_CAP", manual.seed_bytes() + 2 * recorded)
+    manual.run(monkeypatch)
+    units = manual.run_record()["units"]
+    check(len(units["completed"]) == 3 and units["failed"] == [], f"every unit completed: {units}")
 
 
 def test_the_preparation_docstring_says_that_it_downloads_the_seed_assets() -> None:

@@ -9,13 +9,15 @@ a digest or a value.
 The seed also names files that are public assets of one GitHub release of this repository (``release_assets.json``: name, size, SHA-256 and address). The
 code archive does not carry them. ``prepare`` downloads each one that the seed folder lacks through the project's reviewed transport, within its size bound,
 checks size and SHA-256 and places it in the seed folder only when every asset passes. A missing asset, a size or a digest that differs stops the run before
-any capture request, so a capture never reads a file that was not checked.
+any capture request, so a capture never reads a file that was not checked. The bytes of the downloads count against the run's byte cap, and the downloads stop
+at the job's cutoff: either one stops the run the same way.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -148,10 +150,16 @@ def require_expected(code_root: Path, coming: set[PurePosixPath]) -> None:
         raise InputsError(f"Plan inputs are missing: {named([f'{path} is not in the code root' for path in missing])}.")
 
 
-def prepare(code_root: Path, opener: transport.ReviewedTransport | None = None, log: Callable[[dict], None] | None = None) -> Path:
+def prepare(
+    code_root: Path,
+    opener: transport.ReviewedTransport | None = None,
+    log: Callable[[dict], None] | None = None,
+    observer: capture_mode.Observer | None = None,
+    cutoff: float = math.inf,
+) -> Path:
     """Check the bundle against its lock and the seed against its manifest, download the seed's release assets, then copy the tracked plan inputs and the seed
     files into the code root and return the bundle folder. Nothing is copied unless every check passes, and no capture request comes before the assets
-    passed."""
+    passed. OBSERVER counts the bytes of the downloads against its cap, and CUTOFF is the ``time.monotonic`` time at which they stop."""
     bundle = code_root / BUNDLE
     problems = check_baseline_run.lock_problems(bundle)
     if problems:
@@ -164,7 +172,7 @@ def prepare(code_root: Path, opener: transport.ReviewedTransport | None = None, 
     require_expected(code_root, set(files))
     if any(conflict(code_root, relative, body) for relative, body in files.items()):
         raise InputsError("A plan input already in the code root differs from the tracked one.")
-    fetch_release_assets(code_root, opener, log)
+    fetch_release_assets(code_root, opener, log, observer, cutoff)
     for relative, body in files.items():
         target = code_root / relative
         if not target.exists():
@@ -260,7 +268,7 @@ def download_asset(item: dict[str, Any], folder: Path, opener: transport.Reviewe
     limits = transport.Limits(attempts=2, max_seconds=min(capture_mode.download_seconds(item["bytes"]), left), max_bytes=min(ASSET_LIMIT, item["bytes"] + 1))
     try:
         result = transport.download(item["url"], folder, item["name"], ASSET_FORMATS[Path(item["name"]).suffix.lower()], "data", limits, opener=opener)
-    except transport.CaptureError as refusal:
+    except (transport.CaptureError, capture_mode.ContractFailure) as refusal:
         return None, f"{item['name']} was refused: {refusal}"
     if not result.complete:
         return None, f"{item['name']} is not served by the release ({result.failure})"
@@ -271,9 +279,15 @@ def download_asset(item: dict[str, Any], folder: Path, opener: transport.Reviewe
     return result.path, None
 
 
-def fetch_release_assets(code_root: Path, opener: transport.ReviewedTransport | None = None, log: Callable[[dict], None] | None = None) -> None:
+def fetch_release_assets(
+    code_root: Path,
+    opener: transport.ReviewedTransport | None = None,
+    log: Callable[[dict], None] | None = None,
+    observer: capture_mode.Observer | None = None,
+    cutoff: float = math.inf,
+) -> None:
     """Download the release assets the seed folder lacks and place them there. Every asset is checked before any is placed, and a seed file already in place
-    is checked and never downloaded again."""
+    is checked and never downloaded again. OBSERVER counts every byte read, those of a failed attempt too, and refuses a read past its cap."""
     assets = release_entries(code_root)
     folder = code_root / SEED
     in_place = [problem for item in assets if (problem := asset_problem(folder, item)) is not None]
@@ -284,15 +298,16 @@ def fetch_release_assets(code_root: Path, opener: transport.ReviewedTransport | 
         log({"seed_release": {"assets": len(assets), "in_place": len(assets) - len(pending), "to_download": len(pending)}})
     if not pending:
         return
-    base = opener if opener is not None else transport.ReviewedTransport(transport.PublicHTTPSHandler())
+    observer = observer if observer is not None else capture_mode.Observer(capture_mode.BYTE_CAP)
+    base = capture_mode.CountingTransport(opener if opener is not None else transport.ReviewedTransport(transport.PublicHTTPSHandler()), observer)
     work = folder / DOWNLOAD_FOLDER
     shutil.rmtree(work, ignore_errors=True)
     found: dict[str, Path] = {}
     problems: list[str] = []
-    # One bound for all the downloads: the time each asset's size allows, added up.
-    deadline = time.monotonic() + sum(capture_mode.download_seconds(item["bytes"]) for item in pending)
+    # One bound for all the downloads: the time each asset's size allows, added up, and never past the job's cutoff.
+    deadline = min(cutoff, time.monotonic() + sum(capture_mode.download_seconds(item["bytes"]) for item in pending))
     try:
-        with approved_hosts(code_root):
+        with approved_hosts(code_root), capture_mode.observing(observer):
             for number, item in enumerate(pending):
                 path, problem = download_asset(item, work / f"{number:03}", base, deadline)
                 if path is None:

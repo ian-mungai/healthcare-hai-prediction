@@ -26,6 +26,7 @@ import re
 import sys
 import tarfile
 import threading
+import time
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, date, datetime
@@ -482,9 +483,12 @@ def publish(
     lane_runner: publisher_lanes.LaneRunner,
     emit: Callable[[dict], None],
 ) -> None:
-    """The run of a launch that was accepted: build the workspace, check it, capture the queue in lanes and check the run."""
+    """The run of a launch that was accepted: build the workspace, check it, capture the queue in lanes and check the run. The seed downloads of the workspace
+    end at the cutoff of the lanes, and the lanes share what those downloads left of the byte cap."""
+    seed_downloads = capture_mode.Observer(capture_mode.BYTE_CAP)
+    cutoff = publisher_lanes.lane_cutoff(env, time.time(), time.monotonic())
     try:
-        bundle = host_inputs.prepare(Path.cwd(), opener, emit)
+        bundle = host_inputs.prepare(Path.cwd(), opener, emit, seed_downloads, cutoff)
     except host_inputs.InputsError as error:
         raise PublisherError(str(error), "publisher_inputs_refused") from None
     startup_check.check_environment("publisher")
@@ -511,6 +515,7 @@ def publish(
         recheck=env["PUBLISHER_RUN_KIND"] == "monthly",
         manual_stale=manual_stale.for_run if env["PUBLISHER_RUN_KIND"] == "bootstrap" else None,
         recheck_units=recheck_units,
+        byte_cap=seed_downloads.byte_cap - seed_downloads.charged,
     )
     if env["PUBLISHER_RUN_KIND"] == "bootstrap" and (lost := manual_stale.start_problems(run, workspace_of(env) / "manual_stale_start")):
         emit(problem_summary(lost))

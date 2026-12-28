@@ -89,7 +89,7 @@ Git tracks only `release_assets.json`. It holds the name, size, SHA-256 and rele
 
 After each bootstrap, the host (`host_inputs.prepare`) downloads every asset that the seed folder lacks through the reviewed transport:
 
-- Each download stays within 2 GiB.
+- Each download stays within 2 GiB. The bytes of all the downloads count against the byte cap of the run. The downloads stop at the cutoff of the job. Either limit stops the run before any capture request.
 - The host checks the size and SHA-256 of each asset. A missing asset, another size or another digest stops the run before any capture request and places no asset.
 - A file already in the seed folder is checked and not downloaded again.
 - GitHub answers a download address with one redirect to `release-assets.githubusercontent.com` (checked on Nov 21 2026). The transport follows only that one hop from an address below the release prefix. It keeps the signed query out of every saved record.

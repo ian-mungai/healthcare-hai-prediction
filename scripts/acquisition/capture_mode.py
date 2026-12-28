@@ -325,7 +325,8 @@ def slot_request(handler: Any, request: Any) -> Any:
 
 def release_with_response(handler: Any, _request: Any, response: Any) -> Any:
     """The post-processor of each response: its slot is returned when the response is closed, which also covers a redirect's response that urllib closes
-    before it sends the next request."""
+    before it sends the next request. urllib reads the whole body of a redirect it follows, in a read that no byte cap sees, so that read gets nothing: a
+    read of a given size, as the transport makes, is as before."""
     close, generation = response.close, handler.observer.current()
     handler.observer.reply = response
     handler.observer.note(response)
@@ -337,6 +338,9 @@ def release_with_response(handler: Any, _request: Any, response: Any) -> Any:
             handler.observer.finished(generation)
 
     response.close = closing
+    if (getattr(response, "status", None) or getattr(response, "code", None)) in transport.REDIRECT_CODES:
+        read = response.read
+        response.read = lambda size=None: b"" if size is None else read(size)
     return response
 
 
