@@ -347,8 +347,10 @@ BOOT_STUBS = {
         'printf "00000000-0000-0000-0000-%012d\\n" "$(printf %s "$device" | cksum | cut -d" " -f1)" ;; esac'
     ),
 }
-# The longest a boot may take to end when the console never accepts a write: the script's own wait for the copy plus the other steps.
+# The longest a boot script may wait for its console copy to end when the console never accepts a write.
 CONSOLE_FLUSH_LIMIT = 10
+# The seconds that ``boot_slowly`` adds to those steps.
+SLOW_BOOT_SECONDS = 7
 # How long after the boot script exited its console copy may still be listed: the kernel ends a process after the KILL that was sent to it.
 CONSOLE_EXIT_GRACE = 10.0
 # The seconds Evidence.run lets a child process take; the boot script and the look at its console copy must fit in them.
@@ -3764,7 +3766,7 @@ def boot_host(
     command = [bash, str(hold), str(script), str(exited), str(released)]
     started = time.monotonic()
     observation: dict[str, Any] | None = None
-    script_seconds = 0.0
+    script_seconds = exited_at = 0.0
     # A test seam: a reader on the console pipe lets the console copy finish, so the blocked-writer condition of a planted console wait does not hold.
     reader = os.open(root / BOOT_PATHS["console_device"], os.O_RDONLY | os.O_NONBLOCK) if plant_reader else None
     watch = ConsoleWatch(root) if console == "fifo" else None
@@ -3776,8 +3778,13 @@ def boot_host(
                     watch.sample()
                 time.sleep(0.05)
             if exited.exists():
-                script_seconds = time.monotonic() - started
+                exited_at = time.monotonic()
+                script_seconds = exited_at - started
+                if watch is not None:
+                    watch.sample()
                 observation = observe_console_copy(root, exit_grace)
+                if watch is not None and observation["running"] is False:
+                    watch.copy_ended_by(exited_at)
         finally:
             released.touch()
             if reader is not None:
@@ -3789,6 +3796,9 @@ def boot_host(
     step["duration_seconds"] = round(script_seconds, 6)
     if watch is not None:
         step["console_watch"] = watch.record()
+    # Only the wait after the stop request is the console's: the steps before it take longer on a loaded machine.
+    waited = script_seconds if watch is None or watch.stop_at is None else exited_at - watch.stop_at
+    step["console_wait_seconds"] = round(max(0.0, waited), 6)
     return root, environment, step, result
 
 
@@ -3896,6 +3906,11 @@ class ConsoleWatch:
         if self.stop_at is not None and self.pid is not None and self.gone_after_stop is None and process_gone(self.pid):
             self.gone_after_stop = time.monotonic() - self.stop_at
 
+    def copy_ended_by(self, moment: float) -> None:
+        """Note that the copy had ended by MOMENT, the exit of the script that waits for it, when no reading saw it end."""
+        if self.stop_at is not None and self.gone_after_stop is None:
+            self.gone_after_stop = max(0.0, moment - self.stop_at)
+
     def record(self) -> dict[str, Any]:
         """What the watch saw, for the step's evidence."""
         return {
@@ -3954,7 +3969,7 @@ def observe_console_copy(root: Path, exit_grace: float) -> dict[str, Any]:
     return observation
 
 
-def console_copy_problems(root: Path, returncode: int | None, duration: float, message: str | None, flush_limit: float, copy: dict[str, Any]) -> list[str]:
+def console_copy_problems(root: Path, returncode: int | None, console_wait: float, message: str | None, flush_limit: float, copy: dict[str, Any]) -> list[str]:
     """Compare what the boot script wrote to the log with what reached the console; return one sentence per difference.
 
     A boot with a console that cannot be read passes ``flush_limit`` only; every other boot passes the whole comparison.
@@ -3968,8 +3983,8 @@ def console_copy_problems(root: Path, returncode: int | None, duration: float, m
         problems.append(f"the console copy process could not be inspected after the script exited: {copy['error']}")
     elif copy["running"]:
         problems.append("the console copy process was still running after the script exited")
-    if duration >= flush_limit:
-        problems.append(f"the script took {duration:.1f} seconds, not under {flush_limit} seconds")
+    if console_wait >= flush_limit:
+        problems.append(f"the wait for the console took {console_wait:.1f} seconds, not under {flush_limit} seconds")
     if BOOT_METADATA_SENTINEL in text or "AssociationId" in text or '"State"' in text:
         problems.append("a token or AWS CLI output reached the log")
     console_path = root / BOOT_PATHS["console_device"]
@@ -4016,16 +4031,48 @@ def kill_the_copy_late(template: str) -> str:
     )
 
 
+def boot_slowly(template: str) -> str:
+    """Plant a boot whose steps take seven seconds longer, as on a loaded machine: with the console wait it is over the flush limit as a whole."""
+    return replace_once(template, "console_flush_seconds=4", f"console_flush_seconds=4\nsleep {SLOW_BOOT_SECONDS}")
+
+
+HELD_STEP = 'step "Writing the core dump settings"'
+
+
+def write_a_step_to_the_console(template: str) -> str:
+    """Plant a step that writes to the console itself, not through the copy process: a console that never accepts a write then holds the boot."""
+    return replace_once(template, f"{HELD_STEP}\n", f'{HELD_STEP}\nprintf \'%s\\n\' "$current_step" >>"$console_device"\n')
+
+
+def check_a_step_held_by_the_console(evidence: Evidence, bash: str, template: str, gnu_timeout: str) -> None:
+    """A boot whose step waits for the console must fail at the limit of the whole run, however fast the machine is: the console never lets the step end."""
+    name = "boot_with_a_step_held_by_the_console"
+    with contextlib.suppress(CheckFailed):
+        boot_host(evidence, bash, name, write_a_step_to_the_console(template), {}, {}, gnu_timeout, "fifo")
+    step = evidence.report["steps"][-1]
+    lines = read_lines(evidence.temporary / name / BOOT_PATHS["log_file"])
+    evidence.check(step, "the_run_ended_at_its_limit", step["name"] == name and step.get("timed_out") is True)
+    evidence.check(step, "the_boot_stopped_at_the_held_step", lines[-1:] != [] and lines[-1].endswith("Writing the core dump settings"))
+
+
+def end_the_copy_as_the_script_exits(template: str) -> str:
+    """Plant a console copy that ends one second after the stop request, just before the script exits, so no reading falls between the two."""
+    return replace_once(
+        planted_console_wait(template), '  : >"$stop_file" || return 0\n', '  : >"$stop_file" || return 0\n  sleep 1\n  kill -KILL "$copy_pid"\n  return 0\n'
+    )
+
+
 def run_console_copy_cases(evidence: Evidence, bash: str, template: str, gnu_timeout: str) -> None:
     """A console that cannot be opened or never accepts a write must not stop or hold the boot; each planted defect must be reported."""
     for name, console, change in (
         ("boot_console_not_writable", "directory", None),
         ("boot_console_blocks", "fifo", None),
+        ("boot_console_blocks_after_a_slow_boot", "fifo", boot_slowly),
         # The kernel finishes a KILL after the signal is sent, so on a loaded machine the copy can end well after the script: that is not a leftover.
         ("boot_console_copy_ends_after_the_script", "fifo", kill_the_copy_late),
     ):
         root, _, step, result = boot_host(evidence, bash, name, template if change is None else change(template), {}, {}, gnu_timeout, console)
-        problems = console_copy_problems(root, result.returncode, step["duration_seconds"], None, CONSOLE_FLUSH_LIMIT, step["console_copy"])
+        problems = console_copy_problems(root, result.returncode, step["console_wait_seconds"], None, CONSOLE_FLUSH_LIMIT, step["console_copy"])
         step["console_problems"] = problems
         evidence.check(step, "boot_succeeded", result.returncode == 0)
         evidence.check(step, "console_problems_none", not problems)
@@ -4073,7 +4120,7 @@ def run_console_copy_cases(evidence: Evidence, bash: str, template: str, gnu_tim
             {},
         ),
         "boot_with_console_wait_unbounded": (
-            "the script took",
+            "the wait for the console took",
             planted_console_wait,
             "fifo",
             {},
@@ -4099,19 +4146,26 @@ def run_console_copy_cases(evidence: Evidence, bash: str, template: str, gnu_tim
         grace = 1.0 if name == "boot_with_console_copy_left_running" else CONSOLE_EXIT_GRACE
         root, _, step, result = boot_host(evidence, bash, name, change(template), stub_overrides, case_environment, gnu_timeout, console, grace)
         stalled = "Mounting the data volume did not finish within 120 seconds." if "mount" in stub_overrides else None
-        problems = console_copy_problems(root, result.returncode, step["duration_seconds"], stalled, CONSOLE_FLUSH_LIMIT, step["console_copy"])
+        problems = console_copy_problems(root, result.returncode, step["console_wait_seconds"], stalled, CONSOLE_FLUSH_LIMIT, step["console_copy"])
         step["console_problems"] = problems
         if name == "boot_with_console_wait_unbounded":
             require_blocked_writer(step)
         evidence.check(step, "planted_console_defect_is_reported", any(expected in problem for problem in problems))
+    check_a_step_held_by_the_console(evidence, bash, template, gnu_timeout)
     # The condition itself: with a reader on the pipe the same planted script ends early, and the watch must say that the wait was not tested.
     root, _, step, _ = boot_host(
         evidence, bash, "boot_with_console_wait_unbounded_and_a_reader", planted_console_wait(template), {}, {}, gnu_timeout, "fifo", plant_reader=True
     )
     watch = step["console_watch"]
     evidence.check(step, "reader_on_the_pipe_is_seen", watch["reader_seen"])
-    evidence.check(step, "the_wait_was_not_served", step["duration_seconds"] < CONSOLE_FLUSH_LIMIT)
+    evidence.check(step, "the_wait_was_not_served", step["console_wait_seconds"] < CONSOLE_FLUSH_LIMIT)
     evidence.check(step, "blocked_writer_condition_is_reported_unmet", bool(blocked_writer_problems(watch, CONSOLE_FLUSH_LIMIT)))
+    # The same without a reader: the copy ends on its own, so close to the script's exit that no reading during the run shows it.
+    _, _, step, _ = boot_host(
+        evidence, bash, "boot_with_console_wait_unbounded_and_a_copy_that_ends", end_the_copy_as_the_script_exits(template), {}, {}, gnu_timeout, "fifo"
+    )
+    evidence.check(step, "the_wait_was_not_served", step["console_wait_seconds"] < CONSOLE_FLUSH_LIMIT)
+    evidence.check(step, "blocked_writer_condition_is_reported_unmet", bool(blocked_writer_problems(step["console_watch"], CONSOLE_FLUSH_LIMIT)))
     run_boot_interrupt_cases(evidence, bash, gnu_timeout)
 
 

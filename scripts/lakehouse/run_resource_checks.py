@@ -14,16 +14,22 @@ import json
 import os
 import sys
 import threading
+import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 from scripts.lakehouse.run_launcher_e2e import GIB, CaseFailure, Env, creates, host_tools
-from scripts.process import run_command
+from scripts.process import TimeoutExpired, run_command
 
 ROOT = Path(__file__).resolve().parents[2]
 # The launcher's own default probe limit (10 s). The launcher E2E default of 2 s failed these scenarios when parallel load delayed the probe event.
 PROBE_LIMIT = 10.0
+# How long a scenario waits for a launcher that a loaded machine keeps from connecting to the fake daemon, and what the planner prints meanwhile.
+START_PATIENCE = 90.0
+DEGRADED = "memory budget: degraded:"
 SERVICES = ("spark", "analytics", "analytics-dbt", "analytics-ui")
 
 
@@ -42,6 +48,52 @@ def delay_probe_events(env: Env, seconds: float) -> None:
     cast(Any, env.daemon).publish = delayed
 
 
+def hold_probe_create(env: Env, seconds: float) -> None:
+    """Make the fake daemon hold the create of the first probe container for SECONDS, as a loaded machine does. Its event is late by the same time."""
+    gate = env.daemon.add_gate("create")
+
+    def release_late() -> None:
+        gate.wait_reached()
+        time.sleep(seconds)
+        gate.release()
+
+    threading.Thread(target=release_late, name="late_probe_create", daemon=True).start()
+
+
+def degraded(error: str) -> bool:
+    """Whether the planner's own line says that the launcher is degraded. The client writes a line of its own before it when an exchange was slow."""
+    return any(line.startswith(DEGRADED) for line in error.splitlines())
+
+
+def ask(
+    command: list[str],
+    command_env: dict[str, str],
+    patient: bool,
+    patience: float = START_PATIENCE,
+    start: Callable[[list[str], dict[str, str], float], Any] | None = None,
+    timer: Any = time,
+) -> list[Any]:
+    """Every run of the planner that ended within PATIENCE seconds of the first start, and at least one: with none there is no answer to judge. A launcher whose
+    start passed one of its limits says that it is degraded and connects again by itself, so PATIENT asks again while that is the answer. The last run is the
+    answer, whatever it says. START stands in for the real run of the planner."""
+    until = timer.monotonic() + patience
+    runs: list[Any] = []
+    while (left := until - timer.monotonic()) > 0:
+        try:
+            run = start(command, command_env, left) if start else run_command(sys.executable, command, cwd=ROOT, env=command_env, timeout=left)
+        except TimeoutExpired:
+            break
+        if timer.monotonic() > until:
+            break
+        runs.append(run)
+        if not patient or run.returncode == 0 or not degraded(run.stderr):
+            break
+        timer.sleep(0.2)
+    if not runs:
+        raise CaseFailure(f"the planner gave no answer within {patience:g} seconds")
+    return runs
+
+
 def scenario(
     report: Path,
     name: str,
@@ -53,6 +105,7 @@ def scenario(
     total: int = 32 * GIB,
     usage: int | None = 3 * GIB,
     probe_delay: float = 0.0,
+    create_delay: float = 0.0,
     never_acknowledge: bool = False,
     timings: dict[str, float] | None = None,
 ) -> tuple[dict[str, Any], Env, dict[str, str]]:
@@ -62,6 +115,8 @@ def scenario(
     env.daemon.suppress_probe_events = never_acknowledge
     if probe_delay:
         delay_probe_events(env, probe_delay)
+    if create_delay:
+        hold_probe_create(env, create_delay)
     env.daemon.cpus = docker_cpus
     if usage is not None:
         env.daemon.create_rogue("other_project", {}, running=True)
@@ -70,10 +125,12 @@ def scenario(
     host_tools(binary, mac_gib=mac_gib, vm_gib=vm_gib, host_cpus=host_cpus)
     command_env = {**os.environ, "PATH": str(binary) + os.pathsep + os.environ["PATH"]}
     command = ["-m", "scripts.lakehouse.memory_budget_cli", "--launch-json", "--test-registry", str(env.registry)]
-    runs = [run_command(sys.executable, command, cwd=ROOT, env=command_env, timeout=120) for _ in range(2)]
-    (env.work / "process.log").write_text("\n".join(f"exit={run.returncode}\n{run.stdout}{run.stderr}" for run in runs))
-    payload = json.loads(runs[0].stdout) if runs[0].returncode == 0 else None
-    result = {"exit": runs[0].returncode, "error": runs[0].stderr, "payload": payload, "repeat_equal": runs[0].stdout == runs[1].stdout}
+    asked = [ask(command, command_env, patient=not never_acknowledge) for _ in range(2)]
+    (env.work / "process.log").write_text("\n".join(f"exit={run.returncode}\n{run.stdout}{run.stderr}" for runs in asked for run in runs))
+    first, second = asked[0][-1], asked[1][-1]
+    payload = json.loads(first.stdout) if first.returncode == 0 else None
+    result = {"exit": first.returncode, "error": first.stderr, "payload": payload, "repeat_equal": first.stdout == second.stdout}
+    result["degraded_first"] = len(asked[0]) > 1
     return result, env, command_env
 
 
@@ -93,9 +150,7 @@ def probe_refusal_holds(observed: dict[str, Any], env: Env, wait_seconds: float 
         env.wait(probes, wait_seconds, "the probe attempt is recorded")
     except CaseFailure:
         return False
-    refused = (
-        observed["exit"] != 0 and observed["payload"] is None and any(line.startswith("memory budget: degraded:") for line in observed["error"].splitlines())
-    )
+    refused = observed["exit"] != 0 and observed["payload"] is None and degraded(observed["error"])
     acknowledged = any((attempt.get("cancel_intent") or {}).get("reason") == "probe_done" for attempt in probes())
     return refused and not acknowledged and not env.daemon.calls_matching("GET", "/volumes")
 
@@ -110,6 +165,59 @@ def probe_refusal_contracts(out: Path) -> dict[str, bool]:
     caught = served["exit"] == 0 and not probe_refusal_holds(served, served_env, wait_seconds=1)
     served_env.close()
     return {"probe_never_acknowledged": refused, "probe_refusal_check_catches_a_served_plan": caught}
+
+
+class PlannedRuns:
+    """A clock and a process starter for ``ask``: each planned run takes its seconds, ends with its code and is handed over some seconds after it ended. A run
+    that would pass the limit it was given is stopped there, as ``run_command`` stops it."""
+
+    def __init__(self, *plan: tuple[float, int, str, float]) -> None:
+        self.plan = list(plan)
+        self.now = 0.0
+        self.limits: list[float] = []
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+    def start(self, command: list[str], command_env: dict[str, str], timeout: float) -> SimpleNamespace:
+        self.limits.append(round(timeout, 6))
+        seconds, code, error, handover = self.plan.pop(0)
+        self.now += min(seconds, timeout)
+        if seconds > timeout:
+            raise TimeoutExpired(command, timeout)
+        self.now += handover
+        return SimpleNamespace(returncode=code, stderr=error)
+
+
+def repeated_question_contracts() -> dict[str, bool]:
+    """What ``ask`` does with a planner that answers, hangs or answers late: the exit codes it returns (None when it says that there was no answer), the limit
+    that it gives each run and the time at which it ends."""
+    says_degraded = f"{DEGRADED} no connection"
+    slow, good, hung = (1.0, 1, says_degraded, 0.0), (2.0, 0, "", 0.0), (300.0, 0, "", 0.0)
+
+    def asked(*plan: tuple[float, int, str, float], patience: float, patient: bool = True) -> tuple[list[int] | None, list[float], float]:
+        runs = PlannedRuns(*plan)
+        try:
+            codes: list[int] | None = [run.returncode for run in ask([], {}, patient, patience, runs.start, runs)]
+        except CaseFailure:
+            codes = None
+        return codes, runs.limits, round(runs.now, 6)
+
+    return {
+        "a_degraded_planner_is_asked_again": asked(slow, good, patience=90.0) == ([1, 0], [90.0, 88.8], 3.2),
+        "a_planner_that_stays_degraded_ends_at_the_patience": asked(slow, slow, slow, patience=3.0) == ([1, 1], [3.0, 1.8, 0.6], 3.0),
+        "a_good_answer_at_the_patience_counts": asked((5.0, 0, says_degraded, 0.0), patience=5.0) == ([0], [5.0], 5.0),
+        "a_hung_later_run_ends_at_the_patience": asked(slow, hung, patience=5.0) == ([1], [5.0, 3.8], 5.0),
+        "a_hung_first_run_is_no_answer": asked(hung, patience=5.0) == (None, [5.0], 5.0),
+        "a_late_first_answer_is_no_answer": asked((1.0, 0, "", 5.0), patience=5.0) == (None, [5.0], 6.0),
+        "a_late_later_answer_does_not_count": asked(slow, (1.0, 0, "", 5.0), patience=5.0) == ([1], [5.0, 3.8], 7.2),
+        "no_run_starts_after_the_patience": asked((4.9, 1, says_degraded, 0.0), patience=5.0) == ([1], [5.0], 5.1),
+        "another_error_is_not_asked_again": asked((1.0, 1, "no plan", 0.0), patience=5.0) == ([1], [5.0], 1.0),
+        "an_impatient_question_is_asked_once": asked(slow, patience=5.0, patient=False) == ([1], [5.0], 1.0),
+    }
 
 
 def main() -> int:
@@ -151,6 +259,8 @@ def main() -> int:
         "bad_total": ({"total": 0}, "Docker memory"),
         # The probe's acknowledgment arrives 3 s late, as under the gate's parallel load: the Docker memory error must still be the one reported.
         "bad_total_slow_probe": ({"total": 0, "probe_delay": 3.0}, "Docker memory"),
+        # The probe's create is held past the 3 s limit of the test launcher, which degrades it: the Docker memory error must still be the one reported.
+        "bad_total_slow_start": ({"total": 0, "create_delay": 4.0}, "Docker memory"),
         "zero_docker_cpus": ({"docker_cpus": 0}, "CPU count"),
         "invalid_host_cpus": ({"host_cpus": "invalid"}, "CPU count"),
     }
@@ -158,6 +268,9 @@ def main() -> int:
         observed, env, _ = scenario(out, name, **inputs)
         env.close()
         results[name] = observed["exit"] != 0 and error in observed["error"] and observed["payload"] is None
+        if name == "bad_total_slow_start":
+            results["slow_start_degrades_before_it_answers"] = observed["degraded_first"]
+    results.update(repeated_question_contracts())
     results.update(probe_refusal_contracts(out))
     # PyYAML ships no type hints; this matches the repository's existing safe-loader convention.
     compose = importlib.import_module("yaml").safe_load((ROOT / "docker-compose.yaml").read_text())
@@ -287,7 +400,6 @@ def linux_host_contracts(folder: Path) -> dict[str, bool]:
 
 def queued_wait_contracts() -> dict[str, bool]:
     """The persisted memory wait deadline on queued ticks and readings, called on the launcher's methods with a stand-in launcher and clock."""
-    import time
     from contextlib import contextmanager
     from types import SimpleNamespace
     from unittest import mock
