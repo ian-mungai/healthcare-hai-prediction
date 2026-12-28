@@ -1,10 +1,10 @@
 {
-  "bundle_sha256": "e4be91246544dc29d3f3898620704117b60f9f8d4bc01d56707f304014ed4f31",
+  "bundle_sha256": "47cc55e73e9cb5093fce99656fb75fe7871f528190ea86c6fdb7b179b82bbeca",
   "files": [
     {
       "bytes": 5510714,
       "path": "capture_specs.json",
-      "sha256": "9699ae4d01b0d16c4e5b67e8e0005f12710e222b621b6c0c0561546aa96b4011"
+      "sha256": "4340b5228aa458f0d29ea878b02eee6c59d8cb75db2b2951511485a07e3096b2"
     },
     {
       "bytes": 5183,

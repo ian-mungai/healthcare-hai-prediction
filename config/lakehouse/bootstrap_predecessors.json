@@ -2,8 +2,8 @@
  "grouped_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
  "grouped_units": [],
  "kind": "bootstrap_predecessors",
- "queue_sha256": "e256b17de89c6711177b6f47d0915e187c5a5558ef765a5ec4f18af51bea800d",
- "specs_sha256": "9699ae4d01b0d16c4e5b67e8e0005f12710e222b621b6c0c0561546aa96b4011",
+ "queue_sha256": "1c91be6be34fd11f48b3248c32f1631f854e8639133cfd94e47e90d98ae8b71a",
+ "specs_sha256": "4340b5228aa458f0d29ea878b02eee6c59d8cb75db2b2951511485a07e3096b2",
  "uncovered_collections": [
   "california_cdph/infection_prevention",
   "hhs/hospital_capacity",
