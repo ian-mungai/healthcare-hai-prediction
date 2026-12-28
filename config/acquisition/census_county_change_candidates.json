@@ -59,6 +59,21 @@
       "role": "reference",
       "source_id": "ADJ",
       "url": "https://www.census.gov/programs-surveys/geography/technical-documentation/county-changes.2000.html"
+    },
+    {
+      "evidence": {
+        "change_list_sha256": "735d09be033b19f80c30580e12187c30595e3eb567952284c5beeff4a4989053",
+        "decision": "The Census county-change pages are stored as reference documents of the existing ADJ source. One Python reader turns their pinned change lists into the reviewed dbt seed census_county_change_events. The warehouse never parses the pages.",
+        "listing": "Direct URL in the dotted form linked by the Census index page. The response must be HTTP 200 text/html with the decade heading and a parsed change list, because an unrelated Census path can also return an HTML page."
+      },
+      "expected_sha256": null,
+      "format": "html",
+      "label": "Census county changes 2010s",
+      "max_bytes": 2097152,
+      "release_date": null,
+      "role": "reference",
+      "source_id": "ADJ",
+      "url": "https://www.census.gov/programs-surveys/geography/technical-documentation/county-changes.2010.html"
     }
   ]
 }

@@ -2777,6 +2777,7 @@ def build_cases(report: Report, build: LocalBuild, base: Path) -> None:
     task_environment_case(report, build, base, first)
     base_selection_case(report, build, base, first)
     from scripts.features.cost_report_domain_cases import built_domains
+    from scripts.features.county_successor_cases import built_successors
     from scripts.features.delta_cases import built_support
     from scripts.features.derived_column_cases import built_derived
     from scripts.features.rank_tie_cases import built_ties, permuted_ties
@@ -2786,6 +2787,7 @@ def build_cases(report: Report, build: LocalBuild, base: Path) -> None:
     built_derived(report, first)
     built_ties(report, first)
     permuted_ties(report)
+    built_successors(report, first)
     connection = open_db(staging)
     try:
         tables = {row[0] for row in rows(connection, "select table_name from information_schema.tables where table_schema = 'main'")}

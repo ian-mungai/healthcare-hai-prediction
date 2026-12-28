@@ -359,7 +359,7 @@
       "inputs": [
         "published codes in the facts",
         "int_county_adjacency_edges, int_rucc_county_codes and int_acs_county_values (the county lists per vintage)",
-        "int_county_retirements (Census county-change pages 1970 to 2000 and the reviewed Alaska labels; passed through, never computed in gold)"
+        "int_county_retirements (Census county-change pages 1970 to 2010 and the reviewed Alaska labels; passed through, never computed in gold)"
       ],
       "package": "G2"
     },

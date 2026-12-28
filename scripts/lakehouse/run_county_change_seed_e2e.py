@@ -2,12 +2,12 @@
 
 Run from the repository root:
 
-    .venv/bin/python -m scripts.lakehouse.run_county_change_seed_e2e --output <report.json> [--pages <folder holding the four real fetched pages>]
+    .venv/bin/python -m scripts.lakehouse.run_county_change_seed_e2e --output <report.json> [--pages <folder holding the five real fetched pages>]
 
 Part 1 copies the committed seed and sections, damages one thing per case and runs the check with the committed golden file and pins; a case passes only
 when a problem names its intended cause. Part 2 builds synthetic pages through the fetch E2E's builder, takes their sections, pins them, writes the seed, checks
 it, extracts the sections again from the pages and damages the sections, the pages, the pins and the golden file; it also races a file replacement against each
-read. ``--pages`` adds the four real pages: they must give the committed sections byte for byte. No network, container or AWS.
+read. ``--pages`` adds the five real pages: they must give the committed sections byte for byte. No network, container or AWS.
 """
 
 from __future__ import annotations
@@ -34,13 +34,18 @@ SYNTHETIC_GOLDEN: dict[str, Any] = {
         "1970:deleted": 2,
         "1970:summary": 1,
         "1980:deleted": 1,
-        "1980:name_corrected": 1,
+        "1980:name_corrected": 10,
         "1990:boundary_change": 1,
         "1990:deleted": 1,
+        "1990:name_corrected": 5,
         "1990:renamed_from": 1,
         "1990:renamed_to": 1,
         "2000:deleted": 1,
-        "2000:name_corrected": 1,
+        "2000:name_corrected": 2,
+        "2010:deleted": 1,
+        "2010:name_corrected": 1,
+        "2010:renamed_from": 2,
+        "2010:renamed_to": 2,
     },
     "retirements": [
         ["Alaska", "02040", "deleted", "", "", "1970"],
@@ -49,10 +54,13 @@ SYNTHETIC_GOLDEN: dict[str, Any] = {
         ["Alaska", "02231", "deleted", "1992-09-22", "02232;02282", "1990"],
         ["Florida", "12025", "renamed_to", "1997-07-22", "12086", "1990"],
         ["Alaska", "02201", "deleted", "2008-05-19", "02130;02275;02198", "2000"],
+        ["Virginia", "51515", "deleted", "2013-07-01", "51019", "2010"],
+        ["South Dakota", "46113", "renamed_to", "2015-05-01", "46102", "2010"],
+        ["Alaska", "02270", "renamed_to", "2015-07-01", "02158", "2010"],
     ],
 }
-REAL_EVENTS = 143
-REAL_RETIREMENT_ROWS = 22
+REAL_EVENTS = 156
+REAL_RETIREMENT_ROWS = 26
 
 
 def renumbered(rows: seed.Rows) -> seed.Rows:
@@ -171,6 +179,8 @@ class Suite:
         self.refuses("candidate_without_a_pin", rows, "has no change-list pin", candidates=unpinned)
         edited_golden = copy.deepcopy(self.golden)
         edited_golden["retirements"][first_retirement(self.golden, "02140")][4] = "02185"
+        without_bedford = [row for row in rows if (row["county_fips"], row["event_type"]) != ("51515", "deleted")]
+        self.refuses("seed_row_of_the_2010s_page_removed", renumbered(without_bedford), "retirement row missing from the seed: ['Virginia', '51515'")
         self.refuses(
             "seed_and_golden_edited_together",
             [{**row, "successor_fips": "02185"} if i == kobuk else row for i, row in enumerate(rows)],
@@ -270,7 +280,7 @@ class Suite:
             _, sections, candidates, golden, path, _ = self.synthetic("written")
             count = seed.write(path, golden, candidates, sections)
             problems, regeneration, events = seed.check(path, golden, candidates, sections)
-            pages_e2e.require(count == 14 and events == 14 and not problems and regeneration.startswith("equal"), f"{count} {problems} {regeneration}")
+            pages_e2e.require(count == 35 and events == 35 and not problems and regeneration.startswith("equal"), f"{count} {problems} {regeneration}")
 
         self.recorder.scenario("write_then_check_passes_from_the_sections", written_and_checked)
 
@@ -301,7 +311,7 @@ class Suite:
             pages, sections, candidates, _, _, folder = self.synthetic("extracts")
             out = folder / "extracted"
             written = seed.extract(pages, candidates, out)
-            pages_e2e.require(len(written) == 4 and all(path.read_bytes() == (sections / path.name).read_bytes() for path in written), "extracted bytes differ")
+            pages_e2e.require(len(written) == 5 and all(path.read_bytes() == (sections / path.name).read_bytes() for path in written), "extracted bytes differ")
             before = [path.read_bytes() for path in written]
             seed.extract(pages, candidates, out)
             pages_e2e.require(before == [path.read_bytes() for path in written], "a second extract changed a section")
@@ -397,12 +407,12 @@ class Suite:
         self.recorder.scenario("seed_is_read_once_by_the_check", seed_read_once)
 
     def real_pages(self, pages: Path) -> None:
-        """The four real pages give the committed sections byte for byte, with 143 events and 22 retirement rows."""
+        """The five real pages give the committed sections byte for byte, with 156 events and 26 retirement rows."""
 
         def extracts() -> None:
             out = self.root / "real_sections"
             written = seed.extract(pages, seed.CANDIDATES, out)
-            pages_e2e.require(len(written) == 4, f"{written}")
+            pages_e2e.require(len(written) == 5, f"{written}")
             for path in written:
                 pages_e2e.require(path.read_bytes() == (seed.SECTIONS / path.name).read_bytes(), f"{path.name} differs from the committed section")
             problems, regeneration, events = seed.check(sections=out)
@@ -417,7 +427,7 @@ def main(argv: list[str] | None = None) -> int:
     """Run both parts, write the report and return 0 only when every case behaved as expected."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--output", type=Path, required=True, help="The JSON report to write; an existing file is replaced.")
-    parser.add_argument("--pages", type=Path, help="A folder holding the four real fetched pages.")
+    parser.add_argument("--pages", type=Path, help="A folder holding the five real fetched pages.")
     args = parser.parse_args(argv)
     started = datetime.now(UTC)
     with tempfile.TemporaryDirectory(prefix="county_change_seed_e2e_") as scratch:
@@ -440,7 +450,7 @@ def main(argv: list[str] | None = None) -> int:
             "reader_sha256": hashlib.sha256(Path(grammar.__file__).read_bytes()).hexdigest(),
             "seed_module_sha256": hashlib.sha256(Path(seed.__file__).read_bytes()).hexdigest(),
             "real_pages_checked": args.pages is not None,
-            "reproduce": ".venv/bin/python -m scripts.lakehouse.run_county_change_seed_e2e --output <report.json> [--pages <folder of the four fetched pages>]",
+            "reproduce": ".venv/bin/python -m scripts.lakehouse.run_county_change_seed_e2e --output <report.json> [--pages <folder of the five fetched pages>]",
             "limits": "Damaged copies and synthetic pages in a scratch folder; real pages only with --pages; no network, container, AWS or dbt",
             "cleanup": "The scratch folder is removed on exit.",
         },

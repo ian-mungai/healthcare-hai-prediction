@@ -351,7 +351,9 @@ models:
       before the start for a ZIP that HUD places in one county only. Each filled field names its source and that
       source's period end. A later snapshot, an enrollment row or HUD quarter that ends on or after the start and the
       CCN's SSA state code are never used. Connecticut windows also get their planning region when the ZIP lies in one
-      region. A ZIP split across counties or regions gives none (failure modes 612 to 618, 631, 698 and 701).
+      region. A ZIP split across counties or regions gives none (failure modes 612 to 618, 631, 698 and 701). A county code
+      that ended before the window start and has exactly one successor in dim_county gives the successor's code
+      (county_source ends in _successor).
     meta:
       classification: Public
     columns:
@@ -406,15 +408,18 @@ models:
         data_type: varchar
         description: >
           The county as 5-character FIPS: the own or latest earlier snapshot's county, else the single HUD county of the
-          ZIP in the latest HUD quarter that ends before the window start (county_source).
+          ZIP in the latest HUD quarter that ends before the window start (county_source). When dim_county says that this code ended before the window
+          start and names exactly one successor, the successor's code, which the county measures of later years carry. A code that ended on or after
+          the start, that has several successors or that has no end date stays.
       - name: county_source
         data_type: varchar
         description: >
-          Where the county comes from: pos_own, pos_earlier or hud_quarter; null when no source has it.
+          Where the county comes from: pos_own, pos_earlier or hud_quarter; null when no source has it. The suffix _successor says that the source
+          gave a code that ended before the window start and that county_fips is the code of its one successor.
         data_tests:
           - accepted_values:
               arguments:
-                values: [pos_own, pos_earlier, hud_quarter]
+                values: [pos_own, pos_earlier, hud_quarter, pos_own_successor, pos_earlier_successor, hud_quarter_successor]
       - name: county_source_period_end
         data_type: date
         description: End of the snapshot period or HUD quarter that gave the county; always before window_start; null when the county is null.

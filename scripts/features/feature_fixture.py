@@ -319,6 +319,28 @@ LENGTH_AMOUNTS = {
     "health_information_technology_designated_assets": 700.0,
     "cost_to_charge_ratio": 0.25,
 }
+# County codes that ended (scripts/features/county_successor_cases.py works out the county each window must carry): code, effective date, successor codes.
+ENDED_COUNTIES = (
+    ("51901", date(2021, 6, 30), "51902"),
+    ("51903", date(2022, 1, 1), "51904"),
+    ("51905", date(2022, 6, 15), "51906"),
+    ("51907", date(2020, 1, 1), "51908;51909"),
+    ("51910", None, "51911"),
+    ("51912", date(2020, 1, 1), None),
+)
+# Hospital: windows, snapshot years, county and ZIP of its snapshots. 990036 has only a snapshot that is too early to be its own, and 990037 has no county in
+# its snapshot, so its ZIP gives one.
+ENDED_HOSPITALS: dict[str, tuple[tuple[int, ...], tuple[int, ...], str | None, str]] = {
+    "990030": ((2022, 2023), (2021, 2022), "51901", "24900"),
+    "990031": ((2022, 2023), (2021, 2022), "51903", "24900"),
+    "990032": ((2022, 2023), (2021, 2022), "51905", "24900"),
+    "990033": ((2022,), (2021,), "51907", "24900"),
+    "990034": ((2022,), (2021,), "51910", "24900"),
+    "990035": ((2022,), (2021,), "51912", "24900"),
+    "990036": ((2022,), (2020,), "51901", "24900"),
+    "990037": ((2022,), (2021,), None, "24901"),
+}
+ENDED_PLACES_VALUE, SUCCESSOR_PLACES_VALUE = 5.0, 7.0
 Rows = dict[str, list[dict[str, Any]]]
 INSERT_SQL = 'insert into main."{table}" ({names}) values ({marks})'
 COPY_SQL = "copy (select * from main.\"{table}\") to '{path}' (format parquet)"
@@ -847,6 +869,54 @@ def tie_rows(rows: Rows) -> None:
         )
 
 
+def places_row(county: str, data_year: int, value: float) -> dict[str, Any]:
+    """One PLACES C203 county value."""
+    return {
+        "edition": "2022",
+        "measureid": "DIABETES",
+        "datavaluetypeid": "AgeAdjPrv",
+        "data_value_published": str(value),
+        "data_year": data_year,
+        "county_fips": county,
+        "data_value": value,
+        "is_all_states": True,
+        "places_row_key": f"{county}-{data_year}",
+        "member_sha256": "places",
+    }
+
+
+def ended_county_rows(rows: Rows) -> None:
+    """Add the hospitals whose county code ended, the county dimension and different PLACES values for an ended county and for its successor."""
+    for code, ended, successors in ENDED_COUNTIES:
+        rows["dim_county"].append(
+            {"county_sk": code, "county_fips": code, "is_retired": True, "retired_effective_date": ended, "successor_county_fips": successors}
+        )
+        rows["fct_places_county_value"].append(places_row(code, 2020, ENDED_PLACES_VALUE))
+        for successor in (successors or "").split(";"):
+            if successor:
+                rows["dim_county"].append({"county_sk": successor, "county_fips": successor})
+                rows["fct_places_county_value"].append(places_row(successor, 2020, SUCCESSOR_PLACES_VALUE))
+    rows["dim_county"] += [{"county_sk": code, "county_fips": code} for code in ("01001", "09001", "12001", "48001", TIE_COUNTY)]
+    for ccn, (_, snapshots, county, zip_code) in ENDED_HOSPITALS.items():
+        for year in snapshots:
+            rows["fct_pos_snapshot"].append(snapshot(ccn, date(year, 12, 31), state_code="VA", zip_code=zip_code, county_fips=county))
+    rows["bridge_zip_county"].append(
+        {
+            "quarter_label": "2021Q1",
+            "quarter_start_date": date(2021, 1, 1),
+            "quarter_end_date": date(2021, 3, 31),
+            "zip_code": "24901",
+            "county_fips": "51901",
+            "county_scope": "county",
+            "usps_state": "VA",
+            "res_ratio": 1.0,
+            "tot_ratio": 1.0,
+            "hud_row_key": "va-24901-51901-2021q1",
+            "is_connecticut": False,
+        }
+    )
+
+
 def gold_rows(version: int = 1) -> Rows:
     """The gold rows of one fixture version (1 or 2)."""
     rows: Rows = {name: [] for name in TABLES}
@@ -861,6 +931,7 @@ def gold_rows(version: int = 1) -> Rows:
         **{ccn: list(years) for ccn, years in DERIVED_WINDOWS.items()},
         TIE_CCN: [TIE_YEAR],
         **{ccn: list(CONTEXT_YEARS) for ccn in CONTEXT_HOSPITALS},
+        **{ccn: list(entry[0]) for ccn, entry in ENDED_HOSPITALS.items()},
     }
     if version == 2:
         hospitals["990006"] = [2023, 2024]
@@ -985,20 +1056,7 @@ def gold_rows(version: int = 1) -> Rows:
     # County measures (PLACES C203) and county context (ACS C175, RUCA by ZIP): the counties of every scenario, two data years.
     for county in ("01001", "48001", "09001", "09110", "12001"):
         for data_year, value in ((2020, 9.5), (2022, 11.25)):
-            rows["fct_places_county_value"].append(
-                {
-                    "edition": "2022",
-                    "measureid": "DIABETES",
-                    "datavaluetypeid": "AgeAdjPrv",
-                    "data_value_published": str(value),
-                    "data_year": data_year,
-                    "county_fips": county,
-                    "data_value": value,
-                    "is_all_states": True,
-                    "places_row_key": f"{county}-{data_year}",
-                    "member_sha256": "places",
-                }
-            )
+            rows["fct_places_county_value"].append(places_row(county, data_year, value))
         rows["fct_acs_county_value"].append(
             {
                 "bronze_table": "acs_s1701",
@@ -1046,6 +1104,7 @@ def gold_rows(version: int = 1) -> Rows:
     unpublished_rows(rows)
     report_length_rows(rows)
     source_date_rows(rows)
+    ended_county_rows(rows)
     for measure in ("PSI_90", "PSI_13"):
         for year in range(2020, 2025):
             rows["fct_complications_deaths_window"].append(
@@ -1158,6 +1217,7 @@ TABLES = (
     "fct_hai_hospital_window",
     "fct_pos_snapshot",
     "bridge_zip_county",
+    "dim_county",
     "fct_enrollment_release",
     "fct_hgi_release",
     "fct_timely_effective_care_window",

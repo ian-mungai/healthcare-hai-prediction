@@ -3,7 +3,7 @@
   "source": "real silver build of the full silver E2E data/e2e/staging/report_20261009T235041Z.json (363 of 363)",
   "rule": "windows per year and spine rows: 95% of the smallest to 105% of the largest; aligned shares: the measured share plus or minus 0.05; spine county share: at least 0.99; rows per spine row: the control count of each table (structural); spine counties without adjacency edges (state and DC windows): at most the 7 retired Alaska codes of the reviewed build",
   "approved": true,
-  "approval": "The listed bounds apply to the real silver models and require review when a release changes the build. Atomic silver row-count bands require review after a real build. The int_county_retirements row-count band is 95% to 105% of the seed-derived count 22, which gives 20 to 24 rows.",
+  "approval": "The listed bounds apply to the real silver models and require review when a release changes the build. Atomic silver row-count bands require review after a real build. The int_county_retirements row-count band is 95% to 105% of the seed-derived count 26, which gives 24 to 28 rows.",
   "values": {
     "spine.windows_per_year.min": 4519,
     "spine.windows_per_year.max": 5183,
@@ -122,8 +122,8 @@
     "silver.rows.int_vbp_program_years.max": 21383,
     "silver.rows.int_wonder_county_deaths.min": 89651,
     "silver.rows.int_wonder_county_deaths.max": 99089,
-    "silver.rows.int_county_retirements.min": 20,
-    "silver.rows.int_county_retirements.max": 24
+    "silver.rows.int_county_retirements.min": 24,
+    "silver.rows.int_county_retirements.max": 28
   },
   "row_count_source": "fingerprint of the real silver build file of commit beab859 (real report report_20261010T201212Z), data/wave0/baselines/real_beab859/baseline.json, rows per kept model; no real build of the refactored silver exists yet",
   "row_count_rule": "row count of each kept model with rows, no grain change, not a hold model: 95% of the real beab859 count to 105% of it",
@@ -309,8 +309,8 @@
       "fixture_rows": 5
     },
     "int_county_retirements": {
-      "seed_rows": 22,
-      "fixture_rows": 22
+      "seed_rows": 26,
+      "fixture_rows": 26
     }
   },
   "row_count_without_band": {

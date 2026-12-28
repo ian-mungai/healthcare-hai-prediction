@@ -277,9 +277,9 @@ def worker(tool_root: Path, action: str, *arguments: str) -> str:
 def build_shell(root: Path, folder: Path, tool_root: Path = REPO_ROOT) -> Path:
     """Build the empty gold tables, seeds and control bridge in ``full.duckdb``, copy what a feature model may read into ``shell.duckdb`` and return that file.
 
-    What a feature model may read is the published gold tables of the frozen contract (the empty ones, ``dim_release`` among them, and ``dim_measure``,
-    ``dim_registry_control`` and ``bridge_measure_control`` with their rows), the seeds of ``dbt/seeds/features`` and the live reference seeds
-    directly under ``dbt/seeds`` (static lookup tables that hold no silver data). Silver tables do not exist in either file; the bridge seeds and every
+    What a feature model may read is the published gold tables of the frozen contract (the empty ones, among them ``dim_county`` and ``dim_release``;
+    ``dim_measure``, ``dim_registry_control`` and ``bridge_measure_control`` with their rows), the seeds of ``dbt/seeds/features`` and the live reference
+    seeds directly under ``dbt/seeds`` (static lookup tables that hold no silver data). Silver tables do not exist in either file; the bridge seeds and every
     other seed exist only in ``full.duckdb``.
     """
     require_tools(tool_root)
@@ -498,6 +498,10 @@ def worker_shell(database: Path, contract: Path) -> None:
     connection = duckdb_bounds.connect(duckdb, database)
     for name, columns in tables.items():
         connection.execute(f'create table main."{name}" (' + ", ".join(f'"{column["name"]}" {column["type"]}' for column in columns) + ")")
+    # dim_county is a gold dimension without a column list in the frozen contract; the empty scratch table holds the columns the feature models join.
+    connection.execute(
+        "create table main.dim_county (county_sk varchar, county_fips varchar, is_retired boolean, retired_effective_date date, successor_county_fips varchar)"
+    )
     connection.close()
 
 

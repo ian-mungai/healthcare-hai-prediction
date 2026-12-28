@@ -703,7 +703,7 @@ DP02_0011PE,acs_dp02,2023,dp02_0011pe,"Percent!!HOUSEHOLDS BY TYPE!!Total househ
 DP02_0011PE,acs_dp02,2024,dp02_0011pe,"Percent!!HOUSEHOLDS BY TYPE!!Total households!!Female householder, no spouse/partner present!!With children of the householder under 18 years",mapped,label equals the reference label
 DP02_0072PE,acs_dp02,2010,,,held,no column carries the reference label
 DP02_0072PE,acs_dp02,2011,,,held,no column carries the reference label
-DP02_0072PE,acs_dp02,2012,,,held,no column carries the reference label
+DP02_0072PE,acs_dp02,2012,dp02_0071pe,Percent!!DISABILITY STATUS OF THE CIVILIAN NONINSTITUTIONALIZED POPULATION!!With a disability,mapped,earlier label of the same measure
 DP02_0072PE,acs_dp02,2013,dp02_0071pe,Percent!!DISABILITY STATUS OF THE CIVILIAN NONINSTITUTIONALIZED POPULATION!!Total Civilian Noninstitutionalized Population!!With a disability,mapped,label equals the reference label
 DP02_0072PE,acs_dp02,2014,dp02_0071pe,Percent!!DISABILITY STATUS OF THE CIVILIAN NONINSTITUTIONALIZED POPULATION!!Total Civilian Noninstitutionalized Population!!With a disability,mapped,label equals the reference label
 DP02_0072PE,acs_dp02,2015,dp02_0071pe,Percent!!DISABILITY STATUS OF THE CIVILIAN NONINSTITUTIONALIZED POPULATION!!Total Civilian Noninstitutionalized Population!!With a disability,mapped,label equals the reference label
@@ -716,11 +716,11 @@ DP02_0072PE,acs_dp02,2021,dp02_0072pe,Percent!!DISABILITY STATUS OF THE CIVILIAN
 DP02_0072PE,acs_dp02,2022,dp02_0072pe,Percent!!DISABILITY STATUS OF THE CIVILIAN NONINSTITUTIONALIZED POPULATION!!Total Civilian Noninstitutionalized Population!!With a disability,mapped,label equals the reference label
 DP02_0072PE,acs_dp02,2023,dp02_0072pe,Percent!!DISABILITY STATUS OF THE CIVILIAN NONINSTITUTIONALIZED POPULATION!!Total Civilian Noninstitutionalized Population!!With a disability,mapped,label equals the reference label
 DP02_0072PE,acs_dp02,2024,dp02_0072pe,Percent!!DISABILITY STATUS OF THE CIVILIAN NONINSTITUTIONALIZED POPULATION!!Total Civilian Noninstitutionalized Population!!With a disability,mapped,label equals the reference label
-DP03_0009PE,acs_dp03,2010,,,held,no column carries the reference label
-DP03_0009PE,acs_dp03,2011,,,held,no column carries the reference label
-DP03_0009PE,acs_dp03,2012,,,held,no column carries the reference label
-DP03_0009PE,acs_dp03,2013,,,held,no column carries the reference label
-DP03_0009PE,acs_dp03,2014,,,held,no column carries the reference label
+DP03_0009PE,acs_dp03,2010,dp03_0009pe,Percent!!EMPLOYMENT STATUS!!Percent Unemployed,mapped,earlier label of the same measure
+DP03_0009PE,acs_dp03,2011,dp03_0009pe,Percent!!EMPLOYMENT STATUS!!Percent Unemployed,mapped,earlier label of the same measure
+DP03_0009PE,acs_dp03,2012,dp03_0009pe,Percent!!EMPLOYMENT STATUS!!Percent Unemployed,mapped,earlier label of the same measure
+DP03_0009PE,acs_dp03,2013,dp03_0009pe,Percent!!EMPLOYMENT STATUS!!Civilian labor force!!Percent Unemployed,mapped,earlier label of the same measure
+DP03_0009PE,acs_dp03,2014,dp03_0009pe,Percent!!EMPLOYMENT STATUS!!Civilian labor force!!Percent Unemployed,mapped,earlier label of the same measure
 DP03_0009PE,acs_dp03,2015,dp03_0009pe,Percent!!EMPLOYMENT STATUS!!Civilian labor force!!Unemployment Rate,mapped,label equals the reference label
 DP03_0009PE,acs_dp03,2016,dp03_0009pe,Percent!!EMPLOYMENT STATUS!!Civilian labor force!!Unemployment Rate,mapped,label equals the reference label
 DP03_0009PE,acs_dp03,2017,dp03_0009pe,Percent Estimate!!EMPLOYMENT STATUS!!Civilian labor force!!Unemployment Rate,mapped,label matches after wording rules
@@ -866,13 +866,13 @@ S0101_C01_030E,acs_s0101,2021,s0101_c01_030e,Estimate!!Total!!Total population!!
 S0101_C01_030E,acs_s0101,2022,s0101_c01_030e,Estimate!!Total!!Total population!!SELECTED AGE CATEGORIES!!65 years and over,mapped,label equals the reference label
 S0101_C01_030E,acs_s0101,2023,s0101_c01_030e,Estimate!!Total!!Total population!!SELECTED AGE CATEGORIES!!65 years and over,mapped,label equals the reference label
 S0101_C01_030E,acs_s0101,2024,s0101_c01_030e,Estimate!!Total!!Total population!!SELECTED AGE CATEGORIES!!65 years and over,mapped,label equals the reference label
-S0101_C02_030E,acs_s0101,2010,,,held,no column carries the reference label
-S0101_C02_030E,acs_s0101,2011,,,held,no column carries the reference label
-S0101_C02_030E,acs_s0101,2012,,,held,no column carries the reference label
-S0101_C02_030E,acs_s0101,2013,,,held,no column carries the reference label
-S0101_C02_030E,acs_s0101,2014,,,held,no column carries the reference label
-S0101_C02_030E,acs_s0101,2015,,,held,no column carries the reference label
-S0101_C02_030E,acs_s0101,2016,,,held,no column carries the reference label
+S0101_C02_030E,acs_s0101,2010,s0101_c01_028e,Total!!Estimate!!SELECTED AGE CATEGORIES!!65 years and over,mapped,earlier label of the same measure
+S0101_C02_030E,acs_s0101,2011,s0101_c01_028e,Total!!Estimate!!SELECTED AGE CATEGORIES!!65 years and over,mapped,earlier label of the same measure
+S0101_C02_030E,acs_s0101,2012,s0101_c01_028e,Total!!Estimate!!SELECTED AGE CATEGORIES!!65 years and over,mapped,earlier label of the same measure
+S0101_C02_030E,acs_s0101,2013,s0101_c01_028e,Total!!Estimate!!SELECTED AGE CATEGORIES!!65 years and over,mapped,earlier label of the same measure
+S0101_C02_030E,acs_s0101,2014,s0101_c01_028e,Total!!Estimate!!SELECTED AGE CATEGORIES!!65 years and over,mapped,earlier label of the same measure
+S0101_C02_030E,acs_s0101,2015,s0101_c01_028e,Total!!Estimate!!SELECTED AGE CATEGORIES!!65 years and over,mapped,earlier label of the same measure
+S0101_C02_030E,acs_s0101,2016,s0101_c01_028e,Total!!Estimate!!SELECTED AGE CATEGORIES!!65 years and over,mapped,earlier label of the same measure
 S0101_C02_030E,acs_s0101,2017,s0101_c02_030e,Estimate!!Percent!!Total population!!SELECTED AGE CATEGORIES!!65 years and over,mapped,label equals the reference label
 S0101_C02_030E,acs_s0101,2018,s0101_c02_030e,Estimate!!Percent!!Total population!!SELECTED AGE CATEGORIES!!65 years and over,mapped,label equals the reference label
 S0101_C02_030E,acs_s0101,2019,s0101_c02_030e,Estimate!!Percent!!Total population!!SELECTED AGE CATEGORIES!!65 years and over,mapped,label equals the reference label
@@ -1010,9 +1010,9 @@ S2503_C01_040E,acs_s2503,2021,s2503_c01_040e,"Estimate!!Occupied housing units!!
 S2503_C01_040E,acs_s2503,2022,s2503_c01_040e,"Estimate!!Occupied housing units!!Occupied housing units!!MONTHLY HOUSING COSTS AS A PERCENTAGE OF HOUSEHOLD INCOME IN THE PAST 12 MONTHS!!$50,000 to $74,999!!30 percent or more",mapped,label equals the reference label
 S2503_C01_040E,acs_s2503,2023,s2503_c01_040e,"Estimate!!Occupied housing units!!Occupied housing units!!MONTHLY HOUSING COSTS AS A PERCENTAGE OF HOUSEHOLD INCOME IN THE PAST 12 MONTHS!!$50,000 to $74,999!!30 percent or more",mapped,label equals the reference label
 S2503_C01_040E,acs_s2503,2024,s2503_c01_040e,"Estimate!!Occupied housing units!!Occupied housing units!!MONTHLY HOUSING COSTS AS A PERCENTAGE OF HOUSEHOLD INCOME IN THE PAST 12 MONTHS!!$50,000 to $74,999!!30 percent or more",mapped,label equals the reference label
-S2701_C04_001E,acs_s2701,2012,,,held,no column carries the reference label
-S2701_C04_001E,acs_s2701,2013,,,held,no column carries the reference label
-S2701_C04_001E,acs_s2701,2014,,,held,no column carries the reference label
+S2701_C04_001E,acs_s2701,2012,s2701_c02_001e,Number Uninsured!!Estimate!!Total civilian noninstitutionalized population,mapped,earlier label of the same measure
+S2701_C04_001E,acs_s2701,2013,s2701_c02_001e,Number Uninsured!!Estimate!!Total civilian noninstitutionalized population,mapped,earlier label of the same measure
+S2701_C04_001E,acs_s2701,2014,s2701_c02_001e,Number Uninsured!!Estimate!!Total civilian noninstitutionalized population,mapped,earlier label of the same measure
 S2701_C04_001E,acs_s2701,2015,s2701_c04_001e,Uninsured!!Estimate!!Civilian noninstitutionalized population,mapped,label matches after wording rules
 S2701_C04_001E,acs_s2701,2016,s2701_c04_001e,Uninsured!!Estimate!!Civilian noninstitutionalized population,mapped,label matches after wording rules
 S2701_C04_001E,acs_s2701,2017,s2701_c04_001e,Estimate!!Uninsured!!Civilian noninstitutionalized population,mapped,label equals the reference label
@@ -1023,9 +1023,9 @@ S2701_C04_001E,acs_s2701,2021,s2701_c04_001e,Estimate!!Uninsured!!Civilian nonin
 S2701_C04_001E,acs_s2701,2022,s2701_c04_001e,Estimate!!Uninsured!!Civilian noninstitutionalized population,mapped,label equals the reference label
 S2701_C04_001E,acs_s2701,2023,s2701_c04_001e,Estimate!!Uninsured!!Civilian noninstitutionalized population,mapped,label equals the reference label
 S2701_C04_001E,acs_s2701,2024,s2701_c04_001e,Estimate!!Uninsured!!Civilian noninstitutionalized population,mapped,label equals the reference label
-S2701_C05_001E,acs_s2701,2012,,,held,no column carries the reference label
-S2701_C05_001E,acs_s2701,2013,,,held,no column carries the reference label
-S2701_C05_001E,acs_s2701,2014,,,held,no column carries the reference label
+S2701_C05_001E,acs_s2701,2012,s2701_c03_001e,Percent Uninsured!!Estimate!!Total civilian noninstitutionalized population,mapped,earlier label of the same measure
+S2701_C05_001E,acs_s2701,2013,s2701_c03_001e,Percent Uninsured!!Estimate!!Total civilian noninstitutionalized population,mapped,earlier label of the same measure
+S2701_C05_001E,acs_s2701,2014,s2701_c03_001e,Percent Uninsured!!Estimate!!Total civilian noninstitutionalized population,mapped,earlier label of the same measure
 S2701_C05_001E,acs_s2701,2015,s2701_c05_001e,Percent Uninsured!!Estimate!!Civilian noninstitutionalized population,mapped,label matches after wording rules
 S2701_C05_001E,acs_s2701,2016,s2701_c05_001e,Percent Uninsured!!Estimate!!Civilian noninstitutionalized population,mapped,label matches after wording rules
 S2701_C05_001E,acs_s2701,2017,s2701_c05_001e,Estimate!!Percent Uninsured!!Civilian noninstitutionalized population,mapped,label equals the reference label

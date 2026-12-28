@@ -16,7 +16,7 @@ from collections.abc import Sequence
 from datetime import date
 from pathlib import Path
 
-PAGE_YEARS = (1970, 1980, 1990, 2000)
+PAGE_YEARS = (1970, 1980, 1990, 2000, 2010)
 FILE_PATTERN = re.compile(rf"county-changes\.({'|'.join(map(str, PAGE_YEARS))})\.html")
 ATTRIBUTE_VALUE = '[^"<>&\\x00-\\x1f\\x7f]*'
 HEADING_PATTERN = f'<h3(?: style="{ATTRIBUTE_VALUE}")?(?: class="{ATTRIBUTE_VALUE}")?>Changes to Counties or County Equivalent Entities: ([0-9]{{4}})s</h3>'
@@ -43,10 +43,7 @@ DATE_PATTERN = r"\b(?:" + "|".join(MONTHS) + r") [0-9]{1,2}, [12][0-9]{3}\b"
 DATE = re.compile(DATE_PATTERN, re.ASCII)
 CODE_PATTERN = r"\([0-9]{2}-[0-9]{3}\)"
 CODE = re.compile(CODE_PATTERN)
-# A name starts at the first capital letter of a run of letters, hyphens and spaces. A run is tried once only, so the time grows with the length only.
-NARRATIVE_ENTITY = re.compile(r"(?<![A-Za-z\- ])[a-z\- ]*+([A-Z][A-Za-z\- ]{2,}+)(?<= )(\([0-9]{2}-[0-9]{3}\))")
-NARRATIVE_SKIPPED = "The county equivalent entities in Alaska changed from Census Divisions in 1970"
-NARRATIVE_CREATED = "New entities created in Alaska are:"
+ENTITY = re.compile(r"(?:[A-Z][A-Za-z\-]+ ){1,3}(?:Borough|Census Area|County) \([0-9]{2}-[0-9]{3}\)")
 TO_CREATE = " to create "
 SECTION_PREFIXES = (
     ("new counties or county equivalent entities", "created"),
@@ -56,7 +53,49 @@ SECTION_PREFIXES = (
     ("substantial county or county equivalent", "boundary_change"),
     ("changes to county equivalent entities in alaska", "narrative"),
 )
-NAME_CHANGES = (("Renamed as", "renamed_to"), ("Renamed from", "renamed_from"), ("Name corrected", "name_corrected"))
+# The complete lines of the name and code sections and of the Alaska summary, as a person read them on the pages, by section kind
+# and page, with the event of each. Such a section must hold exactly its lines: a new or changed line of a page is added here after its review.
+REVIEWED_LINES = {
+    ("narrative", 1970): {
+        "The county equivalent entities in Alaska changed from Census Divisions in 1970 to Boroughs and Census Areas in 1980. The inventory and boundaries of "
+        "the Alaska county-level entities changed substantially during the decade.": "summary",
+        "New entities created in Alaska are: Dillingham Census Area (02-070), North Slope Borough (02-185), and Valdez-Cordova Census Area "
+        "(02-261).": "created",
+    },
+    ("name_or_code_change", 1980): {
+        "DeKalb County, Alabama (01-049): Name corrected from De Kalb County.": "name_corrected",
+        "DeSoto County, Florida (12-027): Name corrected from De Soto County.": "name_corrected",
+        "DeKalb County, Georgia (13-089): Name corrected from De Kalb County.": "name_corrected",
+        "DeKalb County, Illinois (17-037): Name corrected from De Kalb County.": "name_corrected",
+        "DuPage County, Illinois (17-043): Name corrected from Du Page County.": "name_corrected",
+        "DeSoto County, Mississippi (28-033): Name corrected from De Soto County.": "name_corrected",
+        "DeKalb County, Missouri (29-063): Name corrected from De Kalb County.": "name_corrected",
+        "LaMoure County, North Dakota (38-045): Name corrected from La Moure County.": "name_corrected",
+        "DeKalb County, Tennessee (47-041): Name corrected from De Kalb County.": "name_corrected",
+        "DeWitt County, Texas (48-123): Name corrected from De Witt County.": "name_corrected",
+    },
+    ("name_or_code_change", 1990): {
+        "Dade County, Florida (12-025): Renamed as Miami-Dade County (12-086) effective July 22, 1997.": "renamed_to",
+        "Miami-Dade County, Florida (12-086): Renamed from Dade County (12-025) effective July 22, 1997.": "renamed_from",
+        "DeKalb County, Indiana (18-033): Name corrected from De Kalb County": "name_corrected",
+        "LaGrange County, Indiana (18-087): Name corrected from Lagrange County.": "name_corrected",
+        "LaPorte County, Indiana (18-091): Name corrected from La Porte County.": "name_corrected",
+        "De Baca County, New Mexico (35-011): Name corrected from DeBaca County (erroneously changed in the 1980s).": "name_corrected",
+        "McKean County, Pennsylvania (42-083): Name corrected from Mc Kean County.": "name_corrected",
+    },
+    ("name_or_code_change", 2000): {
+        "LaSalle County, Illinois (17-099); Name corrected from La Salle County (removing space).": "name_corrected",
+        "Do\u00f1a Ana County, New Mexico (35-013): Name corrected from Dona Ana County (added tilde).": "name_corrected",
+    },
+    ("name_or_code_change", 2010): {
+        "Kusilvak Census Area, Alaska (02-158) Changed name and code from Wade Hampton Census Area (02-270) effective July 1, 2015.": "renamed_from",
+        "Wade Hampton Census Area, Alaska (02-270) Changed name and code to Kusilvak Census Area (02-158) effective July 1, 2015.": "renamed_to",
+        "LaSalle Parish, Louisiana (22-059) Name corrected from La Salle Parish (removing space) reported as of January 1, 2011.": "name_corrected",
+        "Oglala Lakota County, South Dakota (46-102) Changed name and code from Shannon County (46-113) effective May 1, 2015.": "renamed_from",
+        "Shannon County, South Dakota (46-113) Changed name and code to Oglala Lakota County (46-102) effective May 1, 2015.": "renamed_to",
+    },
+}
+NAME_WORDS = re.compile("Renamed |Name corrected|Changed name")
 ENTITIES = {"&amp;": "&", "&quot;": '"', "&apos;": "'", "&#39;": "'", "&nbsp;": " "}
 TOKEN = re.compile(r"<[^<>]*>|&[^<>&;]*;?|[^<>&]+")
 TEXT_OUTSIDE = re.compile(r"[^\t\n\r\x20-\x25\x27-\x3b\x3d\x3f-\x7e\u00c0-\u024f]")
@@ -221,14 +260,12 @@ def successor_codes(detail: str, own: str) -> list[str]:
     return [code for index, code in enumerate(codes) if code != own and code not in codes[:index]]
 
 
-def entity_event(kind: str, detail: str, text: str) -> str:
-    """Resolve the name-and-code section's items by their wording; any other wording stops the parse."""
-    if kind != "name_or_code_change":
-        return kind
-    for prefix, event in NAME_CHANGES:
-        if detail.startswith(prefix):
-            return event
-    raise ParseError(f"unrecognised name or code change: {text}")
+def reviewed_event(text: str, kind: str, page: int) -> str:
+    """Return the event of a reviewed line of a section kind of the page; any other text is refused."""
+    event = REVIEWED_LINES.get((kind, page), {}).get(text)
+    if event is None:
+        raise ParseError(f"unrecognised {'summary item' if kind == 'narrative' else 'name or code change'}: {text}")
+    return event
 
 
 def parse_item(text: str, kind: str, page: int) -> dict[str, str]:
@@ -247,9 +284,13 @@ def parse_item(text: str, kind: str, page: int) -> dict[str, str]:
     if len(tail) == 2 and tail[1].strip() in STATES.values() and tail[1].strip() != state:
         raise ParseError(f"state {tail[1].strip()} differs from the code {state_code}: {text}")
     rest = text[first.end() :]
-    separator = re.search(r"[:;]", rest)
-    detail = rest[separator.end() :].strip() if separator else ""
-    event = entity_event(kind, detail, text)
+    if kind == "name_or_code_change":
+        event, detail = reviewed_event(text, kind, page), rest
+    elif NAME_WORDS.search(rest):
+        raise ParseError(f"a name or code change outside its section: {text}")
+    else:
+        separator = re.search("[:;]", rest)
+        event, detail = kind, rest[separator.end() :].strip() if separator else ""
     dates = iso_dates(detail)
     successors = successor_codes(detail, fips) if event in RETIREMENTS else []
     if event in RETIREMENTS and len(dates) > 1:
@@ -270,17 +311,11 @@ def parse_item(text: str, kind: str, page: int) -> dict[str, str]:
 
 def narrative_events(text: str, page: int) -> list[dict[str, str]]:
     """Return the events of one Alaska narrative item: the summary, or one created event per entity of the 'New entities created' list."""
-    if text.startswith(NARRATIVE_SKIPPED):
+    if reviewed_event(text, "narrative", page) == "summary":
         return [dict.fromkeys(EVENT_FIELDS, "") | {"event": "summary", "page": str(page), "row_text": text}]
-    if not text.startswith(NARRATIVE_CREATED):
-        raise ParseError(f"unrecognised summary item: {text}")
-    if text.count(":") != 1 or re.search("[0-9]", CODE.sub("", text)):
-        raise ParseError(f"created list with another colon or a digit outside the codes: {text}")
     events = []
-    for match in NARRATIVE_ENTITY.finditer(text.split(":", 1)[1]):
-        name, code = match[1][:-1], match[2]
-        if code[1:3] not in STATES:
-            raise ParseError(f"unknown state code {code[1:3]}: {text}")
+    for match in ENTITY.finditer(text):
+        name, code = match.group(0)[:-9], match.group(0)[-8:]
         events.append(
             dict.fromkeys(EVENT_FIELDS, "")
             | {"state": STATES[code[1:3]], "county_fips": code[1:3] + code[4:7], "county_name": name, "event": "created", "page": str(page), "row_text": text}
@@ -293,12 +328,16 @@ def events_of(sections: Sequence[tuple[str, list[str]]], page: int) -> list[dict
     if not sections:
         raise ParseError(f"page {page}: the sections are missing")
     events: list[dict[str, str]] = []
+    missing = {(kind, text) for (kind, year), lines in REVIEWED_LINES.items() if year == page for text in lines}
     for heading, items in sections:
         kind = section_event(heading)
         if kind is None:
             raise ParseError(f"page {page}: unknown section {heading!r}")
         for text in items:
             events += narrative_events(text, page) if kind == "narrative" else [parse_item(text, kind, page)]
+            missing.discard((kind, text))
+    if missing:
+        raise ParseError(f"page {page}: a reviewed line is missing: {min(missing)[1]}")
     if not any(row["event"] != "summary" for row in events):
         raise ParseError(f"page {page}: no change event")
     keys = [(row["page"], row["county_fips"], row["event"], row["row_text"]) for row in events]

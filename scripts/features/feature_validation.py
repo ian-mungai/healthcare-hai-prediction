@@ -63,10 +63,10 @@ INPUT_COLUMNS = (
 FORBIDDEN_TYPES = ("date", "integer", "int", "smallint", "tinyint")
 MASK_OK = {
     "none": "true",
-    "county_family": "(s.county_source = 'pos_own' and s.planning_region_fips is null) is true",
+    "county_family": "(s.county_source in ('pos_own', 'pos_own_successor') and s.planning_region_fips is null) is true",
     "ruca_zip": "(s.zip_code is not null and s.zip_code = o.zip5) is true",
     "own_snapshot_state": "s.state_source = 'pos_own'",
-    "own_snapshot_county": "s.county_source = 'pos_own'",
+    "own_snapshot_county": "s.county_source in ('pos_own', 'pos_own_successor')",
     "own_snapshot_classification": "s.classification_source = 'pos_own'",
 }
 OWN_COLUMNS = ("state_code", "county_fips", "provider_subtype_code", "control_type_code")

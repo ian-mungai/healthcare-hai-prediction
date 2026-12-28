@@ -2317,7 +2317,7 @@ models:
       - name: dp02_0011pe
         description: "Census variable DP02_0011PE, labeled Percent: households by type: Total households: Female householder, no spouse/partner present: With children of the householder under 18 years; the variable map names this column for the 2020 to 2024 releases only, as published (text)."
       - name: dp02_0071pe
-        description: "Census variable DP02_0072PE, labeled Percent: disability status of the civilian noninstitutionalized population: Total Civilian Noninstitutionalized Population: With a disability; the 2024 label, which earlier releases word differently; the variable map names this column for the 2013 to 2018 releases only, as published (text)."
+        description: "Census variable DP02_0072PE, labeled Percent: disability status of the civilian noninstitutionalized population: Total Civilian Noninstitutionalized Population: With a disability; the 2024 label, which earlier releases word differently; the variable map names this column for the 2012 to 2018 releases only, as published (text)."
       - name: dp02_0072pe
         description: "Census variable DP02_0072PE, labeled Percent: disability status of the civilian noninstitutionalized population: Total Civilian Noninstitutionalized Population: With a disability; the 2024 label, which earlier releases word differently; the variable map names this column for the 2019 to 2024 releases only, as published (text)."
       - name: geo_id
@@ -2344,7 +2344,7 @@ models:
       - name: label_hold_issue
         description: The issue holding the file's labels.
       - name: dp03_0009pe
-        description: "Census variable DP03_0009PE, labeled Percent: employment status: Civilian labor force: Unemployment Rate; the 2024 label, which earlier releases word differently; the variable map names this column for the 2015 to 2024 releases only, as published (text)."
+        description: "Census variable DP03_0009PE, labeled Percent: employment status: Civilian labor force: Unemployment Rate; the 2024 label, which earlier releases word differently; the variable map names this column for the 2010 to 2024 releases only, as published (text)."
       - name: geo_id
         description: The published geographic identifier of the area (GEO_ID), as text.
 
@@ -2436,6 +2436,8 @@ models:
         description: The issue holding the file's labels.
       - name: geo_id
         description: The published geographic identifier of the area (GEO_ID), as text.
+      - name: s0101_c01_028e
+        description: "Census variable S0101_C02_030E, labeled Estimate: Percent: Total population: selected age categories: 65 years and over; the 2024 label, which earlier releases word differently; the variable map names this column for the 2010 to 2016 releases only, as published (text)."
       - name: s0101_c01_030e
         description: "Census variable S0101_C01_030E, labeled Estimate: Total: Total population: selected age categories: 65 years and over; the variable map names this column for the 2017 to 2024 releases only, as published (text)."
       - name: s0101_c02_030e
@@ -2550,6 +2552,10 @@ models:
         description: The issue holding the file's labels.
       - name: geo_id
         description: The published geographic identifier of the area (GEO_ID), as text.
+      - name: s2701_c02_001e
+        description: "Census variable S2701_C04_001E, labeled Estimate: Uninsured: Civilian noninstitutionalized population; the 2024 label, which earlier releases word differently; the variable map names this column for the 2012 to 2014 releases only, as published (text)."
+      - name: s2701_c03_001e
+        description: "Census variable S2701_C05_001E, labeled Estimate: Percent Uninsured: Civilian noninstitutionalized population; the 2024 label, which earlier releases word differently; the variable map names this column for the 2012 to 2014 releases only, as published (text)."
       - name: s2701_c04_001e
         description: "Census variable S2701_C04_001E, labeled Estimate: Uninsured: Civilian noninstitutionalized population; the 2024 label, which earlier releases word differently; the variable map names this column for the 2015 to 2024 releases only, as published (text)."
       - name: s2701_c05_001e

@@ -448,6 +448,9 @@
     "geo_id": [
      "int_acs_county_values"
     ],
+    "s0101_c01_028e": [
+     "int_acs_county_values"
+    ],
     "s0101_c01_030e": [
      "int_acs_county_values"
     ],
@@ -571,6 +574,12 @@
      "source_bronze_not_null_bronze_acs_s2701__row_number"
     ],
     "geo_id": [
+     "int_acs_county_values"
+    ],
+    "s2701_c02_001e": [
+     "int_acs_county_values"
+    ],
+    "s2701_c03_001e": [
      "int_acs_county_values"
     ],
     "s2701_c04_001e": [

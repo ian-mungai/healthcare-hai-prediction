@@ -1236,8 +1236,8 @@ def redirected(text: str) -> None:
 
 
 def county_page(text: str) -> None:
-    items = [f"<li>{county_change_pages.NARRATIVE_CREATED} {text}</li>"]
-    county_change_pages.bytes_problem(run_county_changes_e2e.page_html(1980, [(run_county_changes_e2e.SUMMARY, items)], 0), 1980, None)
+    items = [f"<li>New entities created in Alaska are: {text}</li>"]
+    county_change_pages.bytes_problem(run_county_changes_e2e.page_html(1970, [(run_county_changes_e2e.SUMMARY, items)], 0), 1970, None)
 
 
 def payload(folder: Path) -> Callable[[str], None]:

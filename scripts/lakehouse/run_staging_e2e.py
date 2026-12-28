@@ -6207,7 +6207,7 @@ def county_change_checks(rows: list[tuple[str, ...]]) -> dict[str, bool]:
     codes = {row[0] for row in rows}
     return {
         "county_retirements_equal_the_mirror_of_the_seed": rows == county_change_expected(),
-        "county_retirements_count_is_22": len(rows) == 22,
+        "county_retirements_count_is_26": len(rows) == 26,
         "county_retirements_alaska_codes_labelled": {"02040", "02080", "02120", "02140", "02210", "02260"} <= codes
         and [row[3] for row in rows if row[0] in {"02040", "02140", "02210"}] == ["Barrow-North Slope", "Kobuk", "Seward"]
         and [row[4] for row in rows if row[0] == "02210"] == ["absent_from_later_lists"],
@@ -6215,6 +6215,14 @@ def county_change_checks(rows: list[tuple[str, ...]]) -> dict[str, bool]:
         "county_retirements_code_deleted_then_created_is_not_retired": "02230" not in codes and "02232" in codes,
         "county_retirements_retired_code_takes_the_name_of_its_latest_assignment": [row[3] for row in rows if row[0] == "02232"]
         == ["Skagway-Hoonah-Angoon Census Area, Alaska"],
+        "county_retirements_of_the_2010_page": [row[:3] for row in rows if row[5] == "2010"]
+        == [
+            ("02261", "2019-01-02", "02063;02066"),
+            ("02270", "2015-07-01", "02158"),
+            ("46113", "2015-05-01", "46102"),
+            ("51515", "2013-07-01", "51019"),
+        ],
+        "county_retirements_of_earlier_pages_stay_when_the_2010_page_names_their_area": {"02201", "02232", "02280"} <= codes and "02195" not in codes,
     }
 
 

@@ -50,9 +50,9 @@
   ],
   "masks": {
     "own_snapshot_state": "state_source = 'pos_own': the state comes from the window's own POS snapshot, which ends in the 12 months before the window start",
-    "own_snapshot_county": "county_source = 'pos_own': the county comes from the own snapshot (its HUD fill uses the quarter in force at the snapshot's own period end)",
+    "own_snapshot_county": "county_source = 'pos_own' or 'pos_own_successor': the county comes from the own snapshot (its HUD fill uses the quarter in force at the snapshot's own period end), or is the one successor of its code when that code ended before the window start",
     "own_snapshot_classification": "classification_source = 'pos_own': the provider subtype and control type come from the own snapshot",
-    "county_family": "county_source = 'pos_own' and no planning region: a Connecticut window with any HUD planning region is masked even with a complete own snapshot",
+    "county_family": "county_source = 'pos_own' or 'pos_own_successor' and no planning region: a Connecticut window with any HUD planning region is masked even with a complete own snapshot",
     "ruca_zip": "the spine ZIP equals the first five characters of the own snapshot's ZIP"
   },
   "model_sets": {

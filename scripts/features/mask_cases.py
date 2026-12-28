@@ -28,6 +28,10 @@ CASES = {
     "enrollment": ("enrollment", "hud_quarter", "pos_earlier", None, None),
     "hud": ("pos_earlier", "hud_quarter", "pos_earlier", None, None),
     "region": ("pos_own", "pos_own", "pos_own", "09110", "00001"),
+    "own_successor": ("pos_own", "pos_own_successor", "pos_own", None, "00001"),
+    "earlier_successor": ("pos_earlier", "pos_earlier_successor", "pos_earlier", None, None),
+    "hud_successor": ("pos_earlier", "hud_quarter_successor", "pos_earlier", None, None),
+    "region_successor": ("pos_own", "pos_own_successor", "pos_own", "09110", "00001"),
     "other_zip": ("pos_own", "pos_own", "pos_own", None, "00002"),
 }
 
@@ -108,7 +112,7 @@ def run(report: Any, root: Path) -> None:
             if "{{" in sql or "{%" in sql:
                 raise RuntimeError("the generated projection contains an unsupported template")
             connection.execute(f"create table {feature_validation.quote(name)} as {sql}")
-        own_keys = {"own", "region", "other_zip"}
+        own_keys = {"own", "own_successor", "region", "region_successor", "other_zip"}
         attributes = dict(
             (row[0], tuple(row[1:]))
             for row in connection.execute(
@@ -118,7 +122,7 @@ def run(report: Any, root: Path) -> None:
         wanted = {key: ("AL", "01001", "01", "03") if key in own_keys else (None,) * 4 for key in CASES}
         report.case("E14_own_snapshot", "DT10", "pos_own retains state, county and classification while other labels stay masked", attributes == wanted)
         county = dict(connection.execute(COUNTY_SQL).fetchall())
-        eligible = {"own", "other_zip"}
+        eligible = {"own", "own_successor", "other_zip"}
         report.case(
             "E14_own_snapshot",
             "DT10",
@@ -126,7 +130,7 @@ def run(report: Any, root: Path) -> None:
             county == {key: 9.5 if key in eligible else None for key in CASES},
         )
         context = dict((row[0], tuple(row[1:])) for row in connection.execute(CONTEXT_SQL).fetchall())
-        expected_context = {key: (12.5 if key in eligible else None, 1.0 if key in {"own", "region"} else None) for key in CASES}
+        expected_context = {key: (12.5 if key in eligible else None, 1.0 if key in own_keys - {"other_zip"} else None) for key in CASES}
         report.case("E14_own_snapshot", "DT10", "pos_own retains county context and preserves the planning-region and ZIP masks", context == expected_context)
         checker = feature_validation.Checker(connection, schema, {"publish": {"tables": {}}}, "projection fixture")
         for name in TABLES:

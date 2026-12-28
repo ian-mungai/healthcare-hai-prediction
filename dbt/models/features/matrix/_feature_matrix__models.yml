@@ -27,7 +27,7 @@ models:
         description: State of the hospital from its own POS snapshot; null when the state was filled from any other source.
       - name: county_fips
         data_type: varchar
-        description: County of the hospital from its own POS snapshot; null when the county was filled from any other source.
+        description: County of the hospital from its own POS snapshot, or the one successor of a code that ended before the window start; null when the county was filled from any other source.
       - name: provider_subtype_code
         data_type: varchar
         description: Provider subtype from the own POS snapshot; null when the classification was filled from another snapshot.

@@ -76,7 +76,7 @@ KINDS = ("number", "category")
 IDENTIFIER_NAMES = frozenset({"spine_key", "event_timestamp", "ccn", "window_year", "window_start", "is_primary_population", "is_sensitivity_population"})
 CAST_BIGINT = frozenset({"bed_count", "certified_bed_count"})
 FLAGS = {
-    "county_family": "(hospital.county_source = 'pos_own' and hospital.planning_region_fips is null) is true as county_family_eligible",
+    "county_family": "(hospital.county_source in ('pos_own', 'pos_own_successor') and hospital.planning_region_fips is null) is true as county_family_eligible",
     "ruca_zip": "(hospital.zip_code is not null and hospital.zip_code = left(own_snapshot.zip_code, 5)) is true as ruca_zip_eligible",
 }
 FEATURE_LISTS = "config/training/feature_lists"
@@ -221,7 +221,8 @@ WINDOW_DESCRIPTIONS = {
     "ccn": "The hospital's CCN. An identifier stored for audit; registered in no Feast view.",
     "window_year": "The calendar year of the HAI window. An identifier stored for audit; registered in no Feast view.",
     "state_code": "State of the hospital from its own POS snapshot; null when the state was filled from any other source.",
-    "county_fips": "County of the hospital from its own POS snapshot; null when the county was filled from any other source.",
+    "county_fips": "County of the hospital from its own POS snapshot, or the one successor of a code that ended before the window start; null when "
+    "the county was filled from any other source.",
     "provider_subtype_code": "Provider subtype from the own POS snapshot; null when the classification was filled from another snapshot.",
     "control_type_code": "Control type from the own POS snapshot; null when the classification was filled from another snapshot.",
     "bed_count": "Beds of the own POS snapshot; null without one.",
@@ -886,7 +887,7 @@ def render_window_model(table: dict[str, Any]) -> str:
     """The hospital-window table: spine attributes after the masks, no other source. Plain columns come first in the CTE, calculations last (ST06)."""
     masks = {
         "own_snapshot_state": "case when state_source = 'pos_own' then {name} end",
-        "own_snapshot_county": "case when county_source = 'pos_own' then {name} end",
+        "own_snapshot_county": "case when county_source in ('pos_own', 'pos_own_successor') then {name} end",
         "own_snapshot_classification": "case when classification_source = 'pos_own' then {name} end",
     }
     plain, calculated = [], [f"(window_start::timestamp) at time zone 'UTC' as {EVENT_TIME}"]

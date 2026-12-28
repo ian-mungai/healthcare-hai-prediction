@@ -15,7 +15,8 @@ The build does not call ``feature_columns.run_features``, because that runs ``db
    Every selected model and test must end ``success`` or ``pass``; the as-of, identity and contract tests are part of the build.
 4. The published tables become plain tables of ``staging.duckdb`` (a view stores the catalog name of the file that built it, so a sealed copy under another
    name could not read one), together with ``feature_build_inputs`` (what this set was built from), ``feature_build_receipt`` (the node statuses) and
-   ``validation_own_snapshot`` (the own POS snapshot of each window, for the validation's independent provenance check).
+   ``validation_own_snapshot`` (the own POS snapshot of each window, for the validation's independent provenance check; a county code that ended before the
+   window start is already its one successor there, as in the spine).
 
 ``build_receipt.json`` carries the immutable input identities and the rows of ``int_cost_report_domain_checks`` (how many cost-report source rows each domain
 and floor removed). Nothing in ``feature_build_inputs`` is a time or an invocation ID, so a retry rebuilds identical
@@ -70,9 +71,12 @@ DOMAIN_COUNTS_SQL = (
     "order by measure_control, fiscal_year"
 )
 OWN_SNAPSHOT_SQL = (
-    "create table main.validation_own_snapshot as select spine.spine_key, snapshot.state_code, snapshot.county_fips, left(snapshot.zip_code, 5) as zip5, "
+    "create table main.validation_own_snapshot as select spine.spine_key, snapshot.state_code, "
+    "coalesce(ended.successor_county_fips, snapshot.county_fips) as county_fips, left(snapshot.zip_code, 5) as zip5, "
     "snapshot.provider_subtype_code, snapshot.control_type_code from {catalog}.main.int_hospital_spine as spine "
-    "inner join {catalog}.main.fct_pos_snapshot as snapshot on snapshot.ccn = spine.ccn and snapshot.period_end = spine.pos_period_end"
+    "inner join {catalog}.main.fct_pos_snapshot as snapshot on snapshot.ccn = spine.ccn and snapshot.period_end = spine.pos_period_end "
+    "left join {catalog}.main.dim_county as ended on ended.county_fips = snapshot.county_fips and ended.is_retired "
+    "and ended.successor_county_fips not like '%;%' and ended.retired_effective_date < spine.window_start"
 )
 INPUTS_SQL = (
     "create table main.feature_build_inputs as select 'current' as build_key, ? as features_run_id, ? as gold_run_id, ? as gold_snapshot_set, "

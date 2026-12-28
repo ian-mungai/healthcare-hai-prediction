@@ -29,7 +29,13 @@ SUMMARY = "<h4><b>Changes to County Equivalent Entities in Alaska</b></h4>"
 AK_DELETED = "<h4><b>Deleted county equivalent entities in Alaska</b></h4>"
 SECTIONS: dict[int, list[tuple[str, list[str]]]] = {
     1970: [
-        (SUMMARY, ["<li>The county equivalent entities in Alaska changed from Census Divisions in 1970 to Boroughs and Census Areas in 1980.</li>"]),
+        (
+            SUMMARY,
+            [
+                "<li>The county equivalent entities in Alaska changed from Census Divisions in 1970 to Boroughs and Census Areas in 1980. "
+                "The inventory and boundaries of the Alaska county-level entities changed substantially during the decade.</li>"
+            ],
+        ),
         (
             SUMMARY,
             [
@@ -48,7 +54,22 @@ SECTIONS: dict[int, list[tuple[str, list[str]]]] = {
                 "All taken plus part of the North Slope Borough (02-185) to create the new Northwest Arctic Borough (02-188) effective June 2, 1986.</li>",
             ],
         ),
-        (NAMES, ["<li>DeKalb County, Alabama (01-049):<br />", "Name corrected from De Kalb County.</li>"]),
+        (
+            NAMES,
+            [
+                "<li>DeKalb County, Alabama (01-049):<br />",
+                "Name corrected from De Kalb County.</li>",
+                "<li>DeSoto County, Florida (12-027):<br />Name corrected from De Soto County.</li>",
+                "<li>DeKalb County, Georgia (13-089):<br />Name corrected from De Kalb County.</li>",
+                "<li>DeKalb County, Illinois (17-037):<br />Name corrected from De Kalb County.</li>",
+                "<li>DuPage County, Illinois (17-043):<br />Name corrected from Du Page County.</li>",
+                "<li>DeSoto County, Mississippi (28-033):<br />Name corrected from De Soto County.</li>",
+                "<li>DeKalb County, Missouri (29-063):<br />Name corrected from De Kalb County.</li>",
+                "<li>LaMoure County, North Dakota (38-045):<br />Name corrected from La Moure County.</li>",
+                "<li>DeKalb County, Tennessee (47-041):<br />Name corrected from De Kalb County.</li>",
+                "<li>DeWitt County, Texas (48-123):<br />Name corrected from De Witt County.</li>",
+            ],
+        ),
     ],
     1990: [
         (
@@ -65,6 +86,11 @@ SECTIONS: dict[int, list[tuple[str, list[str]]]] = {
                 "Renamed as Miami-Dade County (12-086) effective July 22, 1997.</li>",
                 "<li>Miami-Dade County, Florida (12-086):<br />",
                 "Renamed from Dade County (12-025) effective July 22, 1997.</li>",
+                "<li>DeKalb County, Indiana (18-033):<br />Name corrected from De Kalb County</li>",
+                "<li>LaGrange County, Indiana (18-087):<br />Name corrected from Lagrange County.</li>",
+                "<li>LaPorte County, Indiana (18-091):<br />Name corrected from La Porte County.</li>",
+                "<li>De Baca County, New Mexico (35-011):<br />Name corrected from DeBaca County (erroneously changed in the 1980s).</li>",
+                "<li>McKean County, Pennsylvania (42-083):<br />Name corrected from Mc Kean County.</li>",
             ],
         ),
         (
@@ -84,9 +110,39 @@ SECTIONS: dict[int, list[tuple[str, list[str]]]] = {
                 "Prince of Wales-Hyder Census Area (02-198) effective May 19, 2008.</li>",
             ],
         ),
-        (NAMES, ["<li>LaSalle County, Illinois (17-099); Name corrected from La Salle County (removing space).</li>"]),
+        (
+            NAMES,
+            [
+                "<li>LaSalle County, Illinois (17-099); Name corrected from La Salle County (removing space).</li>",
+                "<li>Doña Ana County, New Mexico (35-013):<br />Name corrected from Dona Ana County (added tilde).</li>",
+            ],
+        ),
+    ],
+    2010: [
+        (
+            DELETED,
+            [
+                "<li>Bedford (independent) city, Virginia (51-515):<br />",
+                "Changed to town status and added to Bedford County (51-019) effective July 1, 2013.</li>",
+            ],
+        ),
+        (
+            NAMES,
+            [
+                "<li>Oglala Lakota County, South Dakota (46-102)<br />",
+                "Changed name and code from Shannon County (46-113) effective May 1, 2015.</li>",
+                "<li>Shannon County, South Dakota (46-113)<br />",
+                "Changed name and code to Oglala Lakota County (46-102) effective May 1, 2015.</li>",
+                "<li>LaSalle Parish, Louisiana (22-059)<br />",
+                "Name corrected from La Salle Parish (removing space) reported as of January 1, 2011.</li>",
+                "<li>Kusilvak Census Area, Alaska (02-158)<br />Changed name and code from Wade Hampton Census Area (02-270) effective July 1, 2015.</li>",
+                "<li>Wade Hampton Census Area, Alaska (02-270)<br />Changed name and code to Kusilvak Census Area (02-158) effective July 1, 2015.</li>",
+            ],
+        ),
     ],
 }
+# The history route's job of each page that the bucket holds since before the 2010s page was added. A job ID covers the whole candidate entry.
+STORED_JOBS = ("ADJ_history_b6efb7cb902f927f", "ADJ_history_f9f6022c2dbb16f5", "ADJ_history_e2fd9275176d8730", "ADJ_history_f16f032370a4d491")
 Routes = dict[str, tuple[int, str, bytes]]
 
 
@@ -149,7 +205,7 @@ def routes_for(pages: dict[int, bytes]) -> Routes:
 
 
 def base_pages(change: Callable[[dict[int, list[tuple[str, list[str]]]]], None] | None = None) -> dict[int, bytes]:
-    """Return the four synthetic pages, after an optional change to their sections."""
+    """Return the synthetic pages, after an optional change to their sections."""
     sections = copy.deepcopy(SECTIONS)
     if change is not None:
         change(sections)
@@ -235,14 +291,15 @@ def fetch_scenarios(recorder: Recorder, root: Path) -> None:
     """Pages that fail a check are rejected with a reason; a good set is accepted, recorded with hashes and only rechecked on rerun."""
     good = base_pages()
 
-    def accepts_four() -> None:
+    def accepts_every_page() -> None:
         folder, web, result = fetch(root, "good", good)
-        require(result["exit"] == 0 and result["json"]["requests_made"] and len(web.requested) == 4, f"{result}")
+        require(result["exit"] == 0 and result["json"]["requests_made"], f"{result}")
+        require(web.requested == [PAGE_URL.format(year=year) for year in (1970, 1980, 1990, 2000, 2010)], f"{web.requested}")
         files = result["json"]["files"]
         require(all(item["status"] == "accepted" and len(item["sha256"]) == 64 and len(item["change_list_sha256"]) == 64 for item in files), f"{files}")
         require((folder / "receipt.json").is_file(), "no receipt")
 
-    recorder.scenario("fetch_accepts_four_pages_with_hashes", accepts_four)
+    recorder.scenario("fetch_accepts_every_page_with_hashes", accepts_every_page)
 
     def rerun_offline() -> None:
         candidates = root / "good.candidates.json"
@@ -396,11 +453,164 @@ def fetch_scenarios(recorder: Recorder, root: Path) -> None:
     recorder.scenario("fetch_dirty_folder_refused", dirty)
 
     def duplicate_names() -> None:
-        path = candidates_file(root / "dup.candidates.json", years=(1970, 1970, 1980, 1990))
+        path = candidates_file(root / "dup.candidates.json", years=(1970, 1970, 1980, 1990, 2000))
         result = run(["fetch", "--candidates", str(path), "--output", str(root / "dup")], Web(routes_for(good)))
         require(result["exit"] == 2 and "once each" in result["stderr"], f"{result}")
 
     recorder.scenario("fetch_duplicate_or_missing_page_refused", duplicate_names)
+
+
+def change_scenarios(recorder: Recorder, refused: Callable[[str, Callable[[dict[int, list[tuple[str, list[str]]]]], None], int, str], None]) -> None:
+    """The name and code items of the 2010s page, which have no colon: the reviewed lines the reader accepts, and the near misses it refuses."""
+
+    def forms() -> None:
+        rows = {(row["county_fips"], row["event"]): row for row in grammar.parse_page(base_pages()[2010].decode(), 2010)}
+        found = {key: (row["county_name"], row["effective_date"], row["successor_fips"]) for key, row in rows.items()}
+        wanted = {
+            ("51515", "deleted"): ("Bedford (independent) city, Virginia", "2013-07-01", "51019"),
+            ("46102", "renamed_from"): ("Oglala Lakota County, South Dakota", "2015-05-01", ""),
+            ("46113", "renamed_to"): ("Shannon County, South Dakota", "2015-05-01", "46102"),
+            ("22059", "name_corrected"): ("LaSalle Parish, Louisiana", "2011-01-01", ""),
+            ("02158", "renamed_from"): ("Kusilvak Census Area, Alaska", "2015-07-01", ""),
+            ("02270", "renamed_to"): ("Wade Hampton Census Area, Alaska", "2015-07-01", "02158"),
+        }
+        require(found == wanted, f"{found}")
+
+    recorder.scenario("parse_name_and_code_changes_without_a_colon", forms)
+    accepted = "Changed name and code to Oglala Lakota County (46-102) effective May 1, 2015.</li>"
+
+    unrecognised = "unrecognised name or code change: Shannon County"
+
+    def near_miss(name: str, detail: str) -> None:
+        refused(f"changed_name_and_code_{name}", lambda s: s[2010][1][1].__setitem__(3, detail), 2010, unrecognised)
+
+    for word in ("as", "into", "for", "with"):
+        near_miss(f"with_the_preposition_{word}", accepted.replace("code to", f"code {word}"))
+    near_miss("without_a_code", accepted.replace(" (46-102)", ""))
+    near_miss("with_two_codes", accepted.replace("(46-102)", "(46-102) and Jackson County (46-071)"))
+    near_miss("with_a_second_code_after_the_date", accepted.replace("2015.", "2015, then Jackson County (46-071)."))
+    near_miss("without_an_entity", accepted.replace("Oglala Lakota County ", ""))
+    near_miss("without_a_date", accepted.replace(" effective May 1, 2015", ""))
+    near_miss("with_two_dates", accepted.replace("2015.", "2015 and June 1, 2016."))
+    near_miss("with_a_sentence_after_the_date", accepted.replace("2015.", "2015. The boundary stays."))
+    near_miss("of_the_name_only", accepted.replace("name and code", "name"))
+    near_miss("in_another_case", accepted.replace("Changed", "changed"))
+    near_miss("after_other_words", f"Note. {accepted}")
+    near_miss("renamed_as_without_a_colon", "Renamed as Oglala Lakota County (46-102) effective May 1, 2015.</li>")
+    near_miss("with_words_after_a_semicolon", accepted.replace("2015.", "2015; Name corrected from Shannon."))
+    refused("changed_name_and_code_to_its_own_code", lambda s: s[2010][1][1].__setitem__(3, accepted.replace("(46-102)", "(46-113)")), 2010, unrecognised)
+    refused(
+        "changed_name_and_code_after_a_colon",
+        lambda s: s[2010][1][1].__setitem__(2, "<li>Shannon County, South Dakota (46-113):<br />"),
+        2010,
+        unrecognised,
+    )
+
+    corrected = "Name corrected from La Salle Parish (removing space) reported as of January 1, 2011.</li>"
+
+    def corrected_miss(name: str, detail: str) -> None:
+        refused(f"name_corrected_{name}", lambda s: s[2010][1][1].__setitem__(5, detail), 2010, "unrecognised name or code change: LaSalle Parish")
+
+    corrected_miss("as_part_of_a_word", corrected.replace("corrected", "correctedness"))
+    corrected_miss("with_another_preposition", corrected.replace("from", "to"))
+    corrected_miss("without_the_old_name", corrected.replace("La Salle Parish ", ""))
+    corrected_miss("without_its_reason", corrected.replace(" (removing space)", ""))
+    corrected_miss("without_a_date", corrected.replace(" reported as of January 1, 2011", ""))
+    corrected_miss("with_words_after_the_date", corrected.replace("2011.", "2011. The code stays."))
+    corrected_miss("with_a_code", corrected.replace("Parish (removing", "Parish (22-060) (removing"))
+
+    def reworded(name: str, page: int, old: str, new: str, message: str = "unrecognised name or code change") -> None:
+        def edit(sections: dict[int, list[tuple[str, list[str]]]]) -> None:
+            lines = [(items, index) for _, items in sections[page] for index, line in enumerate(items) if old in line and "<br />" not in line]
+            require(len(lines) == 1, f"{len(lines)} lines hold {old!r}")
+            items, index = lines[0]
+            items[index] = items[index].replace(old, new)
+
+        refused(f"name_form_{name}", edit, page, message)
+
+    for form, page, line in (
+        ("corrected_after_a_colon", 1980, "Name corrected from De Kalb County."),
+        ("corrected_after_a_semicolon", 2000, "Name corrected from La Salle County (removing space)."),
+    ):
+        reworded(f"{form}_with_another_preposition", page, line, line.replace("from", "to"))
+        reworded(f"{form}_without_the_old_name", page, line, "Name corrected pending review.")
+        reworded(f"{form}_with_another_remark", page, line, f"{line.removesuffix('.').removesuffix(' (removing space)')} (new code).")
+        reworded(f"{form}_with_words_after_it", page, line, f"{line} The code stays.")
+        reworded(f"{form}_with_a_code", page, line, line.replace(" County", " County (01-050)"))
+    for word, line in (
+        ("as", "Renamed as Miami-Dade County (12-086) effective July 22, 1997."),
+        ("from", "Renamed from Dade County (12-025) effective July 22, 1997."),
+    ):
+        reworded(f"renamed_{word}_without_a_code", 1990, line, f"Renamed {word} nobody.")
+        reworded(f"renamed_{word}_without_a_date", 1990, line, line.replace(" effective July 22, 1997", ""))
+        reworded(f"renamed_{word}_with_words_after_it", 1990, line, f"{line} The code stays.")
+        reworded(f"renamed_{word}_with_another_preposition", 1990, line, line.replace(f"Renamed {word}", "Renamed into"))
+    plain = "Name corrected from De Kalb County."
+    reworded("corrected_with_words_in_the_old_name", 1980, plain, "Name corrected from De Kalb County pending review.")
+    reworded("corrected_twice_in_one_line", 1980, plain, "Name corrected from De Kalb County Name corrected from Wrong County.")
+    reworded("corrected_from_another_county", 1980, plain, "Name corrected from Wrong County.")
+    reworded("corrected_of_another_kind", 1980, plain, "Name corrected from De Kalb Parish.")
+    renamed = "Renamed as Miami-Dade County (12-086) effective July 22, 1997."
+    reworded("renamed_twice_in_one_line", 1990, renamed, renamed.replace(" (12", " Renamed from Test County (12"))
+    reworded("renamed_as_another_name", 1990, renamed, renamed.replace("Miami-Dade", "Miami"))
+    reworded("renamed_as_another_code", 1990, renamed, renamed.replace("12-086", "12-087"))
+    reworded("renamed_on_another_date", 1990, renamed, renamed.replace("July 22", "July 23"))
+    refused(
+        "name_form_renamed_without_the_other_line",
+        lambda s: s[1990][1][1].__delitem__(slice(2, 4)),
+        1990,
+        "a reviewed line is missing: Miami-Dade County, Florida",
+    )
+    refused(
+        "name_form_renamed_from_without_the_other_line",
+        lambda s: s[1990][1][1].__delitem__(slice(0, 2)),
+        1990,
+        "a reviewed line is missing: Dade County, Florida",
+    )
+    created = "New entities created in Alaska are: "
+    reworded("in_the_created_list", 1970, "Census Area (02-261).", "Census Area (02-261). Name corrected from Tests.", "unrecognised summary item")
+    reworded("before_the_created_list", 1970, created, f"{created}Name corrected from Tests ", "unrecognised summary item")
+    summary = "unrecognised summary item"
+    reworded("with_a_longer_name_in_the_created_list", 1970, "are: Dillingham", "are: Old Dillingham", summary)
+    reworded("with_the_code_of_another_state_in_the_created_list", 1970, "(02-070)", "(01-070)", summary)
+    reworded("with_words_after_the_summary", 1970, "during the decade.", "during the decade. Barrow Division (02-040) stays.", summary)
+    reworded("corrected_from_a_name_with_a_hyphen", 1980, plain, "Name corrected from De-Kalb County.")
+    unrecognised_name = "unrecognised name or code change"
+    refused(
+        "name_form_renamed_with_words_after_the_state",
+        lambda s: s[1990][1][1].__setitem__(0, "<li>Dade County, Florida and Monroe County (12-025):<br />"),
+        1990,
+        unrecognised_name,
+    )
+    refused("name_form_of_another_page", lambda s: s[1990][1][1].append(s[2000][1][1][0]), 1990, unrecognised_name)
+    refused("name_form_without_a_corrected_line", lambda s: s[1980][1][1].__delitem__(-1), 1980, "a reviewed line is missing: DeWitt County, Texas")
+    refused("summary_without_the_created_list", lambda s: s[1970].__delitem__(1), 1970, "a reviewed line is missing: New entities created")
+    refused(
+        "created_list_in_the_new_section",
+        lambda s: s[1970].__setitem__(1, (DELETED.replace("Deleted", "New"), s[1970][1][1])),
+        1970,
+        "a reviewed line is missing: New entities created",
+    )
+    reworded("with_the_separator_of_another_form", 2000, "(17-099); Name", "(17-099): Name")
+
+    def in_another_section(change: str, item: int, name: str, heading: str) -> None:
+        def move(sections: dict[int, list[tuple[str, list[str]]]]) -> None:
+            items = sections[2010][1][1]
+            moved = [items.pop(item), items.pop(item)]
+            sections[2010].append((heading, moved))
+
+        refused(f"{change}_in_the_{name}_section", move, 2010, "a name or code change outside its section")
+
+    refused(
+        "name_corrected_after_other_words_in_the_boundary_section",
+        lambda s: s[1990][2][1].__setitem__(1, "Part annexed to Test (independent) city (51-998) effective July 1, 1994. Name corrected from Tests.</li>"),
+        1990,
+        "a name or code change outside its section",
+    )
+    for change, item in (("changed_name_and_code", 2), ("name_corrected", 4)):
+        in_another_section(change, item, "deleted", DELETED)
+        in_another_section(change, item, "new", DELETED.replace("Deleted", "New"))
+        in_another_section(change, item, "boundary", BOUNDARY)
 
 
 def grammar_scenarios(recorder: Recorder) -> None:
@@ -452,6 +662,7 @@ def grammar_scenarios(recorder: Recorder) -> None:
         "no successor",
     )
     refused("unrecognised_name_change", lambda s: s[1980][1][1].__setitem__(1, "Changed in some way.</li>"), 1980, "unrecognised name or code change")
+    change_scenarios(recorder, refused)
     refused(
         "unrecognised_summary_item", lambda s: s[1970][0][1].__setitem__(0, "<li>Something else happened in Alaska.</li>"), 1970, "unrecognised summary item"
     )
@@ -526,7 +737,10 @@ def grammar_scenarios(recorder: Recorder) -> None:
     refuses_markup("a_second_decade_heading", lambda h: h.replace("<h4>Related pages</h4>", pages_heading(1980)), "decade heading occurs 2 times")
     refuses_markup("text_between_items", lambda h: h.replace("<ul>\n<li>DeKalb", "<ul>text\n<li>DeKalb"), "text 'text'")
     refuses_markup(
-        "a_second_colon_in_the_alaska_created_list", lambda h: h.replace("are: Dillingham", "are: Fairbanks (02-090): Dillingham"), "another colon", 1970
+        "a_second_colon_in_the_alaska_created_list",
+        lambda h: h.replace("are: Dillingham", "are: Fairbanks (02-090): Dillingham"),
+        "unrecognised summary item",
+        1970,
     )
 
     def unbalanced_frame_tag() -> None:
@@ -705,6 +919,22 @@ def candidate_scenarios(recorder: Recorder) -> None:
         require(not stale, f"the decision still says {stale}")
 
     recorder.scenario("candidates_name_the_reference_document_route_and_the_seed", decision_names_the_route)
+
+    def plans_only_the_new_page() -> None:
+        path = bls_api_contract.REPO_ROOT / "config/acquisition/census_county_change_candidates.json"
+        with tempfile.TemporaryDirectory(prefix="county_changes_plan_") as scratch:
+            state = Path(scratch)
+            for job_id in STORED_JOBS:
+                (state / "jobs" / job_id).mkdir(parents=True)
+                (state / "jobs" / job_id / "completed.json").write_text("{}")
+            out = io.StringIO()
+            with patch.object(sys, "argv", ["history_routes", "--candidates", str(path), "--state-root", scratch]), contextlib.redirect_stdout(out):
+                history_routes.main()
+        plan = json.loads(out.getvalue())
+        found = {key: plan[key] for key in ("validated_historical_jobs", "completed_pages_rechecked", "deferred_jobs", "executing")}
+        require(found == {"validated_historical_jobs": 1, "completed_pages_rechecked": 4, "deferred_jobs": 0, "executing": False}, f"{found}")
+
+    recorder.scenario("a_planned_run_fetches_the_2010s_page_once_and_rechecks_the_four_stored_pages", plans_only_the_new_page)
 
 
 def history_scenarios(recorder: Recorder, root: Path) -> None:

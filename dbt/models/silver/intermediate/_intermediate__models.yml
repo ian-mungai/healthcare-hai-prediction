@@ -2296,7 +2296,7 @@ models:
       be ordered against the retirement does not clear it, so a contradiction with the latest county list stays visible. Every event stays in the seed. The name is
       the latest assignment of the code before the retirement, else the retirement item's own name. The six Alaska codes from historical Provider of Services records keep the published code
       and take the reviewed historical name; 02210 is on no Census page and is retired by its absence from the later lists (retirement_basis
-      absent_from_later_lists). The published code is never changed. The pages cover 1970 to 2000 only, so a code without a row is not thereby current;
+      absent_from_later_lists). The published code is never changed. The pages cover 1970 to 2019 only, so a code without a row is not thereby current;
       in_latest_county_list in dim_county says whether the latest adjacency list names it. assert_alaska_labels_match_census_pages fails for an Alaska label
       whose Census page claim the seed does not support: a census_change_page label needs a deleted event of that code on that decade page under the same
       entity name, its retirement row must carry the reviewed historical name and basis, and an absent_from_later_lists label must have no retirement event on

@@ -6,7 +6,7 @@ with
 spine as (
     select
         hospital.spine_key,
-        (hospital.county_source = 'pos_own' and hospital.planning_region_fips is null) is true as county_family_eligible,
+        (hospital.county_source in ('pos_own', 'pos_own_successor') and hospital.planning_region_fips is null) is true as county_family_eligible,
         (hospital.zip_code is not null and hospital.zip_code = left(own_snapshot.zip_code, 5)) is true as ruca_zip_eligible,
         (hospital.window_start::timestamp) at time zone 'UTC' as event_timestamp
     from {{ ref('int_hospital_spine') }} as hospital

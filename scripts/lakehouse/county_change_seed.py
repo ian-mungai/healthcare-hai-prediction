@@ -1,19 +1,19 @@
-"""Write and check the seed of the Census county-change events, built from the four committed, pinned sections by the one Python reader.
+"""Write and check the seed of the Census county-change events, built from the five committed, pinned sections by the one Python reader.
 
 Run from the repository root:
 
     .venv/bin/python -m scripts.lakehouse.county_change_seed --check                         # fail when the sections, the seed or the golden file drift
     .venv/bin/python -m scripts.lakehouse.county_change_seed --write                         # write dbt/seeds/census_county_change_events.csv from the sections
     .venv/bin/python -m scripts.lakehouse.county_change_seed --print-golden                  # print the golden structure of the sections for review
-    .venv/bin/python -m scripts.lakehouse.county_change_seed --extract --pages <folder>      # write the four sections from the fetched pages
+    .venv/bin/python -m scripts.lakehouse.county_change_seed --extract --pages <folder>      # write the five sections from the fetched pages
 
-A section is the decade heading and the change list of one Census page, the only part the events come from. The four sections are committed in
+A section is the decade heading and the change list of one Census page, the only part the events come from. The five sections are committed in
 ``config/acquisition/census_county_changes``; each must give the change-list digest pinned in ``config/acquisition/census_county_change_candidates.json``.
 ``scripts/acquisition/county_change_pages.py`` is the only reader. Its events become the seed, one row per event with the page, the change-list hash of the page
 and the fields silver needs; silver reads the seed through ``ref`` and never the pages. ``--check`` needs no pages and no network: it verifies the sections
 against the pins, regenerates the events and requires the seed to equal them byte for byte, and compares the regenerated events with the reviewed golden file
 (``config/acquisition/census_county_change_golden.json``: the count per page and event type and every retirement row). ``--extract`` is the only mode that
-reads pages: ``<folder>`` holds the four fetched pages (the fetch tool's output folder); nothing is written unless all four pass the page check and their pins.
+reads pages: ``<folder>`` holds the five fetched pages (the fetch tool's output folder); nothing is written unless all five pass the page check and their pins.
 """
 
 from __future__ import annotations
@@ -112,7 +112,7 @@ def load_sections(folder: Path = SECTIONS) -> dict[int, str]:
 
 
 def events_from_sections(sections: dict[int, str], pinned: dict[int, str]) -> Rows:
-    """Return the seed rows of the four sections in page order; a section refused by the page check or its pin stops the run."""
+    """Return the seed rows of the five sections in page order; a section refused by the page check or its pin stops the run."""
     rows: Rows = []
     for year in PAGE_YEARS:
         try:
@@ -298,7 +298,7 @@ def write(seed: Path = SEED, golden: Path = GOLDEN, candidates: Path = CANDIDATE
 
 
 def extract(pages: Path, candidates: Path = CANDIDATES, sections: Path = SECTIONS) -> list[Path]:
-    """Write the four sections from the fetched pages and return their paths; a page refused by the page check or its pin writes nothing."""
+    """Write the five sections from the fetched pages and return their paths; a page refused by the page check or its pin writes nothing."""
     found = extract_sections(find_pages(pages), pins(candidates))
     sections.mkdir(parents=True, exist_ok=True)
     written = []
@@ -312,10 +312,10 @@ def main(argv: list[str] | None = None) -> int:
     """Write, check or print the golden structure of the seed, or extract the sections from fetched pages, and report the outcome."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--write", action="store_true", help="write the seed from the four committed sections")
+    mode.add_argument("--write", action="store_true", help="write the seed from the five committed sections")
     mode.add_argument("--check", action="store_true", help="fail when the sections, the pins, the seed or the golden file drift")
     mode.add_argument("--print-golden", action="store_true", help="print the golden structure of the sections for review and write nothing")
-    mode.add_argument("--extract", action="store_true", help="write the four sections from the fetched pages given with --pages")
+    mode.add_argument("--extract", action="store_true", help="write the five sections from the fetched pages given with --pages")
     parser.add_argument("--pages", type=Path, help="a folder holding exactly one copy of each fetched page; only --extract reads it")
     args = parser.parse_args(argv)
     if args.extract != (args.pages is not None):

@@ -1,4 +1,4 @@
-"""Fetch the four Census county-change pages (1970, 1980, 1990, 2000) into a local folder with a receipt.
+"""Fetch the five Census county-change pages (1970, 1980, 1990, 2000, 2010) into a local folder with a receipt.
 
 The pages are the Census Bureau's "Changes to Counties or County Equivalent Entities" technical documentation. Storage in the project bucket is a separate
 step: the pages go through ``history_routes`` as reference documents of the registered ``ADJ`` source (the transport refuses HTML as a data role). The warehouse
@@ -54,7 +54,7 @@ def page_specs(candidates: Path) -> list[dict[str, Any]]:
             {"url": item["url"], "file_name": file_name, "page": int(match.group(1)), "change_list_sha256": item["evidence"].get("change_list_sha256")}
         )
     if sorted(spec["page"] for spec in specs) != list(PAGE_YEARS):
-        raise FetchError("The candidates must name the 1970, 1980, 1990 and 2000 pages once each")
+        raise FetchError("The candidates must name the 1970, 1980, 1990, 2000 and 2010 pages once each")
     return specs
 
 
@@ -140,7 +140,7 @@ def main(argv: list[str] | None = None, opener: Any = None) -> int:
     """Run ``fetch`` and print the outcome as JSON; return 0 only when every page was accepted."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
-    fetch = commands.add_parser("fetch", help="fetch the four pages into a new folder")
+    fetch = commands.add_parser("fetch", help="fetch the five pages into a new folder")
     fetch.add_argument("--candidates", type=Path, required=True)
     fetch.add_argument("--output", type=Path, required=True, help="A new empty folder; a folder with a receipt is rechecked offline.")
     args = parser.parse_args(argv)

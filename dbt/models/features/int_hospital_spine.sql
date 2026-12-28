@@ -3,7 +3,8 @@
 -- population flags (failure modes 306 to 316). A missing state, ZIP, county, planning region or hospital classification is
 -- filled only from a source whose period ends strictly before the window start (the as-of rule), and each filled field names
 -- its source and that source's period end. A source that ends on or after the start, a later snapshot or a fill whose
--- choice depends on a later period is never used.
+-- choice depends on a later period is never used. A county code that ended before the window start and has exactly one
+-- successor gives the successor's code, because the county measures of later years carry only that code.
 -- A table in the build's DuckDB file only, never published (the feature phase keeps the other models as views).
 {{ config(materialized='table') }}
 
@@ -256,8 +257,23 @@ regions as (
     ) = 1
 ),
 
+ended_counties as (
+    -- The codes that ended with exactly one successor. The join below takes one only when its end date is before the window
+    -- start, so a code without a printed date stays.
+    select
+        county_fips,
+        successor_county_fips,
+        retired_effective_date
+    from {{ ref('dim_county') }}
+    where
+        is_retired
+        and length(successor_county_fips) = 5
+),
+
 joined as (
-    -- The CMI is the data year that ends before the window [310]; a held CMI stays empty [315].
+    -- The county is the code of the chosen source, or its successor when the code ended before the window start; county_source
+    -- then ends in _successor and county_source_period_end stays the period of the source that gave the ended code. The CMI is
+    -- the data year that ends before the window [310]; a held CMI stays empty [315].
     select
         located.ccn,
         located.window_year,
@@ -270,11 +286,11 @@ joined as (
         located.zip_code,
         located.zip_source,
         located.zip_source_period_end,
-        coalesce(located.snapshot_county_fips, zip_counties.county_fips) as county_fips,
+        coalesce(ended_counties.successor_county_fips, located.snapshot_county_fips, zip_counties.county_fips) as county_fips,
         case
             when located.snapshot_county_fips is not null then located.snapshot_county_source
             when zip_counties.county_fips is not null then 'hud_quarter'
-        end as county_source,
+        end || case when ended_counties.county_fips is not null then '_successor' else '' end as county_source,
         case
             when located.snapshot_county_fips is not null then located.snapshot_county_period_end
             when zip_counties.county_fips is not null then zip_counties.quarter_end_date
@@ -321,6 +337,10 @@ joined as (
             located.ccn = zip_counties.ccn
             and located.window_start = zip_counties.window_start
             and zip_counties.counties_in_zip = 1
+    left join ended_counties
+        on
+            coalesce(located.snapshot_county_fips, zip_counties.county_fips) = ended_counties.county_fips
+            and located.window_start > ended_counties.retired_effective_date
     left join regions
         on
             located.ccn = regions.ccn

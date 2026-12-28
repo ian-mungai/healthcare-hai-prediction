@@ -131,3 +131,11 @@ extend-glob = [
   "feast_aws_cases.py",
 ]
 extend-words = { unstall = "unstall" }
+
+[type.county_names]
+# La Moure County, North Dakota, as the Census Bureau's county change page writes its old name.
+extend-glob = [
+  "county_change_pages.py",
+  "run_county_changes_e2e.py",
+]
+extend-words = { moure = "moure" }

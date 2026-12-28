@@ -25,7 +25,7 @@ attributes as (
         cmi_change,
         (window_start::timestamp) at time zone 'UTC' as event_timestamp,
         case when state_source = 'pos_own' then state_code end as state_code,
-        case when county_source = 'pos_own' then county_fips end as county_fips,
+        case when county_source in ('pos_own', 'pos_own_successor') then county_fips end as county_fips,
         case when classification_source = 'pos_own' then provider_subtype_code end as provider_subtype_code,
         case when classification_source = 'pos_own' then control_type_code end as control_type_code,
         case when classification_source = 'pos_own' then ownership_class end as ownership_class
