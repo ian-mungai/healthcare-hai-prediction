@@ -2888,24 +2888,28 @@ def case_dictionary_layer_is_written_only_by_the_bronze_load() -> Check:
 
 
 class DictionarySnapshots(LedgerSpark):
-    """The reads that the dictionary mirror makes of Spark: the ledger, and the main snapshot of each dictionary table it rebuilt (``statements``)."""
+    """The reads that the dictionary mirror makes of Spark: the ledger, and the main snapshot of each dictionary table it rebuilt (``statements``).
+    ``failure`` is what the read of a snapshot raises."""
 
-    def __init__(self, rows: Sequence[tuple[Any, dict[str, int]]]) -> None:
+    def __init__(self, rows: Sequence[tuple[Any, dict[str, int]]], failure: Exception | None = None) -> None:
         super().__init__(rows)
         self.statements: list[str] = []
+        self.failure = failure
 
     def sql(self, statement: str) -> Any:
         if ".publish_runs" in statement:
             return super().sql(statement)
         self.statements.append(statement)
+        if self.failure is not None:
+            raise self.failure
         return SimpleNamespace(collect=lambda: [(10,)])
 
 
-def dictionary_mirror(layer: str, mode: str, glue: FakeGlue) -> tuple[dict[str, Any], list[str]]:
+def dictionary_mirror(layer: str, mode: str, glue: FakeGlue, failure: Exception | None = None) -> tuple[dict[str, Any], list[str]]:
     """One ``mirror_dictionaries`` call of a committed publish of ``layer``, over one rebuilt table and the glossary."""
     names = ["glossary", "int_acs_county_values" if layer == "silver" else PILOT]
     space = f"{layer}_dictionary" + ("" if mode == "real" else "_e2e")
-    spark = DictionarySnapshots([(RUN_ID, ids(names[1:]))])
+    spark = DictionarySnapshots([(RUN_ID, ids(names[1:]))], failure)
     plan = replace(gold_publish.load_plan(), namespaces={"publish_fixture": f"{layer}_e2e", "real": layer})
     ctx = gold_publish.Context(spark, plan, RUN_ID, mode, Path("/nonexistent"), "", needs_sealed=False)
     source = FakeSource({name: f"s3://{BUCKET}/lakehouse/{space}/{name}/metadata/00001-eeee.metadata.json" for name in names})
@@ -2940,6 +2944,19 @@ def case_layer_dictionary_mirror_failure_is_reported_not_raised() -> Check:
     glue = FakeGlue(databases=("gold",))
     report, _ = dictionary_mirror("gold", "real", glue)
     return {"reported_failed_with_the_cause": report.get("status") == "failed" and "gold_dictionary does not exist" in str(report.get("reason"))}
+
+
+def case_layer_dictionary_mirror_names_the_class_of_a_failed_read() -> Check:
+    """The catalog fails the read of a dictionary's snapshot: the report, which standard error prints, names the class of the failure and not its message."""
+    glue = FakeGlue()
+    report, _ = dictionary_mirror("gold", "real", glue, OSError("stand-in response body"))
+    reason = str(report.get("reason"))
+    return {
+        "reported_failed_with_the_table_and_the_class": report.get("status") == "failed"
+        and "gold_dictionary.glossary: reading the snapshot of main failed (OSError)" in reason,
+        "the_message_is_not_in_the_report": "response body" not in json.dumps(report),
+        "nothing_is_registered": glue.writes() == [],
+    }
 
 
 def case_layer_dictionaries_are_written_only_by_their_publish() -> Check:
@@ -3543,6 +3560,7 @@ CASES: dict[str, Callable[[], Check]] = {
     "layer_dictionaries_are_mirrored_in_their_own_databases": case_layer_dictionaries_are_mirrored_in_their_own_databases,
     "layer_dictionaries_of_a_test_publish_touch_nothing": case_layer_dictionaries_of_a_test_publish_touch_nothing,
     "layer_dictionary_mirror_failure_is_reported_not_raised": case_layer_dictionary_mirror_failure_is_reported_not_raised,
+    "layer_dictionary_mirror_names_the_class_of_a_failed_read": case_layer_dictionary_mirror_names_the_class_of_a_failed_read,
     "layer_dictionaries_are_written_only_by_their_publish": case_layer_dictionaries_are_written_only_by_their_publish,
     "second_gold_table_is_mirrored": case_second_gold_table_is_mirrored,
     "other_layers_touch_nothing": case_other_layers_touch_nothing,

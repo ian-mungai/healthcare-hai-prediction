@@ -21,13 +21,13 @@ import tempfile
 import threading
 import time
 import traceback
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field, fields, replace
 from datetime import UTC, date, datetime, timedelta
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, NamedTuple
 from unittest import mock
 
 from orchestration.pipeline_protocol import PipelineError
@@ -584,8 +584,10 @@ def layer_dictionaries(h: Harness) -> Check:
     with mock.patch.object(layer_dictionary, "replace_table", failing("fct_visit")):
         partial_result = step(ctx, "commit")
     checks["one dictionary that fails is reported failed"] = partial_result.get("dictionaries", {}).get("tables", {}).get("fct_visit") == (
-        "failed: stand-in failure of fct_visit"
+        f"failed: {space}.fct_visit: replacing the dictionary failed (OSError)"
     )
+    recorded = json.dumps([partial_result, publish.read_record(ctx.path("dictionary.json"))[0]], default=str)
+    checks["the text of a failed dictionary write is in neither the result nor the record"] = "stand-in failure" not in recorded
     checks["a dictionary whose rebuild failed is not in the lineage record, and the others are"] = (lineage_of(ctx) or {}).get("tables") == {
         name: edge(ctx, name, glossary=True) for name in TEST_PLAN.tables if name != "fct_visit"
     }
@@ -596,6 +598,7 @@ def layer_dictionaries(h: Harness) -> Check:
         "tables": {name: edge(ctx, name, glossary=False) for name in TEST_PLAN.tables},
     }
     checks |= hung_schema_read(ctx, space, real_replace)
+    checks |= unreadable_dictionary_snapshots(ctx, space)
     wider = replace(h.context(71, 9, work="dictionary_work"), config_root=config_root)
     run_steps(wider)
     checks["a column that a later publish adds is in the rebuilt dictionary"] = (8, "visit_ordinal", "long", None, [], "One row per visit.") in rows(
@@ -653,7 +656,7 @@ def superseded_retry(h: Harness, older: publish.Context, newer: publish.Context,
     checks["a superseded run without a record gets none"] = again.get("status") == "skipped" and stored(older) is None
     with mock.patch.object(publish, "published_head", side_effect=OSError("stand-in head failure")):
         unread = publish.dictionaries_after_commit(newer)
-    checks["a head that cannot be read is reported failed"] = unread.get("status") == "failed" and "stand-in head failure" in str(unread.get("reason", ""))
+    checks["a head that cannot be read is reported failed by the error's class"] = unread.get("status") == "failed" and unread.get("reason") == "OSError"
     checks["a head that cannot be read leaves the record the run already has"] = stored(newer) == newest
     for bad in (None, "", "not-a-run-id"):
         with mock.patch.object(publish, "published_head", return_value={**head, "run_id": bad}):
@@ -704,6 +707,31 @@ def hung_schema_read(ctx: publish.Context, space: str, real_replace: Callable[..
         "a schema read that comes back after the deadline starts no write": f"{CATALOG}.{space}.{first}" not in written,
         "a dictionary whose schema read hung is not in the lineage record": first not in lineage.get("tables", {}),
     }
+
+
+def unreadable_dictionary_snapshots(ctx: publish.Context, space: str) -> Check:
+    """The rebuild of one dictionary meets a failed read of the published schema, or of the snapshot it just wrote: the report names the table, the action
+    and the exception's class, and the exception's message is in no output."""
+    real = publish.iceberg_table
+
+    def unreadable(on: publish.Context, name: str) -> Any:
+        if name == "fct_visit":
+            raise_from_java(on.spark)
+        return real(on, name)
+
+    checks: Check = {}
+    broken_refs = replace(ctx, spark=BrokenSpark(ctx.spark, "sql", f"{space}.fct_visit.refs"))
+    for on, table, wanted in (
+        (ctx, unreadable, "fct_visit: reading the published schema failed (NullPointerException)"),
+        (broken_refs, real, f"{space}.fct_visit: reading the snapshot of main failed (NullPointerException)"),
+    ):
+        log = io.StringIO()
+        with mock.patch.object(publish, "iceberg_table", table), contextlib.redirect_stderr(log):
+            report = publish.dictionaries_after_commit(on)
+        printed = log.getvalue() + json.dumps(report) + ctx.path("dictionary.json").read_text()
+        checks[f"the report says: {wanted}"] = report["tables"]["fct_visit"] == f"failed: {wanted}" and COMMIT_MARKER not in printed
+        checks[f"the other dictionaries are rebuilt beside: {wanted}"] = [n for n, text in report["tables"].items() if "failed" in text] == ["fct_visit"]
+    return checks
 
 
 class StatementLog:
@@ -1462,20 +1490,40 @@ def branch_moved_before_drop(h: Harness) -> Check:
     return checks
 
 
-class RefsFailingSpark:
-    """A Spark session whose reads of a table's ``refs`` metadata table raise a real Java exception whose message carries ``COMMIT_MARKER``, as a catalog
-    error body would; every other call goes to the real session."""
+def raise_from_java(spark: Any) -> None:
+    """Raise a real Java exception whose message carries ``COMMIT_MARKER``, as a catalog error body would."""
+    spark._jvm.java.util.Objects.requireNonNull(None, f"503 Service Unavailable: {{'message': '{COMMIT_MARKER}'}}")
 
-    def __init__(self, real: Any) -> None:
+
+class BrokenSpark:
+    """A Spark session on which one kind of call fails: a ``call`` (``sql``, ``table``, ``createDataFrame``, ``parquet`` or ``tableExists``) whose first
+    argument holds ``part`` raises a real Java exception with ``COMMIT_MARKER`` in its message, after the first ``passing`` of them. Every other call goes to
+    the real session, except ``stop``: the session outlives a command line step that runs on it."""
+
+    def __init__(self, real: Any, call: str = "", part: str = "", passing: int = 0) -> None:
         self.real = real
+        self.call = call
+        self.part = part
+        self.passing = passing
+        self.read = SimpleNamespace(parquet=self.breakable("parquet", real.read.parquet))
+        self.catalog = SimpleNamespace(tableExists=self.breakable("tableExists", real.catalog.tableExists))
+
+    def breakable(self, call: str, real: Callable[..., Any]) -> Callable[..., Any]:
+        def run(first: Any, *args: Any, **kwargs: Any) -> Any:
+            if call == self.call and self.part in str(first):
+                self.passing -= 1
+                if self.passing < 0:
+                    raise_from_java(self.real)
+            return real(first, *args, **kwargs)
+
+        return run
 
     def __getattr__(self, name: str) -> Any:
-        return getattr(self.real, name)
+        found = getattr(self.real, name)
+        return self.breakable(name, found) if name == self.call else found
 
-    def sql(self, text: str, *args: Any, **kwargs: Any) -> Any:
-        if text.rstrip().endswith(".refs"):
-            self.real._jvm.java.util.Objects.requireNonNull(None, f"503 Service Unavailable: {{'message': '{COMMIT_MARKER}'}}")
-        return self.real.sql(text, *args, **kwargs)
+    def stop(self) -> None:
+        return None
 
 
 def refs_read_error_text(h: Harness) -> Check:
@@ -1491,7 +1539,7 @@ def refs_read_error_text(h: Harness) -> Check:
     view_before = reader_view(ctx)
     failure: Exception | None = None
     try:
-        step(replace(ctx, spark=RefsFailingSpark(ctx.spark)), "commit")
+        step(replace(ctx, spark=BrokenSpark(ctx.spark, "sql", ".refs")), "commit")
     except Exception as error:
         failure = error
     text = str(failure)
@@ -1505,18 +1553,29 @@ def refs_read_error_text(h: Harness) -> Check:
     return checks
 
 
-class RefFailingMetadata:
-    """Refreshed table metadata whose ``ref`` raises a real Java exception carrying ``COMMIT_MARKER``; every other attribute is the real metadata's."""
+class BrokenMetadata:
+    """Refreshed table metadata on which the method ``lookup`` raises a real Java exception with ``COMMIT_MARKER`` in its message, after the first ``passing``
+    calls that ``calls`` counts over several refreshes. Every other attribute is the real metadata's."""
 
-    def __init__(self, spark: Any, real: Any) -> None:
+    def __init__(self, spark: Any, real: Any, lookup: str, passing: int = 0, calls: list[str] | None = None) -> None:
         self.spark = spark
         self.real = real
+        self.lookup = lookup
+        self.passing = passing
+        self.calls = [] if calls is None else calls
 
     def __getattr__(self, name: str) -> Any:
-        return getattr(self.real, name)
+        found = getattr(self.real, name)
+        if name != self.lookup:
+            return found
 
-    def ref(self, name: str) -> Any:
-        self.spark._jvm.java.util.Objects.requireNonNull(None, f"500 Server Error: {{'message': '{COMMIT_MARKER}'}}")
+        def run(*args: Any) -> Any:
+            self.calls.append(name)
+            if len(self.calls) > self.passing:
+                raise_from_java(self.spark)
+            return found(*args)
+
+        return run
 
 
 class CleanupFailingOperations:
@@ -1530,7 +1589,7 @@ class CleanupFailingOperations:
 
     def refresh(self) -> Any:
         if self.state["failing"] and self.state.get("refresh_passes"):
-            return RefFailingMetadata(self.spark, self.real.refresh())
+            return BrokenMetadata(self.spark, self.real.refresh(), "ref")
         if self.state["failing"]:
             self.spark._jvm.java.util.Objects.requireNonNull(None, f"500 Server Error: {{'message': '{COMMIT_MARKER}'}}")
         return self.real.refresh()
@@ -1569,7 +1628,13 @@ def branch_cleanup_ref_error(h: Harness) -> Check:
     return cleanup_lookup_failure(h, "cleanup_ref_error", refresh_passes=True)
 
 
-def cleanup_lookup_failure(h: Harness, work: str, *, refresh_passes: bool) -> Check:
+def branch_cleanup_first_lookup_error(h: Harness) -> Check:
+    """The lookup of one table's run branch fails before its removal is tried. Every main is right by then, so the commit writes the row and names the table
+    among the branches whose clean-up is unknown."""
+    return cleanup_lookup_failure(h, "cleanup_first_lookup", refresh_passes=True, point="commit:after_ff:fct_visit")
+
+
+def cleanup_lookup_failure(h: Harness, work: str, *, refresh_passes: bool, point: str = "commit:before_drop:fct_visit") -> Check:
     committed_baseline(h)
     checks = h.begin()
     h.restore("r1")
@@ -1584,7 +1649,7 @@ def cleanup_lookup_failure(h: Harness, work: str, *, refresh_passes: bool) -> Ch
         table = real(ctx, name)
         return OperationsProxy(ctx.spark, table, state) if name == "fct_visit" else table
 
-    racing = replace(ctx, faults=Faults(actions={"commit:before_drop:fct_visit": lambda: state.update(failing=True)}))
+    racing = replace(ctx, faults=Faults(actions={point: lambda: state.update(failing=True)}))
     result: dict[str, Any] = {}
     publish.iceberg_table = failing
     try:
@@ -2227,7 +2292,14 @@ def reader_discovery(h: Harness) -> Check:
     before = [row["run_id"] for row in publish.live_runs(ctx)]
     run_steps(replace(ctx, spark=spark.newSession()), STEP_ORDER[1:])
     after = [row["run_id"] for row in publish.live_runs(ctx)]
+    refusal = ""
+    try:
+        publish.live_runs(replace(ctx, spark=BrokenSpark(ctx.spark, "sql", "REFRESH TABLE")))
+    except PublishError as error:
+        refusal = str(error)
     return {
+        "a failed refresh of the ledger is refused by the table, the action and the exception's class": refusal
+        == "publish_runs: refreshing the publish runs failed (NullPointerException)",
         "a row that another session committed is in the next read of the ledger": bool(before) and after == [*before, ctx.run_id],
         "the head row does not change while candidates are written": bool(head["snapshot_set"]) and while_writing == head,
         "the named snapshots read the first publish's content": bool(view) and view["set"] == head["snapshot_set"],
@@ -2714,6 +2786,147 @@ def leftover_error_text(h: Harness) -> Check:
     return checks
 
 
+class Broken(NamedTuple):
+    """One statement of a publish step that fails: the call of ``BrokenSpark`` that breaks it (``metadata``: the method ``part`` of the refreshed metadata of
+    ``table``, after ``passing`` calls that pass) and the table and the action that the refusal names."""
+
+    step: str
+    call: str
+    part: str
+    table: str
+    action: str
+    passing: int = 0
+
+
+NAMESPACE = f"namespace {TEST_PLAN.namespaces[MODE]}"
+FCT = f"{CATALOG}.{TEST_PLAN.namespaces[MODE]}.fct_visit"
+RUNS = f"{CATALOG}.{TEST_PLAN.namespaces[MODE]}.publish_runs"
+# Each list follows the order of the publish: a statement that failed is passed by the next run of the step, which stops at the next one. ``candidates``,
+# ``reconcile``, ``backup`` and ``commit`` complete after the last entry of the step.
+BROKEN_FIRST_PUBLISH = (
+    Broken("candidates", "sql", "DESCRIBE NAMESPACE", NAMESPACE, "checking that the namespace exists"),
+    Broken("candidates", "sql", "CREATE NAMESPACE", NAMESPACE, "creating the namespace"),
+    Broken("candidates", "tableExists", "publish_runs", "publish_runs", "checking that the table exists"),
+    Broken("candidates", "parquet", "fct_visit", "fct_visit", "reading the exported file"),
+    Broken("candidates", "table", "export_fct_visit", "fct_visit", "creating the table"),
+    Broken("candidates", "sql", f"CREATE TABLE IF NOT EXISTS {FCT}", "fct_visit", "creating the table"),
+    Broken("candidates", "sql", f"{FCT}.refs", "fct_visit", "reading the table refs"),
+    Broken("candidates", "sql", f"{FCT} CREATE BRANCH", "fct_visit", "creating the run branch"),
+    Broken("candidates", "table", FCT, "fct_visit", "reading the columns"),
+    Broken("candidates", "sql", "AS fp FROM export_fct_visit", "fct_visit", "fingerprinting the export"),
+    Broken("candidates", "metadata", "schema", "fct_visit", "reading the table schema"),
+    Broken("candidates", "sql", f"{FCT} VERSION AS OF", "fct_visit", "fingerprinting the branch head"),
+    Broken("candidates", "sql", f"INSERT INTO {FCT}.branch_", "fct_visit", "writing the export to the run branch"),
+    Broken("reconcile", "metadata", "snapshot", "fct_visit", "reading the table schema"),
+    Broken("reconcile", "sql", f"{FCT} VERSION AS OF", "fct_visit", "fingerprinting the candidate snapshot"),
+    Broken("backup", "sql", f"{FCT}.metadata_log_entries", "fct_visit", "reading the metadata file"),
+    Broken("backup", "sql", f"{FCT}.snapshots", "fct_visit", "reading the snapshots"),
+    Broken("commit", "metadata", "ref", "fct_visit", "preparing the commit of main"),
+    Broken("commit", "sql", f"CREATE TABLE IF NOT EXISTS {RUNS}", "publish_runs", "creating the table"),
+    Broken("commit", "createDataFrame", run_id(80), "publish_runs", "writing the row of this run"),
+    Broken("commit", "table", RUNS, "publish_runs", "reading the row of this run"),
+    Broken("commit", "sql", "WHERE run_id = ", "publish_runs", "reading the row of this run"),
+    Broken("commit", "table", RUNS, "publish_runs", "reading the columns", 1),
+    Broken("commit", "sql", f"MERGE INTO {RUNS}", "publish_runs", "writing the row of this run"),
+    Broken("commit", "sql", "ORDER BY committed_at ASC", "publish_runs", "reading the publish runs"),
+)
+BROKEN_NEXT_PUBLISH = (
+    Broken("candidates", "sql", f"ALTER TABLE {FCT} ADD COLUMNS", "fct_visit", "adding column visit_ordinal"),
+    Broken("candidates", "sql", f"MERGE INTO {FCT}.branch_", "fct_visit", "writing the export to the run branch"),
+    Broken("commit", "metadata", "snapshot", "fct_visit", "reading the ancestors of the candidate", 1),
+    Broken("commit", "metadata", "snapshot", "fct_visit", "preparing the commit of main", 2),
+)
+
+BROKEN_OLD_RUNS_TABLE = (Broken("commit", "sql", f"ALTER TABLE {RUNS} ADD COLUMNS", "publish_runs", "adding the missing columns"),)
+
+
+@contextlib.contextmanager
+def broken(ctx: Context, statement: Broken) -> Iterator[Context]:
+    """The context on a session (or on table metadata) where the one statement fails."""
+    if statement.call != "metadata":
+        yield replace(ctx, spark=BrokenSpark(ctx.spark, statement.call, statement.part, statement.passing))
+        return
+    real = publish.iceberg_table
+    calls: list[str] = []
+
+    def table(on: Context, name: str) -> Any:
+        found = real(on, name)
+        if name != statement.table:
+            return found
+        operations = found.operations()
+
+        def refresh() -> BrokenMetadata:
+            return BrokenMetadata(ctx.spark, operations.refresh(), statement.part, statement.passing, calls)
+
+        return SimpleNamespace(operations=lambda: SimpleNamespace(refresh=refresh, commit=operations.commit))
+
+    with mock.patch.object(publish, "iceberg_table", table):
+        yield replace(ctx, spark=BrokenSpark(ctx.spark))
+
+
+def command_line(ctx: Context, name: str) -> tuple[int, str]:
+    """One step through the command line on the context's session: its exit code and everything it printed, the traceback of an exception that left it
+    included."""
+    output = io.StringIO()
+    arguments = [name, "--run", ctx.run_id, "--mode", ctx.mode, "--sealed-sha256", ctx.sealed_sha256, "--publish-dir", str(ctx.publish_dir)]
+    with (
+        mock.patch("scripts.lakehouse.session.spark_session", lambda *_: ctx.spark),
+        mock.patch.object(publish, "load_plan", lambda: ctx.plan),
+        mock.patch.object(publish, "build_store", lambda plan, local: ctx.store),
+        contextlib.redirect_stdout(output),
+        contextlib.redirect_stderr(output),
+    ):
+        try:
+            code = publish.main([*arguments, "--accepted-result-sha256", ctx.accepted_result_sha256, "--local-warehouse", str(ctx.publish_dir)])
+        except Exception:
+            code = 1
+            traceback.print_exc()
+    return code, output.getvalue()
+
+
+def refused_statements(ctx: Context, statements: Sequence[Broken], checks: Check) -> None:
+    """Break each statement in turn, then complete the steps of the publish. The function of the step shows the refusal and its cause, and the command line
+    shows what is printed."""
+    for name in STEP_ORDER:
+        for statement in (item for item in statements if item.step == name):
+            label = f"[{ctx.run_id} {name}: {statement.table}: {statement.action}, {statement.call} {statement.part}]"
+            failure: Exception | None = None
+            with broken(ctx, statement) as failing:
+                try:
+                    step(failing, name)
+                except Exception as error:
+                    failure = error
+            wanted = f"{statement.table}: {statement.action} failed (NullPointerException)"
+            checks[f"{label} the refusal is the table, the action and the exception's class"] = isinstance(failure, PublishError) and str(failure) == wanted
+            checks[f"{label} the exception stays chained"] = failure is not None and COMMIT_MARKER in str(failure.__cause__)
+            with broken(ctx, statement) as failing:
+                code, printed = command_line(failing, name)
+            checks[f"{label} the command line exits 1 and prints the refusal without the message"] = (
+                code == 1 and f"gold publish: {wanted}\n" in printed and COMMIT_MARKER not in printed
+            )
+        code, printed = command_line(replace(ctx, spark=BrokenSpark(ctx.spark)), name)
+        checks[f"[{ctx.run_id}] the {name} step completes once every statement works"] = code == 0 and json.loads(printed.splitlines()[-1])["step"] == name
+
+
+def statement_error_text(h: Harness) -> Check:
+    """Every statement of a publish that can fail in Spark or in the catalog, one at a time: the refusal names the table, the action and the exception's
+    class, the exception stays chained and its message is in no output of the command line. The interrupted publish then completes, so a refused statement
+    leaves nothing that a rerun cannot pass."""
+    h.fresh()
+    checks = h.begin()
+    first = h.context(80, 1, work="statement_first")
+    refused_statements(first, BROKEN_FIRST_PUBLISH, checks)
+    following = h.context(81, 9, work="statement_next")
+    refused_statements(following, BROKEN_NEXT_PUBLISH, checks)
+    following.sql(publish.DROP_COLUMNS, table=RUNS, columns="base_run")
+    last = h.context(82, 9, work="statement_last")
+    refused_statements(last, BROKEN_OLD_RUNS_TABLE, checks)
+    view = reader_view(last)
+    checks["the publishes commit the three runs once each"] = [row["run_id"] for row in publish.published_runs(last)] == [run_id(80), run_id(81), run_id(82)]
+    checks["a reader finds the content of the last export"] = view.get("run_id") == run_id(82) and view.get("content") == expected_content(last)
+    return checks
+
+
 def drop_leftover(ctx: Context, name: str) -> None:
     """Run the candidates step's column change of one table for the context's export."""
     manifest, _, export_dir = publish.verified_export(ctx)
@@ -2913,6 +3126,7 @@ CASES: dict[str, Case] = {
     "refs_read_error_text": refs_read_error_text,
     "branch_cleanup_read_error": branch_cleanup_read_error,
     "branch_cleanup_ref_error": branch_cleanup_ref_error,
+    "branch_cleanup_first_lookup_error": branch_cleanup_first_lookup_error,
     "branch_moved_after_recovery": branch_moved_after_recovery,
     "foreign_refs_survive": foreign_refs_survive,
     "export_and_consumer": export_and_consumer,
@@ -2934,6 +3148,7 @@ CASES: dict[str, Case] = {
     "dropped_column_reconcile": dropped_column_reconcile,
     "dropped_column_partial_commit": dropped_column_partial_commit,
     "leftover_error_text": leftover_error_text,
+    "statement_error_text": statement_error_text,
     "leftover_first_publish": leftover_first_publish,
     "column_on_main_only": column_on_main_only,
     "column_in_newest_row": column_in_newest_row,

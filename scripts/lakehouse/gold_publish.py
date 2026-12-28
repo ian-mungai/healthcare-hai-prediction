@@ -29,7 +29,7 @@ import re
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -402,23 +402,18 @@ class Context:
 
 
 def table_refs(ctx: Context, name: str) -> dict[str, int]:
-    """Branch and tag heads of a table by name. A failed read is refused with the table and the exception's class only, like ``table_metadata``: the
-    exception stays chained, so its message (which can hold a catalog response body) stays out of the refusal that the command line prints."""
+    """Branch and tag heads of a table by name."""
     table = ctx.fq(name)
-    try:
+    with named_failure(name, "reading the table refs"):
         rows = ctx.sql(REFS, table=table).collect()
-    except Exception as error:
-        raise PublishError(f"{name}: reading the table refs failed ({error_kind(error)})") from error
     return {str(row[0]): int(row[2]) for row in rows}
 
 
 def table_exists(ctx: Context, name: str) -> bool:
-    """Whether the table exists. A failed lookup is refused like a failed read of its refs (``table_refs``)."""
+    """Whether the table exists."""
     table = ctx.fq(name)
-    try:
+    with named_failure(name, "checking that the table exists"):
         return bool(ctx.spark.catalog.tableExists(table))
-    except Exception as error:
-        raise PublishError(f"{name}: checking that the table exists failed ({error_kind(error)})") from error
 
 
 def main_head(ctx: Context, name: str) -> int | None:
@@ -464,20 +459,20 @@ def iceberg_table(ctx: Context, name: str) -> Any:
 
 def table_fields(ctx: Context, name: str, snapshot: int | None = None) -> dict[int, tuple[str, str]]:
     """The Iceberg fields (ID, name and type) of the table's current schema, or of the schema that ``snapshot`` was written with. A snapshot read by ID uses
-    its own schema, and the IDs tell an added field from a renamed, replaced or retyped one, which names alone cannot. The read is ``table_metadata``'s, so
-    a failed one is refused with the table and the exception's class only."""
+    its own schema, and the IDs tell an added field from a renamed, replaced or retyped one, which names alone cannot."""
     _, metadata = table_metadata(ctx, name)
-    if snapshot is None:
-        schema = metadata.schema()
-    else:
-        held = metadata.snapshot(snapshot)
-        if held is None:
-            raise SnapshotMissing(f"{name}: the table no longer holds snapshot {snapshot}")
-        schema_id = held.schemaId()
-        if schema_id is None:
-            raise PublishError(f"{name}: snapshot {snapshot} records no schema ID")
-        schema = metadata.schemasById().get(schema_id)
-    return {int(field.fieldId()): (str(field.name()), canonical_type(field.type())) for field in schema.columns()}
+    with named_failure(name, "reading the table schema"):
+        if snapshot is None:
+            schema = metadata.schema()
+        else:
+            held = metadata.snapshot(snapshot)
+            if held is None:
+                raise SnapshotMissing(f"{name}: the table no longer holds snapshot {snapshot}")
+            schema_id = held.schemaId()
+            if schema_id is None:
+                raise PublishError(f"{name}: snapshot {snapshot} records no schema ID")
+            schema = metadata.schemasById().get(schema_id)
+        return {int(field.fieldId()): (str(field.name()), canonical_type(field.type())) for field in schema.columns()}
 
 
 def schema_gap(ctx: Context, name: str, snapshot: int, columns: Sequence[Sequence[str]]) -> list[str]:
@@ -537,7 +532,8 @@ def require_live_columns(ctx: Context, name: str, snapshot: int) -> None:
 def parquet_view(ctx: Context, export_dir: Path, name: str, item: Mapping[str, Any]) -> str:
     """Register the exported file as a temporary view and return its name."""
     view = "export_" + ident(name)
-    ctx.spark.read.parquet(str(export_dir / item["file"])).createOrReplaceTempView(view)
+    with named_failure(name, "reading the exported file"):
+        ctx.spark.read.parquet(str(export_dir / item["file"])).createOrReplaceTempView(view)
     return view
 
 
@@ -570,7 +566,8 @@ def committed_run(ctx: Context) -> dict[str, Any] | None:
     """This run's ``publish_runs`` row, or None."""
     if not table_exists(ctx, ctx.plan.runs_table):
         return None
-    rows = ctx.sql(SELECT_RUN, columns=runs_select(ctx), table=ctx.fq(ctx.plan.runs_table), run_id=ctx.run_id).collect()
+    with named_failure(ctx.plan.runs_table, "reading the row of this run"):
+        rows = ctx.sql(SELECT_RUN, columns=runs_select(ctx), table=ctx.fq(ctx.plan.runs_table), run_id=ctx.run_id).collect()
     if not rows:
         return None
     return run_row(rows[0])
@@ -593,15 +590,17 @@ def ensure_namespace(ctx: Context, namespace: str | None = None) -> None:
     """The namespace (the publish's own unless another is named) must exist. A local catalog creates it; the writer principal never creates one (its grants
     stop at the tables)."""
     name = ident(namespace or ctx.namespace)
-    try:
-        ctx.spark.sql(NAMESPACE_EXISTS.format(catalog=CATALOG, namespace=name)).collect()
-        return
-    except Exception as error:
-        if not any(marker in str(error) for marker in ABSENT_NAMESPACE):
-            raise
+    with named_failure(f"namespace {name}", "checking that the namespace exists"):
+        try:
+            ctx.spark.sql(NAMESPACE_EXISTS.format(catalog=CATALOG, namespace=name)).collect()
+            return
+        except Exception as error:
+            if not any(marker in str(error) for marker in ABSENT_NAMESPACE):
+                raise
     if not ctx.create_namespace:
         raise PublishError(f"namespace {name} does not exist")
-    ctx.spark.sql(CREATE_NAMESPACE.format(catalog=CATALOG, namespace=name))
+    with named_failure(f"namespace {name}", "creating the namespace"):
+        ctx.spark.sql(CREATE_NAMESPACE.format(catalog=CATALOG, namespace=name))
 
 
 def same_columns(columns: Sequence[Sequence[str]], key: Sequence[str]) -> str:
@@ -642,8 +641,10 @@ def column_changes(ctx: Context, name: str, view: str) -> ColumnChanges:
     A column that the table has and the export lacks, or that has another type in the export, is refused by name when a committed snapshot holds it:
     removing or retyping a committed column needs its own reviewed change. A column that no committed snapshot holds (``uncommitted_columns``) is dropped,
     and one of another type is in ``added`` as well."""
-    wanted = {field.name: field.dataType.simpleString() for field in ctx.spark.table(view).schema.fields}
-    current = {field.name: field.dataType.simpleString() for field in ctx.spark.table(ctx.fq(name)).schema.fields}
+    table = ctx.fq(name)
+    with named_failure(name, "reading the columns"):
+        wanted = {field.name: field.dataType.simpleString() for field in ctx.spark.table(view).schema.fields}
+        current = {field.name: field.dataType.simpleString() for field in ctx.spark.table(table).schema.fields}
     removed = sorted(set(current) - set(wanted))
     retyped = sorted(column for column in set(current) & set(wanted) if current[column] != wanted[column])
     leftover = uncommitted_columns(ctx, name) if removed or retyped else set()
@@ -657,11 +658,10 @@ def column_changes(ctx: Context, name: str, view: str) -> ColumnChanges:
 
 
 def alter_columns(ctx: Context, name: str, action: str, statement: str, columns: Sequence[str]) -> None:
-    """Change the columns of a table. A failed change is refused with the table, the action and the exception's class only, like ``table_metadata``."""
-    try:
-        ctx.sql(statement, table=ctx.fq(name), columns=", ".join(columns))
-    except Exception as error:
-        raise PublishError(f"{name}: {action} failed ({error_kind(error)})") from error
+    """Change the columns of a table."""
+    table = ctx.fq(name)
+    with named_failure(name, action):
+        ctx.sql(statement, table=table, columns=", ".join(columns))
 
 
 def evolve_columns(ctx: Context, name: str, view: str) -> list[str]:
@@ -746,14 +746,17 @@ def publish_candidates(ctx: Context) -> dict[str, Any]:
         view = parquet_view(ctx, export_dir, name, item)
         fq = ctx.fq(name)
         if not table_exists(ctx, name):
-            ctx.sql(CREATE_TABLE, table=fq, columns=table_ddl(ctx, view))
+            with named_failure(name, "creating the table"):
+                ctx.sql(CREATE_TABLE, table=fq, columns=table_ddl(ctx, view))
         else:
             evolve_columns(ctx, name, view)
         if ctx.branch not in table_refs(ctx, name):
-            ctx.sql(CREATE_BRANCH, table=fq, branch=ctx.branch)
+            with named_failure(name, "creating the run branch"):
+                ctx.sql(CREATE_BRANCH, table=fq, branch=ctx.branch)
         ctx.faults.hit(f"candidates:after_branch:{name}")
         columns = item["columns"]
-        export_rows, export_hash = fingerprint(ctx, columns, view)
+        with named_failure(name, "fingerprinting the export"):
+            export_rows, export_hash = fingerprint(ctx, columns, view)
         before = table_refs(ctx, name)[ctx.branch]
         predates = bool(schema_gap(ctx, name, before, columns))
         branch_rows: int | None = None
@@ -761,10 +764,13 @@ def publish_candidates(ctx: Context) -> dict[str, Any]:
         if predates:
             written = True
         else:
-            branch_rows, branch_hash = fingerprint(ctx, columns, f"{fq} VERSION AS OF {before}")
+            with named_failure(name, "fingerprinting the branch head"):
+                branch_rows, branch_hash = fingerprint(ctx, columns, f"{fq} VERSION AS OF {before}")
             written = (branch_rows, branch_hash) != (export_rows, export_hash)
         if written:
-            ctx.spark.sql(insert_statement(ctx, name, view, columns) if branch_rows == 0 else merge_statement(ctx, name, view, columns, item["merge_key"]))
+            write = insert_statement(ctx, name, view, columns) if branch_rows == 0 else merge_statement(ctx, name, view, columns, item["merge_key"])
+            with named_failure(name, "writing the export to the run branch"):
+                ctx.spark.sql(write)
         ctx.faults.hit(f"candidates:after_merge:{name}")
         head = table_refs(ctx, name)[ctx.branch]
         if predates or head != before:
@@ -836,7 +842,8 @@ def reconcile_candidates(ctx: Context) -> dict[str, Any]:
             )
         else:
             require_current_schema(ctx, name, snapshot, columns)
-            rows, found = fingerprint(ctx, columns, f"{ctx.fq(name)} VERSION AS OF {snapshot}")
+            with named_failure(name, "fingerprinting the candidate snapshot"):
+                rows, found = fingerprint(ctx, columns, f"{ctx.fq(name)} VERSION AS OF {snapshot}")
         head = main_head(ctx, name)
         entry = {
             "candidate_snapshot_id": snapshot,
@@ -897,10 +904,11 @@ def catalog_state(ctx: Context) -> dict[str, Any]:
         if not table_exists(ctx, name):
             continue
         fq = ctx.fq(name)
-        log = ctx.sql(METADATA_LOG, table=fq).collect()
-        snapshots = ctx.sql(SNAPSHOTS, table=fq).collect()
+        file = metadata_file(ctx, name)
+        with named_failure(name, "reading the snapshots"):
+            snapshots = ctx.sql(SNAPSHOTS, table=fq).collect()
         state[name] = {
-            "metadata_file": str(log[0][0]) if log else None,
+            "metadata_file": file or None,
             "refs": dict(sorted(table_refs(ctx, name).items())),
             "snapshots": sorted(SnapshotRow(int(row[0]), None if row[1] is None else int(row[1]), str(row[2])) for row in snapshots),
         }
@@ -931,7 +939,9 @@ def catalog_backup(ctx: Context) -> dict[str, Any]:
 
 def metadata_file(ctx: Context, name: str) -> str:
     """The newest metadata file of a table, or an empty text when the table has none."""
-    log = ctx.sql(METADATA_LOG, table=ctx.fq(name)).collect()
+    table = ctx.fq(name)
+    with named_failure(name, "reading the metadata file"):
+        log = ctx.sql(METADATA_LOG, table=table).collect()
     return str(log[0][0]) if log else ""
 
 
@@ -1044,12 +1054,14 @@ def ensure_runs_table(ctx: Context) -> None:
     table = ctx.fq(ctx.plan.runs_table)
     if not table_exists(ctx, ctx.plan.runs_table):
         columns = ", ".join(f"{quote(name)} {kind}" for name, kind in RUNS_COLUMNS)
-        ctx.sql(CREATE_TABLE, table=table, columns=columns)
+        with named_failure(ctx.plan.runs_table, "creating the table"):
+            ctx.sql(CREATE_TABLE, table=table, columns=columns)
         return
-    present = {field.name for field in ctx.spark.table(table).schema.fields}
+    with named_failure(ctx.plan.runs_table, "reading the columns"):
+        present = {field.name for field in ctx.spark.table(table).schema.fields}
     missing = [f"{quote(name)} {kind}" for name, kind in RUNS_COLUMNS if name not in present]
     if missing:
-        ctx.sql(ADD_COLUMNS, table=table, columns=", ".join(missing))
+        alter_columns(ctx, ctx.plan.runs_table, "adding the missing columns", ADD_COLUMNS, missing)
 
 
 def commit_receipt(ctx: Context, backup_sha: str, snapshot_set: Mapping[str, int]) -> dict[str, Any]:
@@ -1091,14 +1103,23 @@ def error_kind(error: Exception) -> str:
     return str(java.getClass().getSimpleName()) if java is not None else type(error).__name__
 
 
-def table_metadata(ctx: Context, name: str) -> tuple[Any, Any]:
-    """The table operations and freshly refreshed metadata of a table. A failed read is refused with the table and the exception's class only; the
-    exception stays chained, so its message (which can hold a catalog response body) stays out of the refusal that the command line prints."""
+@contextlib.contextmanager
+def named_failure(table: str, action: str) -> Iterator[None]:
+    """Refuse a failure of the block with the table, the action and the exception's class only. The exception stays chained, so its message (which can hold a
+    catalog response body) stays out of the refusal that the command line prints. A refusal of the block itself passes unchanged."""
     try:
+        yield
+    except PublishError:
+        raise
+    except Exception as error:
+        raise PublishError(f"{table}: {action} failed ({error_kind(error)})") from error
+
+
+def table_metadata(ctx: Context, name: str) -> tuple[Any, Any]:
+    """The table operations and freshly refreshed metadata of a table."""
+    with named_failure(name, "reading the table metadata"):
         ops = iceberg_table(ctx, name).operations()
         return ops, ops.refresh()
-    except Exception as error:
-        raise PublishError(f"{name}: reading the table metadata failed ({error_kind(error)})") from error
 
 
 def require_descendant(ctx: Context, name: str, expected: int | None, candidate: int, metadata: Any = None) -> None:
@@ -1112,12 +1133,13 @@ def require_descendant(ctx: Context, name: str, expected: int | None, candidate:
     if metadata is None:
         _, metadata = table_metadata(ctx, name)
     current: int | None = int(candidate)
-    while current is not None:
-        if current == expected:
-            return
-        snapshot = metadata.snapshot(current)
-        parent = None if snapshot is None else snapshot.parentId()
-        current = None if parent is None else int(parent)
+    with named_failure(name, "reading the ancestors of the candidate"):
+        while current is not None:
+            if current == expected:
+                return
+            snapshot = metadata.snapshot(current)
+            parent = None if snapshot is None else snapshot.parentId()
+            current = None if parent is None else int(parent)
     raise PublishError(f"{name}: main's snapshot {expected} is not an ancestor of the candidate {candidate}, so the commit would drop it; main is not moved")
 
 
@@ -1129,23 +1151,21 @@ def commit_main(ctx: Context, name: str, expected: int | None, candidate: int) -
     metadata, with no retry: the REST catalog asserts that main is still at base's snapshot and the file catalog swaps the metadata version, so another
     writer's commit, rollback or branch move between the check here and the swap makes the commit fail instead of being replaced. ``manageSnapshots`` and a
     ``Transaction`` retry on a refreshed base and would undo that writer's change. The ancestry is checked on the same base that the swap uses, so main only
-    moves forward along its own lineage. A failed swap names the table and the exception's class only: the exception's message can hold a catalog response
-    body, so it stays in the chained exception and out of the refusal that the command line prints.
+    moves forward along its own lineage.
     """
     ops, base = table_metadata(ctx, name)
-    ref = base.ref("main")
-    current = None if ref is None else int(ref.snapshotId())
-    if current != expected:
-        raise PublishError(f"{name}: main moved after the commit's checks (expected {expected}, found {current}); main is not moved")
-    if base.snapshot(int(candidate)) is None:
-        raise PublishError(f"{name}: the candidate snapshot {candidate} is not in the table; main is not moved")
-    require_descendant(ctx, name, expected, candidate, base)
-    updated = ctx.spark._jvm.org.apache.iceberg.TableMetadata.buildFrom(base).setBranchSnapshot(int(candidate), "main").build()
+    with named_failure(name, "preparing the commit of main"):
+        ref = base.ref("main")
+        current = None if ref is None else int(ref.snapshotId())
+        if current != expected:
+            raise PublishError(f"{name}: main moved after the commit's checks (expected {expected}, found {current}); main is not moved")
+        if base.snapshot(int(candidate)) is None:
+            raise PublishError(f"{name}: the candidate snapshot {candidate} is not in the table; main is not moved")
+        require_descendant(ctx, name, expected, candidate, base)
+        updated = ctx.spark._jvm.org.apache.iceberg.TableMetadata.buildFrom(base).setBranchSnapshot(int(candidate), "main").build()
     ctx.faults.hit(f"commit:before_cas:{name}")
-    try:
+    with named_failure(name, "the compare-and-swap commit of main"):
         ops.commit(base, updated)
-    except Exception as error:
-        raise PublishError(f"{name}: the compare-and-swap commit of main failed ({error_kind(error)})") from error
 
 
 def remove_run_branch(ctx: Context, name: str, candidate: int) -> int | None:
@@ -1158,32 +1178,29 @@ def remove_run_branch(ctx: Context, name: str, candidate: int) -> int | None:
     candidate, and the file catalog swaps the whole metadata version: a writer that moved the branch after the read makes the commit fail instead of losing
     its snapshot. The ref keeps the candidate, so this also holds when the candidate is the table's only snapshot (a first publish whose merge wrote
     nothing). ``DROP BRANCH`` removes by name and checks nothing. A branch that another writer moved and a failed removal leave the branch, and the caller
-    names it. A failed removal whose branch cannot be read back (the refresh, the ref lookup or its snapshot ID fails) is refused with ``PublishError``
-    naming the table and the exception classes only, so the caller names it among the branches whose clean-up is unknown and still writes the run's row.
+    names it. A failed lookup of the branch, and a failed removal whose branch cannot be read back (the refresh, the ref lookup or its snapshot ID fails), are
+    refused with ``PublishError``, so the caller names the table among the branches whose clean-up is unknown and still writes the run's row.
     """
     ops, base = table_metadata(ctx, name)
-    ref = base.ref(ctx.branch)
-    if ref is None:
-        return None
-    head = int(ref.snapshotId())
-    if head != candidate:
-        return head
-    keep = 2 if ref.minSnapshotsToKeep() is not None and int(ref.minSnapshotsToKeep()) == 1 else 1
-    iceberg = ctx.spark._jvm.org.apache.iceberg
-    marked = iceberg.SnapshotRef.builderFrom(ref).minSnapshotsToKeep(keep).build()
-    updated = iceberg.TableMetadata.buildFrom(base).setRef(ctx.branch, marked).removeRef(ctx.branch).build()
+    with named_failure(name, "preparing the removal of the run branch"):
+        ref = base.ref(ctx.branch)
+        if ref is None:
+            return None
+        head = int(ref.snapshotId())
+        if head != candidate:
+            return head
+        keep = 2 if ref.minSnapshotsToKeep() is not None and int(ref.minSnapshotsToKeep()) == 1 else 1
+        iceberg = ctx.spark._jvm.org.apache.iceberg
+        marked = iceberg.SnapshotRef.builderFrom(ref).minSnapshotsToKeep(keep).build()
+        updated = iceberg.TableMetadata.buildFrom(base).setRef(ctx.branch, marked).removeRef(ctx.branch).build()
     ctx.faults.hit(f"commit:before_drop:{name}")
     try:
         ops.commit(base, updated)
     except Exception as failure:
         _, now = table_metadata(ctx, name)
-        try:
+        with named_failure(name, f"the removal of the run branch failed ({error_kind(failure)}) and reading its head back"):
             ref = now.ref(ctx.branch)
             return None if ref is None else int(ref.snapshotId())
-        except Exception as error:
-            raise PublishError(
-                f"{name}: the removal of the run branch failed ({error_kind(failure)}) and its head could not be read back ({error_kind(error)})"
-            ) from error
     return None
 
 
@@ -1287,7 +1304,8 @@ def commit_publish(ctx: Context) -> dict[str, Any]:
     ctx.faults.hit("commit:before_publish_runs")
     ensure_runs_table(ctx)
     row = run_record(ctx, manifest_sha, backup, snapshot_set)
-    ctx.spark.sql(MERGE_RUN.format(table=ctx.fq(ctx.plan.runs_table), view=runs_view(ctx, row)))
+    with named_failure(ctx.plan.runs_table, "writing the row of this run"):
+        ctx.spark.sql(MERGE_RUN.format(table=ctx.fq(ctx.plan.runs_table), view=runs_view(ctx, row)))
     ctx.faults.hit("commit:after_publish_runs")
     recovery = write_committed_snapshot(ctx, snapshot_set)
     ctx.faults.hit("commit:after_committed_snapshot")
@@ -1404,15 +1422,17 @@ def dictionary_namespace(ctx: Context) -> str:
 
 def iceberg_columns(ctx: Context, name: str, snapshot: int) -> list[tuple[str, str]]:
     """The names and Iceberg types of the columns of ``snapshot``, in table order."""
-    table = iceberg_table(ctx, name)
-    schema = table.schemas().get(table.snapshot(int(snapshot)).schemaId())
-    return [(str(field.name()), str(field.type().toString())) for field in schema.columns()]
+    with named_failure(name, "reading the published schema"):
+        table = iceberg_table(ctx, name)
+        schema = table.schemas().get(table.snapshot(int(snapshot)).schemaId())
+        return [(str(field.name()), str(field.type().toString())) for field in schema.columns()]
 
 
 def cause(error: Exception) -> str:
-    """One line for a failed dictionary step. This module's own refusals and a local file error say what is wrong; any other error is named by its class only,
-    because its message can hold a catalog response body."""
-    return str(error) if isinstance(error, PublishError | glue_mirror.MirrorError | OSError) else error_kind(error)
+    """One line for a failed dictionary step. This module's own refusals and an error that names a local file say what is wrong; any other error is named by
+    its class only, because its message can hold a catalog response body."""
+    local = isinstance(error, OSError) and error.filename is not None
+    return str(error) if local or isinstance(error, PublishError | glue_mirror.MirrorError) else error_kind(error)
 
 
 def mirror_dictionaries(
@@ -1438,10 +1458,13 @@ def mirror_dictionaries(
 
 def main_snapshot(ctx: Context, space: str, name: str, budget: Any) -> int:
     """The snapshot that ``main`` of ``space.name`` is at, read inside ``budget``."""
-    rows = budget.run(
-        f"reading the snapshot of {space}.{name}", lambda: ctx.spark.sql(MAIN_SNAPSHOT.format(table=f"{CATALOG}.{space}.{ident(name)}")).collect()
-    )
-    return int(rows[0][0])
+    table = f"{CATALOG}.{space}.{ident(name)}"
+
+    def read() -> int:
+        with named_failure(f"{space}.{name}", "reading the snapshot of main"):
+            return int(ctx.spark.sql(MAIN_SNAPSHOT.format(table=table)).collect()[0][0])
+
+    return int(budget.run(f"reading the snapshot of {space}.{name}", read))
 
 
 def dictionaries_after_commit(ctx: Context) -> dict[str, Any]:
@@ -1486,6 +1509,10 @@ def dictionaries_after_commit(ctx: Context) -> dict[str, Any]:
         edges: dict[str, dict[str, Any]] = {}
         glossary_table: list[str] = []
 
+        def replace_named(name: str, rows: Any, schema: str) -> int:
+            with named_failure(f"{space}.{name}", "replacing the dictionary"):
+                return dictionary.replace_table(ctx.spark, f"{CATALOG}.{space}.{ident(name)}", rows, schema)
+
         def rebuild(name: str) -> int:
             columns: list[tuple[str, str]] = []
             if name == dictionary.GLOSSARY_TABLE:
@@ -1494,9 +1521,7 @@ def dictionaries_after_commit(ctx: Context) -> dict[str, Any]:
                 columns = budget.run(f"reading the schema of {name}", iceberg_columns, ctx, name, snapshots[name])
                 rows = dictionary.layer_rows(columns, described.get(name), glossary)
                 schema = dictionary.LAYER_SCHEMA
-            count = int(
-                budget.run(f"replacing {space}.{name}", dictionary.replace_table, ctx.spark, f"{CATALOG}.{space}.{ident(name)}", rows, schema, write=True)
-            )
+            count = int(budget.run(f"replacing {space}.{name}", replace_named, name, rows, schema, write=True))
             written = str(main_snapshot(ctx, space, name, budget))
             if name == dictionary.GLOSSARY_TABLE:
                 glossary_table.append(written)
@@ -1545,14 +1570,11 @@ def dictionaries_after_commit(ctx: Context) -> dict[str, Any]:
 
 
 def published_head(ctx: Context) -> dict[str, Any] | None:
-    """The newest ``publish_runs`` row: a reader reads this first and then reads only the snapshot IDs it names. A failed read is refused with the table and
-    the exception's class only, like ``table_metadata``."""
+    """The newest ``publish_runs`` row: a reader reads this first and then reads only the snapshot IDs it names."""
     if not table_exists(ctx, ctx.plan.runs_table):
         return None
-    try:
+    with named_failure(ctx.plan.runs_table, "reading the newest publish run"):
         rows = ctx.sql(SELECT_HEAD, columns=runs_select(ctx), table=ctx.fq(ctx.plan.runs_table)).collect()
-    except Exception as error:
-        raise PublishError(f"{ctx.plan.runs_table}: reading the newest publish run failed ({error_kind(error)})") from error
     return run_row(rows[0]) if rows else None
 
 
@@ -1560,14 +1582,17 @@ def published_runs(ctx: Context) -> list[dict[str, Any]]:
     """Every committed set, oldest first."""
     if not table_exists(ctx, ctx.plan.runs_table):
         return []
-    return [run_row(row) for row in ctx.sql(SELECT_ALL_RUNS, columns=runs_select(ctx), table=ctx.fq(ctx.plan.runs_table)).collect()]
+    with named_failure(ctx.plan.runs_table, "reading the publish runs"):
+        rows = ctx.sql(SELECT_ALL_RUNS, columns=runs_select(ctx), table=ctx.fq(ctx.plan.runs_table)).collect()
+    return [run_row(row) for row in rows]
 
 
 def live_runs(ctx: Context) -> list[dict[str, Any]]:
     """Every committed set of now, oldest first. The Iceberg catalog of a Spark session keeps a loaded table for at least 30 seconds, so without the refresh a
     second read misses the row that another job committed since the first one."""
     if table_exists(ctx, ctx.plan.runs_table):
-        ctx.sql(REFRESH_TABLE, table=ctx.fq(ctx.plan.runs_table))
+        with named_failure(ctx.plan.runs_table, "refreshing the publish runs"):
+            ctx.sql(REFRESH_TABLE, table=ctx.fq(ctx.plan.runs_table))
     return published_runs(ctx)
 
 
