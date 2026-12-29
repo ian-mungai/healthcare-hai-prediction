@@ -16,17 +16,27 @@ from collections.abc import Callable, Iterator
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 from time import monotonic
+from types import ModuleType
 from typing import Any
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
+PACKAGES = ("orchestration", "scripts")  # the packages of this repository that the cases import
+
+
+def project_modules() -> tuple[dict[str, Any], dict[tuple[str, str], ModuleType]]:
+    """The loaded modules of ``PACKAGES`` by name, and the modules that each loaded package holds as attributes, by package and attribute."""
+    loaded = {name: module for name, module in sys.modules.items() if name.split(".")[0] in PACKAGES}
+    packages = {name: vars(module) for name, module in loaded.items() if hasattr(module, "__path__")}
+    return loaded, {(name, key): value for name, held in packages.items() for key, value in held.items() if isinstance(value, ModuleType)}
 
 
 @contextlib.contextmanager
 def mutated(path: str, old: str, new: str) -> Iterator[None]:
     """Every read of the file ``path`` (relative to the repository) sees its text with the one occurrence of ``old`` replaced by ``new``: an import, a run by
-    ``runpy`` (the DAG files). A module that the process holds is reloaded in place and again after; one that a package holds as an attribute is taken off the
-    package for the block (the cases import the DAG runtime that way) and put back after."""
+    ``runpy`` (the DAG files). A module that the process holds is reloaded in place and again after; one that only a package holds, as an attribute, is taken
+    off the package for the block (the cases import the DAG runtime that way). A module of this repository that is read while the change is on may hold it,
+    also when it only imports the changed one: after the block the loaded modules and the attributes of the packages are the ones of before."""
     target = ROOT / path
     text = target.read_text()
     if text.count(old) != 1:
@@ -52,7 +62,7 @@ def mutated(path: str, old: str, new: str) -> Iterator[None]:
     package, _, child = name.rpartition(".")
     module = sys.modules.get(name)
     parent = sys.modules.get(package) if package else None
-    stale = getattr(parent, child, None) if parent is not None and module is None else None
+    loaded, held = project_modules()
     try:
         with (
             mock.patch.object(SourceFileLoader, "get_data", get_data),
@@ -61,15 +71,20 @@ def mutated(path: str, old: str, new: str) -> Iterator[None]:
         ):
             if module is not None:
                 importlib.reload(module)
-            elif stale is not None:
+            elif (package, child) in held:
                 delattr(parent, child)  # ``from package import module`` reads this attribute before it imports anything: a stale one would hide the change
             yield
     finally:
+        now_loaded, now_held = project_modules()
+        for new in now_loaded.keys() - loaded.keys():
+            del sys.modules[new]
+        for new_package, new_child in now_held.keys() - held.keys():
+            delattr(now_loaded[new_package], new_child)
+        sys.modules.update(loaded)
+        for (old_package, old_child), old_module in held.items():
+            setattr(loaded[old_package], old_child, old_module)
         if module is not None:
             importlib.reload(module)
-        elif stale is not None:
-            sys.modules.pop(name, None)
-            setattr(parent, child, stale)
 
 
 def failing(cases: dict[str, Callable[[], Any]]) -> list[str]:

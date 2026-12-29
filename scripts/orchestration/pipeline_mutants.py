@@ -13,6 +13,7 @@ import importlib.util
 import inspect
 import multiprocessing
 import queue
+import sys
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
@@ -787,7 +788,52 @@ def a_mutant_leaves_no_saved_bytecode_of_its_change() -> None:
     require(trigger_dag.ACTIVATION[PIPELINE_DAG][-1] == PIPELINE_DAG, "the module read after the mutant still holds its change")
 
 
+def a_mutant_leaves_no_module_that_was_read_while_it_was_on() -> None:
+    """A DAG run while a mutant is on reads the DAG runtime afresh and puts it on its package. That runtime holds the change, also when the mutant is in a
+    module that the runtime imports. After the mutant the package and the loaded modules are what they were, whether the process had read the runtime before
+    or not: else the change would fail the real code later and make a later mutant look noticed."""
+    package, name = sys.modules["orchestration"], "dag_runtime"
+    # Both patches put back what the DAG loads of this case replace, also a runtime that was not there.
+    with mock.patch.dict(vars(package)), mock.patch.object(ecs_chain_cases.Trigger, "built", []):
+        ecs_chain_cases.load_dag("pipeline_dag.py")
+        real = vars(package)[name]
+        for path in (RUNTIME, CONTRACT):
+            mutant = next(item for item in MUTANTS if item.path == path)
+            for before in (real, None):
+                vars(package).pop(name, None)
+                if before is not None:
+                    vars(package)[name] = before
+                with source_mutants.mutated(mutant.path, mutant.old, mutant.new):
+                    ecs_chain_cases.load_dag("features_base_dag.py")
+                    require(vars(package)[name] is not before, f"{path}: the DAG read no runtime of its own, so this case proves nothing")
+                state = "read" if before else "never read"
+                require(vars(package).get(name) is before, f"{path}: the runtime read while the mutant was on stays on the package ({state} before)")
+                require(f"orchestration.{name}" not in sys.modules, f"{path}: the runtime read while the mutant was on stays loaded ({state} before)")
+
+
+def a_mutant_leaves_the_loaded_modules_as_they_were() -> None:
+    """A module that is read again while a mutant is on, as the graph module that imports the changed contract here, holds the change. After the mutant the
+    process has the module of before, or none when it had read none."""
+    package, name = sys.modules["orchestration"], "orchestration.graph"
+    real = sys.modules[name]
+    mutant = next(item for item in MUTANTS if item.path == CONTRACT)
+    try:
+        for before in (real, None):
+            if before is None:
+                del sys.modules[name], vars(package)["graph"]
+            with source_mutants.mutated(mutant.path, mutant.old, mutant.new):
+                sys.modules.pop(name, None)
+                importlib.import_module("orchestration.graph")
+            state = "read" if before else "never read"
+            require(sys.modules.get(name) is before, f"the module read while the mutant was on stays loaded ({state} before)")
+            require(vars(package).get("graph") is before, f"the module read while the mutant was on stays on the package ({state} before)")
+    finally:
+        sys.modules[name] = vars(package)["graph"] = real
+
+
 CASES: dict[str, Callable[[], None]] = {
+    "a_mutant_leaves_the_loaded_modules_as_they_were": a_mutant_leaves_the_loaded_modules_as_they_were,
+    "a_mutant_leaves_no_module_that_was_read_while_it_was_on": a_mutant_leaves_no_module_that_was_read_while_it_was_on,
     "a_mutant_leaves_no_saved_bytecode_of_its_change": a_mutant_leaves_no_saved_bytecode_of_its_change,
     "the_removed_wait_for_a_running_child_is_noticed_and_the_real_code_passes": the_removed_wait_for_a_running_child_is_noticed_and_the_real_code_passes,
     "a_mutant_that_no_case_notices_is_named_and_the_rest_stops_at_its_first_case": a_mutant_that_no_case_notices_is_named_and_the_rest_stops_at_its_first_case,
