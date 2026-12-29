@@ -14,8 +14,9 @@ time and a ``__pycache__`` folder never change it. Regenerate the record on purp
     .venv/bin/python -m scripts.model_code write --generation N [--root FOLDER]
 
 The module also holds the data rules of the model's bundle files (``bundle/feature_list.json``, ``bundle/provenance.json`` and ``bundle/self_check.json``), the
-one home of the rules that every reader applies: the model API loader, the promote action and the promotion check. They are pure functions of the bytes or of
-the parsed document. They raise ``DataRuleError``, which names the rule that is broken, and each reader maps that to its own refusal.
+one home of the rules that every reader applies: the model API loader, the promote action, the promotion check and the drift baseline. They
+are pure functions of the bytes or of the parsed document. They raise ``DataRuleError``, which names the rule that is broken, and each reader maps that to its
+own refusal.
 
 It also holds the one bounded single-file fetch of a run's artifact (``mlflow_fetch``, standard library at import: MLflow loads when the fetch runs) and the
 data-only read of a model file (``load_data_only``), so that the serving loader and the promotion check read a model the same way and never through
@@ -644,6 +645,15 @@ NON_PREDICTOR_CONTROLS = {
     "C118": "closed_not_predictor: the review closed it as a predictor",
     "L005": "linkage_only: owner enrollment IDs and their count link a hospital to its owners and do not describe care",
 }
+# The controls whose review of the definition or the observations is open and that have a published column. No feature list may name one
+# (``scripts/training/guards.py``, which also holds this list to the gold control bridges), and ``check_feature_list`` refuses a saved model that names one.
+HELD_CONTROLS = frozenset(
+    {
+        *("C036", "C051", "C056", "C058", "C060.03", "C087.01", "C087.02", "C109", "C114", "C115", "C116", "C150", "C151", "C152", "C153"),
+        *("C161", "C162", "C163", "C164", "C165", "C168", "C169", "C170", "C180.02", "C183.02", "C242.02"),
+        *(f"C258.{number:02}" for number in range(1, 82) if number != 78),
+    }
+)
 FEATURE_LIST_KEYS = frozenset({"slot", "references", "columns", "fitted_slot", "kept_references", "kept_columns"})
 PROVENANCE_KEYS = frozenset({"run_id", "timings", "try", "git_commit", "git_dirty", "code_digest", "resolved_versions", CLOSURE_KEY, "inputs"})
 SELF_CHECK_KEYS = frozenset({"schema", "slot", "references", "rows", "predictions"})
@@ -744,8 +754,9 @@ def check_metadata(value: Any, name: str, nodes: list[int]) -> None:
 
 def check_feature_list(document: Any) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """The closed shape of ``bundle/feature_list.json``: the six keys the writer writes. ``references`` and ``columns`` are required; the slots are null or text
-    and the two kept lists, when present, are texts of equal length. No list names a column of a control in ``NON_PREDICTOR_CONTROLS`` (a name is
-    ``<view>:<column>`` or ``<column>``, and a column starts with its control). Returns the references and the columns. Raises ``DataRuleError``
+    and the two kept lists, when present, are texts of equal length. No list names a column of a control in ``NON_PREDICTOR_CONTROLS`` or
+    ``HELD_CONTROLS`` (a name is ``<view>:<column>`` or ``<column>``, and a column starts with its control, ``c087_01`` for C087.01).
+    Returns the references and the columns. Raises ``DataRuleError``
     (``feature_list``)."""
     if not isinstance(document, dict):
         raise DataRuleError("feature_list", f"{FEATURE_LIST} must be one JSON object")
@@ -760,9 +771,11 @@ def check_feature_list(document: Any) -> tuple[tuple[str, ...], tuple[str, ...]]
     if len(kept) == 1 or (kept and len(kept[0]) != len(kept[1])):
         raise DataRuleError("feature_list", f"{FEATURE_LIST} must hold kept_references and kept_columns together, of equal length")
     for name in (*references, *columns, *(name for names in kept for name in names)):
-        control = name.rpartition(":")[2].partition("__")[0].upper()
+        control = name.rpartition(":")[2].partition("__")[0].upper().replace("_", ".")
         if control in NON_PREDICTOR_CONTROLS:
             raise DataRuleError("feature_list", f"{FEATURE_LIST} names a column of {control}, which is no predictor")
+        if control in HELD_CONTROLS:
+            raise DataRuleError("feature_list", f"{FEATURE_LIST} names a column of {control}, which is on hold until a review clears it")
     return tuple(references), tuple(columns)
 
 

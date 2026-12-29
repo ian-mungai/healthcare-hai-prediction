@@ -91,6 +91,8 @@ medicare_inpatient,C115,none,hold,,,,mup_measures,47
 medicare_inpatient,C116,none,hold,,,,mup_measures,48
 medicare_inpatient,C117,tot_dschrgs,drg_share,tot_dschrgs,tot_dschrgs,870 871 872,mup_measures,49
 medicare_inpatient,C118,none,hold,,,,mup_measures,50
+medicare_inpatient,C087.01,tot_dschrgs,drg_sum,tot_dschrgs,,329 330 331,mup_measures,51
+medicare_inpatient,C087.02,tot_dschrgs,drg_sum,tot_dschrgs,,742 743,mup_measures,52
 occupational_mix,C030,rnhr,,rnhr,,,occmix_measures,1
 occupational_mix,C031,rn_paid_hour_share,,rn_paid_hour_share,,,occmix_measures,2
 occupational_mix,C032,lpnst_paid_hour_share,,lpnst_paid_hour_share,,,occmix_measures,3

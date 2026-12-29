@@ -1,7 +1,7 @@
 -- One row per spine hospital-window and operations control (HHS capacity, ONC certified EHR, ownership and change of
 -- ownership): HHS weeks that start and end in the calendar year before the window, the latest ONC performance period, the latest owner
--- release and the change-of-ownership events before the window start, each as the registry's exact field defines it,
--- with its age in months and an alignment status (alignment step AL3b, failure modes 587 to 596,
+-- release (owner flags and system size) and the change-of-ownership events before the window start, each as the registry's
+-- exact field defines it, with its age in months and an alignment status (alignment step AL3b, failure modes 587 to 596,
 -- plans/alignment_20261008/failure_modes_al3b.md).
 {{ config(materialized='table') }}
 
@@ -334,16 +334,18 @@ owner_latest as (
 ),
 
 owner_flags as (
-    -- Qualifying ownership roles only (direct, indirect and partnership interests) [592].
+    -- Qualifying ownership roles only (direct, indirect and partnership interests) [592]. A parent is an organization with a direct or indirect interest.
     select
         owner_latest.spine_key,
+        owner_latest.member_sha256,
         owner_latest.period_start,
         owner_latest.period_end,
         owner_rows.enrollment_id,
         owner_rows.associate_id_owner,
         owner_rows.flags_published,
         owner_rows.role_code in ('34', '35', '38', '39') and owner_rows.private_equity_company_owner as is_private_equity,
-        owner_rows.role_code in ('34', '35', '38', '39') and owner_rows.reit_owner as is_reit
+        owner_rows.role_code in ('34', '35', '38', '39') and owner_rows.reit_owner as is_reit,
+        coalesce(owner_rows.type_owner = 'O' and owner_rows.role_code in ('34', '35'), false) as is_parent
     from owner_latest
     inner join {{ ref('fct_hospital_owner_release') }} as owner_rows on owner_latest.member_sha256 = owner_rows.member_sha256
     inner join enrollment_ccns
@@ -395,6 +397,57 @@ owners as (
         measure_control,
         period_start,
         period_end
+),
+
+parent_reach as (
+    -- The hospitals that each parent organization has in one owner release, through the enrollments of the same month.
+    select
+        owner_rows.member_sha256,
+        owner_rows.associate_id_owner,
+        count(distinct enrollment_ccns.ccn) as hospitals
+    from {{ ref('fct_hospital_owner_release') }} as owner_rows
+    inner join {{ ref('ownership_release_periods') }} as periods on owner_rows.member_sha256 = periods.member_sha256
+    inner join enrollment_ccns
+        on
+            owner_rows.enrollment_id = enrollment_ccns.enrollment_id
+            and periods.period_end = enrollment_ccns.period_end
+    where
+        owner_rows.type_owner = 'O'
+        and owner_rows.role_code in ('34', '35')
+        and owner_rows.associate_id_owner is not null
+    group by
+        owner_rows.member_sha256,
+        owner_rows.associate_id_owner
+),
+
+owner_systems as (
+    -- C060.03: the hospitals of the hospital's largest parent. A listed hospital without a parent has size 1 (owner decision, 9 Nov 2026); a parent without
+    -- an ID leaves the size missing, because its hospitals cannot be counted.
+    select
+        owner_flags.spine_key,
+        controls.measure_control,
+        owner_flags.period_start,
+        owner_flags.period_end,
+        'ownership' as measure_source,
+        0 as skipped_count,
+        false as is_conflict,
+        null::varchar as value_text,
+        case
+            when not bool_or(owner_flags.is_parent and owner_flags.associate_id_owner is null) then coalesce(max(parent_reach.hospitals), 1)
+        end::double as value_number,
+        count(*) as unit_count
+    from owner_flags
+    inner join controls on controls.measure_control = 'C060.03'
+    left join parent_reach
+        on
+            owner_flags.is_parent
+            and owner_flags.member_sha256 = parent_reach.member_sha256
+            and owner_flags.associate_id_owner = parent_reach.associate_id_owner
+    group by
+        owner_flags.spine_key,
+        controls.measure_control,
+        owner_flags.period_start,
+        owner_flags.period_end
 ),
 
 chow_parties as (
@@ -546,6 +599,19 @@ chosen as (
         unit_count,
         skipped_count,
         is_conflict
+    from owner_systems
+    union all
+    select
+        spine_key,
+        measure_source,
+        measure_control,
+        period_start,
+        period_end,
+        value_text,
+        value_number,
+        unit_count,
+        skipped_count,
+        is_conflict
     from chow
 ),
 
@@ -616,7 +682,8 @@ base as (
 ),
 
 derived_fields as (
-    -- The computed fields of the reviewed lists (dbt/seeds/features/derived_fields.csv, written by the feature schema generator): the any-event flag of C069.
+    -- The computed fields of the reviewed lists (dbt/seeds/features/derived_fields.csv, written by the feature schema generator): the any-event flag of C069
+    -- and the natural log and the member flag of the system size (C060.03).
     select
         measure_source,
         measure_control,
@@ -628,7 +695,8 @@ derived_fields as (
 ),
 
 derived as (
-    -- The any-event flag is 1 when the count of C069 is above 0, else 0, and missing when the count is missing. The row keeps the parent's period and status.
+    -- The any-event flag is 1 when the count of C069 is above 0, else 0, and the member flag is 1 when the system size is above 1, else 0. Each field is
+    -- missing when the value is missing. The row keeps the parent's period and status.
     select
         base.spine_key,
         base.ccn,
@@ -647,7 +715,12 @@ derived as (
         base.is_connecticut,
         base.is_maryland,
         null::varchar as value_text,
-        case when base.value_number is not null then case when base.value_number > 0 then 1.0 else 0.0 end end as value_number,
+        case
+            when base.value_number is null then null
+            when derived_fields.field = 'owner_system_size_log' then ln(base.value_number)
+            when derived_fields.field = 'is_system_member' then case when base.value_number > 1 then 1.0 else 0.0 end
+            when derived_fields.field = 'any_event' then case when base.value_number > 0 then 1.0 else 0.0 end
+        end as value_number,
         base.age_months,
         base.alignment_status,
         base.alignment_key || ':' || derived_fields.field as alignment_key

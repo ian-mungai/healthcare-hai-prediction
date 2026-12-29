@@ -3,6 +3,10 @@
 Once the base is published and its acceptance checks passed, the DAG starts the six model feature DAGs, one trigger task each, behind the gate only. A trigger
 does not wait for its DAG, so one model's failure stops only that model's DAG. Each model's DAG run derives from the base run and the model, so a second
 trigger for the same base run names the runs that already exist and starts nothing new.
+
+Publish gold first, then the features base. A control that is new in the code has its rows in the control bridge only after gold was published with that code.
+The build refuses older gold before it builds a model and names this order. A model's build refuses a base run of another feature schema the same way, so
+after a schema change build the base before any model features.
 """
 
 from __future__ import annotations

@@ -14,7 +14,7 @@ from typing import Any
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
 
-from scripts.model_code import NON_PREDICTOR_CONTROLS
+from scripts.model_code import HELD_CONTROLS, NON_PREDICTOR_CONTROLS
 from scripts.process import TimeoutExpired, run_command
 from scripts.training import targets
 
@@ -208,6 +208,14 @@ def _non_predictors(listed: set[str], closed: dict[str, str]) -> None:
         raise GuardError(f"NON_PREDICTOR_CONTROLS: stale entry {control}. No feature list holds it, or its review decision allows a predictor. Remove it.")
 
 
+def _held(published: set[str], holds: dict[str, str]) -> None:
+    """Check that HELD_CONTROLS names every control on hold that has a published column, and no control that is not on hold."""
+    for control in sorted((published & set(holds)) - HELD_CONTROLS):
+        raise GuardError(f"{control} is on hold and has a published column. Name it in HELD_CONTROLS of scripts/model_code.py, so that no model file uses it.")
+    for control in sorted(HELD_CONTROLS - set(holds)):
+        raise GuardError(f"HELD_CONTROLS: stale entry {control}. No gold control bridge holds it. Remove it.")
+
+
 def _labels(schema: dict[str, Any], lists: dict[str, list[dict[str, str]]]) -> None:
     for target in lists["target_candidates"]:
         number = target["hai_type"].split("_")[1]
@@ -266,6 +274,7 @@ def check(root: Path = ROOT, *, feature_schema: Path | None = None, git_commit: 
         if slot != "rq4_reduced" and not set(documents["models"]["slots"][slot]["forced_references"]).issubset(document["references"]):
             raise GuardError(f"{slot}: a forced covariate is missing from the feature list")
     _non_predictors(listed, closed)
+    _held({_control(column) for _, column in columns.values()}, holds)
     _redundant(documents["redundant_features"], columns, servable)
     file_hashes = {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in sorted(paths.items())}
     config_hashes = {name: value for name, value in file_hashes.items() if name not in ("bundle", "model_contract")}

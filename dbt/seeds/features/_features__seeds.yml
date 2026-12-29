@@ -555,7 +555,8 @@ seeds:
   - name: frozen_hospital_controls
     description: >
       The 98 source, control and field rows the hospital alignment carried at e918ed7: cost_report_measures (30), impact_measures (12), mup_measures
-      (50) and occmix_measures (6), with each rule and column. The rules are the retired ones, except that seven yearly cost report amounts are now
+      (50) and occmix_measures (6), with each rule and column, and the two procedure volumes C087.01 and C087.02 added later (mup_measures rows 51 and
+      52). The rules are the retired ones, except that seven yearly cost report amounts are now
       scaled to 365 days. int_spine_hospital_measures must carry exactly these rows and the formula recipes must give these rules and columns.
     config:
       column_types:
@@ -578,21 +579,22 @@ seeds:
       - name: rule
         description: >
           The rule of the control (value, code, ratio, per_day, per_year, ratio_per_year, ratio_per_day_denominator, ratio_per_year_per_day_denominator,
-          drg_share or hold); empty for occupational mix.
+          drg_share, drg_sum or hold); empty for occupational mix.
       - name: value_column
         description: The retired numerator column or field; empty when there is none.
       - name: denominator_column
         description: The retired denominator column or field; empty when there is none.
       - name: drg_codes
-        description: The DRG codes of a drg_share control, separated by spaces; empty otherwise.
+        description: The DRG codes of a drg_share or drg_sum control, separated by spaces; empty otherwise.
       - name: retired_seed
         description: The retired seed the row comes from.
       - name: retired_row
-        description: The data row number in that seed at e918ed7, counted from 1.
+        description: The data row number in that seed at e918ed7, counted from 1; a control added later has the next number.
 
   - name: frozen_operations_controls
     description: >
-      The 52 operations controls of the retired seeds hhs_onc_measures (47) and ownership_measures (5) at e918ed7. The closed HHS mappings C001 and C040
+      The 52 operations controls of the retired seeds hhs_onc_measures (47) and ownership_measures (5) at e918ed7 and the ownership system size C060.03
+      added later (ownership_measures row 6). The closed HHS mappings C001 and C040
       have no field and are not carried (lead decision, design.md step 1 of the feature phase): is_carried is false for them.
       int_spine_operations_measures must carry exactly the carried rows.
     config:
@@ -618,7 +620,7 @@ seeds:
       - name: retired_seed
         description: The retired seed the row comes from.
       - name: retired_row
-        description: The data row number in that seed at e918ed7, counted from 1.
+        description: The data row number in that seed at e918ed7, counted from 1; a control added later has the next number.
 
   - name: frozen_hai_outcome_controls
     description: >
@@ -646,7 +648,8 @@ seeds:
 
   - name: frozen_registry_controls
     description: >
-      Every registry control of the 15 retired registry-map seeds at e918ed7 (432), with the seeds that listed it. The gold control bridge and the
+      Every registry control of the 15 retired registry-map seeds at e918ed7 (432), with the seeds that listed it, and the sub-controls C060.03, C087.01
+      and C087.02 added later. The gold control bridge and the
       formula recipes together must hold exactly the carried ones. C288.payment_adjustment has no measure and is not carried (lead decision,
       design.md step 1 of the feature phase): is_carried is false for it.
     config:

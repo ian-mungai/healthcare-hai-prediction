@@ -10,4 +10,6 @@ hospital,cost_report,C045,value,value_change,change
 hospital,cost_report,C054,value,value_change,change
 hospital,cost_report,C057,value,value_log,log
 hospital,occupational_mix,C030,rnhr,rnhr_change,change
+operations,ownership,C060.03,,is_system_member,computed
+operations,ownership,C060.03,,owner_system_size_log,computed
 operations,ownership,C069,,any_event,computed

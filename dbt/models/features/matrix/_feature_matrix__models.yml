@@ -488,6 +488,12 @@ models:
       - name: c087__tot_dschrgs__number
         data_type: double
         description: "Control C087, source medicare_inpatient, field tot_dschrgs: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
+      - name: c087_01__tot_dschrgs__number
+        data_type: double
+        description: "Control C087.01, source medicare_inpatient, field tot_dschrgs: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none. The value is the sum of the published discharges of the control's diagnosis-related groups (DRGs). It is a lower bound: a DRG with fewer than 11 discharges has no published row and is not in the sum. Null also when none of the DRGs has a published row."
+      - name: c087_02__tot_dschrgs__number
+        data_type: double
+        description: "Control C087.02, source medicare_inpatient, field tot_dschrgs: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none. The value is the sum of the published discharges of the control's diagnosis-related groups (DRGs). It is a lower bound: a DRG with fewer than 11 discharges has no published row and is not in the sum. Null also when none of the DRGs has a published row."
       - name: c088__tot_cvrd_days__number
         data_type: double
         description: "Control C088, source medicare_inpatient, field tot_cvrd_days: value_number of the latest period that ends before the window start (int_spine_hospital_measures); null when there is none."
@@ -754,6 +760,15 @@ models:
       - name: c074__value__category
         data_type: varchar
         description: "Control C074, source onc, field value: value_text of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
+      - name: c060_03__is_system_member__number
+        data_type: double
+        description: "Control C060.03, source ownership, field is_system_member: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none.Field is_system_member of the control, computed by the long model from other fields of the same control and period; null when an input is missing."
+      - name: c060_03__owner_system_size_log__number
+        data_type: double
+        description: "Control C060.03, source ownership, field owner_system_size_log: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none.Field owner_system_size_log of the control, computed by the long model from other fields of the same control and period; null when an input is missing."
+      - name: c060_03__value__number
+        data_type: double
+        description: "Control C060.03, source ownership, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."
       - name: c067__value__number
         data_type: double
         description: "Control C067, source ownership, field value: value_number of the latest period that ends before the window start (int_spine_operations_measures); null when there is none."

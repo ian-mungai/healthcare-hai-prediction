@@ -172,6 +172,25 @@ UNPUBLISHED: dict[tuple[str, str, str, str], tuple[str | None, float | None, str
     ("990021:2023", "medicare_inpatient", "C117", "tot_dschrgs"): (None, None, GROUPS, date(2022, 12, 31)),
     ("990022:2022", "medicare_inpatient", "C117", "tot_dschrgs"): (None, 0.25, None, date(2021, 12, 31)),
     ("990022:2024", "medicare_inpatient", "C117", "tot_dschrgs"): (None, 0.25, None, date(2021, 12, 31)),
+    # The colon (C087.01) and hysterectomy (C087.02) volumes: the sum of the published rows of the latest data year with a DRG file. No row, or a hospital that
+    # the year does not list, gives no value: neither 0 nor the volume of an older year.
+    ("990021:2022", "medicare_inpatient", "C087.01", "tot_dschrgs"): (None, 26.0, None, date(2021, 12, 31)),
+    ("990021:2023", "medicare_inpatient", "C087.01", "tot_dschrgs"): (None, 70.0, None, date(2022, 12, 31)),
+    ("990021:2024", "medicare_inpatient", "C087.01", "tot_dschrgs"): (None, 70.0, None, date(2022, 12, 31)),
+    ("990022:2022", "medicare_inpatient", "C087.01", "tot_dschrgs"): (None, None, GROUPS, date(2021, 12, 31)),
+    ("990021:2022", "medicare_inpatient", "C087.02", "tot_dschrgs"): (None, None, GROUPS, date(2021, 12, 31)),
+    ("990021:2023", "medicare_inpatient", "C087.02", "tot_dschrgs"): (None, 21.0, None, date(2022, 12, 31)),
+    ("990022:2022", "medicare_inpatient", "C087.02", "tot_dschrgs"): (None, 30.0, None, date(2021, 12, 31)),
+    ("990022:2023", "medicare_inpatient", "C087.02", "tot_dschrgs"): (None, None, GROUPS, date(2022, 12, 31)),
+    ("990022:2024", "medicare_inpatient", "C087.02", "tot_dschrgs"): (None, None, GROUPS, date(2022, 12, 31)),
+    # 990025 has published rows of 2022 and no provider summary; 990007 has rows of 2016 and 2017, and no hospital has a summary of 2017.
+    ("990025:2022", "medicare_inpatient", "C087.01", "tot_dschrgs"): (None, None, GROUPS, date(2021, 12, 31)),
+    ("990025:2023", "medicare_inpatient", "C087.01", "tot_dschrgs"): (None, 25.0, None, date(2022, 12, 31)),
+    ("990025:2023", "medicare_inpatient", "C087.02", "tot_dschrgs"): (None, 16.0, None, date(2022, 12, 31)),
+    ("990025:2024", "medicare_inpatient", "C087.01", "tot_dschrgs"): (None, 25.0, None, date(2022, 12, 31)),
+    ("990007:2018", "medicare_inpatient", "C087.01", "tot_dschrgs"): (None, 18.0, None, date(2017, 12, 31)),
+    ("990007:2018", "medicare_inpatient", "C087.02", "tot_dschrgs"): (None, None, GROUPS, date(2017, 12, 31)),
+    ("990007:2019", "medicare_inpatient", "C087.01", "tot_dschrgs"): (None, 18.0, None, date(2017, 12, 31)),
     ("990021:2022", "medicare_inpatient", "C077", "bene_avg_age"): (None, None, HIDDEN, date(2021, 12, 31)),
     ("990021:2023", "medicare_inpatient", "C077", "bene_avg_age"): (None, 72.0, None, date(2022, 12, 31)),
     ("990021:2022", "medicare_inpatient", "C083", "bene_dual_cnt"): (None, None, HIDDEN, date(2021, 12, 31)),
@@ -195,7 +214,7 @@ UNPUBLISHED: dict[tuple[str, str, str, str], tuple[str | None, float | None, str
 }
 UNPUBLISHED_SQL = (
     "select spine_key, measure_source, measure_control, field, value_code, value_number, value_note, period_end, alignment_status "
-    "from int_spine_hospital_measures where ccn in ('990021', '990022')"
+    "from int_spine_hospital_measures where ccn in ('990007', '990021', '990022', '990025')"
 )
 WONDER_SQL = (
     "select spine_key, max(value_number) filter (where field = 'deaths'), max(value_text) filter (where field = 'deaths_token'), min(period_end), "
@@ -214,6 +233,20 @@ OWNERS = {
     ("C067", "990024:2024"): ("Y", None),
     ("C068", "990024:2024"): ("not_reported", 0.0),
 }
+# The system size (C060.03) by spine key: (hospitals that the largest parent reaches, its natural log, member flag). 990026 has no owner of role 34 or 35 in
+# November 2022, 990024 has one without an ID and 990021, 990023 and 990025 have no release before the start of the window named here.
+SYSTEM_SIZES: dict[str, tuple[float | None, float | None, float | None]] = {
+    "990021:2023": (1.0, 0.0, 0.0),
+    "990026:2023": (1.0, 0.0, 0.0),
+    "990023:2024": (1.0, 0.0, 0.0),
+    "990025:2024": (2.0, math.log(2), 1.0),
+    "990026:2024": (2.0, math.log(2), 1.0),
+    "990024:2024": (None, None, None),
+    "990021:2022": (None, None, None),
+    "990023:2023": (None, None, None),
+    "990025:2023": (None, None, None),
+}
+SYSTEM_COLUMNS = ("c060_03__value__number", "c060_03__owner_system_size_log__number", "c060_03__is_system_member__number")
 # Certified products (ONC) by control and spine key: (text, count). One of the two products of 990022 names no developer, product or certification ID.
 PRODUCTS = {
     ("C071", "990022:2022"): ("Y", None),
@@ -231,6 +264,7 @@ COUNTY_VALUE_SQL = (
     "select spine_key, value_number, period_end, alignment_status, value_text from {table} where measure_source = ? and measure_control = ? and field = ?"
 )
 OWNER_SQL = "select measure_control, spine_key, value_text, value_number from int_spine_operations_measures where measure_source in ('onc', 'ownership')"
+OPERATIONS_COLUMNS_SQL = "select column_name from information_schema.columns where table_name = 'feature_matrix_operations'"
 WINDOW_SQL = (
     "select spine_key, or_per_100_beds, log_bed_count, ownership_class, cmi_cases_log, cmi_change, rn_per_bed "
     "from feature_matrix_hospital_window where spine_key like '9900%'"
@@ -383,6 +417,25 @@ def context_cases(report: Any, connection: Any) -> None:
         not wrong,
         wrong=wrong,
     )
+    present = {row[0] for row in connection.execute(OPERATIONS_COLUMNS_SQL).fetchall()}
+    sizes = {}
+    if set(SYSTEM_COLUMNS) <= present:
+        sizes = {
+            row[0]: row[1:] for row in connection.execute(WIDE_SQL.format(columns=", ".join(SYSTEM_COLUMNS), table="feature_matrix_operations")).fetchall()
+        }
+    wrong = {
+        key: str(sizes.get(key))
+        for key, wanted in SYSTEM_SIZES.items()
+        if not all(same(got, want, name) for got, want, name in zip(sizes.get(key, (-1.0,) * 3), wanted, SYSTEM_COLUMNS, strict=True))
+    }
+    report.case(
+        "E01",
+        "CX7",
+        "the system size counts the hospitals of the largest organization with role 34 or 35 in the latest owner release before the start: 1 without such an "
+        "owner, no value without a release or when such an owner has no ID",
+        not wrong,
+        wrong=wrong,
+    )
     wrong = {" ".join(key): str(owners.get(key)) for key, wanted in PRODUCTS.items() if owners.get(key) != wanted}
     report.case("E01", "CX6", "a period with a product that names no developer or ID has no list and no count of them", not wrong, wrong=wrong)
 
@@ -391,7 +444,11 @@ def unpublished_cases(report: Any, connection: Any) -> None:
     """The latest period before the start wins with or without a value, in the hospital measures and in WONDER; the reason stands beside the missing value."""
     found = {tuple(row[:4]): tuple(row[4:]) for row in connection.execute(UNPUBLISHED_SQL).fetchall()}
     for source, tag, name in (
-        ("medicare_inpatient", "HV1", "a hidden Medicare inpatient value and a sepsis share without all its case groups"),
+        (
+            "medicare_inpatient",
+            "HV1",
+            "a hidden Medicare inpatient value, a sepsis share without all its case groups and a volume without a published row or without a provider summary",
+        ),
         ("ipps_impact", "HV2", "a dot or a blank in the latest impact file"),
         ("cost_report", "HV3", "a blank in the latest cost report, also of a yearly amount, and a yearly amount without days"),
         ("occupational_mix", "HV4", "the latest survey without hours; a copy with hours comes before a copy without"),

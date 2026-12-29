@@ -189,6 +189,13 @@ NO_PREDICTOR_NAMES = {
     "kept_references": ("feature_matrix_hospital:c118__none__number",),
     "kept_columns": ("l005__value__number",),
 }
+# A reference or a column of controls whose review is open, in the name form of a control and of a sub-control.
+HELD_NAMES = {
+    "references": ("feature_matrix_hospital:c087_01__tot_dschrgs__number", "feature_matrix_hospital:c109__bene_cc_bh_depress_v1_pct__number"),
+    "columns": ("c087_02__tot_dschrgs__number",),
+    "kept_references": ("feature_matrix_operations:c060_03__value__number", "feature_matrix_operations:c060_03__owner_system_size_log__number"),
+    "kept_columns": ("c060_03__is_system_member__number",),
+}
 
 
 def too_large() -> Build:
@@ -280,6 +287,12 @@ def entries() -> list[Entry]:
             for key, names in NO_PREDICTOR_NAMES.items()
             for name in names
         ),
+        *(
+            Entry(f"feature_list_with_the_{key.removesuffix('s')}_{name.replace(':', '_')}_on_hold", f, edited(partial(in_list, key, name)), "feature_list")
+            for key, names in HELD_NAMES.items()
+            for name in names
+        ),
+        Entry("feature_list_with_the_parent_of_a_control_on_hold", f, edited(partial(in_list, "kept_columns", "c087__tot_dschrgs__number")), ""),
         Entry("feature_list_with_a_column_that_only_starts_like_no_predictor", f, edited(partial(in_list, "kept_columns", "c0430__value__number")), ""),
         Entry("feature_list_with_one_kept_list_only", f, edited(kept_one), "feature_list"),
         Entry("feature_list_with_kept_lists_of_unequal_length", f, edited(kept_unequal), "feature_list"),

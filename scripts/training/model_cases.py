@@ -651,10 +651,11 @@ KEY_OUTCOMES: dict[str, str] = {
     "drift columns dict without a kept list": "refused artifact_invalid 2",
     "drift columns not_text without a kept list": "refused artifact_invalid 2",
     "drift columns empty_name without a kept list": "refused artifact_invalid 2",
-    "drift kept_columns absent": "monitors every column",
+    "drift kept_columns absent": "refused artifact_invalid 2",
     "drift kept_columns empty": "refused no_features 4",
     "drift kept_columns text": "refused artifact_invalid 2",
-    "drift kept_columns null": "monitors every column",
+    "drift kept_columns null": "refused artifact_invalid 2",
+    "drift both kept lists absent": "monitors every column",
     "drift kept_columns number": "refused artifact_invalid 2",
     "drift kept_columns dict": "refused artifact_invalid 2",
     "drift kept_columns not_text": "refused artifact_invalid 2",
@@ -5546,7 +5547,8 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
         and made absent, empty, null, a number, a text, a dict, or a list with a non-text or an empty name. Drift's kept list also gets a repeat and an unknown
         column, and drift's columns are also damaged with no kept list, where the kept list cannot mask the damage. Each reader's outcome is the one in
         ``KEY_OUTCOMES``; the rows in ``KEY_LIMITS`` are serving's accepted-but-wrong behavior, listed so that they cannot change unseen. An absent key never
-        serves: serving and promotion refuse it, drift refuses an absent ``columns`` and reads an absent kept list as none."""
+        serves: serving and promotion refuse it, and drift refuses an absent ``columns`` and one kept list without the other. An older list without
+        both kept lists is monitored on every column."""
         from scripts.training import bundle
 
         changed, _, _ = kept_scenario("m1")
@@ -5590,6 +5592,7 @@ def scenarios() -> list[tuple[str, Callable[[], None]]]:
                     label = f"drift {key} {kind}"
                     found[label] = drift_outcome(damaged_list(document, key, kind), fresh(label))
             legacy = {key: value for key, value in document.items() if not key.startswith("kept_")}
+            found["drift both kept lists absent"] = drift_outcome(legacy, fresh("drift both kept lists absent"))
             for kind in shared:
                 label = f"drift columns {kind} without a kept list"
                 found[label] = drift_outcome(damaged_list(legacy, "columns", kind), fresh(label))

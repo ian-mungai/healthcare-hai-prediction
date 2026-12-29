@@ -74,6 +74,50 @@ ZERO_COUNT = 'select count(*) from feature_matrix_county_measures where "{column
 # The yearly salaries by staff of a 92-day report, 4600000 * 365 / (92 * 300): a double that needs 17 significant digits.
 EXACT = 60833.333333333336
 PARQUET_VALUE = "select c036__value__number from read_parquet('{file}') where spine_key = '990005:2022'"
+# The rows of gold that the version before the sub-controls C060.03, C087.01 and C087.02 did not publish: table, their number and the copy without them.
+OLDER_GOLD = (
+    (
+        "bridge_measure_control",
+        7,
+        "copy (select * from read_parquet('{file}') where measure_control not in ('C060.03', 'C087.01', 'C087.02')) to '{older}' (format parquet)",
+    ),
+    (
+        "dim_measure",
+        5,
+        "copy (select * from read_parquet('{file}') where not (fact = 'fct_medicare_inpatient_drg' and measure_key in ('329', '330', '331', '742', '743'))) "
+        "to '{older}' (format parquet)",
+    ),
+)
+# Gold without the bridge row of one sub-control whose name stays in a recipe: only the published bridge shows that it is missing.
+GOLD_WITHOUT_ONE = (
+    (
+        "bridge_measure_control",
+        3,
+        "copy (select * from read_parquet('{file}') where measure_control <> 'C087.01') to '{older}' (format parquet)",
+    ),
+)
+SUB_CONTROLS = ("C060.03", "C087.01", "C087.02")
+BRIDGE_TEST = "assert_bridge_measure_control_holds_seeds"
+BRIDGE_ROWS = 'select rowid, measure_control, source_seed from "full".main.bridge_measure_control order by rowid'
+DELETE_ROW = "delete from edited.main.bridge_measure_control where rowid = ?"
+DELETE_CONTROL = "delete from edited.main.bridge_measure_control where measure_control = ?"
+EDITED_TABLES = ("bridge_measure_control", "dim_measure")
+COPY_TABLE = 'create table edited.main.{table} as select * from "full".main.{table} order by rowid'
+DELETE_MEASURE = "delete from edited.main.dim_measure where measure_sk = ?"
+ONE_ROW = (
+    "select b.measure_sk, b.source_seed, b.measure_control from edited.main.bridge_measure_control as b "
+    "where coalesce(b.vintage_start, '') = ? and coalesce(b.vintage_end, '') = '' "
+    "and 1 = (select count(*) from edited.main.bridge_measure_control as o where o.measure_sk = b.measure_sk) order by b.rowid limit 1"
+)
+ADD_EDITION = (
+    "insert into edited.main.dim_measure select * replace (? as measure_sk, ? as edition_start, ? as edition_end) "
+    "from edited.main.dim_measure where measure_sk = ?"
+)
+ADD_BRIDGE_ROW = (
+    "insert into edited.main.bridge_measure_control select * replace (? as measure_sk) from edited.main.bridge_measure_control where measure_sk = ?"
+)
+DELETE_BRIDGE_MEASURE = "delete from edited.main.bridge_measure_control where measure_sk = ?"
+PARQUET_ROWS = "select count(*) from read_parquet('{file}')"
 PARQUET_SCHEMA = "select name, logical_type from parquet_schema('{file}')"
 
 
@@ -133,10 +177,12 @@ def scratch_root(folder: Path) -> Path:
 
 
 class FakeSpark:
-    """The few Spark calls the pin makes, answered from lists: the committed runs and the snapshots the catalog holds."""
+    """The few Spark calls the pin makes, answered from lists: the committed runs and the snapshots the catalog holds. ``schemas`` holds the feature schema
+    digests of the build inputs table by snapshot."""
 
-    def __init__(self, runs: list[tuple[Any, ...]], snapshots: set[int], tables: bool = True) -> None:
+    def __init__(self, runs: list[tuple[Any, ...]], snapshots: set[int], tables: bool = True, schemas: dict[int, list[Any]] | None = None) -> None:
         self.runs, self.snapshots, self.tables = runs, snapshots, tables
+        self.schemas = schemas or {}
         self.catalog = self
 
     def tableExists(self, name: str) -> bool:
@@ -156,6 +202,8 @@ class FakeSpark:
         if ".snapshots WHERE snapshot_id =" in text:
             snapshot = int(text.rsplit("=", 1)[1])
             return Frame([(snapshot,)] if snapshot in self.snapshots else [])
+        if "feature_build_inputs version as of" in text:
+            return Frame([(digest,) for digest in self.schemas[int(text.rsplit(" ", 1)[1])]])
         if "ORDER BY committed_at DESC" in text:
             return Frame(self.runs[-1:])
         return Frame(list(self.runs))
@@ -271,7 +319,7 @@ BASE_RUN, BASE_RUN_2, MODEL_RUN = "features_elastic_net_0000b001", "features_000
 
 
 def base_pin_cases(report: Report) -> None:
-    """B01 to B10: a model set pins the domain matrices of the newest committed base run once, refuses every other base run, and records the base run."""
+    """B01 to B13: a model set pins the domain matrices of the newest committed base run once, refuses every other base run, and records the base run."""
     feature_sets: Any = importlib.import_module("scripts.features.feature_sets")
     plan = features_publish.publish_plan("publish_fixture")
     schema = schema_module.load_schema()
@@ -400,6 +448,31 @@ def base_pin_cases(report: Report) -> None:
             "a publish refuses a base row that was rewritten or removed after the pin and accepts rows that other runs appended",
             all(outcomes.values()),
             outcomes=outcomes,
+        )
+        inputs = 1000 + names.index("feature_build_inputs")
+        moved = base("features_0000b003")
+        read = partial(getattr(features_input, "base_schema_sha256", lambda *_: ""), pins=record)
+
+        def with_schemas(*digests: Any, runs: list[tuple[Any, ...]] | None = None) -> gold_publish.Context:
+            return context(FakeSpark(runs or rows, every, schemas={inputs: list(digests)}))
+
+        schemas = {
+            "the digest of the pinned base run, also after a newer base run": read(with_schemas("d" * 64, runs=[*rows, moved])) == "d" * 64,
+            "no inputs row": refuses(lambda: read(with_schemas()), BASE_RUN_2, "feature schema", "Build the features base with this code first"),
+            "two inputs rows": refuses(
+                lambda: read(with_schemas("d" * 64, "e" * 64)), BASE_RUN_2, "feature schema", "Build the features base with this code first"
+            ),
+            "a value that is no digest": refuses(
+                lambda: read(with_schemas(None)), BASE_RUN_2, "feature schema", "Build the features base with this code first"
+            ),
+            "the row of the base run gone": refuses(lambda: read(with_schemas("d" * 64, runs=rows[:1])), "holds 0 rows"),
+        }
+        report.case(
+            "B13",
+            "FS3",
+            "the extract reads the feature schema digest from the inputs table of the pinned base run and refuses an unclear one",
+            all(schemas.values()),
+            outcomes=schemas,
         )
 
 
@@ -1291,7 +1364,11 @@ PACKAGE_THREE_COLUMNS = {
     "feature_matrix_care_compare": {"c143__value_log__number": "value_log", "c141__value_ordinal__number": "value_ordinal"},
     "feature_matrix_county_measures": {"c198__rucc_code_ordinal__number": "rucc_code_ordinal"},
     "feature_matrix_county_context": {"c191__density_log__number": "density_log"},
-    "feature_matrix_operations": {"c069__any_event__number": "any_event"},
+    "feature_matrix_operations": {
+        "c069__any_event__number": "any_event",
+        "c060_03__owner_system_size_log__number": "owner_system_size_log",
+        "c060_03__is_system_member__number": "is_system_member",
+    },
 }
 DENSITY = {"family": "county_context", "source": "svi", "control": "C191", "field": "density_log", "reason": "planted"}
 
@@ -1337,6 +1414,16 @@ def register_coverage_cases(report: Report) -> None:
 def package_three_cases(report: Report, base: Path, schema: dict[str, Any]) -> None:
     """R9: the hospital-window and derived columns of package 3 (design 2.5, 2.6, 2.10, 2.11): their names, kinds and masks, the computed-field list, the
     generated seed that tells the long models which derived rows to write, and RNs per bed (an RN count of 0 is missing, owner decision of Nov 9 2026)."""
+    volumes = columns_of(schema, "feature_matrix_hospital")
+    described = {name: volumes.get(name, {}).get("description", "") for name in ("c087_01__tot_dschrgs__number", "c087_02__tot_dschrgs__number")}
+    report.case(
+        "R9",
+        "PV1",
+        "the description of each procedure volume says that it is the sum of the published rows and a lower bound",
+        all("sum of the published" in text and "lower bound" in text for text in described.values())
+        and "lower bound" not in volumes["c087__tot_dschrgs__number"]["description"],
+        descriptions=described,
+    )
     window = columns_of(schema, schema_module.WINDOW_TABLE)
     found = {
         name: (window[name]["type"], window[name]["mask"], window[name].get("source_group"))
@@ -2619,6 +2706,130 @@ def base_selection_case(report: Report, build: LocalBuild, base: Path, first: Pa
     )
 
 
+def older_gold_case(report: Report, build: LocalBuild, base: Path, first: Path) -> None:
+    """F17: gold published before the sub-controls C060.03, C087.01 and C087.02 lacks their seven bridge rows and five measure rows. The ordinary build
+    refuses it by name before it builds a model: without the refusal the build passes and the system size is empty for every hospital. F18: the same for
+    gold that lacks only the bridge rows of C087.01, which a recipe also names."""
+    refused_gold(report, "F17", "a build from gold that is older than the code", build, base / "run_older_gold", first, OLDER_GOLD)
+    refused_gold(report, "F18", "a build from gold without the bridge rows of one sub-control", build, base / "run_gold_without_one", first, GOLD_WITHOUT_ONE)
+
+
+def bridge_rows_case(report: Report, build: LocalBuild, base: Path, first: Path) -> None:
+    """F19: the SQL that the build ran on the published gold, on that gold with one bridge row removed at a time (every row of the 15 bridges), and with each
+    sub-control removed whole. Each removal is found and named, and the unchanged gold passes. F20: a measure that the published gold lacks, and a measure
+    split into two editions, whose bridge row is wanted once for each edition that overlaps its range."""
+    del build, base
+    duckdb: Any = importlib.import_module("duckdb")
+    compiled = first / f"features_work/bridge_check/target/compiled/hai/tests/{BRIDGE_TEST}.sql"
+    missed, seeds, unchanged, whole = [], set(), None, {}
+    measures: dict[str, bool] = {}
+    if compiled.is_file():
+        query = compiled.read_text()
+        connection = duckdb.connect()
+        try:
+            connection.execute(f"attach '{first / 'features_work/full.duckdb'}' as \"full\" (read_only)")
+            published = rows(connection, BRIDGE_ROWS)
+            unchanged = rows(connection, query)
+            connection.execute("attach ':memory:' as edited")
+            # The query reads the published bridge and measures from an edited copy and everything else from the build's own file.
+            for table in EDITED_TABLES:
+                query = query.replace(f'"full"."main"."{table}"', f"edited.main.{table}")
+                connection.execute(COPY_TABLE.format(table=table))
+
+            def without(delete: str, value: Any) -> set[tuple[str, str]]:
+                """The seed and control of each failure when the rows that ``delete`` names by ``value`` are gone."""
+                connection.execute("begin")
+                connection.execute(delete, [value])
+                found = {(row[0], row[1]) for row in rows(connection, query)}
+                connection.execute("rollback")
+                return found
+
+            for row_id, control, seed in published:
+                seeds.add(seed)
+                if without(DELETE_ROW, row_id) != {(seed, control)}:
+                    missed.append((seed, control))
+
+            def failures() -> set[tuple[str, str]]:
+                return {(row[0], row[1]) for row in rows(connection, query)}
+
+            for start, wanted in (("", ("first", "second")), ("2012", ("second",))):
+                measure, seed, control = rows(connection, ONE_ROW, [start])[0]
+                name = f"a row from {start or 'any year'}"
+                connection.execute("begin")
+                connection.execute(DELETE_MEASURE, [measure])
+                measures[f"{name}: the measure is absent"] = failures() == {(seed, control)}
+                connection.execute("rollback")
+                connection.execute("begin")
+                for edition, first_day, last_day in (("first", "2009-01-01", "2011-06-01"), ("second", "2013-01-01", "2020-01-01")):
+                    connection.execute(ADD_EDITION, [edition, first_day, last_day, measure])
+                connection.execute(DELETE_MEASURE, [measure])
+                measures[f"{name}: no edition has its row"] = failures() == {(seed, control)}
+                for edition in wanted:
+                    connection.execute(ADD_BRIDGE_ROW, [edition, measure])
+                connection.execute(DELETE_BRIDGE_MEASURE, [measure])
+                measures[f"{name}: each overlapping edition has its row"] = failures() == set()
+                connection.execute(DELETE_BRIDGE_MEASURE, ["second"])
+                measures[f"{name}: one overlapping edition lacks its row"] = failures() == {(seed, control)}
+                connection.execute("rollback")
+            whole = {control: {name for _, name in without(DELETE_CONTROL, control)} == {control} for control in SUB_CONTROLS}
+        finally:
+            connection.close()
+    report.case(
+        "F19",
+        "H3",
+        "each row of the 15 control bridges that the published gold lacks is found by its control, and so is each sub-control alone",
+        unchanged == [] and len(seeds) == 15 and not missed and whole == dict.fromkeys(SUB_CONTROLS, True),
+        seeds=len(seeds),
+        missed=missed[:10],
+        whole=whole,
+    )
+    report.case(
+        "F20",
+        "H3",
+        "a control bridge row is wanted on its published measure, once for each edition that overlaps its years",
+        len(measures) == 8 and all(measures.values()),
+        outcomes=measures,
+    )
+
+
+def refused_gold(report: Report, case: str, name: str, build: LocalBuild, folder: Path, first: Path, changes: tuple[tuple[str, int, str], ...]) -> None:
+    """Build from a copy of the first run's gold without the rows that ``changes`` leaves out, and expect the refusal that names the step to take."""
+    duckdb: Any = importlib.import_module("duckdb")
+    folder.mkdir()
+    shutil.copytree(first / "gold_input", folder / "gold_input")
+    shutil.copy2(first / "gold_pins.json", folder / "gold_pins.json")
+    manifest_path = folder / "gold_input/manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    dropped = {}
+    connection = duckdb.connect()
+    try:
+        for table, _, copy_sql in changes:
+            part = folder / f"gold_input/{table}/part-00000.parquet"
+            older = part.with_suffix(".older")
+            connection.execute(copy_sql.format(file=part, older=older))
+            dropped[table] = rows(connection, PARQUET_ROWS.format(file=part))[0][0] - rows(connection, PARQUET_ROWS.format(file=older))[0][0]
+            older.replace(part)
+            manifest["files"][f"{table}/part-00000.parquet"] = sha256(part)
+    finally:
+        connection.close()
+    manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+    done = build.build(folder, RUN)
+    results_path = folder / "features_work/build/target/run_results.json"
+    report.case(
+        case,
+        "H3",
+        f"{name} fails with the step to take, before it builds a model, and leaves no staging file",
+        dropped == {table: count for table, count, _ in changes}
+        and done.returncode == 1
+        and "Publish gold with this code first, then build the features" in done.stderr
+        and not results_path.exists()
+        and not (folder / "staging.duckdb").exists(),
+        exit=done.returncode,
+        dropped=dropped,
+        message=done.stderr.strip()[-400:],
+    )
+
+
 def source_date_cases(report: Report, connection: Any) -> None:
     """The label and the HHS values of hospital 990005's window 2022, which depend on a publication date and on the weeks of the prior year."""
     labels = rows(
@@ -2776,6 +2987,8 @@ def build_cases(report: Report, build: LocalBuild, base: Path) -> None:
     materialize_cases.run(report, first)
     task_environment_case(report, build, base, first)
     base_selection_case(report, build, base, first)
+    older_gold_case(report, build, base, first)
+    bridge_rows_case(report, build, base, first)
     from scripts.features.cost_report_domain_cases import built_domains
     from scripts.features.county_successor_cases import built_successors
     from scripts.features.delta_cases import built_support

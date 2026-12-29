@@ -10,7 +10,9 @@ published, and gold maintenance in that job keeps only the newest sets, so an ol
 A retry reads the same record and re-checks it. A model set pin also records the digest of the ``publish_runs`` row of the base run it chose
 (``feature_sets.base_row_digest``), and the candidates and commit steps of the publish refuse when that row changed or left the ledger.
 ``read`` exports exactly the pinned snapshots (``version as of``) to ``gold_input/`` with a manifest of file
-digests, in the shape of ``silver_input.extract``, which hardcodes the silver paths. Both run in the Spark image and record names, counts and hashes only.
+digests, in the shape of ``silver_input.extract``, which hardcodes the silver paths. The manifest of a base extract also names the feature schema that the base
+run recorded in its ``feature_build_inputs``, so the model set build can refuse a base run that other code built. Both
+run in the Spark image and record names, counts and hashes only.
 """
 
 from __future__ import annotations
@@ -39,6 +41,8 @@ BASE_INPUT_NAME = "base_input"
 NAMESPACES = {"publish_fixture": "gold_e2e", "real": "gold"}
 BASE_NAMESPACES = {"publish_fixture": "features_e2e", "real": "features"}
 SNAPSHOT_SQL = "select * from {table} version as of {snapshot}"
+BASE_SCHEMA_SQL = "select feature_schema_sha256 from {table} version as of {snapshot}"
+BASE_INPUTS_TABLE = "feature_build_inputs"  # the published table in which a base run records what it was built from
 MAX_SNAPSHOT = 9223372036854775807
 RUN_ID_DIGEST = re.compile(r"[0-9a-f]{64}")
 
@@ -181,6 +185,20 @@ def checked_tables(ctx: Context, row: Mapping[str, Any], tables: Sequence[str]) 
     return result
 
 
+def base_schema_sha256(ctx: Context, pins: Mapping[str, Any]) -> str:
+    """The digest of the feature schema that built the pinned base run, read from the build inputs that this run published, never from a newer run."""
+    rows, source = published_runs(ctx), pins["source_run_id"]
+    feature_sets.check_base_row(rows, pins)
+    row = next(entry for entry in rows if entry["run_id"] == source)
+    snapshot = checked_tables(ctx, row, [BASE_INPUTS_TABLE])[BASE_INPUTS_TABLE]
+    found = ctx.spark.sql(BASE_SCHEMA_SQL.format(table=ctx.fq(BASE_INPUTS_TABLE), snapshot=snapshot)).collect()
+    if len(found) != 1 or not RUN_ID_DIGEST.fullmatch(str(found[0][0])):
+        raise PublishError(
+            f"base run {source} does not record exactly one feature schema digest. Build the features base with this code first, then build the model sets"
+        )
+    return str(found[0][0])
+
+
 def extract(ctx: Context, folder: Path, expected_pin: str, base: bool = False) -> dict[str, Any]:
     """Read exactly the pinned snapshots (gold, or with ``base`` the domain matrices of the base run) and export each table to Parquet with a manifest."""
     pin_name, input_name, label = (BASE_PIN_NAME, BASE_INPUT_NAME, "base") if base else (PIN_NAME, INPUT_NAME, "gold")
@@ -218,6 +236,8 @@ def extract(ctx: Context, folder: Path, expected_pin: str, base: bool = False) -
         "snapshot_set": pins["snapshot_set"],
         "files": files,
     }
+    if base:
+        document["feature_schema_sha256"] = base_schema_sha256(ctx, pins)
     write_record(partial / "manifest.json", document)
     for member in partial.rglob("*"):
         if member.is_file():

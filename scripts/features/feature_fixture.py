@@ -243,15 +243,41 @@ CONTEXT_OWNERS: tuple[tuple[str, date, str, str, str | None, bool | None], ...] 
     ("6c9b207f1a3824f51e9c963df0c6b59574180bac09615c73369d6235de9f93ce", date(2023, 12, 1), "I990024", "990024", "O1", True),
     ("6c9b207f1a3824f51e9c963df0c6b59574180bac09615c73369d6235de9f93ce", date(2023, 12, 1), "I990024", "990024", None, True),
 )
+# Owner rows of the system size (C060.03), with the columns above and then the owner type and role: (release, month, enrollment, hospital, owner ID, private
+# equity, type, role). In December 2023 the organization O5 has role 34 in two enrollments of 990025 and role 35 in 990026, so it reaches two hospitals; O6 has
+# only the partnership role 38 in four, O7 is no organization and O8 reaches one. O5 reaches four in the older release of June 2023 and three in the one of
+# January 2024, after the start of the window 2024. In November 2022 the hospital 990026 has only an owner of role 43, which it shares with another.
+JUNE_2023 = ("4925a2143aece09c7aff573b8677db2a8ed9cd6eb500234f647310471afe7169", date(2023, 6, 1))
+DECEMBER_2023 = ("6c9b207f1a3824f51e9c963df0c6b59574180bac09615c73369d6235de9f93ce", date(2023, 12, 1))
+JANUARY_2024 = ("40c2725f4fcafa3039511b8c9fa2ac2ed02b36ba93aec67282c1a68030941a7f", date(2024, 1, 1))
+NOVEMBER_2022 = ("da87dcbeaf6da24660da5095e99f2fd726af2c88989e1f148ff37ee792146af9", date(2022, 11, 1))
+SYSTEM_OWNERS: tuple[tuple[str, date, str, str, str | None, bool | None, str, str], ...] = (
+    *((*NOVEMBER_2022, f"I{ccn}", ccn, "O6", None, "O", "43") for ccn in ("990026", "990091")),
+    *((*JUNE_2023, f"I{ccn}", ccn, "O5", False, "O", "34") for ccn in ("990025", "990026", "990091", "990092")),
+    (*DECEMBER_2023, "I990025", "990025", "O5", False, "O", "34"),
+    (*DECEMBER_2023, "I990025B", "990025", "O5", False, "O", "34"),
+    (*DECEMBER_2023, "I990026", "990026", "O5", False, "O", "35"),
+    *((*DECEMBER_2023, f"I{ccn}", ccn, "O6", False, "O", "38") for ccn in ("990025", "990026", "990091", "990092")),
+    *((*DECEMBER_2023, f"I{ccn}", ccn, "O7", False, "I", "34") for ccn in ("990025", "990026", "990091")),
+    (*DECEMBER_2023, "I990025", "990025", "O8", False, "O", "34"),
+    *((*JANUARY_2024, f"I{ccn}", ccn, "O5", False, "O", "34") for ccn in ("990025", "990026", "990091")),
+)
 # Medicare inpatient rows: (hospital, data year, average age, discharges, beneficiaries, dual beneficiaries, discharges by DRG). A DRG that is not named has
 # no row, as a cell under 11 discharges, and None is a row without a count. 990021 lacks the DRGs 870 and 872 in 2021 and the count of 870 in 2022; its average
-# age and its dual count are blank in 2021. 2023 has a provider file and no DRG file.
+# age and its dual count are blank in 2021. 2023 has a provider file and no DRG file. Of the colon codes 329 to 331, 990021 has all three in 2022 and lacks 330
+# in 2021; of the hysterectomy codes 742 and 743 it has none in 2021 and one without a count in 2022. 990022 has no row at all in the files of 2022.
 CONTEXT_INPATIENT: tuple[tuple[str, int, float | None, float, float, float | None, dict[str, float | None]], ...] = (
-    ("990021", 2020, 70.0, 400.0, 300.0, 30.0, {"870": 20.0, "871": 40.0, "872": 20.0}),
-    ("990021", 2021, None, 400.0, 300.0, None, {"871": 40.0}),
-    ("990021", 2022, 72.0, 400.0, 0.0, 30.0, {"870": None, "871": 40.0, "872": 20.0}),
-    ("990022", 2021, 71.0, 200.0, 100.0, 50.0, {"870": 11.0, "871": 28.0, "872": 11.0}),
+    ("990021", 2020, 70.0, 400.0, 300.0, 30.0, {"870": 20.0, "871": 40.0, "872": 20.0, "329": 20.0, "330": 30.0, "331": 12.0, "742": 15.0, "743": 25.0}),
+    ("990021", 2021, None, 400.0, 300.0, None, {"871": 40.0, "329": 12.0, "331": 14.0}),
+    ("990021", 2022, 72.0, 400.0, 0.0, 30.0, {"870": None, "871": 40.0, "872": 20.0, "329": 13.0, "330": 40.0, "331": 17.0, "742": None, "743": 21.0}),
+    ("990022", 2021, 71.0, 200.0, 100.0, 50.0, {"870": 11.0, "871": 28.0, "872": 11.0, "742": 11.0, "743": 19.0}),
     ("990022", 2023, 73.0, 200.0, 100.0, 50.0, {}),
+    ("990007", 2016, 70.0, 300.0, 200.0, 20.0, {"329": 30.0, "742": 12.0}),
+)
+# DRG rows without a provider summary (hospital, data year, discharges by DRG): 990025 has no summary in any year, and no hospital has one in 2017.
+CONTEXT_DRG_ONLY: tuple[tuple[str, int, dict[str, float | None]], ...] = (
+    ("990025", 2022, {"329": 14.0, "331": 11.0, "742": 16.0}),
+    ("990007", 2017, {"330": 18.0}),
 )
 # IPPS impact files: (rule fiscal year, field, published text). The file of 2021 marks the beds as missing with a dot and leaves the wage area blank.
 CONTEXT_IMPACT = (
@@ -720,7 +746,8 @@ def context_rows(rows: Rows) -> None:
             "value_number": 500.0,
         }
     )
-    for enrollment, ccn, month in sorted({(enrollment, ccn, month) for _, month, enrollment, ccn, _, _ in CONTEXT_OWNERS}):
+    owner_rows = [*((*row, "O", "34") for row in CONTEXT_OWNERS), *SYSTEM_OWNERS]
+    for enrollment, ccn, month in sorted({(enrollment, ccn, month) for _, month, enrollment, ccn, *_ in owner_rows}):
         rows["fct_enrollment_release"].append(
             {
                 "enrollment_id": enrollment,
@@ -730,14 +757,15 @@ def context_rows(rows: Rows) -> None:
                 "period_end": date(month.year, month.month, calendar.monthrange(month.year, month.month)[1]),
             }
         )
-    for number, (member, _, enrollment, _, owner, private_equity) in enumerate(CONTEXT_OWNERS):
+    for number, (member, _, enrollment, _, owner, private_equity, owner_type, role) in enumerate(owner_rows):
         rows["fct_hospital_owner_release"].append(
             {
                 "owner_row_key": f"owner-{number}",
                 "member_sha256": member,
                 "enrollment_id": enrollment,
                 "associate_id_owner": owner,
-                "role_code": "34",
+                "type_owner": owner_type,
+                "role_code": role,
                 "private_equity_company_owner": private_equity,
                 "reit_owner": None if private_equity is None else False,
                 "flags_published": private_equity is not None,
@@ -751,11 +779,12 @@ def context_rows(rows: Rows) -> None:
 
 def unpublished_rows(rows: Rows) -> None:
     """The gold rows whose latest period before a window hides or lacks its value: inpatient summaries, impact files, cost reports, surveys and WONDER."""
-    for ccn, year, age, discharges, people, dual, groups in CONTEXT_INPATIENT:
-        files = {"ccn": ccn, "data_year": year, "release_year": year + 2}
+    for ccn, year, age, discharges, people, dual, _ in CONTEXT_INPATIENT:
         rows["fct_medicare_inpatient_provider"].append(
             {
-                **files,
+                "ccn": ccn,
+                "data_year": year,
+                "release_year": year + 2,
                 "member_sha256": f"mup-{year}",
                 "provider_key": f"mup-{year}:{ccn}",
                 "bene_avg_age": age,
@@ -764,10 +793,10 @@ def unpublished_rows(rows: Rows) -> None:
                 "bene_dual_cnt": dual,
             }
         )
+    for ccn, year, groups in (*((row[0], row[1], row[6]) for row in CONTEXT_INPATIENT), *CONTEXT_DRG_ONLY):
+        files = {"ccn": ccn, "data_year": year, "release_year": year + 2, "member_sha256": f"drg-{year}"}
         for code, count in groups.items():
-            rows["fct_medicare_inpatient_drg"].append(
-                {**files, "member_sha256": f"drg-{year}", "drg_key": f"drg-{year}:{ccn}:{code}", "drg_cd": code, "tot_dschrgs": count}
-            )
+            rows["fct_medicare_inpatient_drg"].append({**files, "drg_key": f"drg-{year}:{ccn}:{code}", "drg_cd": code, "tot_dschrgs": count})
     for year, field, text in CONTEXT_IMPACT:
         rows["fct_ipps_impact_value"].append(
             {

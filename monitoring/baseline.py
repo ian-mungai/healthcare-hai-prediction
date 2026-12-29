@@ -6,7 +6,8 @@ writes the three inputs of ``monitoring.drift_check`` into ``DIR``: ``reference.
 matrix columns). The monitored columns are the ``kept_columns`` of the feature list, the features the fitted model uses, for a version that carries them. A
 version trained before they were recorded (``columns`` only) is monitored on every listed column, and the drift check leaves out one that has no reference
 value. Nothing is written when any step is refused, and a rerun writes the same bytes. The manifest is read and compared first: a Production model that trained
-on another feature schema has nothing to monitor, whatever the state of its feature list and its matrix.
+on another feature schema has nothing to monitor, whatever the state of its feature list and its matrix. The list then passes the shared rules of
+``scripts.model_code.check_feature_list`` before the matrix is loaded, so a column of a control that is on hold or is no predictor is never monitored.
 
 Only a read that was answered refuses a baseline: ``artifact_missing``, ``artifact_invalid``, ``manifest_invalid`` or ``baseline_unloadable`` says that the
 artifact or the matrix is absent or damaged. A manifest whose fields that the drift loop reads break the extract contract is ``manifest_invalid`` before
@@ -34,6 +35,7 @@ from typing import Any
 
 from monitoring import drift_config
 from monitoring.drift_check import HAI_TYPES, MANIFEST_RULES, CheckError, deadline, require_manifest
+from scripts import model_code
 from scripts.command_flags import Once
 from scripts.training import dvc_baseline, registry, run_tracking
 
@@ -140,6 +142,10 @@ def fetch(
             if not kept:
                 raise CheckError("no_features", f"the production model of run {run_id} kept no feature", NOTHING_TO_MONITOR)
             columns = kept
+        try:
+            model_code.check_feature_list(listing)
+        except model_code.DataRuleError as error:
+            raise CheckError("artifact_invalid", f"bundle/feature_list.json of run {run_id} breaks a rule: {error}") from None
         with reading(f"the training matrix of run {run_id}", "baseline_unloadable"):
             matrix = dvc_baseline.load(dvc_baseline.Run(store, run_id), project=project, deadlines=deadlines)
         out.mkdir(parents=True, exist_ok=True)

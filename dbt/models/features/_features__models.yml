@@ -1030,11 +1030,14 @@ models:
     description: >
       One row per Medicare inpatient provider summary and registry measure field of sources CMS-MUP-PROVIDER and
       CMS_MEDICARE_PROVIDER (family S08), by the Medicare inpatient recipe:
-      value, ratio (a null or zero denominator gives null) or drg_share (C117, the published discharges of DRG 870 to
+      value, ratio (a null or zero denominator gives null), drg_share (C117, the published discharges of DRG 870 to
       872 over the provider total in the same data year, from the year's one DRG file, which can be an earlier
-      release; null unless all three are published, because small cells are not). A value that is not published keeps
-      its row, and value_note names the reason. C084 has one row per race field; held and
-      closed controls give no rows (failure modes 356, 357 and 360 to 363). Staging a measure does not make it a
+      release; null unless all three are published, because small cells are not) or drg_sum (the procedure volumes C087.01,
+      DRG 329 to 331, and C087.02, DRG 742 and 743: the sum of the published rows of the same file, a lower bound when a row is
+      suppressed; null when no row is published, never 0). A drg_sum reads no provider summary: it has one row per hospital that a DRG file
+      lists and data year with a DRG file. A value that is not published keeps
+      its row, and value_note names the reason. C084 has one row per race field; controls
+      with the rule hold and closed controls give no rows (failure modes 356, 357 and 360 to 363). Staging a measure does not make it a
       predictor.
     meta:
       classification: Public
@@ -1047,10 +1050,10 @@ models:
         description: The hospital's CCN.
       - name: data_year
         data_type: integer
-        description: The data year of the provider summary.
+        description: The data year of the provider summary, or of the DRG file for a drg_sum.
       - name: release_year
         data_type: integer
-        description: The release year of the provider summary file.
+        description: The release year of the provider summary file, or of the DRG file for a drg_sum.
       - name: measure_control
         data_type: varchar
         description: The registry measure control ID.
@@ -1060,11 +1063,11 @@ models:
         description: The provider-summary field the recipe names as the value or numerator.
       - name: rule
         data_type: varchar
-        description: 'The recipe rule: value, ratio or drg_share.'
+        description: 'The recipe rule: value, ratio, drg_share or drg_sum.'
         data_tests:
           - accepted_values:
               arguments:
-                values: [drg_share, ratio, value]
+                values: [drg_share, drg_sum, ratio, value]
       - name: review_decision
         data_type: varchar
         description: The registry control's review decision, from dim_registry_control; null when the control has none.
@@ -1078,8 +1081,8 @@ models:
       - name: value_note
         data_type: varchar
         description: >
-          Why the row has no value: not_published (the value or numerator is blank), case_group_not_published (one of the listed DRGs has no
-          published count) or denominator_not_positive (the denominator is zero or missing); null when it has one.
+          Why the row has no value: not_published (the value or numerator is blank), case_group_not_published (one of the listed DRGs
+          of a drg_share, or every listed DRG of a drg_sum, has no published count) or denominator_not_positive (the denominator is zero or missing); null when it has one.
         data_tests:
           - accepted_values:
               arguments:
@@ -1389,7 +1392,8 @@ models:
       final stage), the data year or the survey. Values that disagree for one period are held; occupational-mix copies
       within 0.0001 count as one value, and numbers of cost reports are held against each other as exact fractions. Cost report
       amounts that add up over time are scaled to 365 days, also before they are divided by staff or beds (the per_year rules). A latest period without a value
-      gives no value and value_note names the reason; an older period never stands in for it. Age in months, no limit; no eligibility choice.
+      gives no value and value_note names the reason; an older period never stands in for it. A procedure volume (C087.01, C087.02) has a period in every data
+      year with a DRG file for each hospital that a DRG file lists, so it has no value when that year does not list the hospital. Age in months, no limit; no eligibility choice.
       Rows of the reviewed log and change fields (dbt/seeds/features/derived_fields.csv) sit beside them: a log is the natural log of the value (null when the value
       is not above 0); a change is the value of the chosen period minus that of the period before it (null when either is missing or the two period ends are more
       than 18 months apart).
@@ -1475,7 +1479,7 @@ models:
         data_type: varchar
         description: >
           Why the chosen period has no value: not_published (blank or marked as missing in the source), case_group_not_published (one of the
-          listed DRGs has no published count), denominator_not_positive (the denominator is zero, missing or not above the recipe's floor),
+          listed DRGs of a share, or every listed DRG of a procedure volume, has no published count), denominator_not_positive (the denominator is zero, missing or not above the recipe's floor),
           no_reporting_days (a cost report value by day or year without a number of days above 0) or out_of_domain (outside the recipe's domain or worked out
           from an impossible amount); null when it has a value, without a period and when its values disagree. A log or change row
           carries the note of its parent.
@@ -1508,7 +1512,9 @@ models:
       performance period ending before the start; no list and no count when a product of the period has no name or ID.
       Ownership: the latest owner release before the start through the CCN of the enrollment in the same month, private
       equity and REIT flags from ownership roles only (Y or not_reported, with the number of owners, null when the
-      release has no flag columns or such an owner has no ID). Change of
+      release has no flag columns or such an owner has no ID), and the system size (C060.03): the most hospitals that one
+      organization with a direct or indirect interest (roles 34 and 35) has in that release, 1 without such an organization, null when one has no ID,
+      with its natural log and its member flag. Change of
       ownership: events in the year before the start (C069), 0 when there is none inside the register (a true zero from the reviewed coverage start of the
       register, 2016-01-01, seed register_coverage, never the earliest event of the data) and missing before it, with its any-event flag, and months since the latest (C070).
     meta:
@@ -1539,14 +1545,14 @@ models:
         description: Registry control identifier.
       - name: field
         data_type: varchar
-        description: The field the matrix model pivots on beside the source and control; value for every control, any_event for the C069 any-event flag.
+        description: The field the matrix model pivots on beside the source and control; value for every control, any_event for the C069 any-event flag, owner_system_size_log and is_system_member for the C060.03 system size.
       - name: review_decision
         data_type: varchar
         description: The registry control's review decision, from dim_registry_control; null when the control has none.
         data_tests:
           - accepted_values:
               arguments:
-                values: [closed_not_predictor, linkage_only, retain_conditional]
+                values: [closed_not_predictor, hold_definition, linkage_only, retain_conditional]
       - name: period_start
         data_type: date
         description: First day of the chosen period; null when no period is chosen.

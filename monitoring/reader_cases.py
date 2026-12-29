@@ -446,6 +446,29 @@ def baseline_rerun_changes_nothing(folder: Path) -> Problems:
     )
 
 
+def baseline_refuses_a_control_on_hold(folder: Path) -> Problems:
+    """A Production model that lists a column of a control on hold, or of a control that is no predictor, is refused by name before its matrix is loaded. The
+    parent of a sub-control on hold is a predictor and stays monitored."""
+    dvc = importlib.import_module("scripts.training.dvc_baseline")
+    problems = []
+    for index, (name, control) in enumerate(
+        (("c087_01__tot_dschrgs__number", "C087.01"), ("c109__bene_cc_bh_depress_v1_pct__number", "C109"), ("l005__value__number", "L005"))
+    ):
+        for kept in (None, ["f_num_a"], ["f_num_a", name]):
+            top = folder / f"{index}_{len(kept or [])}"
+            top.mkdir()
+            baseline = Baseline(top, columns=["f_num_a", name], kept=kept)
+            with mock.patch.object(dvc, "load", side_effect=AssertionError("the matrix was loaded")) as load:
+                error = named_refusal(baseline)
+            if error is None or (error.name, error.code) != ("artifact_invalid", 2) or control not in str(error) or load.called:
+                problems.append(f"a list with {name} (kept {kept}) gave {error}, matrix loaded: {load.called}")
+    top = folder / "parent"
+    top.mkdir()
+    columns = ["f_num_a", "c087__tot_dschrgs__number"]
+    result = Baseline(top, columns=columns).fetch()
+    return problems + ([] if result.features == columns else [f"the parent of a control on hold gave {result.features}"])
+
+
 def baseline_monitors_the_kept_features(folder: Path) -> Problems:
     """A version that carries the kept list is monitored on exactly that list, in the stored order; the full list stays what serving reads."""
     kept = ["f_num_c", "f_num_a", "f_cat"]
@@ -725,6 +748,7 @@ def cases() -> list[tuple[str, Callable[[Path], Problems]]]:
             refuses("manifest_invalid", 2, lambda top: Baseline(top, manifest=manifest_document(newest_window_year=None))),
         ),
         ("baseline_refuses_a_tampered_remote", tampered_remote),
+        ("baseline_refuses_a_control_on_hold", baseline_refuses_a_control_on_hold),
         ("baseline_monitors_the_kept_features", baseline_monitors_the_kept_features),
         ("baseline_without_the_kept_list_monitors_every_column", baseline_without_the_kept_list_monitors_every_column),
         ("baseline_kept_list_leaves_a_dropped_feature_out_of_the_record", kept_list_feeds_the_check(True)),

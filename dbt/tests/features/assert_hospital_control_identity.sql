@@ -1,9 +1,9 @@
 -- Fails when the hospital finance and operations alignment does not carry exactly the source, control and field rows the retired seeds
--- cost_report_measures, impact_measures, mup_measures and occmix_measures gave at e918ed7 (frozen_hospital_controls, 98 rows; seven yearly
--- cost report amounts now have the rule that scales them to 365 days) and the derived fields of the
--- reviewed lists (derived_fields), also when a control is swapped for another and the count stays the same; when a formula recipe differs from the frozen
--- rule and columns; and for each hospital-window that does not have exactly one row per source, control and field [576] [582]. The row checks wait for a model
--- with rows; the recipe check always runs.
+-- cost_report_measures, impact_measures, mup_measures and occmix_measures gave at e918ed7 (98 rows; seven yearly cost report amounts now have the rule that
+-- scales them to 365 days), the two procedure volumes added later (frozen_hospital_controls holds all 100) and the derived fields of the reviewed lists
+-- (derived_fields), also when a control is swapped for another and the count stays the same; when a formula recipe differs from the frozen rule and
+-- columns; and for each hospital-window that does not have exactly one row per source, control and field [576] [582]. The row checks wait for a model with
+-- rows; the recipe check always runs.
 with
 
 frozen as (
@@ -19,8 +19,8 @@ frozen as (
 ),
 
 recipes as (
-    -- What the model reads: one row per recipe input group, with the value or numerator column, the denominator column and, for a DRG share,
-    -- the DRG codes as a space-separated list.
+    -- What the model reads: one row per recipe input group, with the value or numerator column, the denominator column and, for a DRG share
+    -- or a DRG sum, the DRG codes as a space-separated list.
     select
         'cost_report' as measure_source,
         measure_control,
@@ -56,7 +56,7 @@ recipes as (
         rule as recipe_rule,
         coalesce(max(case when role in ('value', 'numerator') then value_column end), '') as value_column,
         coalesce(max(case when role = 'denominator' then value_column end), '') as denominator_column,
-        coalesce(max(case when rule = 'drg_share' and role = 'numerator' then replace(key_value, '|', ' ') end), '') as drg_codes
+        coalesce(max(case when rule in ('drg_share', 'drg_sum') and role in ('value', 'numerator') then replace(key_value, '|', ' ') end), '') as drg_codes
     from {{ ref('mup_measures_recipe') }}
     group by
         measure_control,

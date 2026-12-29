@@ -51,3 +51,4 @@ ownership,C068,fct_hospital_owner_release,enrollment_id reit_owner role_code per
 ownership,C069,fct_ownership_change,effective_date ccn_buyer ccn_seller chow_type_code event_key,true,ownership_measures,3
 ownership,C070,fct_ownership_change,effective_date ccn_buyer ccn_seller chow_type_code event_key,true,ownership_measures,4
 ownership,L005,fct_enrollment_release,enrollment_id ccn associate_id,true,ownership_measures,5
+ownership,C060.03,fct_hospital_owner_release,enrollment_id role_code,true,ownership_measures,6

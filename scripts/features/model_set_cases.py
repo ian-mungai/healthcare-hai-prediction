@@ -31,6 +31,13 @@ COPY_SQL = "copy (select * from main.\"{table}\") to '{path}' (format parquet)"
 SPARK_COPY_SQL = "copy (select {columns} from main.\"{table}\") to '{path}' (format parquet)"
 ZONED_COLUMNS = "select column_name, lower(data_type) from information_schema.columns where table_name = ? and table_schema = 'main' order by ordinal_position"
 SPINE_COUNT = 'select count(*) from main."int_hospital_spine"'
+BASE_SCHEMA = "select feature_schema_sha256 from main.feature_build_inputs"
+# The predictors that the version before the sub-controls C060.03, C087.01 and C087.02 did not have, and the copy of a matrix file without them.
+NEWER_COLUMNS = {
+    "feature_matrix_hospital": ("c087_01__tot_dschrgs__number", "c087_02__tot_dschrgs__number"),
+    "feature_matrix_operations": ("c060_03__value__number", "c060_03__owner_system_size_log__number", "c060_03__is_system_member__number"),
+}
+OLDER_COPY = "copy (select * exclude ({columns}) from read_parquet('{file}')) to '{older}' (format parquet)"
 TABLE_ROWS = 'select count(*) from main."{table}"'
 CHANGE_VALUE = 'update main."{table}" set "{column}" = coalesce("{column}", 0) + 1 where rowid = 0'
 DROP_COLUMN = 'alter table main."{table}" drop column "{column}"'
@@ -83,6 +90,7 @@ def base_input(first: Path, folder: Path, run: str, tables: dict[str, int] | Non
             else:
                 connection.execute(COPY_SQL.format(table=name, path=target / "part-0.parquet"))
             files[f"{name}/part-0.parquet"] = sha256(target / "part-0.parquet")
+        schema_sha = connection.execute(BASE_SCHEMA).fetchone()[0]
     finally:
         connection.close()
     manifest = {
@@ -93,8 +101,28 @@ def base_input(first: Path, folder: Path, run: str, tables: dict[str, int] | Non
         "pins_sha256": pin_sha,
         "snapshot_set": snapshot_set,
         "files": files,
+        "feature_schema_sha256": schema_sha,
     }
     return pin_sha, write_json(folder / features_input.BASE_INPUT_NAME / "manifest.json", manifest)
+
+
+def older_base(folder: Path) -> str:
+    """Turn the base extract in ``folder`` into one of a base run that older code built: its matrices lack the newer predictors and its inputs record another
+    feature schema. Returns the new manifest digest."""
+    duckdb: Any = importlib.import_module("duckdb")
+    source = folder / features_input.BASE_INPUT_NAME
+    manifest = json.loads((source / "manifest.json").read_text())
+    connection = duckdb.connect()
+    try:
+        for table, names in NEWER_COLUMNS.items():
+            part = source / table / "part-0.parquet"
+            older = part.with_suffix(".older")
+            connection.execute(OLDER_COPY.format(columns=", ".join(names), file=part, older=older))
+            older.replace(part)
+            manifest["files"][f"{table}/part-0.parquet"] = sha256(part)
+    finally:
+        connection.close()
+    return write_json(source / "manifest.json", {**manifest, "feature_schema_sha256": "0" * 64})
 
 
 def build_set(folder: Path, run: str, feature_set: str, pin_sha: str, extract_sha: str) -> Any:
@@ -149,7 +177,7 @@ def damaged(source: Path, target: Path, sql: str) -> Path:
 
 
 def model_set_build_cases(report: Any, first: Path, base: Path) -> None:
-    """S01 to S16: build, validate and export two model sets from the domain matrices of the fixture build, and plant a defect in each place."""
+    """S01 to S17: build, validate and export two model sets from the domain matrices of the fixture build, and plant a defect in each place."""
     schema = schema_module.load_schema()
     built: dict[str, Path] = {}
     for feature_set, run in RUNS.items():
@@ -315,3 +343,29 @@ def model_set_build_cases(report: Any, first: Path, base: Path) -> None:
         and record.get("counts", {}).get("fail") == 0,
         error=(done.stdout + done.stderr)[-1200:] if done.returncode else "",
     )
+    base_schema_cases(report, first, base)
+
+
+def base_schema_cases(report: Any, first: Path, base: Path) -> None:
+    """S15 to S17: a model set is built only from a base run of the feature schema of this code. S01 and S14 are the passing controls."""
+    message = "Build the features base with this code first, then build the model sets"
+
+    def refused(folder: Path, feature_set: str, pin_sha: str, extract_sha: str) -> str:
+        """The end of the build's error output when it refused the base run by name and built nothing, else an empty text."""
+        done = build_set(folder, PLANTED, feature_set, pin_sha, extract_sha)
+        clean = not (folder / "staging.duckdb").exists() and not (folder / "features_work/build").exists()
+        return done.stderr.strip()[-300:] if done.returncode == 1 and message in done.stderr and BASE_RUN in done.stderr and clean else ""
+
+    folder = base / "set_older_base"
+    folder.mkdir()
+    pin_sha, _ = base_input(first, folder, PLANTED)
+    extract_sha = older_base(folder)
+    error = refused(folder, "m1", pin_sha, extract_sha)
+    report.case("S15", "FS3", "a base run that older code built is refused with the step to take, before the set is built", bool(error), error=error)
+    passed = [name for name in feature_sets.MODEL_SETS if not refused(folder, name, pin_sha, extract_sha)]
+    report.case("S16", "FS3", "each of the six model sets refuses a base run of another feature schema", not passed, not_refused=passed)
+    manifest_path = folder / features_input.BASE_INPUT_NAME / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest.pop("feature_schema_sha256")
+    error = refused(folder, "m1", pin_sha, write_json(manifest_path, manifest))
+    report.case("S17", "FS3", "a base extract that does not name the feature schema of its base run is refused", bool(error), error=error)

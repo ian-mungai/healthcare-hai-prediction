@@ -175,19 +175,33 @@ DERIVED_NOTES = {
     "ordinal": "Field {parent} as its ordered level number; null when {parent} is missing or outside the levels.",
     "computed": "Field {field} of the control, computed by the long model from other fields of the same control and period; null when an input is missing.",
 }
-# The recipe rules of a family whose columns carry one more sentence: the recipe seed, the source of its controls, the rules and the sentence.
+# The recipe rules of a family whose columns carry one more sentence: the recipe seed, the source and the field of its controls, the rules and the sentence.
 RECIPE_NOTES = {
     "hospital": (
-        "cost_report_measures_recipe",
-        "cost_report",
-        ("per_year", "ratio_per_year", "ratio_per_year_per_day_denominator"),
-        " The value is scaled to 365 days with the number of days of the report; null also when the report has no usable number of days.",
+        (
+            "cost_report_measures_recipe",
+            "cost_report",
+            "value",
+            ("per_year", "ratio_per_year", "ratio_per_year_per_day_denominator"),
+            " The value is scaled to 365 days with the number of days of the report; null also when the report has no usable number of days.",
+        ),
+        (
+            "mup_measures_recipe",
+            "medicare_inpatient",
+            "tot_dschrgs",
+            ("drg_sum",),
+            " The value is the sum of the published discharges of the control's diagnosis-related groups (DRGs). It is a lower bound: a DRG with fewer than 11 "
+            "discharges has no published row and is not in the sum. Null also when none of the DRGs has a published row.",
+        ),
     ),
     "operations": (
-        "hhs_onc_measures_recipe",
-        "hhs_capacity",
-        ("sum_of_weekly_sums",),
-        " Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it.",
+        (
+            "hhs_onc_measures_recipe",
+            "hhs_capacity",
+            "value",
+            ("sum_of_weekly_sums",),
+            " Null also when a week of the year is suppressed for the field or fewer than 50 weeks are reported for it.",
+        ),
     ),
 }
 HISTORY_GROUP = "hai_history"
@@ -316,10 +330,12 @@ def operations_keys(root: Path, rules: dict[str, Any]) -> set[Key]:
 
 def recipe_notes(root: Path, family: str) -> dict[Key, str]:
     """The note of each control of the family whose recipe rule is one that ``RECIPE_NOTES`` names."""
-    if family not in RECIPE_NOTES:
-        return {}
-    recipe, source, rules, note = RECIPE_NOTES[family]
-    return {(source, row["measure_control"], "value"): note for row in read_seed(root, recipe) if row["rule"] in rules}
+    return {
+        (source, row["measure_control"], field): note
+        for recipe, source, field, rules, note in RECIPE_NOTES.get(family, ())
+        for row in read_seed(root, recipe)
+        if row["rule"] in rules
+    }
 
 
 def county_measures_keys(root: Path, rules: dict[str, Any]) -> set[Key]:

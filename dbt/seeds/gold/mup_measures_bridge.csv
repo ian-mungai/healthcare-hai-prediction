@@ -61,3 +61,8 @@ fct_medicare_inpatient_drg,870,tot_dschrgs,,,C117,retain_conditional,mup_measure
 fct_medicare_inpatient_drg,871,tot_dschrgs,,,C117,retain_conditional,mup_measures,49
 fct_medicare_inpatient_drg,872,tot_dschrgs,,,C117,retain_conditional,mup_measures,49
 fct_medicare_inpatient_provider,,,,,C118,closed_not_predictor,mup_measures,50
+fct_medicare_inpatient_drg,329,tot_dschrgs,,,C087.01,hold_definition,mup_measures,51
+fct_medicare_inpatient_drg,330,tot_dschrgs,,,C087.01,hold_definition,mup_measures,51
+fct_medicare_inpatient_drg,331,tot_dschrgs,,,C087.01,hold_definition,mup_measures,51
+fct_medicare_inpatient_drg,742,tot_dschrgs,,,C087.02,hold_definition,mup_measures,52
+fct_medicare_inpatient_drg,743,tot_dschrgs,,,C087.02,hold_definition,mup_measures,52

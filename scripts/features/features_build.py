@@ -7,11 +7,16 @@ The build does not call ``feature_columns.run_features``, because that runs ``db
 ``scripts.lakehouse.feature_columns`` in process:
 
 1. ``full.duckdb`` takes the exported gold snapshots (every file is hashed again while it is copied) and all seeds (``dbt seed``).
-2. ``worker_restrict`` copies only what a feature model may read; ``worker_stage_two`` builds the bridge filter tables with trusted SQL.
+2. ``worker_restrict`` copies only what a feature model may read; ``worker_stage_two`` builds the bridge filter tables with trusted SQL. Then ``dbt test``
+   checks the published gold with two tests: gold that an older version of the code published lacks the bridge rows of a newer control, and the control
+   would be empty for every hospital. ``assert_bridge_measure_control_holds_seeds`` runs on ``full.duckdb`` and compares the published bridge alone with the
+   control bridge seeds. ``assert_registry_controls_identity`` runs on the filter tables and the recipes and refuses a control that is not frozen. So publish
+   gold first, then build the features from it.
 3. ``dbt build --select tag:features --exclude <filter models> --exclude-resource-type seed`` runs on that file with external access off, the enforced
    contracts and the project's run hooks emptied. The seeds are left out by type, because a selection that excludes them also drops every test that reads
-   one. A test that reads a filter model does not run here: the gold fixture build runs it on fixture rows, and the feature sources check only binds its query.
-   A base build also excludes ``feature_matrix_m1+`` to ``feature_matrix_m6+``: each model set builds its own table.
+   one. No other test that reads a filter model runs here: the gold fixture build runs it on fixture rows, and the feature sources check only binds its query.
+   A base build also excludes ``feature_matrix_m1+`` to ``feature_matrix_m6+``: each model set builds its own table, only from a base run that recorded the
+   feature schema of this code (``check_base_schema``). A model set build reads no gold, so publish gold, then the base, then the model sets.
    Every selected model and test must end ``success`` or ``pass``; the as-of, identity and contract tests are part of the build.
 4. The published tables become plain tables of ``staging.duckdb`` (a view stores the catalog name of the file that built it, so a sealed copy under another
    name could not read one), together with ``feature_build_inputs`` (what this set was built from), ``feature_build_receipt`` (the node statuses) and
@@ -62,6 +67,8 @@ RESERVE_PERCENT = 25  # the share of the time to the phase deadline that stays f
 PHASE_FLOOR_SECONDS = 1800  # a build with less than this to use is refused at once, by name, instead of failing at its last step
 DEFAULT_PHASE_SECONDS = 4 * 3600  # the time to the deadline when no driver sets one: the longest the layer driver lets a phase run
 DEADLINE_VARIABLE = "HAI_PHASE_DEADLINE_EPOCH"  # set by scripts.lakehouse.layer_run: the time (epoch seconds) by which this phase must end
+BRIDGE_CHECK = "assert_bridge_measure_control_holds_seeds"  # the dbt test that the published bridge holds every row of the control bridge seeds
+GOLD_CHECK = "assert_registry_controls_identity"  # the dbt test that the filter tables and the recipes hold exactly the controls of the frozen lists
 DBT_CODE = "import sys; from dbt.cli.main import dbtRunner; sys.exit(0 if dbtRunner().invoke(sys.argv[1:]).success else 1)"
 INPUTS_TABLE = "feature_build_inputs"
 SLOWEST_NODES = 25  # the nodes the build logs after its dbt run, slowest first
@@ -226,6 +233,19 @@ def run_dbt(arguments: list[str], root: Path, label: str, seconds: int) -> None:
     run_child(["-c", DBT_CODE, *arguments], root, f"dbt {label}", seconds)
 
 
+def check_gold_controls(check: str, arguments: list[str], root: Path, seconds: int) -> None:
+    """Run the test ``check`` and refuse gold whose control bridge lacks a control that this code reads, before any feature model is built."""
+    try:
+        run_dbt(["test", "--select", check, *arguments], root, f"test {check}", seconds)
+    except PipelineError as error:
+        if "Failure in test" not in str(error):
+            raise
+        raise PipelineError(
+            "the control bridge of the published gold does not hold exactly the controls that this code reads. "
+            f"Publish gold with this code first, then build the features. The failed test is {check}"
+        ) from error
+
+
 def run_worker(root: Path, action: str, seconds: int, *arguments: str) -> None:
     """One DuckDB step of ``feature_columns`` in a child process, within ``seconds``."""
     run_child(["-m", "scripts.lakehouse.feature_columns", "--worker", action, *arguments], root, f"worker {action}", seconds)
@@ -341,6 +361,16 @@ def materialize_set(source: Path, destination: Path, table: str, domain: list[st
         connection.close()
 
 
+def check_base_schema(folder: Path, base_run: str, root: Path) -> None:
+    """Refuse a base run that was built with another feature schema than this code's. The set's own checks read the schema of this code only, so without this
+    check a control that the older base run lacks would be missing or empty in the set."""
+    manifest, _ = read_record(folder / BASE_INPUT_NAME, "manifest.json")
+    if manifest.get("feature_schema_sha256") != feature_schema.schema_sha256(root):
+        raise PipelineError(
+            f"base run {base_run} was not built with the feature schema of this code. Build the features base with this code first, then build the model sets"
+        )
+
+
 def build_set(args: argparse.Namespace) -> dict[str, Any]:
     """Build one model set from the domain matrices of its pinned base run: the matrices are imported as tables and dbt builds only ``feature_matrix_<set>``."""
     duckdb: Any = importlib.import_module("duckdb")
@@ -352,6 +382,7 @@ def build_set(args: argparse.Namespace) -> dict[str, Any]:
     check_base_pin(pin, args.run, args.mode, set(domain))
     if pin_sha != args.input_sha256:
         raise PipelineError("the base pin differs from the accepted input digest")
+    check_base_schema(folder, pin["source_run_id"], root)
     budget = BuildBudget.from_environment(os.environ)
     work = folder / "features_work"
     if work.is_symlink():
@@ -440,6 +471,9 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
     filters = sorted(path.stem for path in (root / columns.FILTER_FOLDER).glob("*.sql") if columns.FILTER_NAME.fullmatch(path.stem))
     run_worker(root, "stage_two", budget.seconds("stage_two"), str(shell), str(stage), *filters)
     profile = write_profile(work / "profiles", stage, locked=True)
+    full_profile = write_profile(work / "full_profiles", full, locked=True)
+    check_gold_controls(BRIDGE_CHECK, columns.dbt_arguments(project, full_profile, work / "bridge_check"), root, budget.seconds("build"))
+    check_gold_controls(GOLD_CHECK, columns.dbt_arguments(project, profile, work / "gold_check"), root, budget.seconds("build"))
     filter_paths = [f"path:{columns.FILTER_PATH}/{name}.sql" for name in filters]
     # Base leaves out the model-set tables and their tests (``<table>+``): each model set builds its own table in its own job, so a broken set fails only it.
     left_out = model_set_tables(root) if feature_sets.checked(args.feature_set) == feature_sets.BASE else frozenset()

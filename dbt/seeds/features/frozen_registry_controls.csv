@@ -40,6 +40,7 @@ C055,cost_report_measures,true
 C056,cost_report_measures,true
 C057,cost_report_measures,true
 C058,cost_report_measures,true
+C060.03,ownership_measures,true
 C067,ownership_measures,true
 C068,ownership_measures,true
 C069,ownership_measures,true
@@ -60,6 +61,8 @@ C084,mup_measures,true
 C085,mup_measures,true
 C086,mup_measures,true
 C087,mup_measures,true
+C087.01,mup_measures,true
+C087.02,mup_measures,true
 C088,mup_measures,true
 C089,mup_measures,true
 C090,mup_measures,true

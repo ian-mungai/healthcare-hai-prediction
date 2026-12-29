@@ -164,6 +164,11 @@ def cases(seeds: Path, recipes: Path) -> list[tuple[str, Callable[[], None], str
         ("empty_file", empty_file, "impact_measures_recipe.csv: has no rows"),
         ("header_only_file", header_only, "cost_report_measures_recipe.csv: has no rows"),
         ("missing_mmd_value", recipe("mmd_conditions", drop("C258.01", "prevalence", "value")), "lacks roles ['value']"),
+        (
+            "drg_sum_without_value_role",
+            recipe("mup_measures", set_value("role", "C087.01", "value", "numerator")),
+            "C087.01 row 51 rule drg_sum: lacks roles ['value']",
+        ),
         ("blank_geography_level", recipe("mmd_conditions", blank("geography_level", "C258.03")), "geography_level is blank"),
         ("blank_source_status", recipe("occmix_measures", blank("source_status", "C030")), "source_status is blank"),
         ("blank_field_mapping", recipe("hhs_onc_measures", blank("field_mapping", "C260")), "field_mapping is blank"),

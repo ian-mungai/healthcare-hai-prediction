@@ -23,3 +23,5 @@ fct_ownership_change,event_key,event_key,,,C070,retain_conditional,ownership_mea
 fct_enrollment_release,enrollment_id,enrollment_id,,,L005,linkage_only,ownership_measures,5
 fct_enrollment_release,ccn,ccn,,,L005,linkage_only,ownership_measures,5
 fct_enrollment_release,associate_id,associate_id,,,L005,linkage_only,ownership_measures,5
+fct_hospital_owner_release,enrollment_id,enrollment_id,,,C060.03,hold_definition,ownership_measures,6
+fct_hospital_owner_release,role_code,role_code,,,C060.03,hold_definition,ownership_measures,6

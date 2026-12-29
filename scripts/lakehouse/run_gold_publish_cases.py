@@ -85,6 +85,8 @@ PARENT_Q = "SELECT parent_id FROM {table}.snapshots WHERE snapshot_id = {snapsho
 COMMIT_MARKER = "RESPONSEBODY-5c2e8d"
 BASE_INSERT = "INSERT INTO {table} SELECT * FROM base_rows"
 ADVANCE_Q = "UPDATE {table} SET v = v + 1000"
+INPUTS_INSERT = "INSERT INTO {table} VALUES ('{digest}')"
+INPUTS_ADVANCE = "UPDATE {table} SET feature_schema_sha256 = '{digest}'"
 RENAME_Q = "ALTER TABLE {table} RENAME COLUMN {old} TO {new}"
 EXPIRE_Q = "CALL {catalog}.system.expire_snapshots(table => '{namespace}.{name}', snapshot_ids => ARRAY({snapshot}))"
 LAST_SNAPSHOT_Q = "SELECT snapshot_id FROM {table}.snapshots ORDER BY committed_at DESC LIMIT 1"
@@ -3047,6 +3049,10 @@ def base_pin_and_extract(h: Harness) -> Check:
         spark.createDataFrame(rows[name], "spine_key string, v double").createOrReplaceTempView("base_rows")
         q(spark, BASE_INSERT, table=ctx.fq(name))
         snapshots[name] = int(q(spark, LAST_SNAPSHOT_Q, table=ctx.fq(name)).collect()[0][0])
+    inputs = features_input.BASE_INPUTS_TABLE
+    spark.sql(f"CREATE TABLE {ctx.fq(inputs)} (feature_schema_sha256 string) USING iceberg TBLPROPERTIES ('format-version' = '2')")
+    q(spark, INPUTS_INSERT, table=ctx.fq(inputs), digest="d" * 64)
+    snapshots[inputs] = int(q(spark, LAST_SNAPSHOT_Q, table=ctx.fq(inputs)).collect()[0][0])
 
     def commit(run: str, names: list[str], hour: int, at: dict[str, int] | None = None, base: str | None = None) -> None:
         row = {
@@ -3079,6 +3085,8 @@ def base_pin_and_extract(h: Harness) -> Check:
         q(spark, ADVANCE_Q, table=ctx.fq(name))
         advanced[name] = int(q(spark, LAST_SNAPSHOT_Q, table=ctx.fq(name)).collect()[0][0])
     checks["every matrix has a newer snapshot than its pinned one"] = all(advanced[n] != snapshots[n] for n in domain)
+    q(spark, INPUTS_ADVANCE, table=ctx.fq(inputs), digest="e" * 64)
+    advanced[inputs] = int(q(spark, LAST_SNAPSHOT_Q, table=ctx.fq(inputs)).collect()[0][0])
     commit("gold_0000b002", every, 5, advanced)
     checks["a retry after a newer base run was committed returns the same pin"] = features_input.pin_base(ctx, pin_path, base_run) == record
     older = refusal_of(lambda: features_input.pin_base(ctx, folder / "second.json", base_run))
@@ -3096,6 +3104,7 @@ def base_pin_and_extract(h: Harness) -> Check:
     checks["each extracted matrix holds exactly its pinned rows, none of the newer snapshot's shifted values"] = all(
         extracted[name] == sorted(rows[name]) for name in domain
     )
+    checks["the manifest names the feature schema that the pinned base run recorded, not the newer run's"] = manifest["feature_schema_sha256"] == "d" * 64
     again = features_input.extract(ctx, folder, pin_sha, base=True)
     checks["a repeated extract leaves the same manifest"] = again["snapshot_set"] == first["snapshot_set"] and again["pins_sha256"] == first["pins_sha256"]
     checks["an extract with another pin digest is refused"] = "changed after launcher acceptance" in refusal_of(

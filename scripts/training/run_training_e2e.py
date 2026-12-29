@@ -44,7 +44,17 @@ REDUNDANT = "feature_matrix_hospital:c001_01__value__number"
 HOLD_DECISIONS = ("hold_definition", "hold_observations")
 HOLD = "feature_matrix_hospital:c036__value__number"
 HOLD_OBSERVATIONS = "feature_matrix_care_compare:c161__value__number"
+# C258.78 is on hold and has no published column, so HELD_CONTROLS of scripts/model_code.py does not name it.
+HOLD_WITHOUT_COLUMN = "feature_matrix_hospital:c258_78__prevalence__number"
 HOLD_CHILD = "feature_matrix_hospital:c036_01__value__number"
+# The sub-controls that got a value while their review is open: colon and hysterectomy procedure volume and the ownership system size with its two forms.
+HELD_SUB_CONTROLS = {
+    "feature_matrix_hospital:c087_01__tot_dschrgs__number": "C087.01",
+    "feature_matrix_hospital:c087_02__tot_dschrgs__number": "C087.02",
+    "feature_matrix_operations:c060_03__value__number": "C060.03",
+    "feature_matrix_operations:c060_03__owner_system_size_log__number": "C060.03",
+    "feature_matrix_operations:c060_03__is_system_member__number": "C060.03",
+}
 # The real bridges mark L001 linkage_only, and NON_PREDICTOR_CONTROLS does not name it, because no list holds it.
 LINKAGE = "feature_matrix_hospital:l001__value__category"
 ALL_SCOPE_SLOTS = ("m2_elastic_net", "m3_mixed", "m4_boosting", "m5_spatial", "m6_fixed_effects")
@@ -194,6 +204,15 @@ def _real_hold_cases(report: Report) -> None:
         for slot in SLOTS
     }
     report.assertion("real_bridges_hold_controls", bool(holds), hold_controls=len(holds))
+    report.assertion(
+        "held_sub_controls_are_registered_and_on_hold",
+        all(controls.get(reference) == control and control in holds for reference, control in HELD_SUB_CONTROLS.items()),
+        registered={reference: controls.get(reference) for reference in HELD_SUB_CONTROLS},
+    )
+    served = {
+        f"{column['source_table']}:{column['name']}" for entry in schema["model_sets"].values() for column in entry["columns"] if "source_table" in column
+    }
+    report.assertion("no_model_set_serves_a_hold_control", bool(served) and not {ref for ref in served if controls.get(ref) in holds}, served=len(served))
     report.assertion(
         "no_real_feature_list_names_a_hold_control",
         not any(listed.values()),
@@ -503,8 +522,32 @@ def _guard_cases(report: Report, scratch: Path) -> None:
         "hold control C161",
         "E11",
     )
+    for reference, control in HELD_SUB_CONTROLS.items():
+        for scope, slots in (("all_scope", ALL_SCOPE_SLOTS), ("cms", ("m1_ols", "rq4_reduced"))):
+            run(
+                f"held_{reference.split(':')[1]}_refused_in_{scope}_lists",
+                partial(_add_column, reference=reference, control=control, slots=slots),
+                f"hold control {control} in {reference}",
+                "E11",
+            )
     run("hold_column_listed_nowhere_accepted", partial(_add_column, reference=HOLD, control="C036", slots=()))
-    run("cleared_hold_column_listed_accepted", partial(_add_column, reference=HOLD, control="C036", slots=ALL_SCOPE_SLOTS, cleared="retain_conditional"))
+    run(
+        "cleared_hold_column_listed_accepted",
+        partial(_add_column, reference=HOLD_WITHOUT_COLUMN, control="C258.78", slots=ALL_SCOPE_SLOTS, cleared="retain_conditional"),
+    )
+    # HELD_CONTROLS of scripts/model_code.py must name every control on hold that has a published column, and no control whose hold a review cleared.
+    run(
+        "hold_column_outside_the_constant_refused",
+        partial(_add_column, reference=HOLD_WITHOUT_COLUMN, control="C258.78", slots=()),
+        "C258.78 is on hold and has a published column",
+        "E11",
+    )
+    run(
+        "cleared_hold_still_in_the_constant_refused",
+        partial(_add_column, reference=HOLD, control="C036", slots=ALL_SCOPE_SLOTS, cleared="retain_conditional"),
+        "HELD_CONTROLS: stale entry C036",
+        "E11",
+    )
     run(
         "cleared_hold_column_left_out_refused",
         partial(_add_column, reference=HOLD, control="C036", slots=(), cleared="retain_conditional"),

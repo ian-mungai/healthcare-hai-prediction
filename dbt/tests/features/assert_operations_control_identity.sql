@@ -1,5 +1,6 @@
 -- Fails when the operations alignment does not carry exactly the HHS capacity, ONC and ownership controls the retired seeds hhs_onc_measures and
--- ownership_measures gave at e918ed7 (frozen_operations_controls; the two closed HHS mappings C001 and C040 have no field and are not carried),
+-- ownership_measures gave at e918ed7 and the ownership system size added later (frozen_operations_controls; the two closed HHS mappings C001 and C040
+-- have no field and are not carried),
 -- also when a control is swapped for another and the count stays the same; when an HHS field list or the ownership fields differ from the frozen
 -- ones; and for each hospital-window that does not have exactly one row per control [587] [595]. The row checks wait for a model with rows; the
 -- recipe and bridge check always runs.

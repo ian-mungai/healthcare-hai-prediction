@@ -46,7 +46,9 @@
   ],
   "computed_fields": [
     {"family": "county_context", "source": "svi", "control": "C191", "field": "density_log", "reason": "Population density is the natural log of the SVI population over the SVI area in square miles (design 2.11)"},
-    {"family": "operations", "source": "ownership", "control": "C069", "field": "any_event", "reason": "Whether any change of ownership happened in the prior 12 months, 0 or 1, for m6 (design 2.6)"}
+    {"family": "operations", "source": "ownership", "control": "C069", "field": "any_event", "reason": "Whether any change of ownership happened in the prior 12 months, 0 or 1, for m6 (design 2.6)"},
+    {"family": "operations", "source": "ownership", "control": "C060.03", "field": "owner_system_size_log", "reason": "Natural log of the number of hospitals that the largest parent organization reaches in the latest owner release"},
+    {"family": "operations", "source": "ownership", "control": "C060.03", "field": "is_system_member", "reason": "Whether that number is above 1, 0 or 1"}
   ],
   "masks": {
     "own_snapshot_state": "state_source = 'pos_own': the state comes from the window's own POS snapshot, which ends in the 12 months before the window start",
