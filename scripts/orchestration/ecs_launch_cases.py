@@ -2097,7 +2097,7 @@ def family_gate_spares_other_families_and_its_own_run() -> None:
 
 def family_busy_while_a_task_of_the_family_is_stopping() -> None:
     """A stopping task (desired status STOPPED, containers still running) still writes to the family's scratch folder, so the gate admits a new run only
-    when every listed task of the family's host definition shows last status STOPPED (round 2 review, H1). The task here was not started by the launcher,
+    when every listed task of the family's host definition shows last status STOPPED. The task here was not started by the launcher,
     so only the cloud shows it."""
     rig = Rig()
     rig.ecs.stop_lag = 3

@@ -373,7 +373,7 @@ def one_drifted_type_starts_one_training_run(folder: Path) -> Problems:
 
 
 def aws_decision_reaches_a_training_request(folder: Path) -> Problems:
-    """Round 2 review H4: with the aws lane (the only one a launched DAG step accepts) a drifted type becomes a training request whose parameters the
+    """With the aws lane (the only one a launched DAG step accepts), a drifted type becomes a training request whose parameters the
     training DAG's launch step accepts, instead of an error before the request is built."""
     with loaded_dag() as module:
         try:

@@ -597,7 +597,7 @@ def bootstrap_cases(section: str, sink: list[str], helper: str) -> tuple[dict[st
         case("any other refusal of the policy tool stays a plain failure", code == 1 and output == "policy: failed\n" and not scratch.read()["policy_applied"])
         case("the exit code the helper maps is the one the policy tool uses", alert_email.EXIT_FULL_PLAN == manage_policies.SCOPED_REFUSAL_EXIT)
 
-    # The round 4 reads: an empty or wrongly typed topic output stops the block before any AWS call.
+    # An empty or wrongly typed topic output stops the block before any AWS call.
     for label, extra in (
         ("an empty platform topic output", {"alerts_output": ""}),
         ("a platform topic output of another topic", {"alerts_output": world.BUDGET_TOPIC}),

@@ -4350,6 +4350,38 @@ CASES = [
         reason=f"{CONTAINER_SETTER_NAME} is listed as container but nothing in infra/ or the job and launcher configs sets it",
     ),
     Case(
+        "container variable after a Terraform string expression with manifests/*",
+        "env-example",
+        True,
+        {
+            "app/tool.py": read_sample(CONTAINER_SETTING),
+            CONTAINER_SETTER: "locals {\n"
+            '  arn = "${root == "" ? "*" : "manifests/*"}"\n'
+            '  hash = "${root == "" ? "#" : "a//b"}"\n'
+            "}\n"
+            f"{CONTAINER_SETTER_TEXT}",
+            ENV_LIST: env_names({CONTAINER_SETTING: env_entry("container")}),
+        },
+    ),
+    Case(
+        "container variable in a real Terraform comment after a string expression with manifests/*",
+        "env-example",
+        False,
+        {
+            "app/tool.py": read_sample(CONTAINER_SETTER_NAME),
+            CONTAINER_SETTER: "locals {\n"
+            f'  plain = "${{replace(root, "\\"", "")}}" # environment = [{{ name = "{CONTAINER_SETTER_NAME}", value = "x" }}]\n'
+            '  arn = "${root == "" ? "*" : "manifests/*"}"\n'
+            '  marker = "$${"\n'
+            "}\n"
+            f'# environment = [{{ name = "{CONTAINER_SETTER_NAME}", value = "x" }}]\n'
+            f'// environment = [{{ name = "{CONTAINER_SETTER_NAME}", value = "x" }}]\n'
+            f'/* environment = [{{ name = "{CONTAINER_SETTER_NAME}", value = "x" }}] */\n',
+            ENV_LIST: env_names({CONTAINER_SETTER_NAME: env_entry("container")}),
+        },
+        reason=f"{CONTAINER_SETTER_NAME} is listed as container but nothing in infra/ or the job and launcher configs sets it",
+    ),
+    Case(
         "container variable set only in a YAML comment",
         "env-example",
         False,

@@ -1,4 +1,4 @@
-"""Cases for the Postgres exporter metrics that the dashboards and alerts name (review of 84b3722..7fc9030, finding 9).
+"""Cases for the Postgres exporter metrics that the dashboards and alerts name.
 
 The dashboard panel of the connection limit read ``pg_settings_max_connections`` while the exporter ran with ``--no-collector.settings``, so the panel stayed
 empty and the offline file check could not tell. ``monitoring/postgres_exporter_metrics.txt`` records the metric families that the pinned exporter image printed

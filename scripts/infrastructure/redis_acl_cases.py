@@ -1,4 +1,4 @@
-"""Cases for the ACL of the Redis exporter user (review of 84b3722..7fc9030, finding 1).
+"""Cases for the ACL of the Redis exporter user.
 
 CONFIG GET returns ``requirepass`` in clear text, and the default user's password writes every key, so a user that may run CONFIG GET can become the default
 user. The first case reads the rule list from ``infra/services/redis.tf`` and refuses any CONFIG, write, script or ACL command in it. The second case starts a

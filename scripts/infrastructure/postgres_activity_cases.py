@@ -1,4 +1,4 @@
-"""Cases for what the Postgres monitoring role can see of the bootstrap session (review of 84b3722..7fc9030, finding 2).
+"""Cases for what the Postgres monitoring role can see of the bootstrap session.
 
 The monitoring role holds ``pg_monitor``, which includes ``pg_read_all_stats``: it shows the text of other sessions' running statements. The bootstrap session
 of ``infra/services/scripts/pg_databases.sh`` sends the role passwords as statements (``ALTER ROLE ... PASSWORD``), so from the second start on, when the

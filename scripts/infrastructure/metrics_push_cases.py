@@ -291,7 +291,7 @@ def total_deadline_covers_both_requests(root: Path) -> dict[str, bool]:
 
 class DripGateway:
     """A loopback peer that reads the request and then answers one byte every ``gap`` seconds, so every byte arrives inside the inactivity timeout of a read
-    while the whole answer takes seven seconds (review round 2, finding 4). It stops when the case ends."""
+    while the whole answer takes seven seconds. It stops when the case ends."""
 
     ANSWER = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
 
@@ -376,7 +376,7 @@ def a_slow_answer_bounds_a_sample_push_a_heartbeat_and_a_delete(root: Path) -> d
 
 
 def each_model_set_keeps_its_own_group(root: Path) -> dict[str, bool]:
-    """The six model sets share the features family, so the set is a grouping key of its own (review round 2, finding 6). Without it a PUT of m2 replaces
+    """The six model sets share the features family, so the set is a grouping key of its own. Without it a PUT of m2 replaces
     the group of m1, and a later success hides an earlier set's failure."""
     with StandIn() as stand_in:
         for model_set in ("m1", "m2"):
@@ -935,7 +935,7 @@ def layer_run_reads_the_dbt_results_where_each_layer_build_writes_them(root: Pat
 
 def layer_run_collects_the_failure_counts_of_a_failing_dbt_or_quality_command(root: Path) -> dict[str, bool]:
     """A failed dbt test or quality gate writes its result file and then exits non-zero, so ``run_module`` raises before a call that follows it can read the
-    file (review round 2, finding 5). The case runs the real ``build`` and ``validate`` with the child command replaced by one that writes a result file with
+    file. The case runs the real ``build`` and ``validate`` with the child command replaced by one that writes a result file with
     one failure and raises ``StepError``, and judges the counts and the error that reach the caller."""
     from scripts.lakehouse import layer_run
 

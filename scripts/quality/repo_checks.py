@@ -46,6 +46,7 @@ from markdown_it.rules_inline import image as image_rule
 from markdown_it.rules_inline import newline as newline_rule
 from markdown_it.token import Token
 
+from scripts.infrastructure.secret_metadata_structure import string_end
 from scripts.process import run_command
 from scripts.quality import docker_calls, document_paths, python_version
 from scripts.quality.markdown_links import check_links, front_matter_length
@@ -895,17 +896,36 @@ def env_list() -> tuple[dict[str, Any], list[str]]:
 def env_without_comments(text: str, kind: str) -> str:
     """Return ``text`` of a ``kind`` file (hcl, yaml, shell, docker or python) with its comments cut out.
 
-    HCL loses ``#`` and ``//`` to the end of the line and ``/* */`` blocks. YAML, shell and Dockerfiles lose ``#`` at the start of a word. Python loses its
-    comment tokens, and a file that Python cannot tokenize is cut like a shell file. A quote opens a string that ends with the same quote or the line, so
-    ``"s3://bucket"`` keeps its slashes.
+    HCL loses ``#`` and ``//`` to the end of the line and ``/* */`` blocks; HCL strings are read whole with ``string_end`` so ``${...}`` and ``%{...}``
+    expressions keep their nested strings. YAML, shell and Dockerfiles lose ``#`` at the start of a word. Python loses its comment tokens, and a file that
+    Python cannot tokenize is cut like a shell file. Outside HCL, a quote opens a string that ends with the same quote or the line, so ``"s3://bucket"`` keeps
+    its slashes.
     """
     if kind == "python":
         try:
             return tokenize.untokenize(token for token in tokenize.generate_tokens(io.StringIO(text).readline) if token.type != tokenize.COMMENT)
         except (tokenize.TokenError, SyntaxError, IndentationError):
             kind = "shell"
-    hcl = kind == "hcl"
-    out: list[str] = []
+    if kind == "hcl":
+        out: list[str] = []
+        i = 0
+        while i < len(text):
+            if text[i] == '"':
+                end = string_end(text, i)
+                out.append(text[i:end])
+                i = end
+            elif text.startswith("/*", i):
+                end = text.find("*/", i + 2)
+                out.append(" ")
+                i = len(text) if end < 0 else end + 2
+            elif text[i] == "#" or text.startswith("//", i):
+                line_end = text.find("\n", i)
+                i = len(text) if line_end < 0 else line_end
+            else:
+                out.append(text[i])
+                i += 1
+        return "".join(out)
+    out = []
     quote, i = "", 0
     while i < len(text):
         char = text[i]
@@ -916,14 +936,10 @@ def env_without_comments(text: str, kind: str) -> str:
                 i += 1
             elif char in (quote, "\n"):
                 quote = ""
-        elif char in ('"' if hcl else "\"'"):
+        elif char in "\"'":
             quote = char
             out.append(char)
-        elif hcl and text.startswith("/*", i):
-            end = text.find("*/", i + 2)
-            out.append(" ")
-            i = len(text) if end < 0 else end + 1
-        elif (char == "#" or (hcl and text.startswith("//", i))) and (hcl or i == 0 or text[i - 1].isspace()):
+        elif char == "#" and (i == 0 or text[i - 1].isspace()):
             while i + 1 < len(text) and text[i + 1] != "\n":
                 i += 1
         else:

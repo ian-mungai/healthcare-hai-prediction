@@ -560,7 +560,7 @@ def case_allowed_imports_leave_the_closure_unchanged() -> list[str]:
     return problems
 
 
-# The four mutations of the round 1 review: (text placed after "import importlib" at the top of trees.py, text placed inside TreeRegressor.predict, outcome).
+# Planted mutations for trees.py: (text placed after "import importlib" at the top of trees.py, text placed inside TreeRegressor.predict, outcome).
 REVIEWER = {
     "static import": ("from scripts.training.models import mixed as _review_mixed\n", "", "joins"),
     "lazy alias": ("from importlib import import_module as load_module\n", '        load_module("scripts.training.models.mixed")\n', "joins"),
@@ -592,7 +592,7 @@ REVIEWER = {
 
 
 def case_reviewer_planted_defects_are_caught() -> list[str]:
-    """The mutations of the round 1 review, placed as the reviewer placed them, with the real mixed.py: each puts mixed.py in the closure or is refused."""
+    """Planted import and dynamic-execution mutations with the real mixed.py: each puts mixed.py in the closure or is refused."""
     tail = "        return self.native_.predict(design.matrix)"
     problems = []
     for name, (header, inside, outcome) in REVIEWER.items():

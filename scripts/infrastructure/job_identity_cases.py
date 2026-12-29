@@ -1,4 +1,4 @@
-"""Cases for the grouping identity of the job metrics (review of 84b3722..7fc9030, finding 6).
+"""Cases for the grouping identity of the job metrics.
 
 The six model sets run as the features family and the train, promote and serve tasks run once per model or HAI type, so each instance pushes under its own
 grouping key: ``model_set`` (m1 to m6) or ``job_type`` (a HAI type). A query that aggregates job series by ``job`` and ``phase`` alone would merge the instances
@@ -110,7 +110,7 @@ def reads_every_run(expr: str, results: Mapping[str, str] = NEWEST) -> bool:
 
 def failure_and_latest_run_expressions_read_only_the_newest_run(root: Path) -> dict[str, bool]:
     """A failed run's group stays in the Pushgateway until a later run of the same job replaces it, and the groups of the outcomes are separate, so a
-    failure followed by a success leaves the old failure in place (review round 2, finding 8). Each rule and panel that reads these results keeps only the
+    failure followed by a success leaves the old failure in place. Each rule and panel that reads these results keeps only the
     group with the newest poll or finish time of its job, phase and instance."""
     found = expressions(root)
     broken = [where for where, expr in found if reads_every_run(expr)]

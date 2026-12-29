@@ -584,7 +584,7 @@ class AdapterStore:
 
 
 def serving_adapter_checks(c: Checker) -> None:
-    """LO1, LO16 (code review 1, finding 6): every Redis client is built with explicit bounds and zero retries, and both serving adapters use the 1 s client."""
+    """LO1, LO16: every Redis client is built with explicit bounds and zero retries, and both serving adapters use the 1 s client."""
     calls: list[dict[str, Any]] = []
     environ = {"FEAST_REDIS_HOST": "redis", "REDIS_PASSWORD": PHRASE}
 

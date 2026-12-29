@@ -1013,6 +1013,20 @@ def test_the_guide_upgrades_a_moved_deployment_without_a_second_state_move() -> 
     check(all(f"`{command}`" in cutover_steps for command in others), f"each other command is the one of the cutover steps: {others}")
 
 
+def test_the_order_of_a_new_account_gives_the_key_commands_of_the_cutover_steps() -> None:
+    text = (ROOT / "docs" / "terraform_state_migration.md").read_text(encoding="utf-8")
+    cutover = text[text.index("## Data key cutover") : text.index("## Service encryption")]
+    first_step = cutover[cutover.index("\n1. **The key**") : cutover.index("\n2. ")]
+    order = text[text.index("### Order of a new account") : text.index("## Data key cutover")]
+    step = order[order.index("\n4. **Plan and review the key**") : order.index("\n5. **Create the key**")]
+    commands = [command.strip() for command in re.findall(r"```sh\n(.*?)```", step, re.DOTALL)]
+    wanted = ("plan -target=aws_kms_key.data", "review-key <the saved plan>")
+    check(
+        len(commands) == len(wanted) and all(words in command for words, command in zip(wanted, commands, strict=True)), f"the commands of step 4: {commands}"
+    )
+    check(all(f"`{command}`" in first_step for command in commands), f"each command is the one of cutover step 1: {commands}")
+
+
 def test_the_guide_lists_every_stage_and_records_the_newest_after_the_key_policy_update() -> None:
     from scripts.infrastructure import data_key_cutover
 

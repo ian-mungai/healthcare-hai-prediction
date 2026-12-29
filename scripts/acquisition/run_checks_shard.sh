@@ -11,13 +11,19 @@ python_bin="${PYTHON_BIN:-$repo_root/.venv/bin/python}"
 # ShellCheck runs without -x here and checks timing.sh as its own input.
 # shellcheck source=/dev/null
 source "$repo_root/scripts/quality/timing.sh"
-timing_entry
 shard="${1:?usage: run_checks_shard.sh K/N}"
-index="${shard%%/*}"
+if [[ ! "$shard" =~ ^0*([1-9][0-9]{0,8})/0*([1-9][0-9]{0,8})$ ]] || (( BASH_REMATCH[1] > BASH_REMATCH[2] )); then
+  printf 'run_checks_shard.sh: a shard is written K/N with 1 <= K <= N, not %s\n' "$shard" >&2
+  exit 2
+fi
+index="${BASH_REMATCH[1]}"
+count="${BASH_REMATCH[2]}"
+shard="$index/$count"
+timing_entry
 directory="${ACQUISITION_SHARD_DIR:-$repo_root/data/e2e/acquisition_shards}"
 mkdir -p "$directory/coverage"
 export COVERAGE_FILE="$directory/coverage/shard${index}.coverage"
-rm -f "$COVERAGE_FILE" "$COVERAGE_FILE".* "$directory/shard_${index}_of_${shard#*/}.json"
+rm -f "$COVERAGE_FILE" "$COVERAGE_FILE".* "$directory/shard_${index}_of_${count}.json"
 status=0
 timed "acquisition shard $shard: pytest" "$python_bin" -m pytest scripts/acquisition/tests tests/test_source_registry.py \
   -p scripts.acquisition.shards --shard "$shard" --shard-output "$directory" \

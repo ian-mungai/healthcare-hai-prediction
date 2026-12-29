@@ -42,6 +42,7 @@ CODE = (
     "config/acquisition/shard_weights.json",
     "config/acquisition/coverage.ini",
     ".github/workflows/ci.yml",
+    "scripts/acquisition/run_checks_shard.sh",
     "scripts/acquisition/run_checks_combine.sh",
     "config/quality/ci_jobs.json",
 )
@@ -761,13 +762,77 @@ def synthetic_cases(scratch: Path) -> list[dict[str, Any]]:
     return cases
 
 
+def shard_script_cases(scratch: Path) -> list[dict[str, Any]]:
+    """run_checks_shard.sh refuses invalid K/N values before removing any file in the shard folder and reads leading zeros."""
+    cases: list[dict[str, Any]] = []
+    for label, value, victims in (
+        ("non_numeric", "x/y", ("coverage/shardx.coverage", "shard_x_of_y.json")),
+        ("path_traversal", "../../a", ("coverage/shard...coverage", "shard_.._of_../a.json")),
+        ("zero_index", "0/6", ("coverage/shard0.coverage", "shard_0_of_6.json")),
+        ("index_above_count", "7/6", ("coverage/shard7.coverage", "shard_7_of_6.json")),
+        ("too_many_digits", "1/1000000000", ("coverage/shard1.coverage", "shard_1_of_1000000000.json")),
+    ):
+        folder = scratch / f"shard_script_{label}"
+        files = [folder / name for name in (*victims, "keep.txt")]
+        for entry in files:
+            entry.parent.mkdir(parents=True, exist_ok=True)
+            entry.write_text("keep\n", encoding="utf-8")
+        result = run_command(
+            "bash",
+            ["scripts/acquisition/run_checks_shard.sh", value],
+            cwd=ROOT,
+            env={**os.environ, "ACQUISITION_SHARD_DIR": str(folder)},
+            timeout=60,
+        )
+        output = result.stdout + result.stderr
+        survived = all(entry.is_file() and entry.read_text(encoding="utf-8") == "keep\n" for entry in files)
+        cases.append(
+            {
+                "case": f"shard_script_refuses_{label}_without_removing_files",
+                "passed": result.returncode != 0 and "1 <= K <= N" in output and survived,
+                "shard": value,
+                "exit": result.returncode,
+                "survived": survived,
+                "output_tail": output.strip()[-300:],
+            }
+        )
+    folder = scratch / "shard_script_padded"
+    stand_in, started = scratch / "python_stand_in.sh", scratch / "python_stand_in.txt"
+    stand_in.write_text(f'#!/bin/bash\necho "$COVERAGE_FILE $*" >> "{started}"\n', encoding="utf-8")
+    stand_in.chmod(0o755)
+    stale = [folder / "coverage/shard1.coverage", folder / "shard_1_of_6.json"]
+    for entry in stale:
+        entry.parent.mkdir(parents=True, exist_ok=True)
+        entry.write_text("stale\n", encoding="utf-8")
+    result = run_command(
+        "bash",
+        ["scripts/acquisition/run_checks_shard.sh", "00000000000000000001/06"],
+        cwd=ROOT,
+        env={**os.environ, "ACQUISITION_SHARD_DIR": str(folder), "PYTHON_BIN": str(stand_in)},
+        timeout=60,
+    )
+    runs = started.read_text(encoding="utf-8").splitlines() if started.exists() else []
+    cases.append(
+        {
+            "case": "shard_script_reads_leading_zeros_as_the_same_shard",
+            "passed": result.returncode == 0
+            and len(runs) == 2
+            and all(run.startswith(f"{stale[0]} ") and "--shard 1/6 " in run for run in runs)
+            and not any(entry.exists() for entry in stale),
+            "exit": result.returncode,
+            "runs": runs,
+        }
+    )
+    return cases
+
+
 def main() -> int:
     clear_git_environment()
     started = datetime.now(UTC)
     before = {name: sha256_of(ROOT / name) for name in CODE}
     scratch = Path(tempfile.mkdtemp(prefix="acquisition_shards_e2e."))
     try:
-        results = real_collection_cases() + workflow_binding_cases() + synthetic_cases(scratch)
+        results = real_collection_cases() + workflow_binding_cases() + synthetic_cases(scratch) + shard_script_cases(scratch)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
     after = {name: sha256_of(ROOT / name) for name in CODE}

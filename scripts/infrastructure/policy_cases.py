@@ -863,7 +863,7 @@ def kms_cases() -> Iterator[Case]:
 
 
 def container_instance_cases() -> Iterator[Case]:
-    """DescribeContainerInstances acts on container-instance ARNs of the project cluster, not on the cluster ARN (review round 5 finding 6)."""
+    """DescribeContainerInstances acts on container-instance ARNs of the project cluster, not on the cluster ARN."""
     yield Case(
         "ecs:DescribeContainerInstances on the cluster ARN (wrong resource type)", request("ecs:DescribeContainerInstances", CLUSTER, region=None), False
     )
@@ -2513,7 +2513,7 @@ def bounded_role_cases() -> Iterator[Case]:
 
 
 def boundary_scope_cases(case: Callable[..., Case]) -> Iterator[Case]:
-    """Design section 1: the boundary allows no more than the union of the current roles' scopes (review of parts 1 and 2, finding 2).
+    """Design section 1: the boundary allows no more than the union of the current roles' scopes.
 
     Each refused request is one that every current role refuses, sent by the wide role, so only the boundary decides it.
     """

@@ -475,7 +475,7 @@ def lookup_describes_only_its_own_family() -> None:
 
 def unstopped_lists_running_and_stopping_tasks_of_the_family() -> None:
     """A task of the family is idle only when ECS shows its last status STOPPED: a running task and a stopping one (desired STOPPED, containers still
-    running) both count, another family's task never does, and a describe reply that leaves a listed task out is no evidence (round 2 review, H1)."""
+    running) both count, another family's task never does, and a describe reply that leaves a listed task out is no evidence."""
     ecs, logs = FakeEcs(), FakeLogs()
     adapter = EcsAdapter(ecs, logs, replace(SETTINGS, host_capacity_provider=ecs.host_provider, families=frozenset({"train", "silver"})))
     require(adapter.unstopped(TRAIN_HOST) == [], "an empty cluster has an unstopped task")

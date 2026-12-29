@@ -1,4 +1,4 @@
-"""Cases for the service label of the health probes (review of 84b3722..7fc9030, finding 7).
+"""Cases for the service label of the health probes.
 
 ``ServiceHealthDown`` joins ``hai_service_probe_up`` to ``hai_service_tasks_desired`` on the ``service`` label, and the desired-task series carries the ECS
 service name. A probe whose ``service`` is not an ECS service of ``infra/services/main.tf`` matches nothing, so its alert can never fire. The case reads the

@@ -405,7 +405,7 @@ def case_e11(c: Checker) -> None:
 
 
 def case_e11_published(c: Checker) -> None:
-    """Finding 2: the job registers the Hadoop-layout publication in its own SQL catalog and then applies and reads through the ordinary reader path."""
+    """The job registers the Hadoop-layout publication in its own SQL catalog and then applies and reads through the ordinary reader path."""
     with preserved_environment():
         fixture = build_fixture()
         try:

@@ -1,4 +1,4 @@
-"""Cases for the ECS read policy of the host state exporter (review of 84b3722..7fc9030, finding 3).
+"""Cases for the ECS read policy of the host state exporter.
 
 An IAM statement allows an action only on a resource type that the action supports. ``ecs:ListServices`` and ``ecs:ListTasks`` support no resource type, so a
 statement that names the cluster ARN as the resource of ``ecs:ListServices`` grants nothing and the exporter's first call fails. The way to scope them is

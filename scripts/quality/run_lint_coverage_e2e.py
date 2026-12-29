@@ -31,6 +31,7 @@ COPIED = (
     ".yamllint",
     ".sqlfluff",
     "config/quality_tools.json",
+    "scripts/infrastructure/secret_metadata_structure.py",
     "scripts/lakehouse/dbt_package_archive.py",
     "scripts/process.py",
     "scripts/quality/repo_checks.py",

@@ -2007,7 +2007,7 @@ def case_e30_cli(c: Checker) -> None:
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------------------
-# Fixture catalog registration (code review 1, finding 2): the Hadoop-published tables reach the SQL catalog of the Feast reader.
+# Fixture catalog registration: the Hadoop-published tables reach the SQL catalog of the Feast reader.
 # ---------------------------------------------------------------------------------------------------------------------------------------------
 
 
@@ -2083,7 +2083,7 @@ def published_warehouse(
 
 
 def case_e11_register(c: Checker) -> None:
-    """Finding 2: the committed metadata of the local warehouse is registered in the fixture SQL catalog, exactly as the selected publication names it."""
+    """The committed metadata of the local warehouse is registered in the fixture SQL catalog, exactly as the selected publication names it."""
     schema = synthetic_schema()
     names = sorted(schema["tables"])
     with tempfile.TemporaryDirectory(prefix="feast_cases_") as raw:

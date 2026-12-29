@@ -1623,7 +1623,7 @@ def branch_cleanup_read_error(h: Harness) -> Check:
 
 
 def branch_cleanup_ref_error(h: Harness) -> Check:
-    """Review round 5, finding 4: as ``branch_cleanup_read_error``, but the refresh after the failed removal passes and the lookup of the branch in the
+    """As ``branch_cleanup_read_error``, but the refresh after the failed removal passes and the lookup of the branch in the
     refreshed metadata fails. The commit still writes the row and names the table among the branches whose clean-up is unknown."""
     return cleanup_lookup_failure(h, "cleanup_ref_error", refresh_passes=True)
 
