@@ -16,13 +16,14 @@ import shutil
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from scripts.process import CompletedProcess, TimeoutExpired, run_command
+from scripts.process import CompletedProcess, LaunchesNotStopped, ProcessGroupSurvived, SessionListingFailed, TimeoutExpired, run_command
 from scripts.quality import container_mounts, dockerfile_layouts
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -54,6 +55,7 @@ RUN_BASE_SECONDS = 120
 CASE_ALLOWANCE_SECONDS = 60
 # Runs of a case whose hook the deadline stopped before the checker began: each repeat gets twice the seconds of the run before.
 DEADLINE_ATTEMPTS = 3
+STOP_UNCONFIRMED = (ChildProcessError, TimeoutExpired, LaunchesNotStopped, SessionListingFailed)
 # Written into the Python start-up of the fixture's checker process only, so the case can tell a hook stopped before the checker began from one stopped after.
 CHECKER_START_HOOK = (
     "import os, sys\n"
@@ -1099,6 +1101,58 @@ def failure_lines(report: dict[str, Any], expected: list[str]) -> list[str]:
     return lines
 
 
+def run_in_workspace(work: Callable[[Path], None], report: dict[str, Any]) -> str:
+    """Run the cases in a new temporary workspace and return its cleanup state: "done" (removed) or "unconfirmed".
+
+    An error that stops the cases goes into the report. The workspace stays, named in the report, when a program may still run in it.
+    """
+    workspace = Path(tempfile.mkdtemp(prefix="container_mounts."))
+    cleanup = "done"
+    try:
+        work(workspace)
+    except STOP_UNCONFIRMED as error:
+        cleanup = "unconfirmed"
+        report.update(error=f"{type(error).__name__}: {error}", retained_workspace=str(workspace))
+    except (OSError, ValueError, TimeoutError) as error:
+        report["error"] = f"{type(error).__name__}: {error}"
+    finally:
+        if cleanup == "done":
+            shutil.rmtree(workspace)
+    return cleanup
+
+
+def workspace_check() -> None:
+    """Prove that the workspace stays after each error that leaves a stop unconfirmed and goes after every other end."""
+    kept: list[BaseException] = [
+        ChildProcessError("planted"),
+        TimeoutExpired(["planted"], 1),
+        ProcessGroupSurvived(["planted"], 1, 1),
+        LaunchesNotStopped("planted"),
+        SessionListingFailed("planted"),
+    ]
+    removed: list[BaseException | None] = [None, OSError("planted"), ValueError("planted"), TimeoutError("planted"), KeyboardInterrupt("planted")]
+    wrong: list[str] = []
+    for planted in [*kept, *removed]:
+        seen: list[Path] = []
+        report: dict[str, Any] = {}
+
+        def work(workspace: Path, planted: BaseException | None = planted, seen: list[Path] = seen) -> None:
+            seen.append(workspace)
+            if planted is not None:
+                raise planted
+
+        cleanup = "raised"
+        with contextlib.suppress(KeyboardInterrupt, LaunchesNotStopped):
+            cleanup = run_in_workspace(work, report)
+        stays = seen[0].is_dir()
+        shutil.rmtree(seen[0], ignore_errors=True)
+        expected = planted in kept
+        if stays != expected or (cleanup == "unconfirmed") != expected or (report.get("retained_workspace") == str(seen[0])) != expected:
+            wrong.append(type(planted).__name__)
+    if wrong:
+        raise SystemExit("The temporary workspace is kept or removed wrongly after: " + ", ".join(wrong))
+
+
 def self_check() -> None:
     """Prove with a synthetic report that the failure summary names the failed cases, the cases never run and the stop, and none of the passing rows."""
     rows: list[dict[str, Any]] = [
@@ -1171,9 +1225,10 @@ def main() -> int:
     parser.add_argument(
         "--run-seconds", type=float, help=f"hang guard for the whole run; default {RUN_BASE_SECONDS} s plus {CASE_ALLOWANCE_SECONDS} s for each case"
     )
-    parser.add_argument("--self-check", action="store_true", help="check the failure summary with a synthetic report and stop")
+    parser.add_argument("--self-check", action="store_true", help="check the failure summary and the workspace cleanup with synthetic errors and stop")
     args = parser.parse_args()
     self_check()
+    workspace_check()
     if args.self_check:
         sys.stdout.write("failure summary self-check passed\n")
         return 0
@@ -1200,9 +1255,8 @@ def main() -> int:
         "limits": "Static first-party imports and source declarations only. No application code, Docker, AWS, installs or network operations run.",
     }
     results: list[dict[str, object]] = []
-    workspace = Path(tempfile.mkdtemp(prefix="container_mounts."))
-    cleanup = "done"
-    try:
+
+    def run_all(workspace: Path) -> None:
         for case in selected:
             results.append(run_case(case, source, workspace, deadline))
         if not args.case:
@@ -1211,14 +1265,8 @@ def main() -> int:
             results.append(image_bind_parsing_case())
         if args.mutants:
             results.extend(mutant_cases(source, workspace, deadline, all_cases))
-    except (ChildProcessError, TimeoutExpired) as error:
-        cleanup = "unconfirmed"
-        report.update(error=f"{type(error).__name__}: {error}", retained_workspace=str(workspace))
-    except (OSError, ValueError, TimeoutError) as error:
-        report["error"] = f"{type(error).__name__}: {error}"
-    finally:
-        if cleanup == "done":
-            shutil.rmtree(workspace)
+
+    cleanup = run_in_workspace(run_all, report)
     passed = sum(bool(case["passed"]) for case in results)
     try:
         unchanged = snapshot(deadline) == source
