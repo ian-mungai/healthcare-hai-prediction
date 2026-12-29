@@ -65,7 +65,8 @@ OUT_OF_SCOPE_KEYS = 100
 INPUT_PREFIX = {"silver": "lakehouse/bronze/", "gold": "lakehouse/silver/", "features": "lakehouse/gold/"}
 PRODUCER = {"gold": "silver", "features": "gold"}  # the layer whose passed run this layer reads
 # The prefixes of the layer writer role (infra/iam/job_writer.tf) beside the run's own upload prefix.
-CONTRACT_FILES = (*CONTRACT.values(), run_manifest.MANIFEST_NAME)  # the publish contracts and the run manifest, which names the run's pin tables
+FEATURE_SCHEMA = "data_contracts/features/feature_schema.json"
+CONTRACT_FILES = (*CONTRACT.values(), FEATURE_SCHEMA, run_manifest.MANIFEST_NAME)  # the publish contracts, feature schema and run manifest
 WRITE_PREFIXES = {
     "silver": ("lakehouse/silver/", "lakehouse/silver_dictionary/"),
     "gold": ("lakehouse/gold/", "lakehouse/gold_dictionary/", "lakehouse/catalog_backups/", "metadata/dbt/"),
@@ -74,7 +75,15 @@ WRITE_PREFIXES = {
 # The folder of the publish lease objects, as scripts/lakehouse/layer_run.py LEASE_PREFIX states it; Airflow mounts this module without layer_run.
 LEASE_PREFIX = "lakehouse/publish_locks"
 PIN_FILE = {"silver": "pins.json", "gold": "silver_pins.json", "features": "gold_pins.json"}
+BASE_PIN_FILE = "base_pins.json"
+ONLINE_HOLD = "online_hold.json"
+COMMIT_RECORD = "publish/commit.json"
 FEATURES_RECORD, FEAST_APPLY, FEAST_LOAD = "features_snapshot.json", "feast_apply.json", "feast_materialize.json"
+BASE_SET, SINGLE_PATH = "base", "all"
+SET_APPLY_FIELDS = frozenset({"feature_set", "base_run", "base_publication", "set_schema_sha256"})  # feast_sets.set_apply adds them to feast_job.apply's record
+FEATURE_SET_VARIABLE = "FEATURE_SET"
+ROW_FIELDS = ("run_id", "committed_at", "snapshot_set", "base_run")  # feature_sets.ROW_FIELDS and ecs_lineage.ROW_FIELDS
+LOAD_ID = re.compile(r"[A-Za-z0-9:_.-]{1,64}")  # online_protocol.SAFE_TEXT
 RUN_ID = re.compile(RUN_ID_PATTERN)
 # The runs that stored records and listings name, the stamp form of before the run ID redesign too. The run of a report takes ``RUN_ID``.
 STORED_RUN = re.compile(STORED_RUN_PATTERN)
@@ -182,6 +191,16 @@ def count(value: Any) -> bool:
     return type(value) is int and value >= 0
 
 
+def same_count(value: Any, expected: Any) -> bool:
+    """Both are counts and equal: a truth value or a decimal is no count, although Python calls ``True`` and ``1.0`` equal to 1."""
+    return count(value) and count(expected) and bool(value == expected)
+
+
+def same_json(value: Any, expected: Any) -> bool:
+    """Both are the same JSON document, with every number of the same type (see ``same_count``)."""
+    return json.dumps(value, sort_keys=True) == json.dumps(expected, sort_keys=True)
+
+
 def expected_containers(layer: str) -> list[str]:
     """The init container and every container of the layer's job catalog entry: each must exit 0."""
     return ["init", *read_json(JOBS_FILE)["jobs"][layer]["containers"]]
@@ -201,7 +220,10 @@ def task_problems(layer: str, described: Any) -> list[str]:
     task = tasks[0]
     if task.get("lastStatus") != "STOPPED":
         problems.append("the task is not STOPPED")
-    containers = {item.get("name"): item for item in task.get("containers") or [] if isinstance(item, dict)}
+    listed = [item for item in task.get("containers") or [] if isinstance(item, dict)]
+    containers = {item.get("name"): item for item in listed}
+    if len(containers) != len(listed):
+        problems.append("the task lists a container twice")
     for name in expected_containers(layer):
         if name not in containers:
             problems.append(f"container {name} has no result")
@@ -218,20 +240,35 @@ def definition_pattern(layer: str) -> re.Pattern[str]:
     return re.compile(rf"arn:aws:ecs:[a-z0-9-]+:[0-9]{{12}}:task-definition/[a-z][a-z0-9_]*_job_{layer}_host_(?:dev|prod):[0-9]+")
 
 
-def task_is_this_runs(layer: str, run: str, task: Mapping[str, Any], approved_sha: str, code_run: str, input_run: str) -> bool:
-    """The task ARN, its definition, its overrides and the approved code digest belong to this real run. A dry run has an extra variable and fails."""
-    if not TASK_ARN.fullmatch(str(task.get("taskArn"))) or not definition_pattern(layer).fullmatch(str(task.get("taskDefinitionArn"))):
+def job_name(layer: str, feature_set: str | None) -> str:
+    """The launch job and task definition family of a run: ``features_<set>`` for a model set, else the layer name."""
+    return f"features_{feature_set}" if layer == "features" and feature_set not in (None, BASE_SET) else layer
+
+
+def task_is_this_runs(layer: str, run: str, task: Mapping[str, Any], approved_sha: str, code_run: str, input_run: str, feature_set: str | None = None) -> bool:
+    """The task ARN, its definition, its overrides and the approved code digest belong to this real run. A dry run has an extra variable and fails. A container
+    or a variable that the overrides name twice fails too."""
+    job = job_name(layer, feature_set)
+    if not TASK_ARN.fullmatch(str(task.get("taskArn"))) or not definition_pattern(job).fullmatch(str(task.get("taskDefinitionArn"))):
         return False
     wanted = read_json(JOBS_FILE)["jobs"][layer]["containers"]
     given = {}
-    for item in mapping(task.get("overrides")).get("containerOverrides") or []:
+    overrides = mapping(task.get("overrides")).get("containerOverrides") or []
+    names = [item.get("name") for item in overrides if isinstance(item, dict)]
+    if len(set(names)) != len(names):
+        return False
+    for item in overrides:
         if item in ({"name": "init"}, {"name": GUARD_NAME}):  # describe-tasks lists a container that has no override by its name alone
             continue
         environment = item.get("environment") if isinstance(item, dict) else None
         if not isinstance(environment, list) or not all(isinstance(entry, dict) for entry in environment):
             return False
         given[item.get("name")] = {entry.get("name"): entry.get("value") for entry in environment}
+        if len(given[item.get("name")]) != len(environment):
+            return False
     values = {"RUN_ID": run, "CODE_RUN_ID": code_run, "CODE_SHA256": approved_sha, "INPUT_RUN_ID": input_run, **dict.fromkeys(RELEASE_VARIABLES, "")}
+    if layer == "features":
+        values[FEATURE_SET_VARIABLE] = feature_set or SINGLE_PATH
     # the lineage identity is the launch's (an Airflow-launched task) or empty (a hand-started one, which sends no lineage): either is this run's
     return set(given) == set(wanted) and all(
         set(given[name]) == set(variables)
@@ -266,9 +303,10 @@ def other_runs_claims(listings: Sequence[Sequence[tuple[str, str, str, int]]]) -
     return claimed
 
 
-def other_runs_key(key: str, claimed: Mapping[str, set[str]]) -> bool:
-    """The key lies in the run-owned part of a run that holds a claim record: ``lakehouse/run_stage/<run>/<file>``, ``lakehouse/launch_records/<run>/<file>`` or
-    its family index key ``lakehouse/launch_records/families/<job>/<run>.json`` of a job that the claim names. No other key is one run's own write."""
+def other_runs_key(key: str, claimed: Mapping[str, set[str]], sibling_jobs: frozenset[str] = frozenset()) -> bool:
+    """The key lies in the run-owned part of a run that holds a claim record: ``lakehouse/run_stage/<run>/<file>``, ``lakehouse/launch_records/<run>/<file>``,
+    its family index key ``lakehouse/launch_records/families/<job>/<run>.json`` of a job that the claim names, or for a model set report a sibling model set's
+    upload under ``lakehouse/layer_runs/features/<run>/<file>`` when that run holds a claim for a job in ``sibling_jobs``."""
     parts = key.split("/")
     if len(parts) < 4 or parts[0] != "lakehouse" or not all(parts[1:]):
         return False
@@ -276,6 +314,8 @@ def other_runs_key(key: str, claimed: Mapping[str, set[str]]) -> bool:
         return parts[2] in claimed
     if len(parts) == 5 and parts[1:3] == ["launch_records", "families"] and parts[4].endswith(".json"):
         return parts[4].removesuffix(".json") in claimed and parts[3] in claimed[parts[4].removesuffix(".json")]
+    if sibling_jobs and len(parts) >= 5 and parts[1:3] == ["layer_runs", "features"]:
+        return bool(claimed.get(parts[3], set()) & sibling_jobs)
     return False
 
 
@@ -288,7 +328,15 @@ def model_set_folders(layer: str, identity: Mapping[str, Any], tables: Iterable[
 
 
 def listing_checks(
-    layer: str, run: str, namespace: str, records: Records, arguments: argparse.Namespace, recorded: Any, folders: Sequence[str] = ()
+    layer: str,
+    run: str,
+    namespace: str,
+    records: Records,
+    arguments: argparse.Namespace,
+    recorded: Any,
+    folders: Sequence[str] = (),
+    job: str | None = None,
+    sibling_jobs: frozenset[str] = frozenset(),
 ) -> tuple[dict[str, bool], dict[str, Any], dict[str, Any]]:
     """H2 and the write scope from two listings of ``lakehouse/`` (and ``metadata/dbt/`` for gold): one before the task and one after. Returns the checks, the
     keys added outside the run's scope and the keys that another run wrote to its own prefixes (each ``OUT_OF_SCOPE_KEYS`` at most, with their count).
@@ -310,10 +358,12 @@ def listing_checks(
     same = held_before == held_after and markers == [item for item in after_deleted if item[0].startswith(prefixes)]
     entries = sorted([("V", *item) for item in held_before] + [("D", key, version, "", 0) for key, version in markers], key=lambda entry: entry[1])
     listed = {prefix: version_listing.canonical_digest(prefix, [entry for entry in entries if entry[1].startswith(prefix)]) for prefix in prefixes}
-    pinned = recorded == ({"prefixes": listed} if folders else listed[prefixes[0]]) and (not folders or all(item["versions"] for item in listed.values()))
+    pinned = same_json(recorded, {"prefixes": listed} if folders else listed[prefixes[0]]) and (
+        not folders or all(item["versions"] for item in listed.values())
+    )
     # The run's own uploads, and the launch records and family index key that the direct ECS launch writes for it (config/orchestration/ecs_launch.json).
     allowed = (*WRITE_PREFIXES[layer], f"lakehouse/layer_runs/{layer}/{run}/", f"lakehouse/launch_records/{run}/")
-    family = f"lakehouse/launch_records/families/{layer}/{run}.json"  # the write-once family index key of the run's claim
+    family = f"lakehouse/launch_records/families/{job or layer}/{run}.json"  # the write-once family index key of the run's claim
     lease = f"{LEASE_PREFIX}/{namespace}.json"
     seen_before = {(key, version) for key, version, _, _ in before} | set(before_deleted)
     seen_after = {(key, version) for key, version, _, _ in after} | set(after_deleted)
@@ -321,8 +371,8 @@ def listing_checks(
     claimed = other_runs_claims((before, after))
     claimed.pop(run, None)
     unscoped = sorted({key for key in added if not (key.startswith(allowed) or key in (family, lease))})
-    others = [key for key in unscoped if other_runs_key(key, claimed)]
-    outside = [key for key in unscoped if not other_runs_key(key, claimed)]
+    others = [key for key in unscoped if other_runs_key(key, claimed, sibling_jobs)]
+    outside = [key for key in unscoped if not other_runs_key(key, claimed, sibling_jobs)]
     checks = {
         "H2: the input object versions are the same before and after the task": same,
         "H2: the pin recorded the digest and count of the listing taken before the task": pinned,
@@ -422,12 +472,12 @@ def producer_records(records: Records, layer: str, folder: Path, source: Any, na
     if layer == "gold":
         producer = records.load_in(folder, "silver_snapshot.json", "input/")
         named = (producer.get("run_id"), producer.get("mode"), producer.get("namespace")) == (source, "real", namespace)
-        return named and producer.get("snapshot_set") == snapshots, ["silver_snapshot.json"]
+        return named and same_json(producer.get("snapshot_set"), snapshots), ["silver_snapshot.json"]
     commit = records.load_in(folder, "publish/commit.json", "input/")
     candidates = records.load_in(folder, "publish/candidates.json", "input/")
     named = (commit.get("run_id"), commit.get("state")) == (source, "committed")
     named = named and (candidates.get("run_id"), candidates.get("mode"), candidates.get("namespace")) == (source, "real", namespace)
-    return named and commit.get("snapshot_set") == snapshots, ["publish/commit.json", "publish/candidates.json"]
+    return named and same_json(commit.get("snapshot_set"), snapshots), ["publish/commit.json", "publish/candidates.json"]
 
 
 def report_passed(document: Mapping[str, Any]) -> bool:
@@ -464,41 +514,315 @@ def producer_checks(
     }
 
 
+def feature_schema(revision: str, read: Reader) -> dict[str, Any]:
+    """The frozen ``feature_schema.json`` of the run's revision, validated for the fields model set acceptance reads."""
+    document = git_file(revision, FEATURE_SCHEMA, read)
+    if not isinstance(document, dict):
+        raise AcceptanceError("the feature schema of the run's revision has an unexpected shape")
+    model_sets, tables = document.get("model_sets"), document.get("tables")
+    if not isinstance(model_sets, dict) or not model_sets or not isinstance(tables, dict) or not tables:
+        raise AcceptanceError("the feature schema of the run's revision has an unexpected shape")
+    for entry in model_sets.values():
+        columns = entry.get("columns") if isinstance(entry, dict) else None
+        valid_columns = (
+            isinstance(columns, list)
+            and bool(columns)
+            and all(isinstance(col, dict) and isinstance(col.get("name"), str) and isinstance(col.get("type"), str) for col in columns)
+        )
+        if (
+            not isinstance(entry, dict)
+            or not isinstance(entry.get("table"), str)
+            or not entry["table"]
+            or type(entry.get("online")) is not bool
+            or not valid_columns
+        ):
+            raise AcceptanceError("the feature schema of the run's revision has an unexpected shape")
+    domain_tables(document)
+    return document
+
+
+def domain_tables(schema: Mapping[str, Any]) -> set[str]:
+    """The domain matrices of ``schema``, restated from ``feature_sets.domain_tables`` (Airflow mounts this module without ``scripts/features``)."""
+    tables = schema.get("tables")
+    if not isinstance(tables, dict):
+        raise AcceptanceError("the feature schema of the run's revision has an unexpected shape")
+    found = {name for name, entry in tables.items() if isinstance(entry, dict) and entry.get("role") == "predictor"}
+    if not found:
+        raise AcceptanceError("the feature schema of the run's revision has an unexpected shape")
+    return found
+
+
+def set_schema_sha256(schema: Mapping[str, Any], feature_set: str) -> str:
+    """The schema hash of one model set, restated from ``feature_schema.set_schema_sha256``."""
+    entry = schema["model_sets"][feature_set]
+    body = {"set": feature_set, "table": entry["table"], "columns": [[column["name"], column["type"]] for column in entry["columns"]]}
+    return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def feature_schema_sha256(revision: str, read: Reader) -> str:
+    """The SHA-256 of the schema file of the run's revision, which the Feast jobs record (``publication_reads.read_schema``)."""
+    return hashlib.sha256(read(revision, FEATURE_SCHEMA).encode()).hexdigest()
+
+
+def base_row_digest(row: Mapping[str, Any]) -> str:
+    """The SHA-256 of a base run's ``publish_runs`` row (``feature_sets.base_row_digest`` and ``ecs_lineage.base_row_digest``)."""
+    document = {name: row.get(name) for name in ROW_FIELDS}
+    return hashlib.sha256(json.dumps(document, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def utc_timestamp(value: Any) -> str | None:
+    """A bounded ISO 8601 UTC timestamp text as given (``ecs_lineage.timestamp_text``), or None when it is not one."""
+    if not isinstance(value, str) or len(value) > 40:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    offset = parsed.utcoffset()
+    return value if offset is not None and offset.total_seconds() == 0 else None
+
+
+def feature_set_shape(identity: Mapping[str, Any], model_sets: Mapping[str, Any]) -> str | None:
+    """The feature set shape recorded in ``layer_run.json``: absent (None), ``base`` or a key of ``model_sets``. Any other value is refused."""
+    if "feature_set" not in identity:
+        return None
+    value = identity["feature_set"]
+    if isinstance(value, str) and (value == BASE_SET or value in model_sets):
+        return value
+    raise AcceptanceError("layer_run.json names an unsupported feature set")
+
+
+def base_producer_checks(
+    records: Records,
+    run: str,
+    namespace: str,
+    pinned: Mapping[str, Any],
+    schema: Mapping[str, Any],
+    folder: Path | None,
+    report_path: Path | None,
+) -> tuple[dict[str, bool], dict[str, Any]]:
+    """The base pin is complete and matches the passed base run's commit, ledger row digest and report. The base run is of the ``base`` set or of the single
+    path, which records no set: its snapshot record and its report must say the same. Its apply record holds no field that only a model set writes."""
+    if folder is None or report_path is None:
+        raise AcceptanceError("a features model set report needs the base records and the base report")
+    matrices = domain_tables(schema)
+    source = pinned.get("source_run_id")
+    snapshots = mapping(pinned.get("snapshot_set"))
+    row_digest = pinned.get("base_row_sha256")
+    base_snapshot = records.load_in(folder, FEATURES_RECORD, "input/")
+    base_commit = records.load_in(folder, COMMIT_RECORD, "input/")
+    base_apply = records.load_in(folder, FEAST_APPLY, "input/")
+    base_report = records.load(report_path, "input/report")
+    commit_set = mapping(base_commit.get("snapshot_set"))
+    base_pub = mapping(base_apply.get("publication"))
+    committed_at = utc_timestamp(base_pub.get("committed_at"))
+    commit_ok = (
+        (base_commit.get("run_id"), base_commit.get("state")) == (source, "committed")
+        and bool(commit_set)
+        and all(count(value) and value > 0 for value in commit_set.values())
+    )
+    snapshot_ok = (
+        (base_snapshot.get("run_id"), base_snapshot.get("mode"), base_snapshot.get("namespace")) == (source, "real", namespace)
+        and base_snapshot.get("feature_set", BASE_SET) == BASE_SET
+        and "base_run" not in base_snapshot
+        and same_json(base_snapshot.get("snapshot_set"), commit_set)
+    )
+    pinned_match = commit_ok and snapshot_ok and matrices <= set(commit_set) and same_json(snapshots, {name: commit_set[name] for name in matrices})
+    apply_ok = (
+        (base_apply.get("step"), base_apply.get("run_id"), base_apply.get("mode"), base_apply.get("namespace")) == ("apply", source, "real", namespace)
+        and not SET_APPLY_FIELDS & set(base_apply)
+        and base_pub.get("run_id") == source
+        and same_count(base_pub.get("tables"), len(commit_set))
+        and base_pub.get("snapshot_set_sha256") == snapshot_set_digest(commit_set)
+        and committed_at is not None
+    )
+    row_ok = (
+        commit_ok
+        and snapshot_ok
+        and apply_ok
+        and isinstance(row_digest, str)
+        and bool(SHA256.fullmatch(row_digest))
+        and base_row_digest({"run_id": source, "committed_at": committed_at, "snapshot_set": commit_set, "base_run": None}) == row_digest
+    )
+    covered = (FEATURES_RECORD, COMMIT_RECORD, FEAST_APPLY)
+    report_ok = (
+        report_passed(base_report)
+        and (base_report.get("layer"), base_report.get("run_id")) == ("features", source)
+        and base_report.get("feature_set") == base_snapshot.get("feature_set")
+        and all(mapping(base_report.get("file_sha256")).get(name) == records.sha256[f"input/{name}"] for name in covered)
+    )
+    checks = {
+        "H3: the base pin is complete: its run, mode, namespace, base row digest and domain matrices": (
+            pinned.get("run_id"),
+            pinned.get("mode"),
+            pinned.get("namespace"),
+        )
+        == (run, "real", namespace)
+        and bool(STORED_RUN.fullmatch(str(source)))
+        and isinstance(row_digest, str)
+        and bool(SHA256.fullmatch(row_digest))
+        and set(snapshots) == matrices
+        and all(count(value) and value > 0 for value in snapshots.values()),
+        "H3: the pin names the base run and its pinned domain matrix snapshots": pinned_match,
+        "H3: the base pin row digest equals the base run's committed row": row_ok,
+        "the base producer passed: its report passed and covers its records": report_ok,
+    }
+    return checks, commit_set
+
+
 def snapshot_set_digest(snapshot_set: Mapping[str, Any]) -> str:
     """The digest that the Feast jobs record for a publication: ``publication_reads.Publication.snapshot_set_sha256``."""
     return hashlib.sha256(json.dumps(dict(sorted(snapshot_set.items())), separators=(",", ":")).encode()).hexdigest()
 
 
-def features_checks(records: Records, run: str, namespace: str, folder: Path, snapshot_set: Mapping[str, Any]) -> dict[str, bool]:
-    """The features record equals the commit, and Feast applied and loaded exactly this run's publication."""
+def hold_matches(records: Records, folder: Path, feature_set: str, run: str, base_run: str, set_hash: str) -> bool:
+    """Whether ``online_hold.json`` matches this model set run's held online load."""
+    hold = records.load_in(folder, ONLINE_HOLD)
+    production = hold.get("production_set_schema_sha256")
+    return (
+        same_count(hold.get("schema"), 1)
+        and (hold.get("feature_set"), hold.get("run_id"), hold.get("base_run"), hold.get("set_schema_sha256")) == (feature_set, run, base_run, set_hash)
+        and isinstance(production, list)
+        and bool(production)
+        and all(item is None or (isinstance(item, str) and bool(SHA256.fullmatch(item))) for item in production)
+        and any(item != set_hash for item in production)
+    )
+
+
+def features_checks(
+    records: Records,
+    run: str,
+    namespace: str,
+    folder: Path,
+    snapshot_set: Mapping[str, Any],
+    feature_set: str | None = None,
+    base_run: str = "",
+    base_snapshot_set: Mapping[str, Any] | None = None,
+    schema: Mapping[str, Any] | None = None,
+    schema_sha256: str = "",
+) -> dict[str, bool]:
+    """The features record equals the commit and names the run's shape, and Feast applied and handled the online state for that shape.
+
+    Only a held load of a model set has a hold record. A later release adds its own record and leaves the hold and the materialize record as they are, so a
+    record of another online state beside a hold is no run of the writers."""
     record, applied, loaded = (records.load_in(folder, name) for name in (FEATURES_RECORD, FEAST_APPLY, FEAST_LOAD))
     digest = snapshot_set_digest(snapshot_set)
     publication, load = mapping(applied.get("publication")), mapping(loaded.get("publication"))
     objects = mapping(applied.get("objects"))
-    return {
-        "the features record equals the commit": (record.get("run_id"), record.get("mode"), record.get("namespace")) == (run, "real", namespace)
-        and record.get("snapshot_set") == snapshot_set,
-        "Feast applied this run's publication: its run, namespace, table count and snapshot set": (
+    objects_ok = all(count(objects.get(kind)) and objects[kind] > 0 for kind in ("entity", "feature_view", "data_source"))
+    record_ok = (record.get("run_id"), record.get("mode"), record.get("namespace")) == (run, "real", namespace) and same_json(
+        record.get("snapshot_set"), snapshot_set
+    )
+    if feature_set is None:
+        record_ok = record_ok and "feature_set" not in record and "base_run" not in record
+        return {
+            "the features record equals the commit": record_ok,
+            "Feast applied this run's publication: its run, namespace, table count and snapshot set": (
+                applied.get("step"),
+                applied.get("run_id"),
+                applied.get("mode"),
+                applied.get("namespace"),
+            )
+            == ("apply", run, "real", namespace)
+            and "feature_set" not in applied
+            and publication.get("run_id") == run
+            and same_count(publication.get("tables"), len(snapshot_set))
+            and publication.get("snapshot_set_sha256") == digest
+            and objects_ok,
+            "Feast loaded this run's publication into the online store: its run, snapshot set and a positive entity count": (
+                loaded.get("step"),
+                loaded.get("run_id"),
+                loaded.get("mode"),
+            )
+            == ("materialize", run, "real")
+            and "feature_set" not in loaded
+            and load.get("run_id") == run
+            and load.get("snapshot_set_sha256") == digest
+            and count(loaded.get("entities"))
+            and loaded["entities"] > 0,
+        }
+    held = os.path.lexists(folder / ONLINE_HOLD)
+    if feature_set == BASE_SET:
+        record_ok = record_ok and record.get("feature_set") == BASE_SET and "base_run" not in record
+        return {
+            "the features record equals the commit": record_ok,
+            "Feast applied this run's publication: its run, namespace, table count and snapshot set": (
+                applied.get("step"),
+                applied.get("run_id"),
+                applied.get("mode"),
+                applied.get("namespace"),
+            )
+            == ("apply", run, "real", namespace)
+            and not SET_APPLY_FIELDS & set(applied)
+            and applied.get("feature_schema_sha256") == schema_sha256
+            and publication.get("run_id") == run
+            and same_count(publication.get("tables"), len(snapshot_set))
+            and publication.get("snapshot_set_sha256") == digest
+            and objects_ok,
+            "Feast recorded no online load for the base run (online: none)": (
+                loaded.get("step"),
+                loaded.get("run_id"),
+                loaded.get("mode"),
+                loaded.get("feature_set"),
+                loaded.get("online"),
+                loaded.get("base_run"),
+                loaded.get("feature_schema_sha256"),
+                loaded.get("set_schema_sha256"),
+            )
+            == ("materialize", run, "real", BASE_SET, "none", "", schema_sha256, "")
+            and "load_id" not in loaded
+            and not held,
+        }
+    if schema is None:
+        raise AcceptanceError("the feature schema of the run's revision has an unexpected shape")
+    record_ok = record_ok and record.get("feature_set") == feature_set and bool(base_run) and record.get("base_run") == base_run
+    base_pub = mapping(applied.get("base_publication"))
+    base_snapshots = base_snapshot_set or {}
+    set_hash = set_schema_sha256(schema, feature_set)
+    apply_ok = (
+        (
             applied.get("step"),
             applied.get("run_id"),
             applied.get("mode"),
             applied.get("namespace"),
+            applied.get("feature_set"),
+            applied.get("base_run"),
         )
-        == ("apply", run, "real", namespace)
+        == ("apply", run, "real", namespace, feature_set, base_run)
+        and bool(base_run)
+        and bool(base_snapshots)
         and publication.get("run_id") == run
-        and publication.get("tables") == len(snapshot_set)
+        and same_count(publication.get("tables"), len(snapshot_set))
         and publication.get("snapshot_set_sha256") == digest
-        and all(count(objects.get(kind)) and objects[kind] > 0 for kind in ("entity", "feature_view", "data_source")),
-        "Feast loaded this run's publication into the online store: its run, snapshot set and a positive entity count": (
-            loaded.get("step"),
-            loaded.get("run_id"),
-            loaded.get("mode"),
-        )
-        == ("materialize", run, "real")
-        and load.get("run_id") == run
-        and load.get("snapshot_set_sha256") == digest
-        and count(loaded.get("entities"))
-        and loaded["entities"] > 0,
+        and base_pub.get("run_id") == base_run
+        and same_count(base_pub.get("tables"), len(base_snapshots))
+        and base_pub.get("snapshot_set_sha256") == snapshot_set_digest(base_snapshots)
+        and applied.get("feature_schema_sha256") == schema_sha256
+        and applied.get("set_schema_sha256") == set_hash
+        and objects_ok
+    )
+    load_header_ok = (
+        loaded.get("step"),
+        loaded.get("run_id"),
+        loaded.get("mode"),
+        loaded.get("feature_set"),
+        loaded.get("base_run"),
+        loaded.get("feature_schema_sha256"),
+        loaded.get("set_schema_sha256"),
+    ) == ("materialize", run, "real", feature_set, base_run, schema_sha256, set_hash) and bool(base_run)
+    action = loaded.get("online")
+    if not schema["model_sets"][feature_set]["online"]:
+        load_state_ok = action == "offline" and "load_id" not in loaded and not held
+    elif action == "load":
+        load_state_ok = isinstance(loaded.get("load_id"), str) and bool(LOAD_ID.fullmatch(loaded["load_id"])) and not held
+    elif action == "hold":
+        load_state_ok = "load_id" not in loaded and held and hold_matches(records, folder, feature_set, run, base_run, set_hash)
+    else:
+        load_state_ok = False
+    return {
+        "the features record equals the commit": record_ok,
+        "Feast applied this model set's publication: its set, base run and both publications": apply_ok,
+        "Feast recorded the model set's online state (offline, load or held with its record)": load_header_ok and load_state_ok,
     }
 
 
@@ -546,10 +870,10 @@ def carried_checks(
         "publish_runs was written last: the commit record follows the backup and is committed": commit.get("state") == "committed"
         and commit.get("run_id") == run
         and commit.get("backup_sha256") == sha["publish/backup.json"],
-        "the commit names the carried snapshot set": bool(carried_set) and snapshot_set == carried_set,
+        "the commit names the carried snapshot set": bool(carried_set) and same_json(snapshot_set, carried_set),
         "the silver record equals the commit": set(produced) == silver_carry.SNAPSHOT_KEYS
         and (produced.get("run_id"), produced.get("mode"), produced.get("namespace")) == (run, "real", namespace)
-        and produced.get("snapshot_set") == snapshot_set,
+        and same_json(produced.get("snapshot_set"), snapshot_set),
         "H3: the pinned table set is the silver-declared bronze tables of the run's revision": set(json.loads(pins)) == bronze_tables(revision, read),
     }
     summary = {
@@ -569,15 +893,20 @@ def evidence_checks(
     if not REVISION.fullmatch(revision):
         raise AcceptanceError("the run records no code revision")
     read: Reader = arguments.frozen
-    tables, namespace = contract(layer, revision, read)
+    contract_tables, namespace = contract(layer, revision, read)
     if carried(records, layer, folder):
-        return carried_checks(records, run, folder, staged, identity, tables, namespace, read)
+        return carried_checks(records, run, folder, staged, identity, contract_tables, namespace, read)
+    schema = feature_schema(revision, read) if layer == "features" else None
+    feature_set = feature_set_shape(identity, schema["model_sets"]) if schema is not None else None
+    is_model_set = feature_set is not None and feature_set != BASE_SET
+    tables = {schema["model_sets"][feature_set]["table"]} if is_model_set and schema is not None else contract_tables
+    pin_name = BASE_PIN_FILE if is_model_set else PIN_FILE[layer]
     candidates, reconcile, backup, commit, manifest, consumer = (records.load_in(folder, name) for name in EVIDENCE_FILES[1:])
-    pinned = records.load_in(folder, PIN_FILE[layer])
+    pinned = records.load_in(folder, pin_name)
     sha = records.sha256
     cand, rec, man = (mapping(candidates.get("tables")), mapping(reconcile.get("tables")), mapping(manifest.get("tables")))
     snapshot_set = mapping(commit.get("snapshot_set"))
-    wanted = {name: mapping(cand.get(name)).get("candidate_snapshot_id") for name in tables}
+    wanted: dict[str, Any] = {name: mapping(cand.get(name)).get("candidate_snapshot_id") for name in tables}
     sealed = consumer.get("expected_sha256")
     summary: dict[str, dict[str, Any]] = {}
     rows_ok = fingerprints_ok = True
@@ -585,8 +914,9 @@ def evidence_checks(
         entry, rows = mapping(rec.get(name)), mapping(rec.get(name)).get("rows")
         fingerprint = entry.get("fingerprint")
         valid = isinstance(fingerprint, str) and bool(FINGERPRINT.fullmatch(fingerprint))
-        rows_ok = rows_ok and count(rows) and rows == entry.get("export_rows") == entry.get("manifest_rows") == mapping(man.get(name)).get("rows")
-        rows_ok = rows_ok and rows == mapping(cand.get(name)).get("rows") and entry.get("candidate_snapshot_id") == wanted[name] and entry.get("equal") is True
+        others = (entry.get("export_rows"), entry.get("manifest_rows"), mapping(man.get(name)).get("rows"), mapping(cand.get(name)).get("rows"))
+        rows_ok = rows_ok and all(same_count(rows, other) for other in others)
+        rows_ok = rows_ok and same_count(entry.get("candidate_snapshot_id"), wanted[name]) and entry.get("equal") is True
         fingerprints_ok = fingerprints_ok and valid and fingerprint == entry.get("export_fingerprint")
         summary[name] = {
             "rows": rows if count(rows) else None,
@@ -628,26 +958,37 @@ def evidence_checks(
         "publish_runs was written last: the commit record follows the backup and is committed": commit.get("state") == "committed"
         and commit.get("run_id") == run
         and commit.get("backup_sha256") == sha["publish/backup.json"],
-        "the commit names every candidate snapshot ID": snapshot_set == wanted and all(count(value) and value > 0 for value in wanted.values()),
+        "the commit names every candidate snapshot ID": same_json(snapshot_set, wanted) and all(count(value) and value > 0 for value in wanted.values()),
     }
     input_run = ""
+    base_snapshot_set: dict[str, Any] | None = None
     if layer == "silver":
         record = records.load_in(folder, "silver_snapshot.json")
         checks["the silver record equals the commit"] = (record.get("run_id"), record.get("mode"), record.get("namespace")) == (
             run,
             "real",
             namespace,
-        ) and record.get("snapshot_set") == snapshot_set
+        ) and same_json(record.get("snapshot_set"), snapshot_set)
         checks["the records name the layer's own namespace in real mode"] &= record.get("mode") == "real" and record.get("namespace") == namespace
         checks["H3: the pinned table set is the silver-declared bronze tables of the run's revision"] = set(pinned) == bronze_tables(revision, read) and all(
             pinned.values()
         )
+    elif is_model_set and schema is not None:
+        base_checks, base_snapshot_set = base_producer_checks(records, run, namespace, pinned, schema, arguments.input_evidence, arguments.input_report)
+        checks |= base_checks
+        input_run = str(pinned.get("source_run_id"))
     else:
         checks |= producer_checks(records, layer, run, revision, pinned, arguments.input_evidence, arguments.input_report, read)
         input_run = str(pinned.get("source_run_id"))
     if layer == "features":
-        checks |= features_checks(records, run, namespace, folder, snapshot_set)
-    return checks, summary, {"identity": identity, "input_run": input_run, "namespace": namespace}
+        base_run, schema_sha256 = input_run if is_model_set else "", feature_schema_sha256(revision, read)
+        checks |= features_checks(records, run, namespace, folder, snapshot_set, feature_set, base_run, base_snapshot_set, schema, schema_sha256)
+    found: dict[str, Any] = {"identity": identity, "input_run": input_run, "namespace": namespace, "contract_tables": contract_tables}
+    if layer == "features" and schema is not None:
+        found["feature_set"] = feature_set
+        found["job"] = job_name(layer, feature_set)
+        found["sibling_jobs"] = frozenset(f"features_{name}" for name in schema["model_sets"] if name != feature_set) if is_model_set else frozenset()
+    return checks, summary, found
 
 
 def host_problems(status: Any) -> list[str]:
@@ -701,7 +1042,7 @@ def launch_checks(records: Records, layer: str, run: str, folder: Path, staged: 
         records.load(folder_file(folder, f"{attempt_folder}/{event}.json"), f"launch/{attempt_folder}/{event}.json") for event in ("started", "end")
     )
     bound = mapping(claim.get("bound"))
-    named = all((item.get("run_id"), item.get("job"), item.get("attempt")) == (run, layer, attempt) for item in (claim, started, ended))
+    named = all((item.get("run_id"), item.get("job")) == (run, layer) and same_count(item.get("attempt"), attempt) for item in (claim, started, ended))
     return {
         "the staged code digest is the run's: its run records, its launch claim and its task carry it": bool(SHA256.fullmatch(staged))
         and bound.get("code_digest") == staged,
@@ -726,16 +1067,27 @@ def report(arguments: argparse.Namespace) -> dict[str, Any]:
     evidence, summary, found = evidence_checks(records, layer, run, arguments.evidence, staged, arguments)
     tasks = described.get("tasks")
     task = tasks[0] if isinstance(tasks, list) and len(tasks) == 1 and isinstance(tasks[0], dict) else {}
-    checks = launch_checks(records, layer, run, arguments.launch_records, staged, task, found["input_run"])
+    job = found.get("job", layer)
+    checks = launch_checks(records, job, run, arguments.launch_records, staged, task, found["input_run"])
     checks |= {
         "the task is this run's: its definition, its overrides and the staged code digest": task_is_this_runs(
-            layer, run, task, staged, str(found["identity"].get("code_run")), found["input_run"]
+            layer, run, task, staged, str(found["identity"].get("code_run")), found["input_run"], found.get("feature_set")
         ),
         "every container of the task exited 0 and the task stopped": not task_problems(layer, described),
     }
     checks |= evidence
-    folders = model_set_folders(layer, found["identity"], summary)
-    listed, out_of_scope, other_runs = listing_checks(layer, run, found["namespace"], records, arguments, found["identity"].get("input_listing"), folders)
+    folders = model_set_folders(layer, found["identity"], found.get("contract_tables", summary))
+    listed, out_of_scope, other_runs = listing_checks(
+        layer,
+        run,
+        found["namespace"],
+        records,
+        arguments,
+        found["identity"].get("input_listing"),
+        folders,
+        job=job,
+        sibling_jobs=found.get("sibling_jobs", frozenset()),
+    )
     checks |= listed
     running = records.load(arguments.running_tasks, "running_tasks")
     checks["no task of the job is left running"] = running.get("taskArns") == []
@@ -754,6 +1106,7 @@ def report(arguments: argparse.Namespace) -> dict[str, Any]:
         "other_runs_writes": other_runs,
         "file_sha256": dict(sorted(records.sha256.items())),
         "limits": "Staged records and read-only AWS results only. The report does not prove the catalog state it did not read.",
+        **({"feature_set": found["feature_set"]} if "feature_set" in found else {}),
         **({"refused_paths": found["refused_paths"]} if "refused_paths" in found else {}),
     }
 

@@ -23,6 +23,7 @@ import shutil
 import sys
 import tarfile
 import tempfile
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -30,10 +31,11 @@ from typing import Any
 from unittest import mock
 
 from orchestration import run_manifest
-from scripts.features import features_input
-from scripts.features.publication_reads import Publication
+from orchestration.training_contract import model_features_run_id
+from scripts.features import feast_job, feast_sets, feature_schema, feature_sets, features_input
+from scripts.features.publication_reads import Publication, read_schema, reference_lists
+from scripts.lakehouse import gold_publish, layer_run, manifest_source, pins, silver_carry
 from scripts.lakehouse import layer_acceptance as acceptance
-from scripts.lakehouse import layer_run, manifest_source, pins, silver_carry
 from scripts.lakehouse.run_silver_carry_cases import CARRIED_REAL_ONLY, STRAY_PLANTS, plant_file
 from scripts.process import run_command
 
@@ -47,6 +49,8 @@ SILVER_RUN, OTHER_SILVER_RUN, GOLD_RUN, OTHER_GOLD_RUN, FEATURES_RUN, OTHER_FEAT
     "silver_1a2b3c4d",
     "silver_4d3c2b1a",
 )
+BASE_FEATURES_RUN = "features_1a2b3c4d"
+MODEL_SET_TAGS = {"m1": "g", "m2": "h", "m3": "i", "m4": "j", "m5": "k", "m6": "l"}
 ACCOUNT = "111111111111"
 INPUTS = 1500  # more than one page of 1000, so the page structure of the digest is exercised
 MARKER = "9x<bad>-fingerprint"
@@ -55,10 +59,12 @@ ReportChange = Callable[[dict[str, Any]], object]
 
 
 @functools.cache
-def job_overrides_for(layer: str, run: str, code_run: str, code_sha256: str, input_run: str) -> dict[str, Any]:
+def job_overrides_for(layer: str, run: str, code_run: str, code_sha256: str, input_run: str, feature_set: str = "") -> dict[str, Any]:
     """The container overrides that ``scripts.orchestration.job_overrides`` writes for a real task of the layer, which runs the code of ``code_run``."""
     arguments = ["-m", "scripts.orchestration.job_overrides", "--job", layer, "--run", run, "--code-run", code_run, "--code-sha256", code_sha256]
     arguments += ["--polaris-uri", "http://10.0.1.20:8181/api/catalog"] + (["--input-run", input_run] if input_run else [])
+    if feature_set:
+        arguments += ["--feature-set", feature_set]
     result = run_command(sys.executable, arguments, cwd=ROOT, env={**os.environ, "PYTHONPATH": str(ROOT)}, timeout=60)
     if result.returncode != 0:
         raise RuntimeError("the override generator failed")
@@ -85,6 +91,7 @@ def frozen(path: str) -> Any:
 
 
 PINS_FILE = "scripts/lakehouse/pins.py"
+FEATURE_SCHEMA_FILE = "data_contracts/features/feature_schema.json"
 ARCHIVE_PATHS = manifest_source.FILES
 # The pin code of the revision before the stored copies were pinned: it has no pin policy constant and always pins the file metadata table.
 LEGACY_UNPINNED = ("column_map", "file_preambles", "stored_copies")  # the loader tables that the legacy pin code did not pin
@@ -102,10 +109,19 @@ def pins_code(legacy: bool) -> str:
 
 
 @functools.cache
-def archive_for(tag: str, commit: str, edited: str = "", legacy_pins: bool = False, broken_pins: bool = False, bare: bool = False) -> bytes:
+def archive_for(
+    tag: str,
+    commit: str,
+    edited: str = "",
+    legacy_pins: bool = False,
+    broken_pins: bool = False,
+    bare: bool = False,
+    include_schema: bool = False,
+) -> bytes:
     """The staged ``code.tar.gz`` of a run as ``scripts.lakehouse.code_archive`` writes it for the contract files and the run manifest: the commit ID is the
     global pax comment and a member named for the tag makes the digest differ between runs. ``edited`` names a contract file whose text the archive changes (the
-    manifest is made from the edited text). ``broken_pins`` writes a manifest whose pin list is not what its own declarations give, and ``bare`` none."""
+    manifest is made from the edited text). ``broken_pins`` writes a manifest whose pin list is not what its own declarations give, ``bare`` writes no manifest
+    and ``include_schema`` adds ``data_contracts/features/feature_schema.json``."""
     texts = {path: pins_code(legacy_pins) if path == PINS_FILE else frozen_text(path) for path in ARCHIVE_PATHS}
     if edited:
         document = json.loads(texts[edited])
@@ -115,9 +131,10 @@ def archive_for(tag: str, commit: str, edited: str = "", legacy_pins: bool = Fal
     manifest["git_revision"] = commit
     if broken_pins:
         manifest["pin_tables"] = manifest["pin_tables"][:-1]
+    extra = {FEATURE_SCHEMA_FILE: frozen_text(FEATURE_SCHEMA_FILE)} if include_schema else {}
     stream = io.BytesIO()
     with tarfile.open(fileobj=stream, mode="w:gz", format=tarfile.PAX_FORMAT, pax_headers={"comment": commit}) as tar:
-        members = {run_manifest.MANIFEST_NAME: json.dumps(manifest, indent=2, sort_keys=True) + "\n", **texts, f"run_tag/{tag}": tag}
+        members = {run_manifest.MANIFEST_NAME: json.dumps(manifest, indent=2, sort_keys=True) + "\n", **texts, **extra, f"run_tag/{tag}": tag}
         for path, text in members.items():
             if bare and path == run_manifest.MANIFEST_NAME:
                 continue
@@ -136,6 +153,12 @@ CONTRACT_TABLES = {
 BRONZE_TABLES = pins.pinned_tables(
     {entry["table"] for entry in frozen(manifest_source.BRONZE_MAP)["tables"]}, pins.declared_sources(frozen_text(manifest_source.SOURCES))
 )
+FEATURE_SCHEMA_DOC = frozen(FEATURE_SCHEMA_FILE)
+FEATURE_SCHEMA_SHA256 = hashlib.sha256(frozen_text(FEATURE_SCHEMA_FILE).encode()).hexdigest()  # publication_reads.read_schema: the hash of the file's bytes
+FEAST_VIEWS = sum(len({reference.split(":", 1)[0] for reference in references}) for references in reference_lists(FEATURE_SCHEMA_DOC)) + len(
+    FEATURE_SCHEMA_DOC["model_sets"]
+)
+FEAST_OBJECTS = {"entity": 1, "feature_view": FEAST_VIEWS, "data_source": FEAST_VIEWS}  # the repository registers every view in every run
 
 
 @dataclass(frozen=True)
@@ -155,10 +178,21 @@ class Spec:
     broken_pins: bool = False  # the archive's run manifest lists a pin table fewer than its own declarations give
     bare: bool = False  # the archive holds no run manifest
     code_run: str = ""  # the run whose staged code the job ran: a pipeline run's ingestion run; empty is the run itself (a hand-started run)
+    feature_set: str = ""  # features only: empty is the single path, else base or a model set (m1 to m6)
+    include_schema: bool = False  # include data_contracts/features/feature_schema.json in the staged archive (features runs)
+    online: str = ""  # model set only: hold makes a Production model of another schema, so the online load is held
+
+    @property
+    def is_model_set(self) -> bool:
+        return self.layer == "features" and self.feature_set in feature_sets.MODEL_SETS
+
+    @property
+    def job_name(self) -> str:
+        return f"features_{self.feature_set}" if self.is_model_set else self.layer
 
     @property
     def archive(self) -> bytes:
-        return archive_for(self.tag, self.revision, self.edited, self.legacy_pins, self.broken_pins, self.bare)
+        return archive_for(self.tag, self.revision, self.edited, self.legacy_pins, self.broken_pins, self.bare, self.include_schema)
 
     @property
     def pinned(self) -> list[str]:
@@ -195,8 +229,30 @@ class Env:
         return self.producer
 
 
-def spec(layer: str, run: str, tag: str, tables: tuple[str, ...] | None = None) -> Spec:
-    return Spec(layer, run, tag, tuple(tables if tables is not None else CONTRACT_TABLES[layer]))
+def spec(
+    layer: str,
+    run: str,
+    tag: str,
+    tables: tuple[str, ...] | None = None,
+    *,
+    feature_set: str = "",
+    include_schema: bool | None = None,
+    online: str = "",
+) -> Spec:
+    if tables is None:
+        if layer == "features" and feature_set in feature_sets.MODEL_SETS:
+            tables = (FEATURE_SCHEMA_DOC["model_sets"][feature_set]["table"],)
+        else:
+            tables = tuple(CONTRACT_TABLES[layer])
+    return Spec(
+        layer,
+        run,
+        tag,
+        tuple(tables),
+        feature_set=feature_set,
+        include_schema=(layer == "features") if include_schema is None else include_schema,
+        online=online,
+    )
 
 
 def write(path: Path, document: Any) -> str:
@@ -242,6 +298,18 @@ def input_entries(item: Spec) -> list[dict[str, Any]]:
     return sorted([*versions, *markers], key=lambda entry: entry["Key"])
 
 
+def model_set_input_entries(item: Spec, empty: str = "") -> list[dict[str, Any]]:
+    """The base table folders of a model set run plus a sibling set table, the ledger and catalog backups."""
+    entries = [
+        {"Key": f"lakehouse/features/{table}/{name}", "VersionId": h(item.tag, table, name)[:8], "ETag": f'"{h(item.tag, table, name)[:32]}"', "Size": 10}
+        for table in [*CONTRACT_TABLES["features"], "feature_matrix_m2", "publish_runs", "catalog_backups"]
+        for name in ("data/a.parquet", "metadata/b.json")
+        if table != empty
+    ]
+    entries.append({"Key": f"lakehouse/features/{CONTRACT_TABLES['features'][0]}/data/z.parquet", "VersionId": "old", "Marker": True})
+    return sorted(entries, key=lambda entry: entry["Key"])
+
+
 def cli_listing(entries: list[dict[str, Any]]) -> dict[str, Any]:
     """The ``--query`` shape of ``aws s3api list-object-versions`` that the doc saves: versions and delete markers apart."""
     versions = [{"key": i["Key"], "version": i["VersionId"], "etag": i["ETag"], "bytes": i["Size"]} for i in entries if not i.get("Marker")]
@@ -249,27 +317,47 @@ def cli_listing(entries: list[dict[str, Any]]) -> dict[str, Any]:
     return {"versions": versions, "deleted": deleted or None}
 
 
+def write_set_materialize(env: Env, base_run: str, load_id: str) -> None:
+    """The materialize record of base or a model set, and the hold of a held set, as ``feast_sets.set_materialize`` writes them. No online store is used."""
+    item, folder = env.spec, env.evidence
+    record = feast_sets.set_materialize(
+        feast_job.JobSettings("materialize", item.run, "real", folder, "", ""),
+        item.feature_set,
+        schema=FEATURE_SCHEMA_DOC,
+        schema_sha256=FEATURE_SCHEMA_SHA256,
+        base_run=base_run,
+        production=lambda: [h(item.tag, "production_schema")] if item.online == feature_sets.HOLD else [],
+        loader=lambda request: load_id,
+        holds=feast_sets.RunFolderStore(folder, item.run),
+    )
+    feast_job.write_record(folder / acceptance.FEAST_LOAD, record)
+
+
 def build_records(env: Env) -> None:
     """The run folder the layer upload leaves: every record has the shape the driver writes and every digest link holds."""
     item, folder = env.spec, env.evidence
     namespace = {"silver": "silver", "gold": "gold", "features": "features"}[item.layer]
     run, sealed = item.run, item.sealed
-    entries = input_entries(item)
-    listing = layer_run.input_listing(FakeBucket(entries), "bucket", acceptance.INPUT_PREFIX[item.layer])
-    write(
-        folder / "layer_run.json",
-        {  # layer_run.bundle
-            "run_id": run,
-            "layer": item.layer,
-            "mode": "real",
-            "code_run": item.code_run_id,
-            "code_sha256": item.code_sha256,
-            "git_revision": item.revision,
-            "source_sha256": h(item.tag, "source"),
-            "input_objects": {"code.tar.gz": {"version_id": "v1", "etag": '"e"', "bytes": 10}},
-            "input_listing": listing,
-        },
-    )
+    if item.is_model_set:
+        entries = model_set_input_entries(item)
+        listing = layer_run.input_record(layer_run.Job("features", run, "real", env.root, feature_set=item.feature_set), FakeBucket(entries), "bucket")
+    else:
+        entries = input_entries(item)
+        listing = layer_run.input_listing(FakeBucket(entries), "bucket", acceptance.INPUT_PREFIX[item.layer])
+    layer_run_record: dict[str, Any] = {  # layer_run.bundle
+        "run_id": run,
+        "layer": item.layer,
+        "mode": "real",
+        "code_run": item.code_run_id,
+        "code_sha256": item.code_sha256,
+        "git_revision": item.revision,
+        "source_sha256": h(item.tag, "source"),
+        "input_objects": {name: {"version_id": "v1", "etag": '"e"', "bytes": 10} for name in layer_run.STAGED_INPUTS},
+        "input_listing": listing,
+    }
+    if item.feature_set:
+        layer_run_record["feature_set"] = item.feature_set
+    write(folder / "layer_run.json", layer_run_record)
     tables = {
         name: {"rows": 10 + i, "columns": [["id", "BIGINT"]], "merge_key": ["id"], "file": f"{name}.parquet", "file_sha256": h(item.tag, name), "bytes": 99}
         for i, name in enumerate(item.tables)
@@ -292,8 +380,19 @@ def build_records(env: Env) -> None:
             "branch": f"run_{run}",
             "sealed_sha256": sealed,
             "export_manifest_sha256": manifest,
+            "fingerprint_version": gold_publish.FINGERPRINT_VERSION,
             "bases": {name: 1 for name in item.tables},
-            "tables": {name: {"candidate_snapshot_id": snapshots[name], "rows": 10 + i, "base_snapshot_id": 1} for i, name in enumerate(item.tables)},
+            "tables": {
+                name: {
+                    "candidate_snapshot_id": snapshots[name],
+                    "rows": 10 + i,
+                    "base_snapshot_id": 1,
+                    "export_rows": 10 + i,
+                    "export_fingerprint": str(7000 + i),
+                    "fingerprinted_snapshot_id": None,
+                }
+                for i, name in enumerate(item.tables)
+            },
             "complete": True,
         },
     )
@@ -311,7 +410,17 @@ def build_records(env: Env) -> None:
         }
         for i, name in enumerate(item.tables)
     }
-    reconcile = write(folder / "publish/reconcile.json", {"schema": 1, "run_id": run, "candidates_sha256": candidates, "tables": reconciled, "pass": True})
+    reconcile = write(
+        folder / "publish/reconcile.json",
+        {
+            "schema": 1,
+            "run_id": run,
+            "candidates_sha256": candidates,
+            "fingerprint_version": gold_publish.FINGERPRINT_VERSION,
+            "tables": reconciled,
+            "pass": True,
+        },
+    )
     backup = write(  # gold_publish.catalog_backup
         folder / "publish/backup.json",
         {
@@ -331,6 +440,30 @@ def build_records(env: Env) -> None:
         write(
             folder / "silver_snapshot.json", {"schema": 1, "run_id": run, "mode": "real", "namespace": "silver", "snapshot_set": snapshots}
         )  # record_committed
+    elif item.is_model_set:
+        base_commit: dict[str, Any] = (
+            json.loads((env.producer.evidence / "publish/commit.json").read_text()) if env.producer else {"run_id": "", "snapshot_set": {}}
+        )
+        base_apply: dict[str, Any] = (
+            json.loads((env.producer.evidence / "feast_apply.json").read_text()) if env.producer else {"publication": {"committed_at": ""}}
+        )
+        base_snapshots = base_commit["snapshot_set"]
+        matrices = {name: base_snapshots[name] for name in features_input.base_tables(FEATURE_SCHEMA_DOC) if name in base_snapshots}
+        row_digest = feature_sets.base_row_digest(
+            {"run_id": base_commit["run_id"], "committed_at": base_apply["publication"]["committed_at"], "snapshot_set": base_snapshots, "base_run": None}
+        )
+        write(
+            folder / "base_pins.json",
+            {
+                "schema": 1,
+                "run_id": run,
+                "mode": "real",
+                "namespace": "features",
+                "source_run_id": base_commit["run_id"],
+                "snapshot_set": matrices,
+                "base_row_sha256": row_digest,
+            },  # features_input.pin_base
+        )
     else:
         source = {"gold": "silver_snapshot.json", "features": "publish/commit.json"}[item.layer]
         producer = json.loads((env.producer.evidence / source).read_text()) if env.producer else {"run_id": "", "snapshot_set": {}}
@@ -346,41 +479,85 @@ def build_records(env: Env) -> None:
             },  # silver_publish.pin and features_input.pin
         )
     if item.layer == "features":
-        write(folder / "features_snapshot.json", {"schema": 1, "run_id": run, "mode": "real", "namespace": "features", "snapshot_set": snapshots})
+        snapshot_record: dict[str, Any] = {"schema": 1, "run_id": run, "mode": "real", "namespace": "features", "snapshot_set": snapshots}
+        if item.feature_set:
+            snapshot_record["feature_set"] = item.feature_set
+        if item.is_model_set:
+            snapshot_record["base_run"] = env.producer.spec.run if env.producer else ""
+        write(folder / "features_snapshot.json", snapshot_record)
         publication = Publication("features", run, "2026-11-02T09:00:00+00:00", snapshots)
-        write(
-            folder / "feast_apply.json",
-            {  # feast_job.apply
-                "schema": 1,
-                "step": "apply",
-                "run_id": run,
-                "mode": "real",
-                "namespace": "features",
-                "publication": {
+        load_id = str(uuid.UUID(h(item.tag, "load")[:32], version=4))  # online_protocol.run_load
+        if item.is_model_set:
+            base_run = env.producer.spec.run if env.producer else ""
+            base_commit_doc: dict[str, Any] = json.loads((env.producer.evidence / "publish/commit.json").read_text()) if env.producer else {"snapshot_set": {}}
+            base_pub = Publication("features", base_run, "2026-11-02T09:00:00+00:00", base_commit_doc["snapshot_set"])
+            set_hash = feature_schema.set_schema_sha256(item.feature_set, schema=FEATURE_SCHEMA_DOC)
+            write(
+                folder / "feast_apply.json",
+                {  # feast_sets.set_apply
+                    "schema": 1,
+                    "step": "apply",
                     "run_id": run,
-                    "committed_at": publication.committed_at,
-                    "tables": len(snapshots),
-                    "snapshot_set_sha256": publication.snapshot_set_sha256,
+                    "mode": "real",
+                    "namespace": "features",
+                    "feature_set": item.feature_set,
+                    "base_run": base_run,
+                    "publication": {
+                        "run_id": run,
+                        "committed_at": publication.committed_at,
+                        "tables": len(snapshots),
+                        "snapshot_set_sha256": publication.snapshot_set_sha256,
+                    },
+                    "base_publication": {
+                        "run_id": base_run,
+                        "tables": len(base_pub.snapshot_set),
+                        "snapshot_set_sha256": base_pub.snapshot_set_sha256,
+                    },
+                    "feature_schema_sha256": FEATURE_SCHEMA_SHA256,
+                    "set_schema_sha256": set_hash,
+                    "feast_version": "0.67.0",
+                    "objects": FEAST_OBJECTS,
+                    "object_list_sha256": h(item.tag, "objects"),
                 },
-                "feature_schema_sha256": h(item.tag, "schema"),
-                "feast_version": "0.66.0",
-                "objects": {"entity": 1, "feature_view": 9, "data_source": 9},
-                "object_list_sha256": h(item.tag, "objects"),
-            },
-        )
-        write(
-            folder / "feast_materialize.json",
-            {  # feast_materialize.run_materialize
-                "schema": 1,
-                "step": "materialize",
-                "run_id": run,
-                "mode": "real",
-                "publication": {"run_id": run, "snapshot_set_sha256": publication.snapshot_set_sha256},
-                "feature_schema_sha256": h(item.tag, "schema"),
-                "load_id": h(item.tag, "load")[:16],
-                "entities": 12,
-            },
-        )
+            )
+            write_set_materialize(env, base_run, load_id)
+        else:
+            write(
+                folder / "feast_apply.json",
+                {  # feast_job.apply
+                    "schema": 1,
+                    "step": "apply",
+                    "run_id": run,
+                    "mode": "real",
+                    "namespace": "features",
+                    "publication": {
+                        "run_id": run,
+                        "committed_at": publication.committed_at,
+                        "tables": len(snapshots),
+                        "snapshot_set_sha256": publication.snapshot_set_sha256,
+                    },
+                    "feature_schema_sha256": FEATURE_SCHEMA_SHA256,
+                    "feast_version": "0.67.0",
+                    "objects": FEAST_OBJECTS,
+                    "object_list_sha256": h(item.tag, "objects"),
+                },
+            )
+            if item.feature_set == feature_sets.BASE:
+                write_set_materialize(env, "", load_id)
+            else:
+                write(
+                    folder / "feast_materialize.json",
+                    {  # feast_materialize.run_materialize
+                        "schema": 1,
+                        "step": "materialize",
+                        "run_id": run,
+                        "mode": "real",
+                        "publication": {"run_id": run, "snapshot_set_sha256": publication.snapshot_set_sha256},
+                        "feature_schema_sha256": FEATURE_SCHEMA_SHA256,
+                        "load_id": load_id,
+                        "entities": 12,
+                    },
+                )
     root = env.root
     write(root / "before.json", cli_listing(entries + [{"Key": f"lakehouse/run_stage/{run}/inputs/code.tar.gz", "VersionId": "s1", "ETag": '"s"', "Size": 5}]))
     added = [
@@ -390,7 +567,7 @@ def build_records(env: Env) -> None:
     after = json.loads((root / "before.json").read_text())
     after["versions"] += cli_listing(added)["versions"]
     write(root / "after.json", after)
-    overrides = job_overrides_for(item.layer, run, item.code_run_id, item.code_sha256, env.producer.spec.run if env.producer else "")
+    overrides = job_overrides_for(item.layer, run, item.code_run_id, item.code_sha256, env.producer.spec.run if env.producer else "", item.feature_set)
     # describe-tasks lists every container of the task definition: init and the guard have no override and appear by name only
     write_describe(env, {"containerOverrides": [{"name": "init"}, *overrides["containerOverrides"], {"name": "guard"}]})
     write_launch_records(env, task_arn(env))
@@ -408,8 +585,8 @@ def task_arn(env: Env) -> str:
 def write_launch_records(env: Env, arn: str) -> None:
     """The write-once records of the direct ECS launch as ``orchestration.ecs_launch.parse_record`` validates them: the claim of the run and job, then the
     started and end records of its one attempt."""
-    run, layer, folder = env.spec.run, env.spec.layer, env.root / "launch"
-    common = {"schema_version": 1, "run_id": run, "job": layer, "attempt": 1, "at": "2026-10-31T10:00:00Z"}
+    run, job, folder = env.spec.run, env.spec.job_name, env.root / "launch"
+    common = {"schema_version": 1, "run_id": run, "job": job, "attempt": 1, "at": "2026-10-31T10:00:00Z"}
     bound = {"code_digest": env.spec.code_sha256, "request_hash": "0" * 64, "input_run": env.producer.spec.run if env.producer else "latest"}
     write(folder / "claim.json", {**common, "event": "claim", "bound": bound, "deadline_seconds": 21600, "acceptance": ["publish"], "need": {}})
     write(folder / "01/started.json", {**common, "event": "started", "task_arn": arn, "job_started_at": "2026-10-31T10:01:00Z"})
@@ -429,7 +606,7 @@ def write_describe(env: Env, overrides: dict[str, Any], definition: str | None =
             "tasks": [
                 {
                     "taskArn": task_arn(env),
-                    "taskDefinitionArn": definition or f"arn:aws:ecs:us-west-2:{ACCOUNT}:task-definition/example_project_job_{layer}_host_dev:7",
+                    "taskDefinitionArn": definition or f"arn:aws:ecs:us-west-2:{ACCOUNT}:task-definition/example_project_job_{env.spec.job_name}_host_dev:7",
                     "createdAt": "2026-10-31T10:00:00.000000-07:00",
                     "lastStatus": "STOPPED",
                     "stopCode": "EssentialContainerExited",
@@ -496,6 +673,21 @@ def edit(path: Path, change: Callable[[Any], object]) -> None:
     document = json.loads(path.read_text())
     change(document)
     path.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n")
+
+
+def as_decimal(record: dict[str, Any], field: str) -> None:
+    """Write a whole number as a decimal of the same value: equal in Python, but no count."""
+    record[field] = float(record[field])
+
+
+def first_snapshot_as_decimal(document: dict[str, Any]) -> None:
+    as_decimal(document["snapshot_set"], sorted(document["snapshot_set"])[0])
+
+
+def rehash(env: Env, relative: str, change: Callable[[Any], object]) -> None:
+    """Change a record of the producer and let the producer's report cover the new bytes, so only the check of the changed field can refuse it."""
+    edit(env.source.evidence / relative, change)
+    edit(env.source.root / "qualification.json", lambda d: d["file_sha256"].update({relative: digest(env.source.evidence / relative)}))
 
 
 def edit_each(root: Path, names: tuple[str, ...], change: Callable[[Any], object]) -> None:
@@ -573,6 +765,13 @@ NAMES = {
     "features_passed": "the gold producer passed: its report passed and covers its record",
     "feast_apply": "Feast applied this run's publication: its run, namespace, table count and snapshot set",
     "feast_materialize": "Feast loaded this run's publication into the online store: its run, snapshot set and a positive entity count",
+    "base_pin": "H3: the base pin is complete: its run, mode, namespace, base row digest and domain matrices",
+    "base_producer_set": "H3: the pin names the base run and its pinned domain matrix snapshots",
+    "base_row_digest": "H3: the base pin row digest equals the base run's committed row",
+    "base_passed": "the base producer passed: its report passed and covers its records",
+    "feast_base_load": "Feast recorded no online load for the base run (online: none)",
+    "feast_set_apply": "Feast applied this model set's publication: its set, base run and both publications",
+    "feast_set_load": "Feast recorded the model set's online state (offline, load or held with its record)",
     "same": "H2: the input object versions are the same before and after the task",
     "listing": "H2: the pin recorded the digest and count of the listing taken before the task",
     "scope": "the task added versions only under the layer's prefixes and its own run prefix",
@@ -603,7 +802,61 @@ def common_cases() -> list[Case]:
 
         return change
 
+    def first_override(change: Callable[[list[dict[str, Any]], dict[str, Any]], object]) -> Callable[[Env, Env], None]:
+        """Change the overrides given the list and its first container that carries variables."""
+        return overrides_with(lambda o: change(o["containerOverrides"], next(c for c in o["containerOverrides"] if "environment" in c)))
+
+    def row_as_decimal(name: str, field: str) -> Callable[[Env, Env], None]:
+        """Write one number of the first table of a publish record as a decimal, with every digest link rewritten."""
+        return lambda e, o: rewrite(e, name, lambda d: as_decimal(d["tables"][sorted(d["tables"])[0]], field))
+
     return [
+        (
+            "a variable named twice, the first with another value",
+            first_override(lambda every, one: one["environment"].insert(0, {"name": "RUN_ID", "value": "silver_00000000"})),
+            (NAMES["task"],),
+        ),
+        (
+            "a container overridden twice, the first with another command",
+            first_override(lambda every, one: every.insert(0, {"name": one["name"], "environment": [], "command": ["other"]})),
+            (NAMES["task"],),
+        ),
+        ("a guard that is overridden twice", first_override(lambda every, one: every.append({"name": "guard"})), (NAMES["task"],)),
+        (
+            "a container listed twice, the first with a failure",
+            lambda e, o: edit_task(e.root / "describe.json", lambda t: t["containers"].insert(0, {**t["containers"][1], "exitCode": 1})),
+            (NAMES["exits"],),
+        ),
+        (
+            "a started record whose attempt is a truth value",
+            lambda e, o: edit(e.root / "launch/01/started.json", lambda d: d.update(attempt=True)),
+            (NAMES["launch"],),
+        ),
+        (
+            "an end record whose attempt is a truth value",
+            lambda e, o: edit(e.root / "launch/01/end.json", lambda d: d.update(attempt=True)),
+            (NAMES["launch"],),
+        ),
+        *[
+            (f"a decimal {field} in {name}", row_as_decimal(f"publish/{name}.json", field), (NAMES["rows"],))
+            for name, field in (
+                ("reconcile", "export_rows"),
+                ("reconcile", "manifest_rows"),
+                ("reconcile", "candidate_snapshot_id"),
+                ("export/manifest", "rows"),
+                ("candidates", "rows"),
+            )
+        ],
+        (
+            "a commit with a decimal snapshot ID",
+            lambda e, o: edit(e.evidence / "publish/commit.json", lambda d: as_decimal(d["snapshot_set"], sorted(d["snapshot_set"])[0])),
+            (NAMES["snapshots"],),
+        ),
+        (
+            "a pin whose listing count is a decimal",
+            lambda e, o: edit(e.evidence / "layer_run.json", lambda d: as_decimal(d["input_listing"], "versions")),
+            (NAMES["listing"],),
+        ),
         (
             "the dry run task of the same run",
             overrides_with(lambda o: [c["environment"].append({"name": "LAYER_DRY_RUN", "value": "1"}) for c in o["containerOverrides"] if "environment" in c]),
@@ -860,6 +1113,21 @@ def features_cases() -> list[Case]:
         ("matching empty gold snapshot sets", empty_gold_sets, (NAMES["features_pin"], NAMES["features_passed"])),
         ("the features record of another run", lambda e, o: copy_from(e, o, "features_snapshot.json"), (NAMES["features_record"],)),
         (
+            "a features record with a decimal snapshot ID",
+            lambda e, o: edit(e.evidence / "features_snapshot.json", first_snapshot_as_decimal),
+            (NAMES["features_record"],),
+        ),
+        (
+            "a gold commit with a decimal snapshot ID",
+            lambda e, o: rehash(e, commit, first_snapshot_as_decimal),
+            (NAMES["features_producer_set"],),
+        ),
+        (
+            "an apply record with a decimal table count",
+            lambda e, o: edit(e.evidence / "feast_apply.json", lambda d: as_decimal(d["publication"], "tables")),
+            (NAMES["feast_apply"],),
+        ),
+        (
             "the features record names another namespace",
             lambda e, o: edit(e.evidence / "features_snapshot.json", lambda d: d.update(namespace="features_e2e")),
             (NAMES["features_record"],),
@@ -896,6 +1164,11 @@ def layer_cases(layer: str) -> list[Case]:
                 (NAMES["namespace"], NAMES["record"]),
             ),
             ("the silver record of another run", lambda e, o: copy_from(e, o, "silver_snapshot.json"), (NAMES["record"],)),
+            (
+                "a silver record with a decimal snapshot ID",
+                lambda e, o: edit(e.evidence / "silver_snapshot.json", first_snapshot_as_decimal),
+                (NAMES["record"],),
+            ),
         ]
     gold_input = "silver_pins.json"
     return [
@@ -924,6 +1197,11 @@ def layer_cases(layer: str) -> list[Case]:
             "a silver record changed after the silver report",
             lambda e, o: edit(e.source.evidence / "silver_snapshot.json", lambda d: d.update(note="x")),
             (NAMES["passed"],),
+        ),
+        (
+            "a silver producer record with a decimal snapshot ID",
+            lambda e, o: rehash(e, "silver_snapshot.json", first_snapshot_as_decimal),
+            (NAMES["producer_set"],),
         ),
         (
             "matching empty snapshot sets",
@@ -1342,6 +1620,12 @@ def carried_cases(work: Path) -> dict[str, bool]:
     def other_set(env: Env) -> None:
         edit(env.evidence / "publish/commit.json", lambda d: d["snapshot_set"].update({sorted(d["snapshot_set"])[0]: 1}))
 
+    def decimal_commit(env: Env) -> None:
+        edit(env.evidence / "publish/commit.json", first_snapshot_as_decimal)
+
+    def decimal_record(env: Env) -> None:
+        edit(env.evidence / "silver_snapshot.json", first_snapshot_as_decimal)
+
     def other_pins(env: Env) -> None:
         edit(env.evidence / "pins.json", lambda d: d.update({sorted(d)[0]: "1"}))
 
@@ -1355,6 +1639,10 @@ def carried_cases(work: Path) -> dict[str, bool]:
             f"a carried folder that also holds {entry} is refused and the refusal names it": refused_stray(entry)
             for entry in [*STRAY_PLANTS, "publish/reconcile.json.extra.tmp"]
         },
+        "a carried commit with a decimal snapshot ID is refused": carried_case(work, "carried_decimal_commit", source, decimal_commit)
+        == ["the commit names the carried snapshot set", NAMES["record"]],
+        "a carried silver record with a decimal snapshot ID is refused": carried_case(work, "carried_decimal_record", source, decimal_record)
+        == [NAMES["record"]],
         "a carried commit of another set than the carried one is refused": "the commit names the carried snapshot set"
         in carried_case(work, "carried_other_set", source, other_set),
         "a carried run whose pins differ from its carry record's inputs is refused": (
@@ -1505,31 +1793,39 @@ def archive_cases(work: Path) -> dict[str, bool]:
     return checks
 
 
-def model_set_listing(env: Env, feature_set: str = "m1", empty: str = "") -> None:
-    """Give a features run the input of a model set: the folders of the base run's tables, and the listing that the driver's own pin step records of them
-    (``layer_run.input_record``). The bucket also holds a table of a sibling set, the ledger and a catalog backup. ``empty`` names a table without objects.
-    The other records keep the shape of a run that publishes every table, so only the checks of the input listing speak for a model set here."""
-    entries = [
-        {"Key": f"lakehouse/features/{table}/{name}", "VersionId": h(table, name)[:8], "ETag": f'"{h(table, name)[:32]}"', "Size": 10}
-        for table in [*CONTRACT_TABLES["features"], "feature_matrix_m2", "publish_runs", "catalog_backups"]
-        for name in ("data/a.parquet", "metadata/b.json")
-        if table != empty
-    ]
-    entries.append({"Key": f"lakehouse/features/{CONTRACT_TABLES['features'][0]}/data/z.parquet", "VersionId": "old", "Marker": True})
-    job = layer_run.Job("features", env.spec.run, "real", env.root, feature_set=feature_set)
-    bucket = FakeBucket(sorted(entries, key=lambda entry: entry["Key"]))
-    if empty:
-        listing = {"prefixes": {prefix: layer_run.input_listing(bucket, "bucket", prefix) for prefix in layer_run.input_prefixes(job)}}
-    else:
-        listing = layer_run.input_record(job, bucket, "bucket")
-    edit(env.evidence / "layer_run.json", lambda d: d.update(feature_set=feature_set, input_listing=listing))
-    held = cli_listing(bucket.entries)
+def base_chain(work: Path, slug: str, *, checked: bool = True) -> Env:
+    """A passed silver -> gold -> base features chain for model set cases."""
+    silver = make(work, f"{slug}_silver", spec("silver", SILVER_RUN, "a"))
+    gold = make(work, f"{slug}_gold", spec("gold", GOLD_RUN, "c"), silver)
+    return make(work, f"{slug}_base", spec("features", BASE_FEATURES_RUN, "e", feature_set=feature_sets.BASE), gold, checked=checked)
 
-    def add(document: dict[str, Any]) -> None:
-        document["versions"] = sorted([*document["versions"], *held["versions"]], key=lambda item: item["key"])
-        document["deleted"] = sorted([*(document.get("deleted") or []), *held["deleted"]], key=lambda item: item["key"])
 
-    edit_each(env.root, ("before.json", "after.json"), add)
+def model_set_env(
+    work: Path,
+    slug: str,
+    base: Env,
+    feature_set: str = "m1",
+    *,
+    tables: tuple[str, ...] | None = None,
+    online: str = "",
+    include_schema: bool = True,
+) -> Env:
+    """Build one real-shaped model set run folder on top of ``base``."""
+    run = model_features_run_id(BASE_FEATURES_RUN, feature_set)
+    item = spec("features", run, MODEL_SET_TAGS[feature_set], tables, feature_set=feature_set, include_schema=include_schema, online=online)
+    env = Env(work / slug, item, base)
+    build_records(env)
+    return env
+
+
+def set_override(env: Env, name: str, value: str) -> None:
+    def apply(document: dict[str, Any]) -> None:
+        for container in document["tasks"][0]["overrides"]["containerOverrides"]:
+            for item in container.get("environment", []):
+                if item["name"] == name:
+                    item["value"] = value
+
+    edit(env.root / "describe.json", apply)
 
 
 def model_set_cases(work: Path) -> dict[str, bool]:
@@ -1549,6 +1845,8 @@ def model_set_cases(work: Path) -> dict[str, bool]:
     def matrices_only(listing: dict[str, Any]) -> None:
         listing["prefixes"] = {prefix: entry for prefix, entry in listing["prefixes"].items() if prefix in matrices}
 
+    base = base_chain(work, "h2_chain")
+    gold_listing = json.loads((base.evidence / "layer_run.json").read_text())["input_listing"]
     planned: list[tuple[str, Callable[[Env], object], set[str]]] = [
         ("a good run passes", lambda e: None, set()),
         (
@@ -1570,23 +1868,522 @@ def model_set_cases(work: Path) -> dict[str, bool]:
             {NAMES["listing"]},
         ),
         ("a pin that lists the domain matrices only", recorded(matrices_only), {NAMES["listing"]}),
-        ("a pin that lists the gold prefix", lambda e: edit(e.evidence / "layer_run.json", lambda d: d.update(input_listing=gold)), {NAMES["listing"]}),
+        ("a pin that lists the gold prefix", lambda e: edit(e.evidence / "layer_run.json", lambda d: d.update(input_listing=gold_listing)), {NAMES["listing"]}),
     ]
     checks: dict[str, bool] = {}
     for label_text, change, expected in planned:
-        env, _ = scenario(work, "features", f"model set {label_text}")
-        gold = json.loads((env.evidence / "layer_run.json").read_text())["input_listing"]
-        model_set_listing(env)
+        slug = re.sub("[^a-z0-9]+", "_", f"h2_set_{label_text}")
+        env = model_set_env(work, slug, base, "m1")
         change(env)
         code, failed, _ = accept(env)
         checks[f"a model set run: {label_text}"] = set(failed) == expected and code == (1 if expected else 0)
-    env, _ = scenario(work, "features", "model set empty folder")
-    model_set_listing(env, empty="int_hospital_spine")
-    checks["a model set run: a base table folder without objects guards nothing and fails"] = accept(env)[1] == [NAMES["listing"]]
-    env, _ = scenario(work, "features", "base set")
-    edit(env.evidence / "layer_run.json", lambda d: d.update(feature_set="base"))
-    code, failed, _ = accept(env)
+    empty_env = model_set_env(work, "h2_empty_folder", base, "m1")
+    empty_entries = model_set_input_entries(empty_env.spec, empty="int_hospital_spine")
+    empty_bucket = FakeBucket(empty_entries)
+    empty_job = layer_run.Job("features", empty_env.spec.run, "real", empty_env.root, feature_set="m1")
+    empty_listing = {"prefixes": {prefix: layer_run.input_listing(empty_bucket, "bucket", prefix) for prefix in layer_run.input_prefixes(empty_job)}}
+    edit(empty_env.evidence / "layer_run.json", lambda d: d.update(input_listing=empty_listing))
+    before_empty = cli_listing(
+        empty_entries + [{"Key": f"lakehouse/run_stage/{empty_env.spec.run}/inputs/code.tar.gz", "VersionId": "s1", "ETag": '"s"', "Size": 5}]
+    )
+    added_empty = [
+        {"Key": f"{acceptance.WRITE_PREFIXES['features'][0]}table/data.parquet", "VersionId": "n1", "ETag": '"n"', "Size": 9},
+        {"Key": f"lakehouse/layer_runs/features/{empty_env.spec.run}/layer_run.json", "VersionId": "n2", "ETag": '"n"', "Size": 9},
+    ]
+    after_empty = {"versions": [*before_empty["versions"], *cli_listing(added_empty)["versions"]], "deleted": before_empty["deleted"]}
+    write(empty_env.root / "before.json", before_empty)
+    write(empty_env.root / "after.json", after_empty)
+    checks["a model set run: a base table folder without objects guards nothing and fails"] = accept(empty_env)[1] == [NAMES["listing"]]
+    base_check_env = base_chain(work, "h2_base_check", checked=False)
+    code, failed, _ = accept(base_check_env)
     checks["a run of the base set is held to the gold prefix"] = code == 0 and not failed
+    return checks
+
+
+def base_and_model_set_cases(work: Path) -> dict[str, bool]:
+    """Acceptance of base and model set runs: shape, binding, tables and pin, base producer, Feast by shape, sibling writes and report feature_set."""
+    checks: dict[str, bool] = {}
+
+    # 1 & 2. Good base run and good model set runs (m1 to m6, plus held online load for m1)
+    base = base_chain(work, "sets_good", checked=False)
+    code, failed, _ = accept(base)
+    base_report = json.loads((base.root / "qualification.json").read_text()) if (base.root / "qualification.json").is_file() else {}
+    checks["a good base run passes and records feature_set base"] = (
+        code == 0
+        and not failed
+        and base_report.get("passed") is True
+        and base_report.get("feature_set") == "base"
+        and len(base_report.get("tables", {})) == len(CONTRACT_TABLES["features"])
+    )
+    if code != 0 or failed:
+        # Build a separate checked base only if it passed; otherwise fail fast with clear entries for dependent cases.
+        return checks
+
+    for set_id in feature_sets.MODEL_SETS:
+        env = model_set_env(work, f"sets_good_{set_id}", base, set_id)
+        code, failed, _ = accept(env)
+        document = json.loads((env.root / "qualification.json").read_text()) if (env.root / "qualification.json").is_file() else {}
+        expected_table = FEATURE_SCHEMA_DOC["model_sets"][set_id]["table"]
+        checks[f"a good {set_id} run passes with its one table and feature_set"] = (
+            code == 0
+            and not failed
+            and document.get("passed") is True
+            and document.get("feature_set") == set_id
+            and list(document.get("tables", {})) == [expected_table]
+        )
+        if set_id == "m1":
+            hashed = set(document.get("file_sha256", {}))
+            needed = {
+                "base_pins.json",
+                "features_snapshot.json",
+                "feast_apply.json",
+                "feast_materialize.json",
+                "input/features_snapshot.json",
+                "input/publish/commit.json",
+                "input/feast_apply.json",
+                "input/report",
+                "code_archive",
+            }
+            checks["m1 report hashes its base pin, Feast records, base producer records and archive"] = needed <= hashed
+
+    held_m1 = model_set_env(work, "sets_good_m1_hold", base, "m1", online=feature_sets.HOLD)
+    code, failed, _ = accept(held_m1)
+    held_doc = json.loads((held_m1.root / "qualification.json").read_text()) if (held_m1.root / "qualification.json").is_file() else {}
+    checks["a good m1 run with online hold and matching online_hold.json passes and hashes the hold"] = (
+        code == 0 and not failed and "online_hold.json" in held_doc.get("file_sha256", {})
+    )
+
+    own_family_m1 = model_set_env(work, "sets_m1_own_family_key", base, "m1")
+    add_versions(own_family_m1, [f"lakehouse/launch_records/families/features_m1/{own_family_m1.spec.run}.json"])
+    code, failed, _ = accept(own_family_m1)
+    checks["m1 family index key under features_m1 passes"] = code == 0 and not failed
+
+    wrong_family_key = model_set_env(work, "sets_m1_features_family_key", base, "m1")
+    add_versions(wrong_family_key, [f"lakehouse/launch_records/families/features/{wrong_family_key.spec.run}.json"])
+    code, failed, _ = accept(wrong_family_key)
+    checks["m1 family index key under features (not features_m1) fails scope"] = code == 1 and failed == [NAMES["scope"]]
+
+    def update_with(values: dict[str, Any]) -> Callable[[dict[str, Any]], None]:
+        return lambda d: d.update(values)
+
+    # 3. Shape and binding defects
+    for label, bad_value in (("unknown set m7", "m7"), ("empty string", ""), ("null", None), ("all", "all")):
+        env = model_set_env(work, f"sets_bad_shape_{re.sub('[^a-z0-9]+', '_', label)}", base, "m1")
+        edit(env.evidence / "layer_run.json", update_with({"feature_set": bad_value}))
+        code, _, printed = accept(env)
+        checks[f"layer_run.json with unsupported feature_set ({label}) is refused with fixed text"] = (
+            code == 1
+            and not (env.root / "qualification.json").exists()
+            and "unsupported feature set" in printed
+            and (bad_value is None or not bad_value or str(bad_value) not in printed)
+        )
+
+    no_schema = model_set_env(work, "sets_no_feature_schema", base, "m1", include_schema=False)
+    code, _, printed = accept(no_schema)
+    checks["a features archive without feature_schema.json is refused and writes no report"] = (
+        code == 1 and not (no_schema.root / "qualification.json").exists() and "staged code archive" in printed
+    )
+
+    m1_defects: list[tuple[str, Callable[[Env], object], set[str]]] = [
+        # Case 3: binding
+        (
+            "m1 records under the features task definition family fail",
+            lambda e: edit_task(
+                e.root / "describe.json", lambda t: t.update(taskDefinitionArn=t["taskDefinitionArn"].replace("_job_features_m1_", "_job_features_"))
+            ),
+            {NAMES["task"]},
+        ),
+        (
+            "m1 launch records under job features fail",
+            lambda e: edit_each(e.root / "launch", ("claim.json", "01/started.json", "01/end.json"), lambda d: d.update(job="features")),
+            {NAMES["launch"]},
+        ),
+        ("m1 with FEATURE_SET override of m2 fails", lambda e: set_override(e, "FEATURE_SET", "m2"), {NAMES["task"]}),
+        (
+            "m1 features_snapshot.json naming m2 fails",
+            lambda e: edit(e.evidence / "features_snapshot.json", lambda d: d.update(feature_set="m2")),
+            {NAMES["features_record"]},
+        ),
+        (
+            "m1 features_snapshot.json naming another base_run fails",
+            lambda e: edit(e.evidence / "features_snapshot.json", lambda d: d.update(base_run="features_00000000")),
+            {NAMES["features_record"]},
+        ),
+        # Case 4: pin
+        (
+            "m1 base pin missing a domain matrix fails",
+            lambda e: edit(e.evidence / "base_pins.json", lambda d: d["snapshot_set"].pop(sorted(d["snapshot_set"])[0])),
+            {NAMES["base_pin"], NAMES["base_producer_set"]},
+        ),
+        (
+            "m1 base pin with a snapshot other than the base commit's fails",
+            lambda e: edit(e.evidence / "base_pins.json", lambda d: d["snapshot_set"].update({sorted(d["snapshot_set"])[0]: 987654})),
+            {NAMES["base_producer_set"]},
+        ),
+        (
+            "m1 base pin with a wrong base_row_sha256 fails",
+            lambda e: edit(e.evidence / "base_pins.json", lambda d: d.update(base_row_sha256="0" * 64)),
+            {NAMES["base_row_digest"]},
+        ),
+        (
+            "m1 base pin with a malformed base_row_sha256 fails",
+            lambda e: edit(e.evidence / "base_pins.json", lambda d: d.update(base_row_sha256="not-a-digest")),
+            {NAMES["base_pin"], NAMES["base_row_digest"]},
+        ),
+        (
+            "m1 base pin with gold namespace fails",
+            lambda e: edit(e.evidence / "base_pins.json", lambda d: d.update(namespace="gold")),
+            {NAMES["base_pin"]},
+        ),
+        # Further: commit of two tables
+        (
+            "m1 commit of two tables fails",
+            lambda e: edit(e.evidence / "publish/commit.json", lambda d: d["snapshot_set"].update(feature_matrix_m2=99999)),
+            {NAMES["sets"], NAMES["snapshots"], NAMES["features_record"], NAMES["feast_set_apply"]},
+        ),
+        # Further: Feast apply and load rules
+        (
+            "m1 feast_apply.json with wrong feature_set fails",
+            lambda e: edit(e.evidence / "feast_apply.json", lambda d: d.update(feature_set="m2")),
+            {NAMES["feast_set_apply"]},
+        ),
+        (
+            "m1 feast_apply.json with wrong base_run fails",
+            lambda e: edit(e.evidence / "feast_apply.json", lambda d: d.update(base_run="features_00000000")),
+            {NAMES["feast_set_apply"]},
+        ),
+        (
+            "m1 feast_apply.json with wrong base_publication digest fails",
+            lambda e: edit(e.evidence / "feast_apply.json", lambda d: d["base_publication"].update(snapshot_set_sha256="0" * 64)),
+            {NAMES["feast_set_apply"]},
+        ),
+        (
+            "m1 feast_apply.json with wrong set_schema_sha256 fails",
+            lambda e: edit(e.evidence / "feast_apply.json", lambda d: d.update(set_schema_sha256="0" * 64)),
+            {NAMES["feast_set_apply"]},
+        ),
+        (
+            "m1 feast_materialize.json with online offline fails",
+            lambda e: edit(e.evidence / "feast_materialize.json", lambda d: (d.update(online="offline"), d.pop("load_id", None))),
+            {NAMES["feast_set_load"]},
+        ),
+        (
+            "m1 feast_materialize.json with load and no load_id fails",
+            lambda e: edit(e.evidence / "feast_materialize.json", lambda d: d.pop("load_id")),
+            {NAMES["feast_set_load"]},
+        ),
+        (
+            "m1 feast_materialize.json with hold and no online_hold.json fails",
+            lambda e: edit(e.evidence / "feast_materialize.json", lambda d: (d.update(online="hold"), d.pop("load_id", None))),
+            {NAMES["feast_set_load"]},
+        ),
+    ]
+    for label, change, expected in m1_defects:
+        env = model_set_env(work, re.sub("[^a-z0-9]+", "_", f"sets_m1_{label}"), base, "m1")
+        change(env)
+        code, failed, _ = accept(env)
+        checks[label] = code == 1 and expected <= set(failed)
+
+    # Further: two-table publish across all publish records
+    two_tables = model_set_env(work, "sets_m1_two_tables_all", base, "m1", tables=("feature_matrix_m1", "feature_matrix_m2"))
+    code, failed, _ = accept(two_tables)
+    checks["m1 publish of two tables across all records fails sets"] = code == 1 and NAMES["sets"] in failed
+
+    # Further: online: load and online: hold for offline set m3 fail
+    for action, extra in (("load", {"load_id": "abc123"}), ("hold", {})):
+        env = model_set_env(work, f"sets_m3_online_{action}", base, "m3")
+        edit(env.evidence / "feast_materialize.json", update_with({"online": action, **extra}))
+        code, failed, _ = accept(env)
+        checks[f"online: {action} for offline set m3 fails"] = code == 1 and failed == [NAMES["feast_set_load"]]
+
+    # Further: hold with mismatched online_hold.json fails
+    for label, change in (
+        ("wrong feature_set", lambda d: d.update(feature_set="m2")),
+        ("wrong set_schema_sha256", lambda d: d.update(set_schema_sha256="0" * 64)),
+        ("empty production list", lambda d: d.update(production_set_schema_sha256=[])),
+    ):
+        env = model_set_env(work, re.sub("[^a-z0-9]+", "_", f"sets_hold_bad_{label}"), base, "m1", online=feature_sets.HOLD)
+        edit(env.evidence / "online_hold.json", change)
+        code, failed, _ = accept(env)
+        checks[f"m1 online_hold.json with {label} fails"] = code == 1 and failed == [NAMES["feast_set_load"]]
+
+    # Base defects
+    for label, change, expected in (
+        ("base with FEATURE_SET override of m1 fails", lambda e: set_override(e, "FEATURE_SET", "m1"), {NAMES["task"]}),
+        (
+            "base with feast_materialize online offline fails",
+            lambda e: edit(e.evidence / "feast_materialize.json", lambda d: d.update(online="offline")),
+            {NAMES["feast_base_load"]},
+        ),
+        (
+            "base with feast_materialize load_id fails",
+            lambda e: edit(e.evidence / "feast_materialize.json", lambda d: d.update(load_id="abc")),
+            {NAMES["feast_base_load"]},
+        ),
+        (
+            "base features_snapshot.json without feature_set fails",
+            lambda e: edit(e.evidence / "features_snapshot.json", lambda d: d.pop("feature_set")),
+            {NAMES["features_record"]},
+        ),
+        (
+            "base features_snapshot.json with a base_run fails",
+            lambda e: edit(e.evidence / "features_snapshot.json", lambda d: d.update(base_run=BASE_FEATURES_RUN)),
+            {NAMES["features_record"]},
+        ),
+    ):
+        env = base_chain(work, re.sub("[^a-z0-9]+", "_", f"sets_base_{label}"), checked=False)
+        change(env)
+        code, failed, _ = accept(env)
+        checks[label] = code == 1 and expected <= set(failed)
+
+    # Case 5: producer report defects (each uses its own copy of the base folder so edits never leak)
+    producer_defects: list[tuple[str, Callable[[Env], object], set[str]]] = [
+        (
+            "producer report of a model set fails",
+            lambda e: edit(e.source.root / "qualification.json", lambda d: d.update(feature_set="m2")),
+            {NAMES["base_passed"]},
+        ),
+        (
+            "producer report that did not pass fails",
+            lambda e: edit(e.source.root / "qualification.json", lambda d: d.update(passed=False)),
+            {NAMES["base_passed"]},
+        ),
+        (
+            "producer report that does not cover feast_apply.json fails",
+            lambda e: edit(e.source.root / "qualification.json", lambda d: d["file_sha256"].pop("feast_apply.json")),
+            {NAMES["base_passed"]},
+        ),
+        (
+            "producer report with wrong feast_apply.json hash fails",
+            lambda e: edit(e.source.root / "qualification.json", lambda d: d["file_sha256"].update({"feast_apply.json": "0" * 64})),
+            {NAMES["base_passed"]},
+        ),
+        (
+            "producer report that does not cover features_snapshot.json fails",
+            lambda e: edit(e.source.root / "qualification.json", lambda d: d["file_sha256"].pop("features_snapshot.json")),
+            {NAMES["base_passed"]},
+        ),
+        (
+            "producer report that does not cover publish/commit.json fails",
+            lambda e: edit(e.source.root / "qualification.json", lambda d: d["file_sha256"].pop("publish/commit.json")),
+            {NAMES["base_passed"]},
+        ),
+        (
+            "producer feast_apply.json commit time change breaks base_row_sha256",
+            lambda e: rehash(e, "feast_apply.json", lambda d: d["publication"].update(committed_at="2026-11-02T10:00:00+00:00")),
+            {NAMES["base_row_digest"]},
+        ),
+        (
+            "producer features_snapshot.json of a model set fails",
+            lambda e: rehash(e, "features_snapshot.json", lambda d: d.update(feature_set="m2")),
+            {NAMES["base_producer_set"], NAMES["base_row_digest"]},
+        ),
+    ]
+    for label, change, expected in producer_defects:
+        slug = re.sub("[^a-z0-9]+", "_", f"sets_producer_{label}")
+        local_base = base_chain(work, f"{slug}_b")
+        env = model_set_env(work, slug, local_base, "m1")
+        change(env)
+        code, failed, _ = accept(env)
+        checks[label] = code == 1 and expected <= set(failed)
+
+    # Further: sibling uploads (pass with sibling claim, fail without claim, fail with train/drift claim, fail in silver/gold/base)
+    sibling_run = model_features_run_id(BASE_FEATURES_RUN, "m2")
+    sibling_upload = f"lakehouse/layer_runs/features/{sibling_run}/layer_run.json"
+    sibling_claim = f"lakehouse/launch_records/{sibling_run}/features_m2/claim.json"
+
+    sib_ok = model_set_env(work, "sets_sibling_claimed", base, "m1")
+    add_versions(sib_ok, [sibling_claim, sibling_upload])
+    code, failed, _ = accept(sib_ok)
+    doc = json.loads((sib_ok.root / "qualification.json").read_text()) if (sib_ok.root / "qualification.json").is_file() else {}
+    checks["a sibling upload passes with its model set claim and is listed in other_runs_writes"] = (
+        code == 0
+        and not failed
+        and sorted(doc.get("other_runs_writes", {}).get("keys", [])) == sorted([sibling_claim, sibling_upload])
+        and doc.get("out_of_scope") == {"count": 0, "keys": []}
+    )
+
+    sib_unclaimed = model_set_env(work, "sets_sibling_unclaimed", base, "m1")
+    add_versions(sib_unclaimed, [sibling_upload])
+    code, failed, _ = accept(sib_unclaimed)
+    doc = json.loads((sib_unclaimed.root / "qualification.json").read_text()) if (sib_unclaimed.root / "qualification.json").is_file() else {}
+    checks["a sibling upload without a claim fails scope and is listed out_of_scope"] = (
+        code == 1 and failed == [NAMES["scope"]] and doc.get("out_of_scope") == {"count": 1, "keys": [sibling_upload]}
+    )
+
+    sib_non_sibling_claim = model_set_env(work, "sets_sibling_drift_claim", base, "m1")
+    drift_claim = f"lakehouse/launch_records/{sibling_run}/drift/claim.json"
+    add_versions(sib_non_sibling_claim, [drift_claim, sibling_upload])
+    code, failed, _ = accept(sib_non_sibling_claim)
+    doc = json.loads((sib_non_sibling_claim.root / "qualification.json").read_text()) if (sib_non_sibling_claim.root / "qualification.json").is_file() else {}
+    checks["a layer_runs/features upload under a drift claim fails scope in a model set report"] = (
+        code == 1 and failed == [NAMES["scope"]] and doc.get("out_of_scope") == {"count": 1, "keys": [sibling_upload]}
+    )
+
+    train_beside = model_set_env(work, "sets_train_beside", base, "m1")
+    train_key = f"lakehouse/training/{sibling_run}/model.bin"
+    add_versions(train_beside, [f"lakehouse/launch_records/{sibling_run}/train_m1/claim.json", train_key])
+    code, failed, _ = accept(train_beside)
+    doc = json.loads((train_beside.root / "qualification.json").read_text()) if (train_beside.root / "qualification.json").is_file() else {}
+    checks["a training write beside a model set fails scope and is listed out_of_scope"] = (
+        code == 1 and failed == [NAMES["scope"]] and doc.get("out_of_scope") == {"count": 1, "keys": [train_key]}
+    )
+
+    for layer_name in ("silver", "gold"):
+        other_env, _ = scenario(work, layer_name, "sibling key")
+        add_versions(other_env, [sibling_claim, sibling_upload])
+        code, failed, _ = accept(other_env)
+        doc = json.loads((other_env.root / "qualification.json").read_text()) if (other_env.root / "qualification.json").is_file() else {}
+        checks[f"the same sibling key in a {layer_name} report still fails scope"] = (
+            code == 1 and failed == [NAMES["scope"]] and doc.get("out_of_scope") == {"count": 1, "keys": [sibling_upload]}
+        )
+
+    base_sib = base_chain(work, "sets_base_sibling_key", checked=False)
+    add_versions(base_sib, [sibling_claim, sibling_upload])
+    code, failed, _ = accept(base_sib)
+    doc = json.loads((base_sib.root / "qualification.json").read_text()) if (base_sib.root / "qualification.json").is_file() else {}
+    checks["the same sibling key in a base features report still fails scope"] = (
+        code == 1 and failed == [NAMES["scope"]] and doc.get("out_of_scope") == {"count": 1, "keys": [sibling_upload]}
+    )
+
+    return checks
+
+
+def record_rule_cases(work: Path) -> dict[str, bool]:
+    """One defect for each rule on the records of base and model set runs. The good shapes pass, and each defect fails exactly the check that names it."""
+    apply, load, snapshot, hold = "feast_apply.json", "feast_materialize.json", "features_snapshot.json", "online_hold.json"
+    other_run, set_hash = "features_00000000", feature_schema.set_schema_sha256("m1", schema=FEATURE_SCHEMA_DOC)
+    checks: dict[str, bool] = {}
+
+    def record(name: str, **values: Any) -> Callable[[Env], object]:
+        return lambda e: edit(e.evidence / name, lambda d: d.update(values))
+
+    def source(name: str, **values: Any) -> Callable[[Env], object]:
+        return lambda e: rehash(e, name, lambda d: d.update(values))
+
+    def report(**values: Any) -> Callable[[Env], object]:
+        return lambda e: edit(e.source.root / "qualification.json", lambda d: d.update(values))
+
+    def with_hold(feature_set: str, run: str, base_run: str, schema_hash: str) -> Callable[[Env], object]:
+        document = {"schema": 1, "feature_set": feature_set, "run_id": run, "base_run": base_run, "set_schema_sha256": schema_hash}
+        return lambda e: write(e.evidence / hold, {**document, "production_set_schema_sha256": ["0" * 64]})
+
+    def released(env: Env) -> None:
+        """Release the held load as the release phase does. The hold and the materialize record stay, and the release record lies beside them."""
+        feast_sets.release(
+            "m1",
+            env.spec.run,
+            schema=FEATURE_SCHEMA_DOC,
+            schema_sha256=FEATURE_SCHEMA_SHA256,
+            holds=feast_sets.RunFolderStore(env.evidence, env.spec.run),
+            loader=lambda request: str(uuid.UUID(int=1, version=4)),
+            newest_run=lambda feature_set: env.spec.run,
+            production=lambda: {},
+        )
+        if not (env.evidence / feast_sets.RELEASE_NAME).is_file():
+            raise RuntimeError("the release wrote no record")
+
+    def folder_count_as_decimal(env: Env) -> None:
+        edit(env.evidence / "layer_run.json", lambda d: as_decimal(next(iter(d["input_listing"]["prefixes"].values())), "versions"))
+
+    def sibling_of_own_job(env: Env) -> None:
+        add_versions(env, [f"lakehouse/launch_records/{OTHER_RUN_ID}/features_m1/claim.json", f"lakehouse/layer_runs/features/{OTHER_RUN_ID}/layer_run.json"])
+
+    def judge(label: str, env: Env, change: Callable[[Env], object], expected: set[str]) -> None:
+        change(env)
+        code, failed, _ = accept(env)
+        checks[label] = set(failed) == expected and code == (1 if expected else 0)
+
+    base = base_chain(work, "rules")
+    gold = base.source
+    single = make(work, "rules_single", spec("features", BASE_FEATURES_RUN, "e"), gold)
+    m1, m3 = (model_features_run_id(BASE_FEATURES_RUN, name) for name in ("m1", "m3"))
+    m3_hash = feature_schema.set_schema_sha256("m3", schema=FEATURE_SCHEMA_DOC)
+    base_defects: list[tuple[str, Callable[[Env], object], str]] = [
+        ("base with a hold record", with_hold("m1", BASE_FEATURES_RUN, other_run, set_hash), "feast_base_load"),
+        ("base materialize with a base_run", record(load, base_run=other_run), "feast_base_load"),
+        ("base materialize with a set schema hash", record(load, set_schema_sha256=set_hash), "feast_base_load"),
+        ("base materialize without base_run", lambda e: edit(e.evidence / load, functools.partial(drop_key, "base_run")), "feast_base_load"),
+        ("base materialize without set_schema_sha256", lambda e: edit(e.evidence / load, functools.partial(drop_key, "set_schema_sha256")), "feast_base_load"),
+        ("base materialize of another feature schema", record(load, feature_schema_sha256="0" * 64), "feast_base_load"),
+        ("base apply with a base_run", record(apply, base_run=other_run), "feast_apply"),
+        ("base apply with a base publication", record(apply, base_publication={"run_id": other_run}), "feast_apply"),
+        ("base apply with a set schema hash", record(apply, set_schema_sha256=set_hash), "feast_apply"),
+        ("base apply of another feature schema", record(apply, feature_schema_sha256="0" * 64), "feast_apply"),
+        ("base apply with a decimal table count", lambda e: edit(e.evidence / apply, lambda d: as_decimal(d["publication"], "tables")), "feast_apply"),
+    ]
+    for number, (label, change, name) in enumerate(base_defects):
+        env = Env(work / f"rules_base_{number}", base.spec, gold)
+        build_records(env)
+        judge(label, env, change, {NAMES[name]})
+
+    planned: list[tuple[str, str, str, Callable[[Env], object], str]] = [
+        ("m1 held and later released passes with its hold and release records", "m1", feature_sets.HOLD, released, ""),
+        ("m1 loaded with a hold record", "m1", "", with_hold("m1", m1, BASE_FEATURES_RUN, set_hash), "feast_set_load"),
+        ("m3 offline with a hold record", "m3", "", with_hold("m3", m3, BASE_FEATURES_RUN, m3_hash), "feast_set_load"),
+        ("m1 materialize of another set", "m1", "", record(load, feature_set="m2"), "feast_set_load"),
+        ("m1 materialize of another base run", "m1", "", record(load, base_run=other_run), "feast_set_load"),
+        ("m1 materialize with another set schema hash", "m1", "", record(load, set_schema_sha256="0" * 64), "feast_set_load"),
+        ("m1 materialize of another feature schema", "m1", "", record(load, feature_schema_sha256="0" * 64), "feast_set_load"),
+        ("m1 hold of another base run", "m1", feature_sets.HOLD, record(hold, base_run=other_run), "feast_set_load"),
+        ("m1 hold whose Production has the same schema", "m1", feature_sets.HOLD, record(hold, production_set_schema_sha256=[set_hash]), "feast_set_load"),
+        ("m1 hold whose schema version is a truth value", "m1", feature_sets.HOLD, record(hold, schema=True), "feast_set_load"),
+        ("m1 apply of another feature schema", "m1", "", record(apply, feature_schema_sha256="0" * 64), "feast_set_apply"),
+        (
+            "m1 apply whose table count is a truth value",
+            "m1",
+            "",
+            lambda e: edit(e.evidence / apply, lambda d: d["publication"].update(tables=True)),
+            "feast_set_apply",
+        ),
+        (
+            "m1 apply with a decimal base table count",
+            "m1",
+            "",
+            lambda e: edit(e.evidence / apply, lambda d: as_decimal(d["base_publication"], "tables")),
+            "feast_set_apply",
+        ),
+        ("m1 pin whose folder listing count is a decimal", "m1", "", folder_count_as_decimal, "listing"),
+        ("an upload of another run of the same model set", "m1", "", sibling_of_own_job, "scope"),
+    ]
+    for number, (label, feature_set, online, change, name) in enumerate(planned):
+        judge(label, model_set_env(work, f"rules_set_{number}", base, feature_set, online=online), change, {NAMES[name]} if name else set())
+
+    producer: list[tuple[str, Env, Callable[[Env], object], set[str]]] = [
+        ("a base run of the single path passes", single, lambda e: None, set()),
+        ("a single path report over a base snapshot record", base, report(feature_set=None), {"base_passed"}),
+        ("a base report over a single path snapshot record", single, report(feature_set="base"), {"base_passed"}),
+        ("a producer report of another layer", base, report(layer="gold"), {"base_passed"}),
+        ("a producer report of another run", base, report(run_id=other_run), {"base_passed"}),
+        ("a producer snapshot record with a null set", single, source(snapshot, feature_set=None), {"base_producer_set", "base_row_digest"}),
+        ("a producer apply record with a set", base, source(apply, feature_set="base"), {"base_row_digest"}),
+        ("a producer apply record with a base_run", base, source(apply, base_run=other_run), {"base_row_digest"}),
+        ("a producer apply record with a set schema hash", base, source(apply, set_schema_sha256=set_hash), {"base_row_digest"}),
+        ("a producer apply record with a base publication", base, source(apply, base_publication={"run_id": other_run}), {"base_row_digest"}),
+        ("a producer publication of another run", base, lambda e: rehash(e, apply, lambda d: d["publication"].update(run_id=other_run)), {"base_row_digest"}),
+        (
+            "a producer apply record with a decimal table count",
+            base,
+            lambda e: rehash(e, apply, lambda d: as_decimal(d["publication"], "tables")),
+            {"base_row_digest"},
+        ),
+        (
+            "a producer snapshot record with a decimal snapshot ID",
+            base,
+            lambda e: rehash(e, snapshot, first_snapshot_as_decimal),
+            {"base_producer_set", "base_row_digest"},
+        ),
+        (
+            "a base pin with a decimal snapshot ID",
+            base,
+            lambda e: edit(e.evidence / "base_pins.json", first_snapshot_as_decimal),
+            {"base_pin", "base_producer_set"},
+        ),
+    ]
+    for number, (label, origin, change, names) in enumerate(producer):
+        shutil.copytree(origin.root, work / f"rules_producer_{number}")
+        local = Env(work / f"rules_producer_{number}", origin.spec, origin.producer)
+        judge(label, model_set_env(work, f"rules_reader_{number}", local, "m1"), change, {NAMES[name] for name in names})
     return checks
 
 
@@ -1613,6 +2410,27 @@ def static_cases() -> dict[str, bool]:
             acceptance.expected_containers(layer) == ["init", *catalog[layer]["containers"]] for layer in acceptance.LAYERS
         ),
         "the contract tables are read from the frozen revision": all(len(CONTRACT_TABLES[layer]) > 1 for layer in acceptance.LAYERS),
+        "the restated domain matrix rule equals feature_sets.domain_tables": (
+            hasattr(acceptance, "domain_tables") and sorted(acceptance.domain_tables(FEATURE_SCHEMA_DOC)) == feature_sets.domain_tables(FEATURE_SCHEMA_DOC)
+        ),
+        "the restated base row digest rule equals feature_sets.base_row_digest": (
+            hasattr(acceptance, "base_row_digest")
+            and acceptance.base_row_digest(
+                {"run_id": BASE_FEATURES_RUN, "committed_at": "2026-11-02T09:00:00+00:00", "snapshot_set": {"a": 1, "b": 2}, "base_run": None}
+            )
+            == feature_sets.base_row_digest(
+                {"run_id": BASE_FEATURES_RUN, "committed_at": "2026-11-02T09:00:00+00:00", "snapshot_set": {"a": 1, "b": 2}, "base_run": None}
+            )
+        ),
+        "the feature schema hash rule equals publication_reads.read_schema": acceptance.feature_schema_sha256("", lambda _, path: (ROOT / path).read_text())
+        == read_schema()[1],
+        "the restated set schema hash rule equals feature_schema.set_schema_sha256": (
+            hasattr(acceptance, "set_schema_sha256")
+            and all(
+                acceptance.set_schema_sha256(FEATURE_SCHEMA_DOC, set_id) == feature_schema.set_schema_sha256(set_id, schema=FEATURE_SCHEMA_DOC)
+                for set_id in feature_sets.MODEL_SETS
+            )
+        ),
     }
 
 
@@ -1645,6 +2463,8 @@ def main() -> int:
             results["host twin"] = group("host twin", host_twin_cases, work)
             results["other runs"] = group("other runs", other_run_cases, work)
             results["model set input"] = group("model set input", model_set_cases, work)
+            results["base and model sets"] = group("base and model sets", base_and_model_set_cases, work)
+            results["record rules"] = group("record rules", record_rule_cases, work)
             results["publish lease"] = group("publish lease", lease_cases, work)
             results["archive"] = group("archive", archive_cases, work)
             results["commands"] = command_cases(work)
