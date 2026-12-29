@@ -12,10 +12,12 @@ import pytest
 from orchestration import raw_lineage
 from orchestration.ecs_lineage import LineageRefused
 from scripts.lakehouse import bronze_mirror, bronze_run
+from scripts.process import TimeoutExpired
 from tests.support import SYNTHETIC_DATA_KEY, check
 
 RUN = "bronze_3f9a1c07"
 BUCKET = "example-bucket"
+JOBS = Path(__file__).resolve().parents[1] / "config/orchestration/ecs_broker_jobs.json"
 SHA = "a" * 64
 REPORT: dict[str, Any] = {"mode": "load", "passed": True, "tables": ["alpha_data", "beta_data"], "snapshots": {"alpha_data": 41, "beta_data": 42}}
 REPORT |= {"metadata_index": {"generation": "7", "path": "x", "sha256": SHA}}
@@ -304,3 +306,17 @@ def test_the_loader_is_told_the_bronze_run_it_registers_the_tables_for(monkeypat
     bronze_run.load(bound())
     arguments = started[0]
     check(arguments[arguments.index("--run-id") + 1] == RUN, f"{arguments}")
+
+
+def test_the_loader_may_run_as_long_as_its_job(monkeypatch: pytest.MonkeyPatch) -> None:
+    given: list[float] = []
+
+    def slow(*_: object, timeout: float, **__: object) -> None:
+        given.append(timeout)
+        raise TimeoutExpired("loader", timeout)
+
+    monkeypatch.setattr(bronze_run, "run_command", slow)
+    with pytest.raises(bronze_run.StepError, match="ran longer than"):
+        bronze_run.run_module(job(), "scripts.lakehouse.bronze", [])
+    seconds = json.loads(JOBS.read_text())["jobs"]["bronze"]["deadline_seconds"]
+    check(given == [seconds], f"the loader is stopped after {given} seconds and its job after {seconds}")

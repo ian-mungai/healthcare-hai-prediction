@@ -313,7 +313,7 @@
       "chain": true
     },
     "bronze": {
-      "deadline_seconds": 14400,
+      "deadline_seconds": 25200,
       "network": "lakehouse",
       "log_container": "load",
       "needs_bronze_request": true,

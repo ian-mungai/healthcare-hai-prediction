@@ -234,6 +234,17 @@ def each_bronze_task_outlasts_the_deadline_of_its_job() -> None:
         require(limit >= deadline + around, f"{node.task_id} ends after {limit}, its job after {deadline} and {around} around it")
 
 
+def the_bronze_job_has_time_to_load_every_table_again() -> None:
+    """A run on a new download loads every file again, one after another: 3,564 files on Dec 29 2026, at 3.6 seconds a file for the first third of them. The
+    counts, the checks and the 105 dictionaries follow in the same job, about half an hour. A job that ends at its deadline publishes nothing and starts from
+    the first file again, so the deadline leaves half as much time again. The deadline counts from the request, so the longest wait for room comes off it."""
+    tables = load_tables(ROOT)[0]
+    seconds = tables["jobs"][tables["steps"]["bronze_load"]]["deadline_seconds"]
+    needed = round((3564 * 3.6 + 1800) * 1.5)
+    left = seconds - FIT_WAIT_SECONDS
+    require(left >= needed, f"the bronze job has {left:.0f} of its {seconds} seconds after the longest wait for room; a load of every table needs {needed}")
+
+
 def the_gate_templates_launch_nothing_and_the_old_names_are_gone() -> None:
     steps = json.loads((ROOT / "config/orchestration/ecs_broker_jobs.json").read_text())["steps"]
     require(steps.get("bind_code") == "@gate", f"the binding step is {steps.get('bind_code')}")
@@ -465,6 +476,7 @@ CASES: dict[str, Callable[[], None]] = {
     "bronze_dag_waits_have_explicit_deadlines": bronze_dag_waits_have_explicit_deadlines,
     "every_task_of_every_dag_has_a_time_limit": every_task_of_every_dag_has_a_time_limit,
     "each_bronze_task_outlasts_the_deadline_of_its_job": each_bronze_task_outlasts_the_deadline_of_its_job,
+    "the_bronze_job_has_time_to_load_every_table_again": the_bronze_job_has_time_to_load_every_table_again,
     "the_gate_templates_launch_nothing_and_the_old_names_are_gone": the_gate_templates_launch_nothing_and_the_old_names_are_gone,
     "the_automatic_training_route_carries_the_base_run": the_automatic_training_route_carries_the_base_run,
     "training_dag_ends_with_a_catalog_start_behind_its_release_that_never_blocks": training_dag_ends_with_a_catalog_start_behind_its_release_that_never_blocks,
