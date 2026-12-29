@@ -200,6 +200,7 @@
     "GIT_EDITOR": {"category": "tool", "reason": "Git sets it to : for unedited commit messages."},
     "HOME": {"category": "tool", "reason": "Supplied by the operating system."},
     "JOB_STARTED": {"category": "tool", "reason": "Set by the first Repository Hooks job step to its start time in Unix seconds."},
+    "LOGNAME": {"category": "tool", "reason": "Supplied by the operating system at login; a job container has none, so scripts/training/dvc_baseline.py passes one to DVC."},
     "PATH": {"category": "tool", "reason": "Supplied by the operating system."},
     "PRE_COMMIT_FROM_REF": {"category": "tool", "reason": "Set by pre-commit when it checks a commit range."},
     "PRE_COMMIT_TO_REF": {"category": "tool", "reason": "Set by pre-commit when it checks a commit range."},

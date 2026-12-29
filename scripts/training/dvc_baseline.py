@@ -35,6 +35,8 @@ DVC = ROOT / ".tools/dvc/bin/dvc"
 # DVC's shared site cache defaults to /var/tmp/dvc, which the training task's read-only root file system cannot hold; keep it in the project's
 # git-ignored .dvc/tmp instead.
 SITE_CACHE = Path(".dvc/tmp/site_cache")
+# DVC names its cache folder after the user and stops when it finds no user name. The job images run as a user ID without a password file entry.
+USER_NAME = "hai_job"
 ARTIFACT_FOLDER = "dvc"
 HASH_TAG = "dvc_metafile_sha256"
 PATH_TAG = "dvc_matrix_path"
@@ -111,7 +113,7 @@ def run_dvc(arguments: list[str], project: Path, deadline: float) -> str:
     """Run one DVC command in the project and return its output; a failure or a deadline is a BaselineError naming the step."""
     step = f"dvc {arguments[0]}"
     try:
-        environment = {**os.environ, "DVC_SITE_CACHE_DIR": str(project.resolve() / SITE_CACHE)}
+        environment = {**os.environ, "LOGNAME": os.environ.get("LOGNAME") or USER_NAME, "DVC_SITE_CACHE_DIR": str(project.resolve() / SITE_CACHE)}
         result = run_command(str(DVC), arguments, cwd=project, env=environment, timeout=deadline)
     except TimeoutExpired:
         raise BaselineError(f"{step} passed its deadline of {deadline} seconds") from None

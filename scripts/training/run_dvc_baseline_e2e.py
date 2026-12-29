@@ -267,6 +267,36 @@ def remote_from_environment(top: Path) -> Problems:
     return problems
 
 
+def user_without_a_name(top: Path) -> Problems:
+    """A job container runs as a user ID that its password file does not hold and sets no user name. DVC asks for the name in every command, so a matrix must
+    be recorded without one and loaded with an empty one. Python itself imports the stand-in for that password file in the DVC process."""
+    work = Workspace(top)
+    startup = top / "startup"
+    startup.mkdir()
+    marker = top / "asked"
+    (startup / "sitecustomize.py").write_text(
+        "import pwd\n"
+        "def absent(uid):\n"
+        f"    open({str(marker)!r}, 'a').close()\n"
+        "    raise KeyError(f'getpwuid(): uid not found: {uid}')\n"
+        "pwd.getpwuid = absent\n"
+    )
+    with mock.patch.dict(os.environ, {"PYTHONPATH": str(startup)}):
+        for name in ("LOGNAME", "USER", "LNAME", "USERNAME"):
+            os.environ.pop(name, None)
+        bare = run_command(DVC, ["status"], cwd=work.project, env={**os.environ, "DVC_SITE_CACHE_DIR": str(top / "site")}, timeout=120)
+        if not bare.returncode or not marker.is_file() or "No username set in the environment" not in bare.stdout + bare.stderr:
+            return [f"DVC did not stop for the missing user name, so the case does not cover the container: {(bare.stdout + bare.stderr)[-300:]}"]
+        work.record()
+        work.wipe_local_copies()
+        os.environ["LOGNAME"] = ""
+        loaded = work.load()
+    problems: Problems = []
+    if hashlib.sha256(loaded.read_bytes()).hexdigest() != work.original:
+        problems.append("the loaded matrix differs from the recorded one")
+    return problems
+
+
 def missing_remote(top: Path) -> Problems:
     """A project with no remote and no DVC_REMOTE_URL is refused by name before DVC runs, not with DVC's 'Checkout failed' that hides the cause."""
     work = Workspace(top)
@@ -300,6 +330,7 @@ def main() -> int:
         replaced_remote_object,
         unwritable_site_cache,
         remote_from_environment,
+        user_without_a_name,
         missing_remote,
     )
     try:
