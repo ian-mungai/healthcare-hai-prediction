@@ -18,7 +18,7 @@ from typing import Any
 
 from scripts.process import run_command
 from scripts.quality import dockerfile_reader
-from scripts.quality.container_imports import Bind, Container, Entry, ImportGraph, dotted, locations, modules_at
+from scripts.quality.container_imports import Bind, Container, Entry, ImportGraph, Source, dotted, locations, modules_at
 from scripts.quality.repo_checks import load_yaml
 from scripts.quality.source_reads import source_tree
 
@@ -637,9 +637,9 @@ def check(root: Path) -> tuple[list[str], int]:
     containers = declarations.containers()
     first_party = {name.split(".")[0] for container in containers for name in modules_at(locations(declarations.python, container.binds), container.roots)}
     grouped: dict[tuple[str, int, str], tuple[set[str], set[str], set[str]]] = {}
-    trees: dict[str, ast.Module] = {}
+    sources: dict[str, Source] = {}
     for container in containers:
-        graph = ImportGraph(root, declarations.python, container, first_party, trees)
+        graph = ImportGraph(root, declarations.python, container, first_party, sources)
         for finding in graph.check():
             reasons, labels, entries = grouped.setdefault((finding.path, finding.line, finding.name), (set(), set(), set()))
             reasons.add(finding.reason)

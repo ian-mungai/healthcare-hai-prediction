@@ -144,10 +144,33 @@ def alias_names(node: ast.AST, aliases: dict[str, set[str]]) -> set[str]:
     return {f"{value}.{tail}" if tail else value for value in aliases.get(head, {head})}
 
 
+class Source:
+    """One parsed file. Its walks are kept, because many containers and definitions reach the same file."""
+
+    def __init__(self, tree: ast.Module) -> None:
+        self.tree = tree
+        self.definitions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef)}
+        self.type_guards: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module == "typing":
+                self.type_guards.update(alias.asname or alias.name for alias in node.names if alias.name == "TYPE_CHECKING")
+            elif isinstance(node, ast.Import):
+                self.type_guards.update(f"{alias.asname or alias.name}.TYPE_CHECKING" for alias in node.names if alias.name == "typing")
+        self.walks: dict[str | bool, tuple[list[ast.AST], dict[ast.AST, ast.AST]]] = {}
+
+    def walk(self, scope: str | bool) -> tuple[list[ast.AST], dict[ast.AST, ast.AST]]:
+        """Return the runtime nodes, with the parent of each, of the definition of this name or of the module: True as the entry, False as an import."""
+        if scope not in self.walks:
+            nodes = executable_nodes(self.tree.body, scope) if isinstance(scope, bool) else [self.definitions[scope]]
+            walked = [item for node in nodes for item in runtime_walk(node, self.type_guards)]
+            self.walks[scope] = walked, {child: parent for parent in walked for child in ast.iter_child_nodes(parent)}
+        return self.walks[scope]
+
+
 class ImportGraph:
     """Follow imports, package initialization and referenced definitions without importing application code."""
 
-    def __init__(self, root: Path, files: set[str], container: Container, first_party: set[str], trees: dict[str, ast.Module]) -> None:
+    def __init__(self, root: Path, files: set[str], container: Container, first_party: set[str], sources: dict[str, Source]) -> None:
         self.root = root
         self.container = container
         self.paths = locations(files, container.binds)
@@ -177,17 +200,16 @@ class ImportGraph:
         self.first_party = first_party | {name.split(".")[0] for name in self.known} | {name.split(".")[0] for name in self.modules}
         self.pending: deque[tuple[str, str | None, bool]] = deque()
         self.visited: set[tuple[str, str | None, bool]] = set()
-        self.trees = trees
-        self.type_guards: dict[str, set[str]] = {}
+        self.sources = sources
         self.findings: set[Finding] = set()
 
     def problem(self, path: str, line: int, name: str, reason: str) -> None:
         self.findings.add(Finding(path, line, name, reason))
 
-    def tree(self, path: str) -> ast.Module:
-        if path not in self.trees:
-            self.trees[path] = source_tree((self.root / path).read_bytes(), path)
-        return self.trees[path]
+    def source(self, path: str) -> Source:
+        if path not in self.sources:
+            self.sources[path] = Source(source_tree((self.root / path).read_bytes(), path))
+        return self.sources[path]
 
     def require(self, name: str, path: str, line: int, *, entry: bool = False) -> None:
         if name.split(".")[0] not in self.first_party:
@@ -216,35 +238,20 @@ class ImportGraph:
         path = self.modules[name]
         if path is None:
             return
-        tree = self.tree(path)
-        definitions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef)}
-        global_nodes = executable_nodes(tree.body, entry)
+        source = self.source(path)
+        definitions = source.definitions
         if symbol is None:
-            nodes = global_nodes
             if entry:
                 self.pending.extend((name, definition, False) for definition in definitions)
-        elif symbol in definitions:
-            nodes = [definitions[symbol]]
         elif symbol == "*":
             self.pending.extend((name, definition, False) for definition in definitions)
             return
-        else:
+        elif symbol not in definitions:
             return
         package = name if path.endswith("/__init__.py") else name.rpartition(".")[0]
         aliases: dict[str, set[str]] = {}
-        type_guards = self.type_guards.get(path)
-        if type_guards is None:
-            type_guards = set()
-            for node in ast.walk(tree):
-                if isinstance(node, ast.ImportFrom) and node.module == "typing":
-                    type_guards.update(alias.asname or alias.name for alias in node.names if alias.name == "TYPE_CHECKING")
-                elif isinstance(node, ast.Import):
-                    type_guards.update(f"{alias.asname or alias.name}.TYPE_CHECKING" for alias in node.names if alias.name == "typing")
-            self.type_guards[path] = type_guards
-        walked = [item for node in nodes for item in runtime_walk(node, type_guards)]
-        parents = {child: parent for parent in walked for child in ast.iter_child_nodes(parent)}
-        imports = [item for node in global_nodes for item in runtime_walk(node, type_guards) if isinstance(item, ast.Import | ast.ImportFrom)]
-        imports.extend(item for item in walked if isinstance(item, ast.Import | ast.ImportFrom))
+        walked, parents = source.walk(entry if symbol is None else symbol)
+        imports = [item for item in (*source.walk(entry)[0], *walked) if isinstance(item, ast.Import | ast.ImportFrom)]
         for import_node in imports:
             if isinstance(import_node, ast.Import):
                 for alias in import_node.names:
