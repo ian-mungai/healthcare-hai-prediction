@@ -5885,29 +5885,33 @@ UPDATE bronze.stored_copies SET row_count = g.n, checksum_count = g.s
 
 
 # The copies table after an upgrade that left it wrong. Each case builds on the fixture counted as the bronze load counts it, then breaks the counts; the
-# copies model must refuse to build and name the cause, not read the missing counts as no rows (a partial upgrade counted only the selected table, and a
-# copies table that no load has upgraded has no count columns). case -> (SQL after the counts, the words the refusal must hold)
-COPY_COUNT_REFUSALS: dict[str, tuple[str, tuple[str, ...]]] = {
+# named model must refuse to build and name the cause, not read the missing counts as no rows (a partial upgrade counted only the selected table, and a
+# copies table that no load has upgraded has no count columns). case -> (SQL after the counts, the model that refuses, the words the refusal must hold)
+COPY_COUNT_NODE = "stg_bronze__file_copies"
+COPY_COUNT_REFUSALS: dict[str, tuple[str, str, tuple[str, ...]]] = {
     "copy_counts_missing_for_one_table": (
         "UPDATE bronze.stored_copies SET row_count = NULL, checksum_count = NULL WHERE table_name = 'cms_cc_hospital_general_information';",
+        COPY_COUNT_NODE,
         ("cms_cc_hospital_general_information (5 loaded copies)", "without their row and checksum counts", "run the bronze load"),
     ),
     "copy_counts_checksum_missing": (
         "UPDATE bronze.stored_copies SET checksum_count = NULL WHERE table_name = 'cms_cc_hospital_general_information';",
+        COPY_COUNT_NODE,
         ("cms_cc_hospital_general_information (5 loaded copies)", "without their row and checksum counts", "run the bronze load"),
     ),
     "copy_counts_columns_missing": (
         "ALTER TABLE bronze.stored_copies DROP COLUMN row_count;\nALTER TABLE bronze.stored_copies DROP COLUMN checksum_count;",
+        COPY_COUNT_NODE,
         ("bronze.stored_copies has no row_count and checksum_count column", "run the bronze load"),
     ),
     # A bronze load attempt that stopped or failed after its copies and before its metadata: the copies name its load generation, the metadata the one
-    # before, with the same content digest. The refusal names the mismatch and the count, never the stored value.
+    # before, with the same content digest. The metadata model, which the copies model reads, refuses first. It names the mismatch, never the stored value.
     "copy_generation_ahead_of_metadata": (
         "UPDATE bronze.stored_copies SET generation = 'next_load_generation';",
-        ("copies written by another bronze load generation than the one bronze.file_metadata names", "run the bronze load"),
+        "stg_bronze__metadata",
+        ("copies written by another bronze load generation than the one bronze.file_metadata names", "before it published its metadata"),
     ),
 }
-COPY_COUNT_NODE = "stg_bronze__file_copies"
 
 
 def fixture_bronze_sql(variables: str, rewrite: str = "", broken: str = "") -> str:
@@ -7556,13 +7560,14 @@ def _bronze_shape_checks(results: FixtureResults) -> dict[str, bool]:
         checks[f"{case}_refused_by_name"] = (
             not isinstance(result, BaseException) and result[0] != 0 and result[1].get(view) == "error" and all(part in message for part in fragments)
         )
-    for case, (_sql, fragments) in COPY_COUNT_REFUSALS.items():
+    for case, (_sql, node, fragments) in COPY_COUNT_REFUSALS.items():
         result = results[case]
-        message = model_message(case, COPY_COUNT_NODE)
+        message = model_message(case, node)
         checks[f"{case}_refused_by_name"] = (
             not isinstance(result, BaseException)
             and result[0] != 0
-            and result[1].get(COPY_COUNT_NODE) == "error"
+            and result[1].get(node) == "error"
+            and result[1].get(COPY_COUNT_NODE) in ("error", "skipped")
             and all(part in message for part in fragments)
         )
     return checks
