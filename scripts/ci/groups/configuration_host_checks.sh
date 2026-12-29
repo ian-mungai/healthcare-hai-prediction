@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The configuration_host_checks check group of scripts/run_ci.sh: the layer acceptance and report, the host session, the host code one-shot, the MLflow, Postgres and catalog restore E2Es and the IAM
-# preflight, split from configuration_checks so the groups run side by side (the same checks, each once). The owner scripts, host session plants, AWS catalog and Glue mirror
-# E2Es are the configuration_owner_checks group. The dispatcher runs the group in its own shell process (run_group), which loads only scripts/quality/timing.sh (timed) and
+# preflight, split from configuration_checks so the groups run side by side (the same checks, each once). The owner scripts E2E is the configuration_owner_checks group. The host
+# session plants and the AWS catalog and Glue mirror E2Es are the configuration_host_plant_checks group. The dispatcher runs the group in its own shell process (run_group), which loads only scripts/quality/timing.sh (timed) and
 # this file, and then calls the entry function. It gets python_bin, repo_root, scratch, quality_output, e2e_output and CI_TIMING_FILE from the dispatcher beside the exported
 # environment. This file defines functions only: the guard scripts/quality/ci_group_files.py checks it.
 # shellcheck disable=SC2154,SC2329

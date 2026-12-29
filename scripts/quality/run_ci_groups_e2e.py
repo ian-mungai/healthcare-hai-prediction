@@ -258,6 +258,7 @@ CORE = [
     "configuration_pytest_glossary",
     "configuration_host_checks",
     "configuration_owner_checks",
+    "configuration_host_plant_checks",
     "configuration_disk_move_checks",
     "configuration_image_move_checks",
     "configuration_image_stop_checks",
@@ -278,6 +279,7 @@ SPLIT_FROM = {
     "configuration_pytest_policy": "configuration_pytest_checks",
     "configuration_pytest_glossary": "configuration_pytest_checks",
     "configuration_owner_checks": "configuration_host_checks",
+    "configuration_host_plant_checks": "configuration_owner_checks",
     "configuration_disk_move_checks": "configuration_owner_checks",
     "configuration_image_move_checks": "configuration_owner_checks",
     "configuration_image_stop_checks": "configuration_owner_checks",
@@ -2211,7 +2213,7 @@ HOSTED_ENTRY_POINTS = {
         ("scripts.infrastructure.run_aws_tasks_e2e", ("scripts/infrastructure/run_aws_tasks_e2e.py", "scripts/infrastructure/aws_tasks.py")),
         ("scripts.infrastructure.aws_tasks_plants", ("scripts/infrastructure/aws_tasks_plants.py", "scripts/infrastructure/aws_tasks.py")),
     ),
-    "configuration_owner_checks": (
+    "configuration_host_plant_checks": (
         ("scripts.infrastructure.host_session_plants", ("scripts/infrastructure/host_session_plants.py", "scripts/infrastructure/host_session.py")),
     ),
     "configuration_host_checks": (
@@ -5236,6 +5238,7 @@ def dispatcher_scheduling_case(work: Path, out: Path, part: str, staged: bool = 
                 "configuration_pytest_glossary",
                 "configuration_host_checks",
                 "configuration_owner_checks",
+                "configuration_host_plant_checks",
                 "configuration_disk_move_checks",
                 "configuration_image_move_checks",
                 "configuration_image_stop_checks",
@@ -5507,6 +5510,7 @@ BODY_SELECTION = {
     "configuration_pytest_glossary": ["configuration_pytest_glossary", "repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime"],
     "configuration_host_checks": ["configuration_host_checks", "repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime"],
     "configuration_owner_checks": ["configuration_owner_checks", "repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime"],
+    "configuration_host_plant_checks": ["configuration_host_plant_checks", "repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime"],
     "configuration_disk_move_checks": ["configuration_disk_move_checks", "repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime"],
     "configuration_image_move_checks": ["configuration_image_move_checks", "repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime"],
     "configuration_image_stop_checks": ["configuration_image_stop_checks", "repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime"],

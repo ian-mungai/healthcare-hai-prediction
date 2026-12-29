@@ -332,6 +332,24 @@
       "^scripts/lakehouse/(aws_catalog_setup|catalog_restore|run_catalog_restore_e2e|catalog_setup_state|catalog_setup_stand_in|run_aws_catalog_setup_e2e|layer_acceptance|run_layer_acceptance_e2e|run_layer_report_e2e|principal_credentials|glue_mirror|run_glue_mirror_e2e|bronze_mirror|bronze_mirror_signoff)\\.py$",
       "^scripts/ci/groups/configuration_owner_checks\\.sh$"
     ],
+    "configuration_host_plant_checks": [
+      "^scripts/(infrastructure|quality|training)/",
+      "^scripts/(data_key|sdk_logs)\\.py$",
+      "^monitoring/",
+      "^data_contracts/monitoring/",
+      "^data_contracts/infrastructure/",
+      "^dags/drift_monitoring_dag\\.py$",
+      "^orchestration/launcher\\.py$",
+      "^\\.dvc(ignore)?(/|$)",
+      "^tests/",
+      "^config/",
+      "^infra/",
+      "^monitoring/",
+      "^\\.env\\.example$",
+      "^orchestration/layer_report\\.py$",
+      "^scripts/lakehouse/(aws_catalog_setup|catalog_restore|run_catalog_restore_e2e|catalog_setup_state|catalog_setup_stand_in|run_aws_catalog_setup_e2e|layer_acceptance|run_layer_acceptance_e2e|run_layer_report_e2e|principal_credentials|glue_mirror|run_glue_mirror_e2e|bronze_mirror|bronze_mirror_signoff)\\.py$",
+      "^scripts/ci/groups/configuration_host_plant_checks\\.sh$"
+    ],
     "configuration_disk_move_checks": [
       "^scripts/(infrastructure|quality|training)/",
       "^scripts/(data_key|sdk_logs)\\.py$",
@@ -635,7 +653,12 @@
     },
     "configuration_owner_checks": {
       "job": "Core Configuration Owner and Catalog Checks",
-      "minutes": 98,
+      "minutes": 85,
+      "cores": 2
+    },
+    "configuration_host_plant_checks": {
+      "job": "Core Configuration Owner and Catalog Checks",
+      "minutes": 85,
       "cores": 2
     },
     "configuration_disk_move_checks": {
@@ -845,7 +868,8 @@
       "configuration_host_checks"
     ],
     "core_configuration_owner": [
-      "configuration_owner_checks"
+      "configuration_owner_checks",
+      "configuration_host_plant_checks"
     ],
     "core_configuration_disk_move": [
       "configuration_disk_move_checks"
