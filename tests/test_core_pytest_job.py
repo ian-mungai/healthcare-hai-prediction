@@ -1,4 +1,6 @@
-"""The pytest run with coverage is three hosted Core jobs, so each stays within the time target and Core Configuration Policy Checks keeps the policy E2E.
+"""The pytest run with coverage is four groups in three hosted Core jobs, so each stays within the time target.
+
+Core Configuration Policy Checks keeps the policy E2E.
 
 The cases read the real workflow, group files and configuration.
 """
@@ -22,13 +24,15 @@ GROUP = "configuration_pytest_checks"
 JOBS = {
     GROUP: ("core_configuration_pytest", "Core Configuration Pytest Checks"),
     "configuration_pytest_policy": ("core_configuration_pytest_policy", "Core Configuration Pytest Policy Checks"),
+    "configuration_pytest_iam": ("core_configuration_pytest_policy", "Core Configuration Pytest Policy Checks"),
     "configuration_pytest_glossary": ("core_configuration_pytest_glossary", "Core Configuration Pytest Glossary Checks"),
 }
 POLICY_TITLE = "Core Configuration Policy Checks"
 TARGET_MINUTES = 45
 COVERAGE = '"$python_bin" -m pytest --cov=scripts.infrastructure --cov-report=term-missing -q -p no:cacheprovider'
 FILES = {
-    "configuration_pytest_policy": ["tests/test_policy_*.py", "tests/test_iam_*.py", "tests/test_role_boundary_*.py"],
+    "configuration_pytest_policy": ["tests/test_policy_*.py"],
+    "configuration_pytest_iam": ["tests/test_iam_*.py", "tests/test_role_boundary_*.py"],
     "configuration_pytest_glossary": ["tests/test_layer_*.py", "tests/test_glossary_*.py"],
 }
 LEFT_OUT = ["tests/test_ingestion_registry*.py", *(pattern for patterns in FILES.values() for pattern in patterns)]
@@ -60,6 +64,16 @@ def test_the_policy_group_runs_no_pytest() -> None:
         check(inventory.get(group) == [command], f"{group} runs its coverage command once: {inventory.get(group)}")
 
 
+@pytest.mark.parametrize("group", JOBS)
+def test_each_pytest_group_writes_its_own_coverage_file(group: str) -> None:
+    """The policy and IAM groups run at the same time in one job, so a shared coverage file would lose or mix results."""
+    lines = (ROOT / f"scripts/ci/groups/{group}.sh").read_text(encoding="utf-8").splitlines()
+    code = [line.strip() for line in lines if not line.lstrip().startswith("#")]
+    found = [line for line in code if "COVERAGE_FILE" in line]
+    check(found == [f'export COVERAGE_FILE="$scratch/{group}.coverage"'], f"{group} names its own coverage file once: {found}")
+    check(code.index(found[0]) < next(index for index, line in enumerate(code) if " -m pytest " in line), f"{group} names the file before it starts pytest")
+
+
 def groups_of(files: list[str], root: Path = ROOT) -> dict[str, list[str]]:
     """The pytest groups that run each file, by the rules of the shell and of pytest: ``*`` of a shell pattern stays in its folder and ``*`` of an
     --ignore-glob also crosses folders."""
@@ -87,10 +101,11 @@ def test_a_test_file_in_a_subfolder_that_no_group_runs_is_seen() -> None:
 
 
 @pytest.mark.parametrize("group", JOBS)
-def test_each_pytest_group_is_one_hosted_core_part_with_its_own_worker_limit(group: str) -> None:
+def test_each_pytest_group_is_in_its_hosted_core_part_with_its_own_worker_limit(group: str) -> None:
     config = load_json("config/quality/ci_groups.json")
     part, title = JOBS[group]
-    check(config["parts"][part] == [group], f"the part holds the pytest group: {config['parts'].get(part)}")
+    wanted = [name for name, (its_part, _) in JOBS.items() if its_part == part]
+    check(config["parts"][part] == wanted, f"the part holds its pytest groups: {config['parts'].get(part)}")
     check(group not in config["parts"]["core_configuration_policy"], "the policy part does not hold the pytest group")
     check(group in config["always"], "every scope runs the pytest group")
     limit = config["worker_limits"][group]

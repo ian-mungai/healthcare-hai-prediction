@@ -280,6 +280,23 @@
       "^scripts/lakehouse/(aws_catalog_setup|catalog_restore|run_catalog_restore_e2e|catalog_setup_state|catalog_setup_stand_in|run_aws_catalog_setup_e2e|layer_acceptance|run_layer_acceptance_e2e|run_layer_report_e2e|principal_credentials|glue_mirror|run_glue_mirror_e2e|bronze_mirror|bronze_mirror_signoff)\\.py$",
       "^scripts/ci/groups/configuration_pytest_policy\\.sh$"
     ],
+    "configuration_pytest_iam": [
+      "^scripts/(infrastructure|quality|training)/",
+      "^monitoring/",
+      "^data_contracts/monitoring/",
+      "^data_contracts/infrastructure/",
+      "^dags/drift_monitoring_dag\\.py$",
+      "^orchestration/launcher\\.py$",
+      "^\\.dvc(ignore)?(/|$)",
+      "^tests/",
+      "^config/",
+      "^infra/",
+      "^monitoring/",
+      "^\\.env\\.example$",
+      "^orchestration/layer_report\\.py$",
+      "^scripts/lakehouse/(aws_catalog_setup|catalog_restore|run_catalog_restore_e2e|catalog_setup_state|catalog_setup_stand_in|run_aws_catalog_setup_e2e|layer_acceptance|run_layer_acceptance_e2e|run_layer_report_e2e|principal_credentials|glue_mirror|run_glue_mirror_e2e|bronze_mirror|bronze_mirror_signoff)\\.py$",
+      "^scripts/ci/groups/configuration_pytest_iam\\.sh$"
+    ],
     "configuration_pytest_glossary": [
       "^scripts/(infrastructure|quality|training)/",
       "^monitoring/",
@@ -494,6 +511,7 @@
   "always": [
     "configuration_pytest_checks",
     "configuration_pytest_policy",
+    "configuration_pytest_iam",
     "configuration_pytest_glossary"
   ],
   "always_except_commits": [
@@ -637,6 +655,11 @@
       "cores": 2
     },
     "configuration_pytest_policy": {
+      "job": "Core Configuration Pytest Policy Checks",
+      "minutes": 90,
+      "cores": 2
+    },
+    "configuration_pytest_iam": {
       "job": "Core Configuration Pytest Policy Checks",
       "minutes": 90,
       "cores": 2
@@ -859,7 +882,8 @@
       "configuration_pytest_checks"
     ],
     "core_configuration_pytest_policy": [
-      "configuration_pytest_policy"
+      "configuration_pytest_policy",
+      "configuration_pytest_iam"
     ],
     "core_configuration_pytest_glossary": [
       "configuration_pytest_glossary"

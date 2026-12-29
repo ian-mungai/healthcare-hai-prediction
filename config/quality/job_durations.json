@@ -130,9 +130,9 @@
     },
     {
       "job": "Core Configuration Pytest Policy Checks",
-      "measured_minutes": 41,
+      "measured_minutes": 40,
       "timeout_minutes": 90,
-      "basis": "estimate for one job within the target: hosted run 51424023238 (Dec 23 2026) took 39.8 minutes; hosted runs 51453669621 and 51475849627 took 64.3 and 64.0, which is over the 45 minute target, so this job needs a split"
+      "basis": "estimate for the two groups side by side: the progress lines of hosted run 52526530406 (Dec 29 2026), the slowest measured one, give about 1,480 s for the policy tests and 2,200 s for the IAM and role boundary tests, one after the other in 3,688 s; the longer group and about 3 minutes of setup are 40 minutes; 2.25 times that"
     },
     {
       "job": "Core Configuration Pytest Glossary Checks",

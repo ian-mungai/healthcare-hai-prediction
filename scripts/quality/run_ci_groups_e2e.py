@@ -255,6 +255,7 @@ CORE = [
     "configuration_policy_checks",
     "configuration_pytest_checks",
     "configuration_pytest_policy",
+    "configuration_pytest_iam",
     "configuration_pytest_glossary",
     "configuration_host_checks",
     "configuration_owner_checks",
@@ -277,6 +278,7 @@ SPLIT_FROM = {
     "configuration_host_checks": "configuration_checks",
     "configuration_policy_checks": "configuration_checks",
     "configuration_pytest_policy": "configuration_pytest_checks",
+    "configuration_pytest_iam": "configuration_pytest_policy",
     "configuration_pytest_glossary": "configuration_pytest_checks",
     "configuration_owner_checks": "configuration_host_checks",
     "configuration_host_plant_checks": "configuration_owner_checks",
@@ -292,7 +294,7 @@ SPLIT_FROM = {
 
 # The groups that every scope selects in the parts that hold them. Written here and never read from the configuration, so a group that leaves its
 # ``always`` list fails the selection cases.
-ALWAYS_SELECTED = {"configuration_pytest_checks", "configuration_pytest_policy", "configuration_pytest_glossary"}
+ALWAYS_SELECTED = {"configuration_pytest_checks", "configuration_pytest_policy", "configuration_pytest_iam", "configuration_pytest_glossary"}
 
 
 def with_split_groups(wanted: list[str]) -> list[str]:
@@ -3150,7 +3152,7 @@ def pytest_split_case() -> dict[str, Any]:
         return [word for command in groups.get(group, []) if " -m pytest " in command for word in shlex.split(command)]
 
     ignored = [word.removeprefix("--ignore-glob=") for word in pytest_words("configuration_pytest_checks") if word.startswith("--ignore-glob=")]
-    others = ("registry_checks", "configuration_pytest_policy", "configuration_pytest_glossary")
+    others = ("registry_checks", "configuration_pytest_policy", "configuration_pytest_iam", "configuration_pytest_glossary")
     named = [word for group in others for word in pytest_words(group) if word.startswith("tests/")]
     # Pytest matches --ignore-glob against the whole path, so its * also crosses folders. The shell's * does not.
     tests = {path.relative_to(ROOT).as_posix() for name in ("test_*.py", "*_test.py") for path in (ROOT / "tests").rglob(name)}
@@ -5235,6 +5237,7 @@ def dispatcher_scheduling_case(work: Path, out: Path, part: str, staged: bool = 
                 "configuration_policy_checks",
                 "configuration_pytest_checks",
                 "configuration_pytest_policy",
+                "configuration_pytest_iam",
                 "configuration_pytest_glossary",
                 "configuration_host_checks",
                 "configuration_owner_checks",
@@ -5507,6 +5510,7 @@ BODY_SELECTION = {
     "configuration_policy_checks": ["configuration_policy_checks", "repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime"],
     "configuration_pytest_checks": ["configuration_pytest_checks", "repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime"],
     "configuration_pytest_policy": ["configuration_pytest_policy", "repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime"],
+    "configuration_pytest_iam": ["configuration_pytest_iam", "repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime"],
     "configuration_pytest_glossary": ["configuration_pytest_glossary", "repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime"],
     "configuration_host_checks": ["configuration_host_checks", "repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime"],
     "configuration_owner_checks": ["configuration_owner_checks", "repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime"],
