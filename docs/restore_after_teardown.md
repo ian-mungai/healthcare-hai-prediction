@@ -1,7 +1,7 @@
 ---
 title: Restore after a teardown
 description: What the host backs up, how a start restores an empty volume, the owner steps to enable it and the drill.
-last_updated: 2026-12-25
+last_updated: 2026-12-29
 ---
 
 # Restore after a teardown
@@ -112,7 +112,21 @@ These are recorded limits, not open defects. The operating rule is **one host sh
    - It ends at its run deadline even when a closing response stalls. It never reports the account ready after a refusal.
    - When the model API login is not stored, the task checks nothing and exits with code 3. The host session then reports `mlflow_user_skipped` instead of ready. The start goes on.
    - The serving secrets tool runs the same check, from `infra/services/scripts/mlflow_user.py`, after it creates the secrets.
-   - The OpenMetadata bootstrap starts one search reindex when the catalog has tables and the index is empty.
+
+   After the online store reload of step 6, the OpenMetadata bootstrap checks the search index:
+   - It starts one search reindex when the catalog has tables and the index is empty. Then it waits until the index holds at least as many documents as the catalog has tables.
+   - When the index is complete, the log of the `openmetadata_bootstrap` container holds one line with both counts and a digest. Every successful run prints it, also when no reindex was needed:
+
+     ```text
+     openmetadata_persistent_bootstrap: tables=<N> documents=<M> names_sha256=<DIGEST>
+     ```
+
+   - The digest is the SHA-256 of the sorted full table names, each with a line end. The line holds no name.
+   - A catalog without tables starts no reindex and needs no document. Its line holds `tables=0` and the documents that the index still has, for example `tables=0 documents=4` when old documents are left.
+   - A table that is added or deleted while the bootstrap reads the table list makes it read the list once more. A second change fails the bootstrap.
+   - The bootstrap fails when the index is not complete 300 seconds after the bootstrap began. The error names the search index, the time limit and both counts. When the last search was refused, the error gives its HTTP status instead of the document count.
+   - An answer of the search service without a count is an error and never counts as an empty index. An answer that names a timeout or a failed shard covers only a part of the index. Before a reindex it fails the bootstrap. During the wait the bootstrap asks again.
+   - `start` and `refresh` then report `openmetadata_bootstrap_failed` and end well. The host stays on. Every required load is done before the bootstrap starts. Run `refresh` to repeat the bootstrap. When the log holds `search reindex started`, first wait until the application `SearchIndexingApplication` has ended in OpenMetadata, because `refresh` deploys OpenMetadata again and that ends a running reindex.
 6. `start` launches the catalog restore before the online store reload when a catalog recovery is owed. A restore of a database owes one until its recovery is recorded as done. The option `--catalog-recovery` owes one too.
    - Before restored data can be seen, the databases container stores a new ID in the table `catalog_recovery_owed` of the database `postgres`. That database is on the data volume and in no dump. Every later setup prints the ID in its last log line.
    - A refused setup puts the former ID back when the server shows that no restored data is visible. In every other case the new ID stays. A setup that is killed also keeps the new ID. The next `start` then runs one recovery more than needed, which is safe.
@@ -144,6 +158,7 @@ bash scripts/host.sh start --catalog-recovery
 
 - The restore only advances tables whose catalog file is older, so you can run it again.
 - `start` writes the marker `lakehouse/host_state/catalog_recovery_pending.json` to the data bucket before it turns the host on and removes it after the restore. No owed ID shows this request, so the marker lets the next `start` finish it. When the marker cannot be written, `start` stops there and the host stays off.
+- Compare the `tables=` line of this start with the last one before the snapshot, as in the last step of the [drill](#drill-first-live-proof).
 - The move of the data volume to the project key does not need the option: it takes its snapshot while the host is off. Nothing is published before the next start.
 
 ## Update an older services stack
@@ -220,12 +235,22 @@ To check the result, look for a marker in `pg_backups/complete/` in the data buc
 ## Drill (first live proof)
 
 1. Wait for one marker.
-2. Stop the host.
-3. Move the postgres data folder aside on a scratch host or delete the data volume in a test project. Never do this to the live volume without approval.
-4. Run `host_session start`.
-5. Read the `restored database` lines in the postgres log.
-6. Read the `catalog_restored` line of the start or run `catalog-setup restore --dry-run`.
-7. Compare the counts of tables in Polaris with the last catalog backup.
+2. Run `bash scripts/host.sh refresh`. Save the `tables=` line from the log of the `openmetadata_bootstrap` container. Go on only when that log ends with `ready` and `tables` is above zero, because an empty catalog starts no reindex and proves nothing. Start no metadata run until the drill ends, because a new table changes the line.
+3. Stop the host. The final dump holds the catalog that the saved line describes. Go on only when `stop` reports `final_backup_taken`.
+4. Move the data folders `postgres` and `opensearch` aside on a scratch host or delete the data volume in a test project. Good names are `postgres_before_drill` and `opensearch_before_drill`. Never do this to the live volume without approval. Move both folders: with the old `opensearch` folder in place, the index is not empty and no reindex runs.
+5. Run `host_session start`. It creates both folders again, empty.
+6. Read the `restored database` lines in the postgres log.
+7. Read the `catalog_restored` line of the start or run `catalog-setup restore --dry-run`.
+8. Compare the counts of tables in Polaris with the last catalog backup.
+9. Read the log of the `openmetadata_bootstrap` container. It holds `search reindex started`, then the `tables=` line and ends with `ready`. The restore is proven for OpenMetadata when `tables` and `names_sha256` equal the saved values and `documents` is at least `tables`. The drill has failed when `start` reports `openmetadata_bootstrap_failed`.
+
+To undo the drill on a scratch host:
+
+1. Stop the host.
+2. Move the new folders `postgres` and `opensearch` aside, for example to `postgres_drill` and `opensearch_drill`. An old folder that you move back while the new one is in place lands inside the new one.
+3. Move the old folders back to `postgres` and `opensearch`.
+4. Start the host. This start can run one catalog recovery more than needed, which is safe.
+5. Compare the new `tables=` line with the saved one. Delete the two drill folders only when both lines are equal.
 
 ## Proof against a real server
 
@@ -241,6 +266,9 @@ The data folder of that server is the marker that sessions check. Every `psql` s
 
 - A bucket rule expires backups after 30 days. A project idle for more than 30 days has none left.
 - The dump container of the `postgres_backup` service writes a dump every six hours while the host is on, so a restore returns the state of the last completed set.
-- The MLflow and OpenMetadata routes in steps 5 and 6 of [How start restores](#how-start-restores) are unproven against the live servers.
+- The MLflow and OpenMetadata routes in step 5 of [How start restores](#how-start-restores) are unproven against the live servers.
+- The `tables=` line proves the names of the catalog's tables and the number of documents in the search index. It does not compare the names in the index.
+- The bootstrap starts a reindex only for an empty index. When a stopped reindex left a part of the documents, every run waits and fails at its deadline. Run the application `SearchIndexingApplication` in OpenMetadata, wait until it has ended and then run `refresh`.
+- The time that a full reindex takes on the host is not measured. The limit of 300 seconds leaves room in the 1,500 seconds of `start` and `refresh` for the slowest launch of the bootstrap task.
 - The catalog restore step is proven against a stand-in Polaris and stand-in snapshots and by policy evaluation of the task role. It is unproven against the live Polaris and the live data bucket.
 - The newest snapshot of a folder is the one that Amazon Simple Storage Service (S3) stored last, because a run ID holds no time. Under the task role the step reads only the three backup folders. It writes nothing to S3.

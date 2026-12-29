@@ -32,6 +32,7 @@ from scripts.infrastructure import (
     host_session_restore_cases,
     host_session_settle_cases,
     host_session_stop_cases,
+    openmetadata_persistent_bootstrap,
 )
 from scripts.infrastructure.deployed_revisions_cases import CASES as DEPLOYED_REVISION_CASES
 from scripts.infrastructure.host_session import REGISTRATION_SECONDS, TERMINATE_SECONDS, Clock, HostSessionError, Names, ReloadTask, Session
@@ -697,6 +698,82 @@ def openmetadata_bootstrap_failure_keeps_the_chain_running() -> dict[str, bool]:
         "every service stays stable": all(service["state"] == "COMPLETED" and service["running"] == 1 for service in host.services.values()),
         "the failure is reported by name": any(line.startswith("openmetadata_bootstrap_failed") for line in lines),
         "the report says the data chain is not affected": any("data chain is not affected" in line for line in lines),
+    }
+
+
+def openmetadata_bootstrap_that_waits_never_stops_the_chain() -> dict[str, bool]:
+    """The bootstrap waits for its search index until its own deadline, or it never ends. ``start`` and ``refresh`` have loaded everything before that."""
+    checks: dict[str, bool] = {}
+    sets = session_module().online_sets()
+    waits = {
+        "it fails at its deadline": {
+            f"task_seconds:openmetadata_bootstrap={openmetadata_persistent_bootstrap.DEADLINE_SECONDS}",
+            "exit_code:openmetadata_bootstrap=1",
+        },
+        "it never ends": {"task_seconds:openmetadata_bootstrap=100000"},
+    }
+    for label, faults in waits.items():
+        for command in ("start", "refresh"):
+            host, session, lines = build(openmetadata=True)
+            if command == "refresh":
+                session.start()
+                host.online.clear()
+                host.reloads.clear()
+                lines.clear()
+            host.faults |= faults
+            message = failure(getattr(session, command))
+            reported = [line for line in lines if line.startswith("openmetadata_bootstrap_failed")]
+            checks |= {
+                f"{label}: {command} ends well and the host stays on": message is None and host.desired == 1,
+                f"{label}: {command} loaded every online set, before the bootstrap": [item["model"] for item in host.reloads] == sets
+                and max(index for index, line in enumerate(lines) if line.startswith("online_store_reloaded")) < lines.index(reported[0]),
+                f"{label}: {command} reports it once by name": len(reported) == 1,
+            }
+    return checks
+
+
+# The virtual seconds that ECS gets to start the container of the bootstrap task after the launch was accepted.
+BOOTSTRAP_START_SECONDS = 110
+
+
+def slowest_bootstrap(poll_seconds: int, start_seconds: int) -> tuple[list[str], list[str], float]:
+    """The bootstrap one-shot whose script fails at its own deadline, when the listing and each of the three launches take the whole limit of a call, the
+    first two launches never arrive and each read of the task takes ``poll_seconds`` and shows the task as it was when the read began. The answer is the
+    report lines, the ECS calls and the seconds that the one-shot took."""
+    module = session_module()
+    seconds = start_seconds + openmetadata_persistent_bootstrap.DEADLINE_SECONDS
+    host, session, lines = build(openmetadata=True)
+    session.host_on()
+    host.faults |= {f"task_seconds:openmetadata_bootstrap={seconds}", "exit_code:openmetadata_bootstrap=1"}
+    begun, original, calls = host.now, host.runner, list[str]()
+
+    def runner(argv: list[str], **options: Any) -> Any:
+        calls.append(argv[2])
+        taken = poll_seconds if argv[2] == "describe-tasks" else module.CALL_SECONDS
+        late = taken > options["timeout"]
+        reply = None if argv[2] == "run-task" else original(argv, **options)
+        host.advance(min(taken, options["timeout"]))
+        if late or (argv[2] == "run-task" and calls.count("run-task") < module.RUN_TASK_ATTEMPTS):
+            raise TimeoutExpired(argv, options["timeout"])
+        return reply or original(argv, **options)
+
+    session.cli.runner = runner
+    lines.clear()
+    session.openmetadata_bootstrap()
+    return lines, calls, host.now - begun
+
+
+def openmetadata_bootstrap_reports_its_own_failure_after_the_slowest_launch() -> dict[str, bool]:
+    """The session reads the exit code of a bootstrap that failed at its own deadline before the limit of the one-shot, at any phase of a read."""
+    module = session_module()
+    runs = [slowest_bootstrap(poll, start) for poll in range(0, module.CALL_SECONDS + 1, 5) for start in (0, BOOTSTRAP_START_SECONDS)]
+    reported = [[line for line in lines if line.startswith("openmetadata_bootstrap_failed")] for lines, _, _ in runs]
+    return {
+        "each run lists the tasks once and launches three times": all(
+            calls[:4] == ["list-tasks", *["run-task"] * module.RUN_TASK_ATTEMPTS] and set(calls[4:]) == {"describe-tasks"} for _, calls, _ in runs
+        ),
+        "the session names the exit code of the script, not its own limit": all(len(found) == 1 and "exit codes" in found[0] for found in reported),
+        "every run ends within the limit of the one-shot": all(seconds <= module.OPENMETADATA_BOOTSTRAP_SECONDS for _, _, seconds in runs),
     }
 
 
@@ -1636,6 +1713,8 @@ CASES: dict[str, Callable[[], dict[str, bool]]] = {
     "status_read_only": status_read_only,
     "openmetadata_start": openmetadata_start,
     "openmetadata_bootstrap_failure_keeps_the_chain_running": openmetadata_bootstrap_failure_keeps_the_chain_running,
+    "openmetadata_bootstrap_that_waits_never_stops_the_chain": openmetadata_bootstrap_that_waits_never_stops_the_chain,
+    "openmetadata_bootstrap_reports_its_own_failure_after_the_slowest_launch": openmetadata_bootstrap_reports_its_own_failure_after_the_slowest_launch,
     "openmetadata_bootstrap_absent_without_the_flag": openmetadata_bootstrap_absent_without_the_flag,
     "openmetadata_stops_before_the_host": openmetadata_stops_before_the_host,
     "openmetadata_that_will_not_stop_does_not_hold_the_host": openmetadata_that_will_not_stop_does_not_hold_the_host,

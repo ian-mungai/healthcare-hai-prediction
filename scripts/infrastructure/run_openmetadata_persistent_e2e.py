@@ -14,14 +14,22 @@ import contextlib
 import hashlib
 import io
 import json
+import os
+import signal
+import socket
 import sys
 import threading
+import time
+import urllib.parse
 import uuid
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from unittest import mock
+
+import boto3
 
 from scripts.infrastructure import openmetadata_persistent_bootstrap as bootstrap
 from scripts.infrastructure.openmetadata_bootstrap import ADMIN_EMAIL
@@ -56,10 +64,12 @@ class FakeParameterStore:
         self.values: dict[str, str] = {}
         self.writes: list[tuple[str, str, bool]] = []
         self.fail_put = False
+        self.read_seconds = 0.0
 
     def get_parameter(self, **kwargs: Any) -> dict[str, Any]:
         require(kwargs.get("WithDecryption") is True, "a SecureString parameter was read without decryption")
         name = kwargs["Name"]
+        time.sleep(self.read_seconds)
         if name not in self.values:
             raise bootstrap.ParameterMissing(name)
         return {"Parameter": {"Name": name, "Value": self.values[name]}}
@@ -105,9 +115,66 @@ class FakeServer:
         # The catalogued tables and the documents of the table search index: None makes the index answer 404 as OpenSearch does for an index it does not have.
         self.tables = 0
         self.index_docs: int | None = 0
+        # How many searches after the start of a reindex still see an empty index: None means that the reindex never fills it.
+        self.searches_until_filled: int | None = 0
+        self.page_size = 5
+        self.reverse_tables = False
+        self.list_changes: dict[str, Any] = {}
+        self.list_reads = 0
+        # The tables of the catalog from the read of the given number on, in place of the first ``tables`` ones.
+        self.list_edits: dict[int, list[str]] = {}
+        self.edited: list[str] | None = None
+        # The tables that every page after the first one shows, so the list changes in each reading.
+        self.later_pages: list[str] | None = None
+        # The seconds that a request of a path waits for its answer, and the seconds over which the answer of a path is sent in small pieces.
+        self.slow: dict[str, float] = {}
+        self.trickle: dict[str, float] = {}
+        self.closing = threading.Event()
+        # The answers of the next searches, in order, in place of the index's own.
+        self.search_answers: list[tuple[int, Any]] = []
+        self.searches = 0
         self.refuse_trigger = False
         self.unreadable_count = False
         self.triggers: list[dict[str, Any]] = []
+
+
+def table_names(count: int) -> list[str]:
+    return [f"example_service.example_database.gold.table_{number:04d}" for number in range(count)]
+
+
+def tables_page(state: FakeServer, query: dict[str, list[str]]) -> dict[str, Any]:
+    """One page of the table list, ordered by name: at most ``page_size`` tables and, while more follow, the cursor of the next page, which names the last table
+    of this one. A table that is added or deleted between two pages therefore moves no other table over the cursor."""
+    state.list_reads += 1
+    state.edited = state.list_edits.get(state.list_reads, state.edited)
+    held = table_names(state.tables) if state.edited is None else state.edited
+    if "after" in query and state.later_pages is not None:
+        held = state.later_pages
+    names = sorted(held, reverse=state.reverse_tables)
+    if "after" in query:
+        cursor = query["after"][0].removeprefix("next+&")
+        names = [name for name in names if (name < cursor if state.reverse_tables else name > cursor)]
+    shown = names[: min(int(query["limit"][0]), state.page_size)]
+    paging: dict[str, Any] = {"total": len(held)}
+    if len(shown) < len(names):
+        paging["after"] = f"next+&{shown[-1]}"
+    page = {"data": [{"name": name.rsplit(".", 1)[1], "fullyQualifiedName": name} for name in shown], "paging": paging}
+    return {**page, **state.list_changes} if state.list_reads <= 50 else {"data": [], "paging": {"total": 0}}
+
+
+def search_answer(state: FakeServer) -> tuple[int, Any]:
+    """The answer of the table search: the documents of the index, which a started reindex fills after ``searches_until_filled`` searches."""
+    state.searches += 1
+    if state.search_answers:
+        return state.search_answers.pop(0)
+    if state.triggers and state.searches_until_filled is not None:
+        if state.searches_until_filled == 0:
+            state.index_docs, state.searches_until_filled = state.tables if state.edited is None else len(state.edited), None
+        else:
+            state.searches_until_filled -= 1
+    if state.index_docs is None:
+        return 404, {}
+    return 200, {"hits": {"total": {"value": state.index_docs, "relation": "eq"}, "hits": []}}
 
 
 @contextlib.contextmanager
@@ -119,12 +186,23 @@ def open_metadata() -> Iterator[tuple[FakeServer, str]]:
         def log_message(self, _format: str, *args: Any) -> None:
             """Keep synthetic requests out of the console."""
 
-        def reply(self, status: int, body: dict[str, Any] | None = None) -> None:
+        def reply(self, status: int, body: Any = None) -> None:
             data = json.dumps(body or {}).encode()
             self.send_response(status)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
-            self.wfile.write(data)
+            seconds = next((value for path, value in state.trickle.items() if self.path.startswith(path)), 0)
+            if not seconds:
+                self.wfile.write(data)
+                return
+            pieces = int(seconds / 0.2)
+            for number in range(pieces):
+                self.wfile.write(data[len(data) * number // pieces : len(data) * (number + 1) // pieces])
+                state.closing.wait(0.2)
+
+        def handle_one_request(self) -> None:
+            with contextlib.suppress(BrokenPipeError, ConnectionResetError):  # a client that stopped waiting
+                super().handle_one_request()
 
         def reply_text(self, status: int, text: str) -> None:
             data = text.encode()
@@ -142,6 +220,7 @@ def open_metadata() -> Iterator[tuple[FakeServer, str]]:
             return self.headers.get("Authorization") == "Bearer admin-session"
 
         def do_GET(self) -> None:
+            state.closing.wait(next((value for path, value in state.slow.items() if self.path.startswith(path)), 0))
             with lock:
                 state.calls.append(("GET", self.path))
                 if self.path == "/api/v1/system/version":
@@ -152,11 +231,10 @@ def open_metadata() -> Iterator[tuple[FakeServer, str]]:
                 if self.path == "/api/v1/system/settings/openLineageSettings":
                     return self.reply(200, {"config_type": "openLineageSettings", "config_value": dict(state.openlineage)})
                 if self.path.startswith("/api/v1/tables?"):
-                    return self.reply(500) if state.unreadable_count else self.reply(200, {"data": [], "paging": {"total": state.tables}})
+                    query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                    return self.reply(500) if state.unreadable_count else self.reply(200, tables_page(state, query))
                 if self.path.startswith("/api/v1/search/query?"):
-                    if state.index_docs is None:
-                        return self.reply(404)
-                    return self.reply(200, {"hits": {"total": {"value": state.index_docs, "relation": "eq"}, "hits": []}})
+                    return self.reply(*search_answer(state))
                 if self.path.startswith("/api/v1/roles/name/"):
                     name = self.path.rsplit("/", 1)[1]
                     return self.reply(404) if name == state.missing_role else self.reply(200, {"id": str(uuid.uuid5(uuid.NAMESPACE_DNS, name)), "name": name})
@@ -200,7 +278,6 @@ def open_metadata() -> Iterator[tuple[FakeServer, str]]:
                         return self.reply(403)
                     require(request.get("recreateIndex") is True, "the reindex must recreate the index")
                     state.triggers.append(request)
-                    state.index_docs = state.tables
                     return self.reply(200)
             self.reply(404)
 
@@ -293,6 +370,7 @@ def open_metadata() -> Iterator[tuple[FakeServer, str]]:
     try:
         yield state, f"http://127.0.0.1:{server.server_port}/api"
     finally:
+        state.closing.set()
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
@@ -520,6 +598,400 @@ def unreadable_table_count_fails_visibly() -> None:
         state.unreadable_count = True
         code, out, err = run(environment(base), FakeParameterStore())
         require(code == 1 and "search reindex" in err and state.triggers == [], f"an unreadable count must fail without a reindex: {code} {err}")
+
+
+# printf '%s\\n' <the 12 names of table_names(12)> | LC_ALL=C sort | shasum -a 256
+TWELVE_TABLES_SHA256 = "8660773cefa693f1f062b528e1d1ad3b5114c0df29acb06ed9828804c6b36bbd"
+NO_TABLES_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+
+def index_lines(out: str) -> list[str]:
+    """The lines of a run that state the proven search index."""
+    return [line for line in out.splitlines() if "names_sha256=" in line]
+
+
+def index_line(tables: int, documents: int, digest: str) -> str:
+    return f"openmetadata_persistent_bootstrap: tables={tables} documents={documents} names_sha256={digest}"
+
+
+def the_index_line_follows_the_filled_index() -> None:
+    with open_metadata() as (state, base):
+        state.tables, state.searches_until_filled = 12, 3
+        code, out, err = run(environment(base), FakeParameterStore())
+        require(code == 0, f"a reindex that fills the index must pass: {err}")
+        require(state.searches >= 5 and len(state.triggers) == 1, f"the run must wait for the one reindex: {state.searches} searches, {state.triggers}")
+        require(index_lines(out) == [index_line(12, 12, TWELVE_TABLES_SHA256)], f"one line must state both counts and the digest: {out}")
+        require(out.index("search reindex started") < out.index("names_sha256="), f"the start of the reindex is reported before the wait: {out}")
+        state.reverse_tables, state.page_size = True, 7
+        code, out, err = run(environment(base), FakeParameterStore())
+        require(code == 0 and len(state.triggers) == 1, f"a rerun on a filled index must pass and start nothing: {code} {err}")
+        require(index_lines(out) == [index_line(12, 12, TWELVE_TABLES_SHA256)], f"the line must not depend on the order or the pages of the list: {out}")
+        state.index_docs = 14
+        code, out, err = run(environment(base), FakeParameterStore())
+        require(
+            index_lines(out) == [index_line(12, 14, TWELVE_TABLES_SHA256)], f"the line must show the documents of the index, not of the catalog: {out} {err}"
+        )
+        state.tables = state.index_docs = 13
+        code, out, err = run(environment(base), FakeParameterStore())
+        require(code == 0 and "tables=13 documents=13" in out and TWELVE_TABLES_SHA256 not in out, f"another table must change the line: {out} {err}")
+        require("example_service" not in out + err, f"the output holds counts and a digest, never a name: {out} {err}")
+        OBSERVED["index_line"] = {"tables": 12, "names_sha256": TWELVE_TABLES_SHA256}
+
+
+def an_index_that_stays_empty_fails_at_the_deadline() -> None:
+    for label, documents, held in (("empty", 0, "0 documents"), ("missing", None, "0 documents"), ("partial", 4, "4 documents")):
+        with open_metadata() as (state, base):
+            state.tables, state.index_docs, state.searches_until_filled = 12, documents, None
+            store = FakeParameterStore()
+            started = time.monotonic()
+            code, out, err = run(environment(base), store, "--deadline-seconds", "1")
+            elapsed = time.monotonic() - started
+            require(code == 1 and 1 <= elapsed < 10, f"{label}: the run must fail at its deadline: exit {code} after {elapsed:.1f} s")
+            require("the table search index" in err and "within 1 seconds" in err, f"{label}: the error must say what it waited for and how long: {err}")
+            require("12 tables" in err and held in err, f"{label}: the error must hold both counts: {err}")
+            require(index_lines(out) == [] and "ready" not in out, f"{label}: an index that is not complete has no line: {out}")
+            require(len(state.triggers) == (0 if documents else 1), f"{label}: only an empty index is indexed again: {state.triggers}")
+            require(set(store.values) == set(PARAMETERS.values()), f"{label}: the bot tokens are issued before the wait")
+            assert_no_values(out, err)
+    OBSERVED["index_deadline"] = {"exit": 1}
+
+
+def an_earlier_reindex_that_still_runs_is_awaited() -> None:
+    with open_metadata() as (state, base):
+        state.tables = state.index_docs = 12
+        state.search_answers = [search_total(4), search_total(9)]
+        code, out, err = run(environment(base), FakeParameterStore())
+        require(code == 0 and state.triggers == [], f"a partly filled index must be awaited, not indexed again: {code} {err} {state.triggers}")
+        require(index_lines(out) == [index_line(12, 12, TWELVE_TABLES_SHA256)], f"the line must hold the final count: {out}")
+        require("index current" not in out, f"a partly filled index is not current: {out}")
+
+
+def a_catalog_without_tables_states_zero_counts() -> None:
+    for documents in (0, None, 4):
+        with open_metadata() as (state, base):
+            state.index_docs = documents
+            code, out, err = run(environment(base), FakeParameterStore())
+            require(code == 0 and state.triggers == [], f"a catalog without tables must pass and index nothing: {code} {err}")
+            require(
+                index_lines(out) == [index_line(0, documents or 0, NO_TABLES_SHA256)], f"the line must state no table and the documents of the index: {out}"
+            )
+
+
+def search_total(value: Any) -> tuple[int, Any]:
+    return 200, {"hits": {"total": {"value": value, "relation": "eq"}, "hits": []}}
+
+
+UNEXPECTED_SEARCH_ANSWERS: dict[str, tuple[int, Any]] = {
+    "no hits": (200, {"took": 1}),
+    "hits is a list": (200, {"hits": ["x"]}),
+    "a bare total": (200, {"hits": {"total": 0}}),
+    "a total in text": search_total("0"),
+    "a total that is not a number": search_total(False),
+    "a negative total": search_total(-1),
+    "no total": search_total(None),
+    "a list": (200, ["x"]),
+}
+
+
+def an_unexpected_search_answer_is_never_a_count_of_zero() -> None:
+    for label, answer in UNEXPECTED_SEARCH_ANSWERS.items():
+        for tables in (12, 0):
+            with open_metadata() as (state, base):
+                state.tables, state.search_answers = tables, [answer]
+                code, out, err = run(environment(base), FakeParameterStore())
+                require(code == 1 and "search index could not be read" in err, f"{label}, {tables} tables: the run must fail and say so: {code} {err}")
+                require(
+                    state.triggers == [] and index_lines(out) == [], f"{label}, {tables} tables: it must not count as an empty index: {state.triggers} {out}"
+                )
+        with open_metadata() as (state, base):
+            state.tables, state.search_answers = 12, [search_total(0), answer]
+            code, out, err = run(environment(base), FakeParameterStore())
+            require(code == 1 and "search index could not be read" in err, f"{label} during the wait: the run must fail and say so: {code} {err}")
+            require(index_lines(out) == [], f"{label} during the wait: no line may be printed: {out}")
+    for status in (401, 500, 503):
+        with open_metadata() as (state, base):
+            state.tables, state.search_answers = 12, [(status, {})]
+            code, out, err = run(environment(base), FakeParameterStore())
+            require(
+                code == 1 and state.triggers == [] and index_lines(out) == [], f"HTTP {status} must not count as an empty index: {code} {err} {state.triggers}"
+            )
+    OBSERVED["unexpected_search_answers"] = sorted(UNEXPECTED_SEARCH_ANSWERS)
+
+
+def a_search_that_is_refused_during_the_reindex_is_asked_again() -> None:
+    with open_metadata() as (state, base):
+        state.tables, state.search_answers = 12, [search_total(0), (503, {}), (500, {})]
+        code, out, err = run(environment(base), FakeParameterStore())
+        require(
+            code == 0 and index_lines(out) == [index_line(12, 12, TWELVE_TABLES_SHA256)], f"a short refusal during the reindex must be passed: {code} {err}"
+        )
+    with open_metadata() as (state, base):
+        state.tables, state.search_answers = 12, [search_total(0), *[(503, {})] * 100_000]
+        code, out, err = run(environment(base), FakeParameterStore(), "--deadline-seconds", "1")
+        require(code == 1 and "within 1 seconds" in err and "12 tables" in err, f"a search that stays refused must fail at the deadline: {code} {err}")
+        require("0 documents" not in err and "HTTP 503" in err and index_lines(out) == [], f"a refused search is not a count of zero: {err} {out}")
+
+
+def an_incomplete_table_list_fails_without_a_line() -> None:
+    changes: dict[str, dict[str, Any]] = {
+        "a total above the list": {"paging": {"total": 13}},
+        "a total below the list": {"paging": {"total": 2}},
+        "no paging": {"paging": None},
+        "a total in text": {"paging": {"total": "12"}},
+        "no list": {"data": None},
+        "a table without a full name": {"data": [{"name": "x"}], "paging": {"total": 1}},
+        "an entry that is no table": {"data": ["x"], "paging": {"total": 1}},
+        "a cursor that never ends": {"data": [{"fullyQualifiedName": "a.b.c.d"}], "paging": {"total": 12, "after": "next+&0"}},
+        "an empty page with a cursor": {"data": [], "paging": {"total": 12, "after": "next+&0"}},
+    }
+    for label, change in changes.items():
+        with open_metadata() as (state, base):
+            state.tables, state.page_size, state.list_changes = 12, 100, change
+            code, out, err = run(environment(base), FakeParameterStore())
+            require(code == 1 and "table list" in err, f"{label}: the run must fail and name the table list: {code} {err}")
+            require(index_lines(out) == [] and state.triggers == [], f"{label}: nothing may be stated or started: {out} {state.triggers}")
+            most = 2 if label == "an empty page with a cursor" else 4
+            require(state.list_reads <= most, f"{label}: the list is read at most twice, and no page after a useless one: {state.list_reads} pages")
+
+
+def names_sha256(names: list[str]) -> str:
+    return hashlib.sha256("".join(f"{name}\n" for name in sorted(names)).encode()).hexdigest()
+
+
+def a_table_list_that_changes_between_two_pages_is_read_again() -> None:
+    first, second, third, fourth, fifth = tables = table_names(5)
+    later, last = table_names(7)[5:]
+    changes = {
+        "a table that was read is deleted": [second, third, fourth, fifth],
+        "a table that was not read is deleted": [first, second, fourth, fifth],
+        "a table is added after the cursor": [*tables, later],
+        "a table is added before the cursor": [first + "_new", *tables],
+        "one is deleted and one is added": [second, third, fourth, fifth, later],
+        "two are deleted and two are added": [third, fourth, fifth, later, last],
+    }
+    for label, changed in changes.items():
+        with open_metadata() as (state, base):
+            state.tables, state.page_size, state.list_edits = 5, 2, {2: changed}
+            code, out, err = run(environment(base), FakeParameterStore())
+            require(code == 0, f"{label}: one change must not fail the run: {code} {err}")
+            require(
+                index_lines(out) == [index_line(len(changed), len(changed), names_sha256(changed))], f"{label}: the line must hold the whole new list: {out}"
+            )
+        with open_metadata() as (state, base):
+            state.tables, state.page_size, state.later_pages = 5, 2, changed
+            code, out, err = run(environment(base), FakeParameterStore())
+            require(code == 1 and "table list changed" in err, f"{label}: a list that changes in both readings must fail and say so: {code} {err}")
+            require(index_lines(out) == [] and state.triggers == [], f"{label}: nothing may be stated or started: {out} {state.triggers}")
+    with open_metadata() as (state, base):
+        state.tables, state.page_size, state.later_pages = 4, 2, [third, fourth, fifth, later]
+        code, out, err = run(environment(base), FakeParameterStore())
+        require(code == 1 and index_lines(out) == [], f"a cursor after the last expected table must be refused: {code} {out} {err}")
+        require(state.list_reads == 4, f"the reading ends at that cursor: {state.list_reads} pages")
+    OBSERVED["changed_table_list"] = sorted(changes)
+
+
+def timed(env: dict[str, str], *extra: str) -> tuple[int, str, str, float]:
+    started = time.monotonic()
+    code, out, err = run(env, FakeParameterStore(), "--deadline-seconds", "1", *extra)
+    return code, out, err, time.monotonic() - started
+
+
+def a_success_after_the_deadline_is_refused() -> None:
+    with open_metadata() as (state, base):
+        state.tables, state.searches_until_filled = 12, 1
+        code, out, err, elapsed = timed(environment(base), "--poll-seconds", "20")
+        require(code == 1 and index_lines(out) == [] and "ready" not in out, f"an index that is seen after the deadline is too late: {code} {out}")
+        require("within 1 seconds" in err and "0 documents" in err and "12 tables" in err, f"the error must hold the last counts: {err}")
+        require(elapsed < 10, f"the pause must end at the deadline: {elapsed:.1f} s")
+    with open_metadata() as (state, base):
+        state.healthy_after = 1
+        code, out, err, elapsed = timed(environment(base), "--poll-seconds", "20")
+        require(code == 1 and "not healthy within 1 seconds" in err and elapsed < 10, f"a server that answers after the deadline: {code} {elapsed:.1f} s {err}")
+        require(state.password_changes == 0, "nothing may change after the deadline")
+    with open_metadata() as (state, base):
+        store = FakeParameterStore()
+        store.read_seconds = 1.2
+        code, out, err = run(environment(base), store, "--deadline-seconds", "1")
+        require(code == 1 and store.writes == [], f"no token may be written after the deadline: {code} {store.writes}")
+        require("lineage (no time is left of the 1 seconds of this run)" in err, f"the error must name the caller and the time limit: {err}")
+    paths = {
+        "the server version": "/api/v1/system/version",
+        "a bot": "/api/v1/bots/name/",
+        "the lineage settings": "/api/v1/system/settings/",
+        "the table list": "/api/v1/tables?",
+        "the search": "/api/v1/search/query?",
+    }
+    for label, path in paths.items():
+        with open_metadata() as (state, base):
+            state.tables, state.index_docs, state.slow = 12, 12, {path: 8}
+            code, out, err, elapsed = timed(environment(base))
+            require(code == 1 and "ready" not in out and index_lines(out) == [], f"{label} does not answer: the run must fail: {code} {out}")
+            require("1 seconds" in err and elapsed < 6, f"{label} does not answer: the request must end at the deadline: {elapsed:.1f} s {err}")
+        with open_metadata() as (state, base):
+            state.tables, state.index_docs, state.trickle = 12, 12, {path: 8}
+            code, out, err, elapsed = timed(environment(base))
+            require(code == 1 and "ready" not in out and index_lines(out) == [], f"{label} answers in slow pieces: the run must fail: {code} {out}")
+            require("1 seconds" in err and elapsed < 6, f"{label} answers in slow pieces: the reading must end at the deadline: {elapsed:.1f} s {err}")
+    OBSERVED["late_success"] = sorted(paths)
+
+
+@contextlib.contextmanager
+def slow_parameter_store(slow_reads: bool) -> Iterator[tuple[str, list[tuple[str, float]]]]:
+    """The address of a Parameter Store that holds no token and never answers a write, or a read when ``slow_reads``, and the calls that it received."""
+    calls: list[tuple[str, float]] = []
+    closing = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, _format: str, *args: Any) -> None:
+            """Keep synthetic requests out of the console."""
+
+        def do_POST(self) -> None:
+            action = str(self.headers.get("X-Amz-Target")).rpartition(".")[2]
+            calls.append((action, time.monotonic()))
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            if slow_reads or action == "PutParameter":
+                closing.wait(30)
+                return
+            data = json.dumps({"__type": "ParameterNotFound"}).encode()
+            self.send_response(400)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, name="parameter_standin")
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}", calls
+    finally:
+        closing.set()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+        require(not thread.is_alive(), "the Parameter Store stand-in did not stop")
+
+
+def a_parameter_store_that_never_answers_ends_with_the_deadline() -> None:
+    synthetic = {"AWS_ACCESS_KEY_ID": "synthetic", "AWS_SECRET_ACCESS_KEY": "synthetic"}
+    for slow_reads, last_call in ((True, "GetParameter"), (False, "PutParameter")):
+        with open_metadata() as (state, base), slow_parameter_store(slow_reads) as (address, calls):
+            settings = {**synthetic, "AWS_ENDPOINT_URL_SSM": address}
+            with mock.patch.dict(os.environ, settings), contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+                os.environ.pop("AWS_PROFILE", None)
+                started = time.monotonic()
+                code = bootstrap.main(["--deadline-seconds", "2", "--poll-seconds", "0"], env=environment(base))
+                elapsed = time.monotonic() - started
+            require(code == 1 and "lineage (no time is left of the 2 seconds" in err.getvalue(), f"{last_call}: the run must name the caller: {err.getvalue()}")
+            require("token" not in out.getvalue() and "ready" not in out.getvalue(), f"{last_call}: no token counts as written: {out.getvalue()}")
+            require(elapsed < 6, f"{last_call}: a silent Parameter Store must not hold the run: {elapsed:.1f} s")
+            require(calls and calls[-1][0] == last_call, f"{last_call}: the store must have received the call: {calls}")
+            late = [name for name, moment in calls if moment - started > 2.2]
+            require(late == [], f"{last_call}: a call was sent after the deadline: {late}")
+
+
+def every_connection_opens_under_the_timer() -> None:
+    """A whole first run with the real AWS SDK, which also asks the credential service of the task: no connection may open while no timer is set."""
+    calls: list[str] = []
+    stored: dict[str, str] = {}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, _format: str, *args: Any) -> None:
+            """Keep synthetic requests out of the console."""
+
+        def answer(self, status: int, body: Any) -> None:
+            data = json.dumps(body).encode()
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self) -> None:
+            calls.append("credentials")
+            self.answer(200, {"AccessKeyId": "synthetic", "SecretAccessKey": "synthetic", "Token": "synthetic", "Expiration": "2099-01-01T00:00:00Z"})
+
+        def do_POST(self) -> None:
+            action = str(self.headers.get("X-Amz-Target")).rpartition(".")[2]
+            calls.append(action)
+            request = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
+            if action == "GetParameter":
+                self.answer(400, {"__type": "ParameterNotFound"})
+                return
+            stored[request["Name"]] = request["Value"]
+            self.answer(200, {"Version": 1})
+
+    connect = socket.socket.connect
+    opened: list[bool] = []
+
+    def watched(self: socket.socket, address: Any) -> None:
+        if threading.current_thread() is threading.main_thread():
+            opened.append(signal.getitimer(signal.ITIMER_REAL)[0] > 0)
+        connect(self, address)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, name="aws_standin")
+    thread.start()
+    address = f"http://127.0.0.1:{server.server_port}"
+    settings = {"AWS_ENDPOINT_URL_SSM": address, "AWS_CONTAINER_CREDENTIALS_FULL_URI": f"{address}/credentials"}
+    try:
+        with (
+            open_metadata() as (state, base),
+            mock.patch.dict(os.environ, settings),
+            mock.patch.object(boto3, "DEFAULT_SESSION", None),  # the session of an earlier case keeps the credentials of that case
+            mock.patch.object(socket.socket, "connect", watched),
+        ):
+            for name in ("AWS_PROFILE", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"):
+                os.environ.pop(name, None)
+            os.environ["AWS_CONFIG_FILE"] = os.environ["AWS_SHARED_CREDENTIALS_FILE"] = os.devnull
+            state.tables, state.searches_until_filled = 12, 0
+            with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+                code = bootstrap.main(["--deadline-seconds", "20", "--poll-seconds", "0"], env=environment(base))
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+    require(code == 0 and "ready" in out.getvalue(), f"the run must pass: {code} {err.getvalue()}")
+    require(set(stored) == set(PARAMETERS.values()) and "credentials" in calls, f"the run must read its credentials and write both tokens: {calls}")
+    require(len(opened) > len(calls), f"the connections to both services must have been seen: {len(opened)}")
+    require(all(opened), f"{opened.count(False)} of {len(opened)} connections opened without a timer")
+
+
+def partial_answer(value: int, status: int = 200, **fields: Any) -> tuple[int, Any]:
+    return status, {**search_total(value)[1], **fields}
+
+
+def a_partial_search_answer_is_never_read_as_a_full_one() -> None:
+    partial: dict[str, dict[str, Any]] = {
+        "a timeout": {"timed_out": True},
+        "a failed shard": {"timed_out": False, "_shards": {"total": 2, "successful": 1, "skipped": 0, "failed": 1}},
+        "a failed shard without the other counts": {"_shards": {"failed": 1}},
+        "a list of failures without a count": {"_shards": {"failures": [{"shard": 0}]}},
+        "a timeout in an answer for a missing index": {"status": 404, "timed_out": True},
+        "a failed shard in an answer for a missing index": {"status": 404, "_shards": {"failed": 1}},
+        "a shard that did not answer": {"_shards": {"total": 2, "successful": 1, "skipped": 0, "failed": 0}},
+    }
+    for label, fields in partial.items():
+        with open_metadata() as (state, base):
+            state.tables, state.index_docs, state.search_answers = 12, 12, [partial_answer(0, **fields)]
+            code, out, err = run(environment(base), FakeParameterStore())
+            require(code == 1 and state.triggers == [], f"{label} before a reindex: the run must fail and start none: {code} {state.triggers}")
+            require("search index could not be read" in err and index_lines(out) == [], f"{label} before a reindex: the error must say so: {err} {out}")
+        with open_metadata() as (state, base):
+            state.tables, state.search_answers = 12, [search_total(0), partial_answer(12, **fields), partial_answer(3, **fields)]
+            code, out, err = run(environment(base), FakeParameterStore())
+            require(code == 0 and state.searches == 4, f"{label} during the wait: the search must be asked again: {state.searches} searches, {code} {err}")
+            require(index_lines(out) == [index_line(12, 12, TWELVE_TABLES_SHA256)], f"{label} during the wait: the line holds the full answer: {out}")
+        with open_metadata() as (state, base):
+            state.tables, state.search_answers = 12, [search_total(0), *[partial_answer(12, **fields)] * 100_000]
+            code, out, err = run(environment(base), FakeParameterStore(), "--deadline-seconds", "1")
+            require(code == 1 and "could not be read" in err and "12 tables" in err, f"{label} until the deadline: the run must fail and say so: {code} {err}")
+            require(index_lines(out) == [], f"{label} until the deadline: no line may be printed: {out}")
+    with open_metadata() as (state, base):
+        state.tables = 12
+        whole: dict[str, Any] = {"timed_out": False, "_shards": {"total": 1, "successful": 1, "skipped": 0, "failed": 0}}
+        state.search_answers = [partial_answer(0, **whole), partial_answer(12, **whole)]
+        code, out, err = run(environment(base), FakeParameterStore())
+        require(code == 0 and state.searches == 2 and len(state.triggers) == 1, f"a full answer with these fields is accepted: {code} {err}")
+    OBSERVED["partial_search_answers"] = sorted(partial)
 
 
 def refused_password_change_shows_status_and_server_message() -> None:
@@ -763,6 +1235,18 @@ CASES: dict[str, Callable[[], None]] = {
     "reindex_is_not_started_when_the_index_has_documents": reindex_is_not_started_when_the_index_has_documents,
     "reindex_refusal_fails_visibly_after_the_tokens_are_issued": reindex_refusal_fails_visibly_after_the_tokens_are_issued,
     "unreadable_table_count_fails_visibly": unreadable_table_count_fails_visibly,
+    "the_index_line_follows_the_filled_index": the_index_line_follows_the_filled_index,
+    "an_index_that_stays_empty_fails_at_the_deadline": an_index_that_stays_empty_fails_at_the_deadline,
+    "an_earlier_reindex_that_still_runs_is_awaited": an_earlier_reindex_that_still_runs_is_awaited,
+    "a_catalog_without_tables_states_zero_counts": a_catalog_without_tables_states_zero_counts,
+    "an_unexpected_search_answer_is_never_a_count_of_zero": an_unexpected_search_answer_is_never_a_count_of_zero,
+    "a_search_that_is_refused_during_the_reindex_is_asked_again": a_search_that_is_refused_during_the_reindex_is_asked_again,
+    "an_incomplete_table_list_fails_without_a_line": an_incomplete_table_list_fails_without_a_line,
+    "a_table_list_that_changes_between_two_pages_is_read_again": a_table_list_that_changes_between_two_pages_is_read_again,
+    "a_success_after_the_deadline_is_refused": a_success_after_the_deadline_is_refused,
+    "a_parameter_store_that_never_answers_ends_with_the_deadline": a_parameter_store_that_never_answers_ends_with_the_deadline,
+    "every_connection_opens_under_the_timer": every_connection_opens_under_the_timer,
+    "a_partial_search_answer_is_never_read_as_a_full_one": a_partial_search_answer_is_never_read_as_a_full_one,
     "rerun_changes_nothing": rerun_changes_nothing,
     "stale_parameter_is_repaired": stale_parameter_is_repaired,
     "server_that_never_starts_fails_in_time": server_that_never_starts_fails_in_time,
