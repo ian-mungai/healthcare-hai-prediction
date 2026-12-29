@@ -3,14 +3,18 @@
 Each mutant is one change in memory to one source file (``source_mutants.mutated``) and the suites of cases that claim the behaviour. ``run`` returns, for each
 mutant, the first case that failed with it on. A mutant with no failing case is a claim that nothing proves. ``unchanged`` runs the suites on the real code and
 must return no failure, so that a failing case under a mutant is the mutant's doing. One failing case is the proof, so a mutant runs no case after it. The
-quickest cases of the unchanged run come first, so the slow cases run only for the mutants that no quick case notices.
+quickest cases of the unchanged run come first, so the slow cases run only for the mutants that no quick case notices. ``WORKERS`` processes share the mutants.
 """
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import inspect
+import multiprocessing
+import queue
 from collections.abc import Callable
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -699,6 +703,20 @@ def run(suites: dict[str, dict[str, Callable[[], Any]]], only: tuple[str, ...] =
     return results
 
 
+WORKERS = 4  # the cores that config/quality/ci_groups.json declares for the group orchestration_engine_e2e
+
+
+def search(waiting: Any, names: dict[str, list[str]]) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+    """The result of ``run`` for the mutants that one worker takes from the queue ``waiting``, with the cases in the order of ``names``, and the cases that fail
+    on the real code in this process afterwards (none), because a mutant is undone in the process that ran it."""
+    ordered = {suite: {name: SUITES[suite][name] for name in cases} for suite, cases in names.items()}
+    results: dict[str, list[str]] = {}
+    with contextlib.suppress(queue.Empty):
+        while True:
+            results.update(run(ordered, (waiting.get_nowait(),)))
+    return results, unchanged()[0]
+
+
 WAIT = "a child that is running is waited for until it ends"
 WAIT_CASES = (
     "an_existing_child_is_joined_by_its_real_outcome_and_never_recreated",
@@ -721,10 +739,21 @@ def every_behaviour_the_suites_claim_has_a_mutant_that_a_case_catches() -> None:
     """The suites pass on the real code, and every mutant (one removed behaviour each) makes at least one case fail."""
     failed, ordered = unchanged()
     require(not failed, f"a case fails on the real code: {failed}")
-    survivors = [behaviour for behaviour, broken in run(ordered).items() if not broken]
+    names = {suite: list(cases) for suite, cases in ordered.items()}
+    found: dict[str, list[str]] = {}
+    context = multiprocessing.get_context("spawn")
+    with context.Manager() as manager, ProcessPoolExecutor(WORKERS, mp_context=context, max_tasks_per_child=1) as pool:
+        waiting = manager.Queue()
+        for mutant in MUTANTS:
+            waiting.put(mutant.behaviour)
+        for part in [pool.submit(search, waiting, names) for _ in range(WORKERS)]:
+            results, failed = part.result()
+            found.update(results)
+            require(not failed, f"a mutant left the real code changed: {failed}")
+    missing = [mutant.behaviour for mutant in MUTANTS if mutant.behaviour not in found]
+    require(not missing, f"no worker ran these mutants: {missing}")
+    survivors = [behaviour for behaviour, broken in found.items() if not broken]
     require(not survivors, f"no case notices that these behaviours are removed: {survivors}")
-    failed, _ = unchanged()
-    require(not failed, f"a mutant left the real code changed: {failed}")
 
 
 def a_mutant_that_no_case_notices_is_named_and_the_rest_stops_at_its_first_case() -> None:

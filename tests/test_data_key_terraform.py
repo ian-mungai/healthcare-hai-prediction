@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from scripts.infrastructure.secret_metadata_structure import string_end
 from tests.support import check
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -39,29 +40,22 @@ def stack_texts(directory: Path = IAM_STACK) -> dict[str, str]:
 
 
 def code_of(text: str) -> str:
-    """The Terraform text without its comments (``#``, ``//`` and ``/* */``), so a commented-out resource or listing counts as absent."""
-    code, position, quoted = [], 0, False
+    """The Terraform text without its comments (``#``, ``//`` and ``/* */``), so a commented-out resource or listing counts as absent. A string stays whole."""
+    code, position = [], 0
     while position < len(text):
-        character = text[position]
-        if quoted:
-            code.append(character)
-            if character == "\\":
-                code.append(text[position + 1 : position + 2])
-                position += 1
-            elif character == '"':
-                quoted = False
-        elif character == '"':
-            quoted = True
-            code.append(character)
+        if text[position] == '"':
+            end = string_end(text, position)
+            code.append(text[position:end])
         elif text.startswith("/*", position):
-            end = text.find("*/", position + 2)
-            position = len(text) if end < 0 else end + 1
-        elif character == "#" or text.startswith("//", position):
-            end = text.find("\n", position)
-            position = len(text) if end < 0 else end - 1
+            close = text.find("*/", position + 2)
+            end = len(text) if close < 0 else close + 2
+        elif text[position] == "#" or text.startswith("//", position):
+            line_end = text.find("\n", position)
+            end = len(text) if line_end < 0 else line_end
         else:
-            code.append(character)
-        position += 1
+            end = position + 1
+            code.append(text[position])
+        position = end
     return "".join(code)
 
 
@@ -140,6 +134,22 @@ def test_a_commented_out_policy_resource_is_not_a_definition() -> None:
     texts = stack_texts()
     texts["planted_comment.tf"] = '# resource "aws_iam_role_policy" "planted_reader" {\n'
     check(not unlisted_policy_resources(texts), f"a commented-out resource was counted as defined: {unlisted_policy_resources(texts)}")
+
+
+@pytest.mark.parametrize("kept", ['"${root == "" ? "*" : "manifests/*"}"', '"${root == "" ? "#" : "a//b"}"'])
+def test_a_comment_sign_in_a_string_of_an_expression_starts_no_comment(kept: str) -> None:
+    text = f'locals {{\n  arn = {kept}\n}}\nresource "aws_iam_policy" "after" {{\n}}\n'
+    check(code_of(text) == text, f"text after a string was taken for a comment: {code_of(text)!r}")
+
+
+@pytest.mark.parametrize("marker", ["$${", "%%{", "a$${b"])
+def test_an_escaped_expression_sign_in_a_string_hides_no_commented_out_listing(marker: str) -> None:
+    texts = stack_texts()
+    line = next(item for item in texts[DATA_KEY_FILE].splitlines() if '"polaris_task" = { role =' in item)
+    texts[DATA_KEY_FILE] = f'locals {{\n  marker = "{marker}"\n}}\n' + texts[DATA_KEY_FILE].replace(line, f"    # {line.strip()}", 1)
+    check(
+        unlisted_policy_resources(texts) == ["aws_iam_role_policy.polaris_task"], f"the commented-out listing was counted: {unlisted_policy_resources(texts)}"
+    )
 
 
 def test_the_grant_check_message_names_no_role() -> None:

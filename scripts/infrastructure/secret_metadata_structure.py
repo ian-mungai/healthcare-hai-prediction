@@ -59,7 +59,8 @@ REVIEWED_ROOT_IMPORT = "import { for_each = local.secret_names to = module.secre
 
 
 def string_end(text: str, start: int) -> int:
-    """The index after the string literal that starts at ``start``, with its ``${...}`` expressions (which hold strings of their own)."""
+    """The index after the string literal that starts at ``start``, with its ``${...}`` and ``%{...}`` expressions (which hold
+    strings of their own). ``$${`` and ``%%{`` are plain text."""
     index = start + 1
     while index < len(text):
         char = text[index]
@@ -67,7 +68,9 @@ def string_end(text: str, start: int) -> int:
             index += 2
         elif char == '"':
             return index + 1
-        elif text.startswith("${", index):
+        elif text.startswith(("$${", "%%{"), index):
+            index += 3
+        elif text.startswith(("${", "%{"), index):
             depth, index = 1, index + 2
             while index < len(text) and depth:
                 if text[index] == '"':

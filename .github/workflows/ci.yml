@@ -405,13 +405,13 @@ jobs:
             timeout: 46  # 22.9 min
           - part: core_ci_tooling_runtime
             title: Core CI Tooling Runtime Checks
-            timeout: 60  # wall time 24 min, estimate: container import hook 874 s hosted (329 s on the Mac), worker deadlines about 276 s and rebind 18 s plus about 4 minutes; 2.5 times the measured time, because a slow runner needed over 1,122 s for the hook cases (Nov 23 2026)
+            timeout: 125  # 60 min: container import hook 2,061 s, worker deadlines 1,214 s and rebind 10 s on a slow runner (Dec 29 2026)
           - part: core_code_rules
             title: Core Code Rules
             timeout: 18  # 8.6 min
           - part: core_orchestration_engine
             title: Core Orchestration Engine Tests
-            timeout: 36  # wall time 18 min, estimate: broker 502 s, stack 159 s, job catalog 58 s and about 120 s for the supervisor and transform broker
+            timeout: 75  # wall time 30 min, estimate: job catalog 460 s on the Mac with four processes, up to 3 times that on a slow runner, plus about 5 minutes
           - part: core_orchestration_offline
             title: Core Orchestration Offline Checks
             timeout: 43  # 21.1 min

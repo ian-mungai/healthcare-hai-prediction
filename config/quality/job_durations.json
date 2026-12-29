@@ -388,9 +388,9 @@
     },
     {
       "job": "Core CI Tooling Runtime Checks",
-      "measured_minutes": 24,
-      "timeout_minutes": 60,
-      "basis": "estimate, container import hook 874 s hosted (hosted run 41521618599; 329 s on the Mac), worker deadline E2E 276 s and rebind 18 s plus about 4 minutes; a slow runner (run 45143139244, Nov 23 2026) held every hook case to its old 30 s limit and ended the run at 1,122 s, so the hook cases now have 60 s each; the timeout is 2.5 times the measured time, and a slow run of 30 s a hook case, worker deadlines at 1.75 times and the setup come to about 49 minutes"
+      "measured_minutes": 60,
+      "timeout_minutes": 125,
+      "basis": "measured on hosted run 52489887636 (Dec 29 2026), a slow runner: container import hook 2061 s, worker deadline E2E 1214 s for 116 cases, rebind 10 s and about 5 minutes of setup and gates; every check passed and the job ended at its old limit of 60 minutes"
     },
     {
       "job": "Core Code Rules",
@@ -400,9 +400,9 @@
     },
     {
       "job": "Core Orchestration Engine Tests",
-      "measured_minutes": 18,
-      "timeout_minutes": 36,
-      "basis": "estimate, broker 502 s, stack 159 s and job catalog 58 s from the hosted run 41521618599 plus about 120 s for the supervisor and transform broker and about 4 minutes of setup and gates; local Mac run Nov 3 2026: 532 s for the whole part"
+      "measured_minutes": 30,
+      "timeout_minutes": 75,
+      "basis": "estimate: the whole job catalog E2E took 460 s on the Mac with four processes and 883 s with one (Dec 29 2026, beside other suites). The suite of 07d961958 took 280 s on the Mac and 408 s in hosted run 52231576268, 1.5 times as long. On the slow runner of hosted run 52489887636 the serial suite did not end in 31 minutes, at least 2.1 times the Mac time. The estimate takes 3 times 460 s, because four processes share the runner's four cores, plus about 5 minutes of setup and gates. Resize it from the first complete hosted run"
     },
     {
       "job": "Core Orchestration Offline Checks",
