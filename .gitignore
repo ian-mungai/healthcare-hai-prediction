@@ -19,7 +19,7 @@ __pycache__/
 htmlcov/
 
 # Pinned quality-tool binaries installed by scripts/quality/install_tools.py
-.tools/
+.tools
 # pre-commit's store in a linked worktree, which never writes into the owner checkout's .tools (scripts/install.sh)
 /.pre_commit_cache/
 
