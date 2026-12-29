@@ -1688,6 +1688,12 @@ def guard_cases(work: Path) -> dict[str, bool]:
     return checks
 
 
+def resized(listing: dict[str, Any], size: object) -> dict[str, Any]:
+    """The version listing with ``size`` as the object size of its first version."""
+    first, *others = listing["versions"]
+    return {**listing, "versions": [{**first, "bytes": size}, *others]}
+
+
 def input_cases(work: Path) -> dict[str, bool]:
     """Inputs that are links, not records or full of text: refused with a fixed error that echoes nothing from them."""
     checks: dict[str, bool] = {}
@@ -1719,6 +1725,13 @@ def input_cases(work: Path) -> dict[str, bool]:
     path = env.root / "describe.json"
     code, printed, error = run_cli(["task", "--layer", "silver", "--describe", str(path)])
     checks["the task check does not echo a container reason"] = code == 1 and "SECRET-REASON-TEXT" not in printed + error
+    for name, size in (("a decimal", 100.9), ("text", "100"), ("a truth value", True), ("a negative number", -1), ("no value", None)):
+        env, _ = scenario(work, "silver", f"object size {name}")
+        write(env.root / "after.json", resized(json.loads((env.root / "after.json").read_text()), size))
+        code, _, printed = accept(env)
+        checks[f"a version listing with {name} as the object size is refused"] = (
+            code == 1 and "is not a version listing" in printed and not (env.root / "qualification.json").exists()
+        )
     return checks
 
 

@@ -283,10 +283,12 @@ def read_listing(records: Records, path: Path, name: str) -> tuple[list[tuple[st
     """The versions in listing order and the delete markers of an ``aws s3api list-object-versions`` result."""
     document = records.load(path, name)
     try:
-        versions = [(str(i["key"]), str(i["version"]), str(i.get("etag") or ""), int(i.get("bytes") or 0)) for i in document.get("versions") or []]
+        versions = [(str(i["key"]), str(i["version"]), str(i.get("etag") or ""), i["bytes"]) for i in document.get("versions") or []]
         deleted = [(str(i["key"]), str(i["version"])) for i in document.get("deleted") or []]
     except (KeyError, TypeError, ValueError):
         raise AcceptanceError(f"{name} is not a version listing") from None
+    if not all(count(size) for *_, size in versions):
+        raise AcceptanceError(f"{name} is not a version listing: an object size is not a whole number")
     return versions, deleted
 
 
