@@ -3,6 +3,12 @@
   "schema_version": 1,
   "jobs": [
     {
+      "job": "Start Order",
+      "measured_minutes": 0.2,
+      "timeout_minutes": 5,
+      "basis": "estimate: one echo and no checkout; no hosted run yet"
+    },
+    {
       "job": "Repository Hooks (privacy)",
       "measured_minutes": 11.4,
       "timeout_minutes": 23,

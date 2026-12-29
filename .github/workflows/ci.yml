@@ -25,6 +25,17 @@ concurrency:
 # Every checkout uses the pushed commit (github.sha). Every run is a full run: no job selects groups from a range.
 # Timeouts are at least twice the measured time of each job (config/quality/job_durations.json); scripts/quality/run_ci_groups_e2e.py compares them, and the job CI Headroom Report fails a leg that used over 80% of its timeout.
 jobs:
+  # GitHub runs at most 40 jobs of the account at once and starts waiting jobs in an order of its own (the order in this file has no effect: hosted runs of Dec 26 to 29 2026). The 39 jobs
+  # of hooks, hook_samples, core and acquisition_shard hold every long job and start with this one. The short jobs need this one, so they join the queue behind the long jobs.
+  # scripts/quality/run_ci_groups_e2e.py (start_order_cases) checks the count and the times. This job checks nothing, so it needs no checkout.
+  start_order:
+    name: Start Order
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5  # estimate: a few seconds
+    steps:
+      - name: Let the short jobs join the queue
+        run: echo "The long jobs have their places. The short jobs join the queue."
+
   hooks:
     name: Repository Hooks (${{ matrix.group }})
     # Pinned: ubuntu-latest moves to Ubuntu 26 from Oct 19 2026; move deliberately after a green test run on the new image.
@@ -511,6 +522,7 @@ jobs:
   # a shard manifest is missing, a name ran in no shard or in two, or a name did not pass. The rest of the group runs in Core Terraform Replace Proof Checks.
   secret_metadata:
     name: Secret Metadata E2E (Shard ${{ matrix.shard }} of 4)
+    needs: start_order
     runs-on: ubuntu-24.04
     # Hosted run 51475849627 (Dec 24 2026): 13.4 to 17.8 minutes.
     timeout-minutes: 41
@@ -642,6 +654,7 @@ jobs:
   # manifest is missing, a defect ran in no shard or in two, or a defect was not caught. Core Configuration Policy Checks runs the rest of the policy E2E.
   policy_script_defects:
     name: Policy Script Defects (Shard ${{ matrix.shard }} of 2)
+    needs: start_order
     runs-on: ubuntu-24.04
     # Estimate made before hosted run 51424023238, whose longer shard took 8.7 minutes: each shard ran its 55 defects, with the whole script test file as the baseline, in 211 s and 212 s on the Mac with two workers
     # (Dec 11 2026); hosted at 2.0 times that is 7.1 minutes, plus about 1.5 minutes of setup (84 s on hosted run 48822406501): 8.5 and 8.6 minutes. 19 minutes is 2.2 times that.
@@ -760,6 +773,7 @@ jobs:
   # Estimate made before hosted run 51424023238, whose longest shard took 16.0 minutes, per leg below and in config/quality/job_durations.json: the hosted wall time of a shard is the larger of 2.0 times its measured Mac wall time (hosted run 46065260865 ran the registry tests at 2.0 times the Mac) and its CPU seconds on the two hosted cores at 2.0 times the Mac CPU time (the sum of its saved item costs, or its measured CPU seconds when that is larger; five shards were sampled on the Mac on Dec 11 2026), plus 3 minutes of setup; each timeout is 2.2 times that estimate. The item deadline of 1,500 s (role_boundary_shards.ITEM_SECONDS) stays under every timeout.
   policy_role_boundaries:
     name: ${{ matrix.title }}
+    needs: start_order
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ matrix.timeout }}
     strategy:
@@ -1007,7 +1021,7 @@ jobs:
 
   ci_gate:
     name: CI Checks
-    needs: [hooks, hook_samples, hook_samples_combine, core, secret_metadata, secret_metadata_combine, policy_script_defects, policy_script_defects_combine, policy_role_boundaries, policy_role_boundaries_combine, gate_stage, lakehouse, feature_sources, feature_columns, feature_evidence, gold_metadata, launcher, orchestration_image, acquisition_shard, acquisition]
+    needs: [start_order, hooks, hook_samples, hook_samples_combine, core, secret_metadata, secret_metadata_combine, policy_script_defects, policy_script_defects_combine, policy_role_boundaries, policy_role_boundaries_combine, gate_stage, lakehouse, feature_sources, feature_columns, feature_evidence, gold_metadata, launcher, orchestration_image, acquisition_shard, acquisition]
     # The one context the owner lists in the required checks. It waits for every other job of this workflow except the headroom report (Core parts, hooks, samples, secret metadata, policy script
     # and role boundary jobs, gate stage tests, lakehouse, feature, gold metadata, launcher, orchestration image and acquisition jobs), so a new job or a split needs no change to the
     # protection. The headroom report is not a gating job. GitHub counts a skipped required job as passing, so it runs always(): a failed, cancelled or skipped dependency, or a
@@ -1100,6 +1114,7 @@ jobs:
 
   gate_stage:
     name: CI Gate Stage E2E
+    needs: start_order
     runs-on: ubuntu-24.04
     # Estimate made before hosted run 51424023238, which took 5.6 minutes: the shard and gate stage cases of the CI groups E2E took 88 s and 10 s on the Mac (Oct 30 2026, load 8; about 3 minutes
     # hosted), and the setup and the gates add about 4. They moved out of the former Core job, which took 25.9 of its 30 minutes.
@@ -1154,6 +1169,7 @@ jobs:
 
   lakehouse:
     name: Lakehouse ${{ matrix.layer }} Checks
+    needs: start_order
     runs-on: ubuntu-24.04
     # The measured job wall time stands beside each timeout below (config/quality/job_durations.json names the hosted run).
     timeout-minutes: ${{ matrix.timeout }}
@@ -1225,6 +1241,7 @@ jobs:
 
   feature_sources:
     name: Feature Sources (Shard ${{ matrix.shard }} of 16)
+    needs: start_order
     runs-on: ubuntu-24.04
     # The sixteen shards are packed by the saved case costs (config/quality/feature_case_costs.json): at most 440 s of cases in a shard. The longest shard took 14.1 minutes on
     # hosted run 51453669621 (Dec 23 2026); the timeout is at least twice that.
@@ -1279,6 +1296,7 @@ jobs:
 
   feature_columns:
     name: Feature Columns (Shard ${{ matrix.shard }} of 2)
+    needs: start_order
     runs-on: ubuntu-24.04
     # The longer shard took 7.5 minutes on hosted run 51424023238 (Dec 23 2026); the timeout is twice that.
     timeout-minutes: 15
@@ -1403,6 +1421,7 @@ jobs:
 
   gold_metadata:
     name: Lakehouse Gold Model Metadata E2E
+    needs: start_order
     runs-on: ubuntu-24.04
     # Measured on hosted run 51424023238 (Dec 23 2026): 21.4 minutes; the timeout is twice that.
     timeout-minutes: 43
@@ -1453,6 +1472,7 @@ jobs:
 
   launcher:
     name: Launcher E2E (Shard ${{ matrix.shard }} of 2)
+    needs: start_order
     runs-on: ubuntu-24.04
     # The longer shard took 20.2 minutes on hosted run 51424023238 (Dec 23 2026); the timeout is twice that.
     timeout-minutes: 41
@@ -1508,6 +1528,7 @@ jobs:
   # The two secrets belong to the ci-image-checks environment of the called job. GitHub gives that job their values only when the call names them.
   orchestration_image:
     name: Orchestration Image Checks
+    needs: start_order
     permissions:
       contents: read
       id-token: write

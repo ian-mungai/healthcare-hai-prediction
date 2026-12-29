@@ -772,6 +772,66 @@ def gates_once_workflow_cases() -> list[dict[str, Any]]:
     return results
 
 
+START_ORDER = "start_order"
+# GitHub runs at most 40 jobs of the account at once.
+JOBS_AT_ONCE = 40
+# A job that waits takes less than half of the 50 minutes that a hosted run may take, so it can start in the second half of the run.
+WAITING_JOB_MINUTES = 25
+
+
+def start_order_problems(workflow: dict[str, Any], minutes: dict[str, float]) -> list[str]:
+    """What keeps the long jobs from starting first. GitHub starts waiting jobs in an order of its own, so the jobs that start at once must fit in the places
+    of the account, and the short jobs join the queue behind them, when the start order job has ended."""
+    jobs = workflow["jobs"]
+    names = {key: expanded_job_names({key: definition}) for key, definition in jobs.items()}
+    first = [key for key, definition in jobs.items() if not definition.get("needs")]
+    problems = [] if START_ORDER in first else ["the start order job does not start at once"]
+    count = sum(len(names[key]) for key in first)
+    if count > JOBS_AT_ONCE:
+        problems.append(f"{count} jobs start at once, more than {JOBS_AT_ONCE}")
+    waiting = [name for key in jobs if key not in first for name in names[key]]
+    problems += [f"{name} waits and takes {minutes[name]} minutes" for name in waiting if minutes[name] >= WAITING_JOB_MINUTES]
+    return problems
+
+
+def start_order_cases() -> list[dict[str, Any]]:
+    """The long jobs of the hosted run start first, and each way to lose that is caught."""
+    entries = json.loads((ROOT / "config/quality/job_durations.json").read_text(encoding="utf-8"))["jobs"]
+    minutes = {entry["job"]: float(entry["measured_minutes"]) for entry in entries}
+    problems = start_order_problems(workflow_document(), minutes)
+    results: list[dict[str, Any]] = [{"case": "long_jobs_of_the_hosted_run_start_first", "passed": not problems, "problems": problems}]
+
+    def short_jobs_at_once(document: dict[str, Any]) -> None:
+        document["jobs"]["feature_sources"].pop("needs", None)
+
+    def order_job_waits(document: dict[str, Any]) -> None:
+        document["jobs"][START_ORDER]["needs"] = ["hooks"]
+
+    def long_job_waits(document: dict[str, Any]) -> None:
+        document["jobs"]["core"]["needs"] = START_ORDER
+
+    def long_job_waits_for_two(document: dict[str, Any]) -> None:
+        document["jobs"]["core"]["needs"] = ["hooks", START_ORDER]
+
+    def unchanged(document: dict[str, Any]) -> None:
+        """The plant is in the measured minutes."""
+
+    metadata, image = "Lakehouse Gold Model Metadata E2E", "Orchestration Image Checks / Airflow Image"
+    for label, plant, measured, reason in (
+        ("short_jobs_that_start_at_once", short_jobs_at_once, {}, "jobs start at once, more than 40"),
+        ("start_order_job_that_waits", order_job_waits, {}, "the start order job does not start at once"),
+        ("long_job_that_waits", long_job_waits, {}, "Core Configuration Pytest Policy Checks waits and takes"),
+        ("long_job_that_waits_for_two_jobs", long_job_waits_for_two, {}, "Core Configuration Pytest Policy Checks waits and takes"),
+        ("waiting_job_at_the_limit", unchanged, {metadata: WAITING_JOB_MINUTES}, f"{metadata} waits and takes"),
+        ("long_job_of_a_called_workflow", unchanged, {image: 30.0}, f"{image} waits and takes"),
+    ):
+        document = copy.deepcopy(workflow_document())
+        plant(document)
+        found = [problem for problem in start_order_problems(document, {**minutes, **measured}) if problem not in problems]
+        results.append({"case": f"planted_{label}_caught", "passed": any(reason in problem for problem in found), "problems": found})
+    return results
+
+
 def install_launcher_stub(work: Path) -> Path:
     stub = work / LAUNCHER_E2E
     stub.write_text(
@@ -3012,7 +3072,7 @@ def feature_split_cases() -> list[dict[str, Any]]:
         cases.append(
             {
                 "case": f"feature_{suite}_job_runs_in_full_on_the_pushed_commit",
-                "passed": "needs" not in definition
+                "passed": definition.get("needs") == START_ORDER
                 and "if" not in definition
                 and len(steps) == 1
                 and steps[0].get("env", {}).get("CI_PART") == f"feature_{suite}"
@@ -3410,6 +3470,7 @@ WORKER_KINDS = (
 HOSTED_JOBS_WITHOUT_A_WORKER = {
     "CI Checks": "the aggregate required check (ci_gate): it only reads the results of the other jobs and runs no check of its own",
     "CI Headroom Report": "ci_headroom reads the job times of its own hosted run from the GitHub jobs API, which a local run does not have",
+    "Start Order": "it runs no check: the short hosted jobs wait for it, so the long ones start first, and a local run has its own queue",
     "Launcher E2E (Shard K of 2)": "the dispatcher runs the launcher shards before the admission queue (run_launcher_shards), under launcher_shard_seconds",
     "Orchestration Image Checks / Airflow Image": "image_checks.yml builds the Airflow image after an OIDC sign-in for its hardened builder base; "
     "local CI makes no cloud call, so orchestration_checks runs the offline checks with --no-image",
@@ -8846,6 +8907,7 @@ def main() -> int:
                 results += launcher_shard_cases(work, out)
             results += runner_stage_cases(scratch)
             results += gates_once_workflow_cases()
+            results += start_order_cases()
             results += speed_static_cases(scratch)
             if not selection_only:
                 results += real_run_cases(work, out, scratch)
