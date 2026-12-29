@@ -4,7 +4,7 @@ Runs inside the quality image (``hai-quality``), started by ``scripts/lakehouse/
 file to a private temporary folder, reports the copy's SHA-256 in the result and runs every suite on that copy. It opens the
 copy read-only, checks the build marker, compiles the committed JSON suites of every folder it is given (the silver
 atomic suites and the gold suites) into Great Expectations objects in one ephemeral context, validates every table the
-suites name (SQL pushdown) and writes one result with counts only: no data value leaves the build file. A table a suite
+suites name (SQL pushdown) and writes one result with the marker row and counts only: no data value leaves the build file. A table a suite
 names but the build lacks is a structural failure of its expectations, not a crash. A band under ``proposed_values`` in the
 baselines file only warns until the owner moves it to ``values``.
 
@@ -32,12 +32,13 @@ import great_expectations.expectations as gxe
 from great_expectations.execution_engine import sqlalchemy_execution_engine as engine_module
 
 from scripts.command_flags import Once
-from scripts.lakehouse import duckdb_bounds
+from scripts.lakehouse import duckdb_bounds, provenance
 from scripts.lakehouse.ecs_engine import TemporaryStorageError, duckdb_temp_settings
 
 # The connection fix below patches a private constant, so it is applied only to the version the spike proved.
 PINNED_GX = "1.23.2"
 MARKER = "int_silver_build_marker"
+MARKER_FIELDS = (*provenance.MARKER_COLUMNS, "duckdb_version")
 SEVERITIES = ("structural", "distribution")
 NUMERIC_RESULT_KEYS = ("element_count", "unexpected_count", "unexpected_percent", "missing_count", "observed_value")
 # A baseline value is written <<name>> in a suite; braces would collide with Great Expectations' {batch} formatting.
@@ -109,11 +110,11 @@ def read_marker(database: Path) -> dict[str, str]:
         tables = {row[0] for row in con.execute("SELECT table_name FROM information_schema.tables").fetchall()}
         if MARKER not in tables:
             raise QualityError(f"no {MARKER} table: the build did not finish, so it is not validated")
-        rows = con.table(MARKER).project("dbt_invocation_id, git_revision, duckdb_version").fetchall()
+        rows = con.table(MARKER).project(", ".join(MARKER_FIELDS)).fetchall()
         version = con.execute("SELECT version()").fetchone()
     if len(rows) != 1:
         raise QualityError(f"{MARKER} must hold exactly one row")
-    marker = dict(zip(("dbt_invocation_id", "git_revision", "duckdb_version"), rows[0], strict=True))
+    marker = dict(zip(MARKER_FIELDS, rows[0], strict=True))
     if version is None or marker["duckdb_version"] != version[0]:
         raise QualityError(f"the build was written by DuckDB {marker['duckdb_version']}, this image reads with {version}")
     return marker

@@ -666,7 +666,7 @@ def quality_connections(folder: Path) -> None:
         def fetchall(self) -> list[tuple[str, ...]]:
             if "information_schema" in self.statement:
                 return [("int_silver_build_marker",), ("dim_one",)]
-            return [("synthetic", "synthetic", "vsynthetic")]
+            return [(*["synthetic"] * 6, "vsynthetic")]
 
         def fetchone(self) -> tuple[Any, ...]:
             return ("vsynthetic",) if "version()" in self.statement else (1, "synthetic_fingerprint")

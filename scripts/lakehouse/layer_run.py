@@ -911,6 +911,17 @@ def validate(job: Job) -> None:
     finally:
         push_quality_results(job)
     validated_sha(job)
+    if job.layer == "silver" and job.mode == "real":
+        check_build_marker(job)
+
+
+def check_build_marker(job: Job) -> None:
+    """The marker row that the quality gate read must name this run, its code snapshot and its bronze pins."""
+    marker = read_record(job.folder, "quality_silver/result.json")[0].get("marker", {})
+    expected = {"run_id": job.run, "dbt_tree_sha256": source_digest(job), "bronze_pins_sha256": input_digests(job)[0]}
+    verdict = provenance.marker_verdict(marker, expected)
+    if not verdict["matched"]:
+        raise StepError(f"the build marker does not match this run: {', '.join(verdict['different'])}")
 
 
 def validated_sha(job: Job) -> str:

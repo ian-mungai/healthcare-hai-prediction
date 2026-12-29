@@ -52,6 +52,7 @@ from scripts.process import run_command
 DRY_PLAN_PREFIX = layer_run.PLAN_PREFIX
 REVISION = "0123456789abcdef0123456789abcdef01234567"
 SILVER_RUN = "silver_0a1b2c3d"
+MARKER = "int_silver_build_marker"
 GOLD_RUN = "gold_1b2c3d4e"
 FEATURES_RUN = "features_2c3d4e5f"
 CODE_RUN = "20261029T230000Z-c0dec0de"  # the run whose staged code every layer task fetches: not the layer run's own ID
@@ -221,6 +222,34 @@ def suite_folders(arguments: Sequence[str | Path]) -> tuple[str, ...]:
     return tuple(names)
 
 
+@functools.cache
+def quality_module() -> Any:
+    """The real ``silver_quality`` with a stand-in for Great Expectations, which only the quality image carries."""
+    names = ("great_expectations", "great_expectations.expectations", "great_expectations.execution_engine")
+    with mock.patch.dict(sys.modules, dict.fromkeys(names, mock.MagicMock())):
+        return importlib.import_module("scripts.lakehouse.silver_quality")
+
+
+def read_marker(database: Path) -> dict[str, str]:
+    """The marker as the real quality module reads it, without the spill limits, which only a task derives."""
+    with mock.patch.dict(os.environ, {"HAI_DUCKDB_TEMP_DIRECTORY": "", "HAI_DUCKDB_MAX_TEMP_BYTES": ""}):
+        return dict(quality_module().read_marker(database))
+
+
+def write_marker(connection: Any, environment: dict[str, str]) -> None:
+    """The marker row of the real build: the provenance values the driver gave dbt, or ``unrecorded`` for each one a fixture build does not get."""
+    names = {
+        "git_revision": provenance.VARIABLE_REVISION,
+        "run_id": provenance.VARIABLE_RUN_ID,
+        "dbt_tree_sha256": provenance.VARIABLE_TREE,
+        "bronze_pins_sha256": provenance.VARIABLE_PINS_SHA,
+        "pins_json": provenance.VARIABLE_PINS_JSON,
+    }
+    columns = ", ".join(f"? as {column}" for column in names)
+    values = [environment.get(name, "unrecorded") for name in names.values()]
+    connection.execute(f"create or replace table {MARKER} as select 'invocation' as dbt_invocation_id, version() as duckdb_version, {columns}", values)
+
+
 def standin(job: Job, module: str, arguments: Sequence[str | Path], environment: dict[str, str] | None = None) -> None:
     """One stand-in for every module the driver runs; the digest checks are the ones the real modules make."""
     argument_contract(module, arguments)
@@ -274,6 +303,8 @@ def standin(job: Job, module: str, arguments: Sequence[str | Path], environment:
         result: dict[str, Any] = {"counts": counts, "build_file_sha256": sha_of(database)}
         if name == "gold_reconcile":
             result["reconciliation"] = {"facts": 2, "facts_in_contract": 2, "problems": {}}
+        elif name == "silver_quality":
+            result["marker"] = read_marker(database)
         Path(option(arguments, "--output")).write_text(json.dumps(result) + "\n")
     elif name.endswith("_export"):
         export(job, module, arguments)
@@ -367,6 +398,8 @@ def build(job: Job, module: str, arguments: Sequence[str | Path], environment: d
         features_source_root(Path(option(arguments, "--project")))
     connection = duckdb.connect(str(folder / "staging.duckdb"))
     connection.execute("create or replace table t as select 1 as x")
+    if job.layer == "silver":
+        write_marker(connection, environment)
     connection.close()
     if module.endswith("features_build"):  # the real builder leaves its bulk working copies of gold and the dbt project here
         (folder / "features_work").mkdir(exist_ok=True)
@@ -1483,6 +1516,64 @@ def case_quality_warning_stops_the_chain(case: Case) -> None:
     refuses(case, "silver", ["pin", "build", "validate"], "validate")
     require(case.phase("silver", "export") != 0, "export must refuse an unvalidated build")
     require(writes() == [], "no shared write")
+
+
+def build_file(case: Case) -> Path:
+    return run_folder(case, SILVER_RUN) / "staging.duckdb"
+
+
+def case_silver_validate_records_every_marker_column(case: Case) -> None:
+    for phase in ("pin", "build", "validate"):
+        require(case.phase("silver", phase) == 0, (phase, case.err))
+    folder = run_folder(case, SILVER_RUN)
+    pins = (folder / "pins.json").read_text()
+    expected = {
+        "dbt_invocation_id": "invocation",
+        "git_revision": read_json(folder / "layer_run.json")["git_revision"],
+        "run_id": SILVER_RUN,
+        "dbt_tree_sha256": provenance.tree_digest(folder / "snapshot"),
+        "bronze_pins_sha256": hashlib.sha256(pins.encode()).hexdigest(),
+        "pins_json": pins,
+        "duckdb_version": f"v{duckdb.__version__}",
+    }
+    found = read_json(folder / "quality_silver/result.json")["marker"]
+    require(found == expected, found)
+
+
+# The marker column a case changes after the build and the value it gets.
+OTHER_MARKERS = {
+    "another run": ("run_id", "silver_ffffffff"),
+    "another code tree": ("dbt_tree_sha256", "b" * 64),
+    "another pins digest": ("bronze_pins_sha256", "c" * 64),
+    "a pins text that is not the pinned one": ("pins_json", '{"other_table": "1"}\n'),
+    "no recorded revision": ("git_revision", "unrecorded"),
+}
+
+
+def silver_validate_with_other_marker(case: Case, column: str, value: str) -> None:
+    for phase in ("pin", "build"):
+        require(case.phase("silver", phase) == 0, (phase, case.err))
+    with duckdb.connect(str(build_file(case))) as connection:
+        connection.table(MARKER).update({column: duckdb.ConstantExpression(value)})
+    require(case.phase("silver", "validate") != 0, f"validate accepted a build whose marker holds another {column}")
+    require(f"the build marker does not match this run: {column}\n" in case.err, case.err)
+
+
+def case_silver_validate_refuses_pins_that_changed_after_the_build(case: Case) -> None:
+    for phase in ("pin", "build"):
+        require(case.phase("silver", phase) == 0, (phase, case.err))
+    pins = run_folder(case, SILVER_RUN) / "pins.json"
+    pins.write_text(pins.read_text() + "\n")
+    require(case.phase("silver", "validate") != 0, "validate accepted a build that read other pins")
+    require("the build marker does not match this run: bronze_pins_sha256, pins_json\n" in case.err, case.err)
+
+
+def case_a_fixture_silver_build_needs_no_recorded_marker(case: Case) -> None:
+    warehouse = case.root / "local_warehouse"
+    warehouse.mkdir()
+    require(case.chain("silver", extra=["--mode", "publish_fixture", "--local-warehouse", str(warehouse)]) == [0] * 7, case.err)
+    marker = read_json(run_folder(case, SILVER_RUN) / "quality_silver/result.json")["marker"]
+    require({marker[name] for name in ("run_id", "dbt_tree_sha256", "bronze_pins_sha256", "pins_json", "git_revision")} == {"unrecorded"}, marker)
 
 
 def gold_validate_up_to(case: Case) -> None:
@@ -3180,6 +3271,13 @@ CASES: dict[str, Callable[[Case], None]] = {
     "gold and features refuse a missing input run": case_missing_input_run,
     "gold refuses a silver run that was never committed": case_input_run_not_published,
     "a quality warning stops validate and export": case_quality_warning_stops_the_chain,
+    "silver validate records every marker column of the build": case_silver_validate_records_every_marker_column,
+    **{
+        f"silver validate refuses a marker with {label}": functools.partial(silver_validate_with_other_marker, column=column, value=value)
+        for label, (column, value) in OTHER_MARKERS.items()
+    },
+    "silver validate refuses pins that changed after the build": case_silver_validate_refuses_pins_that_changed_after_the_build,
+    "a fixture silver build needs no recorded marker value": case_a_fixture_silver_build_needs_no_recorded_marker,
     "gold validate runs every quality check once, in the cross pass": case_gold_validate_runs_every_quality_check_once,
     "a failing gold quality check fails gold validate": case_a_failing_gold_quality_check_fails_gold_validate,
     "a gold build without its cross-layer result cannot export": case_gold_without_its_cross_result_cannot_export,
