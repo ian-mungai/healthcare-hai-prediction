@@ -76,6 +76,7 @@ EXECUTION_CONTROLS = (
     "CI_SCOPE",
     "CI_TIMING_FILE",
     "CI_PART",
+    "CI_GATES_PART",
     "CI_UNITS",
     "CI_LIST_ONLY",
     "CI_ADMISSION_ONLY",

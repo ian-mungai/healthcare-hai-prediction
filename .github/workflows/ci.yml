@@ -479,6 +479,7 @@ jobs:
       - name: Run this part of local CI without the launcher E2E
         env:
           CI_PART: ${{ matrix.part }}
+          CI_GATES_PART: core_static
           # The policy E2E leaves its planted script defects and its role boundary check and defects to the policy_script_defects and policy_role_boundaries shard jobs; local CI runs the same shards and combining steps as workers of their own.
           POLICY_SCRIPT_DEFECTS: sharded
           # Likewise the role boundary check and its planted defects run in the policy_role_boundaries shard jobs.
@@ -1148,6 +1149,7 @@ jobs:
       - name: Run the CI groups gate stage and launcher shard E2Es
         env:
           CI_PART: gate_stage
+          CI_GATES_PART: core_static
         run: bash scripts/run_ci.sh
 
   lakehouse:
@@ -1204,6 +1206,7 @@ jobs:
       - name: Run the layer's checks (skipped with a reason when the range changes nothing it depends on)
         env:
           CI_PART: ${{ matrix.part }}
+          CI_GATES_PART: core_static
           CI_UNITS: ${{ matrix.units }}
           QUALITY_ARTIFACT_DIR: ${{ github.workspace }}/data/e2e/quality
         run: bash scripts/run_ci.sh
@@ -1260,6 +1263,7 @@ jobs:
       - name: Run one feature sources shard
         env:
           CI_PART: feature_sources
+          CI_GATES_PART: core_static
           FEATURE_SHARD: ${{ matrix.shard }}/16
           QUALITY_ARTIFACT_DIR: ${{ github.workspace }}/data/e2e/quality
         run: bash scripts/run_ci.sh
@@ -1312,6 +1316,7 @@ jobs:
       - name: Run one feature columns shard
         env:
           CI_PART: feature_columns
+          CI_GATES_PART: core_static
           FEATURE_SHARD: ${{ matrix.shard }}/2
           QUALITY_ARTIFACT_DIR: ${{ github.workspace }}/data/e2e/quality
         run: bash scripts/run_ci.sh
@@ -1432,6 +1437,7 @@ jobs:
       - name: Run the gold model metadata E2E (skipped with a reason when the range does not reach the gold layer)
         env:
           CI_PART: gold
+          CI_GATES_PART: core_static
           CI_UNITS: model_metadata_e2e
           MODEL_METADATA_WORKERS: auto
         run: bash scripts/run_ci.sh
@@ -1484,6 +1490,7 @@ jobs:
       - name: Run one launcher E2E shard
         env:
           CI_PART: launcher
+          CI_GATES_PART: core_static
           LAUNCHER_SHARD: ${{ matrix.shard }}/2
         run: bash scripts/run_ci.sh
 

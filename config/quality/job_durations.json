@@ -420,7 +420,7 @@
       "job": "CI Gate Stage E2E",
       "measured_minutes": 7,
       "timeout_minutes": 14,
-      "basis": "estimate, 98 seconds on the Mac (88 and 10) plus the setup and the gates"
+      "basis": "estimate, 124 seconds on the Mac (88, 10 and 26) plus the setup"
     },
     {
       "job": "Lakehouse Bronze Checks",

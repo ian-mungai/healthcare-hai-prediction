@@ -3,8 +3,8 @@
 Run from the repository root: ``.venv/bin/python -m scripts.quality.run_ci_groups_e2e``. It adds a scratch Git worktree at HEAD,
 copies the working check inputs into it, then checks which groups each scope selects: committed ranges
 of known content, unusable ranges, staged changes (a deletion and a rename included), explicit paths, the full scope and
-invalid input. Real runs of the CI entry check that the unconditional gates run in every part (also with an empty selection)
-and before the launcher E2E, that a failing gate fails every part, that the full Markdown lint runs as a gate in every scope
+invalid input. Real runs of the CI entry check that the gates run in every part of a local run (also with an empty selection), in one part of a hosted
+run and before the launcher E2E, that a failing gate fails every part that runs them, that the full Markdown lint runs as a gate in every scope
 and that the entry plan alone (``CI_LIST_ONLY=1``) runs nothing.
 A static case requires the group functions in scripts/ci/groups/ to start the secret store E2E, the gold writer set-up mode and the scratch worktree E2E.
 Body-file cases: a staged edit to each body file selects its group (and the layers downstream of it) and the repository group, never another group;
@@ -17,8 +17,9 @@ the caller's index, staged diff and working files survive. The report goes to
 data/e2e/ci_groups/<UTC>_<pid>/report.json with the revision, the SHA-256 of the files under test and the tool versions;
 the run fails when a file under test changes while it runs.
 
-The gate stage and launcher shard cases are the check group gate_stage_checks (hosted job CI Gate Stage E2E): ``--launcher-shards-only`` and
-``--gate-stage-only`` run them, ``--selection-only`` (the Core CI tooling job) leaves them out and a run without a mode runs all.
+The gate stage, launcher shard and gates-run-once cases are the check group gate_stage_checks (hosted job CI Gate Stage E2E): ``--launcher-shards-only``
+(the shard and the gates-run-once cases) and ``--gate-stage-only`` run them, ``--selection-only`` (the Core CI tooling job) leaves them out and a run
+without a mode runs all.
 
 Hook-stage cases (selection-only mode runs them): the commit stage holds exactly the fast hooks and the path hooks (the checks of the old on-demand group
 that run at commit only when a file they read is staged, never ``always_run``, each selecting its inputs), the pre-push stage holds ``local_ci_pushed`` (the
@@ -652,6 +653,119 @@ def gate_failure_case(work: Path, out: Path, part: str) -> dict[str, Any]:
         "no_group_ran": "\n== " not in log,
     }
     return {"case": name, "passed": all(checks.values()), "checks": checks, "exit": code}
+
+
+GATES_SETTING = "CI_GATES_PART"
+GATES_PART = "core_static"
+
+
+def gates_once_cases(work: Path, out: Path) -> list[dict[str, Any]]:
+    """``CI_GATES_PART`` names the hosted part that runs the gates: that part runs them and fails with them, another part skips them and says so, and a
+    local run and an unknown part are refused before anything runs."""
+    results: list[dict[str, Any]] = []
+    for name, part, setting, hosted, code_wanted, gates_wanted in (
+        ("gates_run_once_in_the_named_part", GATES_PART, GATES_PART, "true", 1, True),
+        ("gates_run_once_in_the_gates_part", "gates", GATES_PART, "true", 1, True),
+        ("gates_run_once_not_in_another_part", "gold", GATES_PART, "true", 0, False),
+        ("gates_run_once_refused_in_a_local_run", "gold", GATES_PART, "false", 2, False),
+        ("gates_run_once_refuses_an_unknown_part", "gold", "core_statics", "true", 2, False),
+        ("gates_run_once_refuses_a_part_without_the_gates_job", "gold", "bronze", "true", 2, False),
+    ):
+        stage_readme(work)
+        folder = break_gate(work)
+        try:
+            code, log, text = run_entry(work, out, name, {"CI_SCOPE": "staged", "CI_PART": part, GATES_SETTING: setting, "GITHUB_ACTIONS": hosted})
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+            restore(work)
+        checks = {
+            "exit": code == code_wanted,
+            "gates_ran": ("old dataset folders exist again" in log) == gates_wanted,
+            "skip_is_named": (f"The gates run in the part {GATES_PART} of this hosted run" in log) == (code_wanted == 0),
+            "reached_the_end": (PASS_LINES["gold"] in log) == (code_wanted == 0),
+            "no_gates_row": re.search(r"^\| gates \| \d+ \|$", text, re.MULTILINE) is None,
+        }
+        results.append({"case": name, "passed": all(checks.values()), "checks": checks, "exit": code})
+    results.append(worker_timing_case(work, out))
+    return results
+
+
+def worker_timing_case(work: Path, out: Path) -> dict[str, Any]:
+    """A hosted part that leaves the gates to another job still lists the seconds of its workers' commands in the job summary."""
+    stub_functions(work, GOLD_STUBS)
+    log = work / "data" / "stub_units.log"
+    log.parent.mkdir(exist_ok=True)
+    log.unlink(missing_ok=True)
+    env = {"CI_SCOPE": "full", "CI_PART": "gold", GATES_SETTING: GATES_PART, "STUB_LOG": str(log)}
+    try:
+        code, _, text = run_entry(work, out, "gates_run_once_worker_rows", env)
+    finally:
+        restore(work)
+    rows = re.findall(r"^\| ([^|]+) \| \S+ \| \S+ \| \d+ \| 0 \|$", text, re.MULTILINE)
+    checks = {"exit_zero": code == 0, "only_the_rows_of_the_workers": sorted(rows) == ["stub: checks", "stub: model metadata", "stub: writer setup"]}
+    return {"case": "gates_run_once_lists_the_seconds_of_the_workers_in_the_other_parts", "passed": all(checks.values()), "checks": checks, "rows": rows}
+
+
+def gates_once_problems(workflow: dict[str, Any], dispatcher: str) -> list[str]:
+    """What stops the hosted run from running the gates exactly once, in a job that CI Checks needs, without handing the setting to a nested run."""
+    problems, gate_jobs = [], []
+    for key, definition in workflow["jobs"].items():
+        if GATES_SETTING in {**workflow.get("env", {}), **definition.get("env", {})}:
+            problems.append(f"{key}: {GATES_SETTING} is set outside the step that starts the dispatcher")
+        for entry in matrix_entries(definition):
+            for step in definition.get("steps", []):
+                env = {name: fill_matrix(str(value), entry) for name, value in step.get("env", {}).items()}
+                if fill_matrix(str(step.get("run", "")), entry) != "bash scripts/run_ci.sh":
+                    if GATES_SETTING in env:
+                        problems.append(f"{key}: a step that does not start the dispatcher sets {GATES_SETTING}")
+                    continue
+                if env.get(GATES_SETTING) != GATES_PART:
+                    problems.append(f"{key}: {env.get('CI_PART')} runs the gates again")
+                elif env.get("CI_PART") == GATES_PART:
+                    gate_jobs.append(key)
+    if len(gate_jobs) != 1:
+        problems.append(f"the gates run in {len(gate_jobs)} jobs")
+    problems += [f"CI Checks does not need {key}" for key in gate_jobs if key not in workflow["jobs"]["ci_gate"]["needs"]]
+    if f"unset {GATES_SETTING}" not in dispatcher.splitlines():
+        problems.append("the dispatcher hands the setting to the runs that it starts")
+    return problems
+
+
+def gates_once_workflow_cases() -> list[dict[str, Any]]:
+    """The hosted run starts the gates once, and each way to start them never, twice or without CI Checks is caught."""
+    dispatcher = (ROOT / "scripts" / "run_ci.sh").read_text(encoding="utf-8")
+    problems = gates_once_problems(workflow_document(), dispatcher)
+    results: list[dict[str, Any]] = [{"case": "hosted_run_starts_the_gates_once", "passed": not problems, "problems": problems}]
+
+    def gate_step(document: dict[str, Any], job: str) -> dict[str, Any]:
+        return next(step["env"] for step in document["jobs"][job]["steps"] if step.get("run") == "bash scripts/run_ci.sh")
+
+    def twice(document: dict[str, Any]) -> None:
+        gate_step(document, "launcher").pop(GATES_SETTING, None)
+
+    def never(document: dict[str, Any]) -> None:
+        legs = document["jobs"]["core"]["strategy"]["matrix"]["include"]
+        legs[:] = [leg for leg in legs if leg["part"] != GATES_PART]
+
+    def not_needed(document: dict[str, Any]) -> None:
+        document["jobs"]["ci_gate"]["needs"].remove("core")
+
+    def everywhere(document: dict[str, Any]) -> None:
+        document["env"][GATES_SETTING] = GATES_PART
+
+    for label, plant, reason in (
+        ("twice", twice, "launcher: launcher runs the gates again"),
+        ("never", never, "the gates run in 0 jobs"),
+        ("not_needed", not_needed, "CI Checks does not need core"),
+        ("everywhere", everywhere, "is set outside the step"),
+    ):
+        document = copy.deepcopy(workflow_document())
+        plant(document)
+        found = [problem for problem in gates_once_problems(document, dispatcher) if problem not in problems]
+        results.append({"case": f"planted_gates_{label}_caught", "passed": any(reason in problem for problem in found), "problems": found})
+    found = gates_once_problems(workflow_document(), dispatcher.replace(f"unset {GATES_SETTING}\n", ""))
+    results.append({"case": "planted_gates_setting_handed_on_caught", "passed": any("hands the setting" in problem for problem in found) and not problems})
+    return results
 
 
 def install_launcher_stub(work: Path) -> Path:
@@ -2512,6 +2626,7 @@ def real_run_cases(work: Path, out: Path, scratch: Path) -> list[dict[str, Any]]
         cases.append(docs_only_case(work, out, part))
     for part in ("core", "all", "launcher", "silver", "features", "feature_sources", "feature_columns"):
         cases.append(gate_failure_case(work, out, part))
+    cases += gates_once_cases(work, out)
     cases.append(admission_case(work, out))
     cases += hosted_policy_part_cases(work, out)
     cases += terraform_provider_cache_cases(work, out)
@@ -4019,8 +4134,8 @@ POLICY_LABELS = [f"policy {suite}: shard {index}/{count}" for suite, count in PO
     f"policy {suite}: combine/{count}" for suite, count in POLICY_SHARDS.items()
 ]
 CHECKS_SUITE = "run_checks_e2e"
-# The saved costs are hosted seconds of runs 44930295246 and 48651851039 and local-run seconds of the removed-names, task ID, image and name-order cases
-# (6,274.9 s in all, about 896 s per shard of 7); 1050 s is about 1.2 times that load, and the weighting check keeps each shard under 1,000 s.
+# The saved costs are hosted seconds (runs 44930295246, 48651851039 and 52556328905) and local-run seconds of the removed-names, task ID, image and name cases
+# (6,289.1 s in all, about 898 s per shard of 7); 1050 s is about 1.2 times that load, and the weighting check keeps each shard under 1,000 s.
 CHECKS_SHARD_BUDGET_SECONDS = 1050
 
 # A pre-commit stand-in for the sharded samples group: it records each call with the shard environment that the hook entry reads, takes a second, and then
@@ -8403,6 +8518,7 @@ def untracked_file_case(scratch: Path, mutate: Callable[[str], str] | None = Non
 EXPECTED_CONTROLS = (
     "CI_SCOPE",
     "CI_PART",
+    "CI_GATES_PART",
     "CI_UNITS",
     "CI_LIST_ONLY",
     "CI_ADMISSION_ONLY",
@@ -8710,7 +8826,7 @@ def main() -> int:
         if speed_only:
             results += speed_static_cases(scratch) + speed_real_cases(work, out)
         elif launcher_shards_only:
-            results += launcher_shard_cases(work, out)
+            results += launcher_shard_cases(work, out) + gates_once_cases(work, out)
         else:
             results.append(scratch_cleanup_interrupt_case(scratch))
             results += restore_cases(work, scratch)
@@ -8721,6 +8837,7 @@ def main() -> int:
             if not selection_only:
                 results += launcher_shard_cases(work, out)
             results += runner_stage_cases(scratch)
+            results += gates_once_workflow_cases()
             results += speed_static_cases(scratch)
             if not selection_only:
                 results += real_run_cases(work, out, scratch)
@@ -8743,6 +8860,7 @@ def main() -> int:
         "dispatcher_accepts_hosted_part_*",
         "docs_only_runs_gates*",
         "gate_failure_*",
+        "gates_run_once_*",
         "layer_not_reached_*",
         "gates_run_before_launcher",
         "markdown_config_*",

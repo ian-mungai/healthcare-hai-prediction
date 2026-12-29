@@ -12,7 +12,8 @@ set -euo pipefail
 # CI_SCOPE selects the check groups (scripts/quality/ci_groups.py, config/quality/ci_groups.json): "full" (the default,
 # every group: hosted CI runs it on every pushed commit; run it on demand or when hosted CI is unavailable), "staged"
 # (the groups the staged paths touch, on demand) or "range" (the groups RANGE_START..RANGE_END touches, on demand). The privacy, secret,
-# credential, data-file, writing and Markdown lint gates run in every scope and in every part, also when no group is selected.
+# credential, data-file, writing and Markdown lint gates run in every scope, also when no group is selected. A local run has them in every part.
+# CI_GATES_PART=core_static (hosted CI only) leaves them to the job of that part, so a hosted run runs them once. A local run refuses the setting.
 # CI_LIST_ONLY=1 prints the plan and runs nothing. CI_ADMISSION_ONLY=1 runs the gates, checks that every worker has a limit, prints the workers and runs none. Each worker (a group, a gold unit, a feature shard, a hook partition, an acquisition shard, a policy shard or a combining step) runs in its own
 # session and has a deadline: the timeout of the hosted job that runs the same work, or a longer one for a worker that also runs the work of other hosted jobs (worker_limits in config/quality/ci_groups.json), or CI_WORKER_LIMIT_SECONDS for every
 # worker. A worker is overdue only when the whole seconds since its start exceed its limit, so it is never stopped before its limit. At the deadline the dispatcher stops every member
@@ -76,9 +77,18 @@ case "$scope" in
   full | staged | range) ;;
   *) printf 'CI_SCOPE must be full, staged or range, not %s\n' "$scope" >&2; exit 2 ;;
 esac
-# The option is for this run alone: a gate or a worker that starts another dispatcher must not pass it on.
+# The options are for this run alone: a gate or a worker that starts another dispatcher must not pass them on.
 resume_folder="${CI_RESUME:-}"
 unset CI_RESUME
+gates_part="${CI_GATES_PART:-}"
+unset CI_GATES_PART
+if [[ -n "$gates_part" && "${GITHUB_ACTIONS:-false}" != "true" ]]; then
+  printf 'CI_GATES_PART is for hosted CI: every local run runs the gates.\n' >&2
+  exit 2
+elif [[ -n "$gates_part" && "$gates_part" != "core_static" ]]; then
+  printf 'CI_GATES_PART must be core_static, the part whose hosted job runs the gates, not %s\n' "$gates_part" >&2
+  exit 2
+fi
 if [[ -n "$resume_folder" ]]; then
   if [[ "${GITHUB_ACTIONS:-false}" == "true" ]]; then
     printf 'CI_RESUME is for local runs: hosted CI runs every worker.\n' >&2
@@ -298,9 +308,14 @@ settle_records() {
 finish() {
   # A stop that is not confirmed fails the run, also when everything else passed.
   stop_workers || ci_finished=0
-  if [[ -s "$scratch/main.timing" ]]; then
-    timing_table "${timing_files[@]}" >>"$summary"
-  fi
+  # A part that leaves the gates to another job has rows in the workers' files only.
+  local file
+  for file in "${timing_files[@]}"; do
+    if [[ -s "$file" ]]; then
+      timing_table "${timing_files[@]}" >>"$summary"
+      break
+    fi
+  done
   settle_records
   if [[ -n "$run_identity" ]]; then
     local result=failed
@@ -400,19 +415,23 @@ if ((owns_folder)); then
   fi
 fi
 started=$SECONDS
-timed "gates: secret scan" "$python_bin" -m scripts.quality.scan_secrets
-# The local dataset folders moved into data/datasets/; an old folder that appears again would split the data (failure mode 227).
-timed "gates: moved dataset folders" "$python_bin" -c 'import json, pathlib, sys; old = [p for p in json.load(open("config/data_paths.json"))["moved"] if pathlib.Path(p).exists()]; sys.exit("old dataset folders exist again: " + ", ".join(old) if old else 0)'
-# Repository checks over every file Git tracks or would track; the same checks run as pre-commit hooks.
-timed "gates: lint settings" "$python_bin" -m scripts.quality.repo_checks lint-settings
-timed "gates: env example" "$python_bin" -m scripts.quality.repo_checks env-example
-timed "gates: privacy scan" "$python_bin" -m scripts.quality.repo_checks privacy-scan
-timed "gates: writing check" "$python_bin" -m scripts.quality.repo_checks writing-check --block dash --block semicolon --block slash
-timed "gates: credential files" credential_files
-timed "gates: data files" data_files
-timed "gates: markdown lint" markdown_lint
-timed "gates: fast source checks" "$python_bin" -m scripts.quality.lint_sources fast
-record gates $((SECONDS - started))
+if [[ -n "$gates_part" && "$part" != "$gates_part" && "$part" != "gates" ]]; then
+  printf 'The gates run in the part %s of this hosted run, not in the part %s.\n' "$gates_part" "$part"
+else
+  timed "gates: secret scan" "$python_bin" -m scripts.quality.scan_secrets
+  # The local dataset folders moved into data/datasets/; an old folder that appears again would split the data (failure mode 227).
+  timed "gates: moved dataset folders" "$python_bin" -c 'import json, pathlib, sys; old = [p for p in json.load(open("config/data_paths.json"))["moved"] if pathlib.Path(p).exists()]; sys.exit("old dataset folders exist again: " + ", ".join(old) if old else 0)'
+  # Repository checks over every file Git tracks or would track; the same checks run as pre-commit hooks.
+  timed "gates: lint settings" "$python_bin" -m scripts.quality.repo_checks lint-settings
+  timed "gates: env example" "$python_bin" -m scripts.quality.repo_checks env-example
+  timed "gates: privacy scan" "$python_bin" -m scripts.quality.repo_checks privacy-scan
+  timed "gates: writing check" "$python_bin" -m scripts.quality.repo_checks writing-check --block dash --block semicolon --block slash
+  timed "gates: credential files" credential_files
+  timed "gates: data files" data_files
+  timed "gates: markdown lint" markdown_lint
+  timed "gates: fast source checks" "$python_bin" -m scripts.quality.lint_sources fast
+  record gates $((SECONDS - started))
+fi
 
 if [[ "$part" == "gates" ]]; then
   printf '\nThe gates part passed.\n'
