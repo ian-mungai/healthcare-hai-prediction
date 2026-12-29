@@ -5,20 +5,20 @@ delivered owner blocks, which call ``scripts.infrastructure.alert_email``. Each 
 JSON file (``STAND_IN_STATE``): the subscriptions that AWS holds per topic, the resources of the alerts root state and the log of every call. A pending
 subscription shows ``PendingConfirmation`` in a listing, as SNS does. The project user holds every action on the alert topics, so nothing is refused.
 
-A case can make one read return something else, as AWS or Terraform do: ``fail_list`` (every listing exits 255), ``list_raw`` (the listing prints that
-text), ``fail_state_list`` (``terraform state list`` exits 1, also for the two states that look empty, with a message that is not the no-state one),
-``fail_state_pull`` (``terraform state pull`` exits 1), ``pull_raw`` (it prints that text), ``remote_state`` (the state lives in a remote backend: it
-is read with no local file), ``missing_remote_object`` (the backend holds no state object: ``state pull`` prints the empty state that Terraform makes
-up, serial 0 with no lineage, and ``state list`` exits 1), ``zero_resource_state`` (a persisted state with no resources: ``state pull`` prints a state
-with a lineage and ``state list`` prints nothing and exits 0), ``unlineaged_state`` (the same, but ``state pull`` prints serial 0 and no lineage, as
-``terraform state push`` can write it, which looks like the made up empty state), ``state_extra`` (``state list`` also lists that resource),
-``show_raw`` (``terraform show -json`` prints that text), ``plan_extra`` (the saved plan also changes that address), ``alerts_output`` and
-``budget_output`` (the platform and IAM topic outputs print that text), ``policy_steps`` (the SNS policy plan prints those step lines too), ``digest``
-(it replaces the plan digest) and ``wrapper_fail`` (the wrapper prints that text to standard error and exits 1). The saved plan reads as Terraform
-prints it: ``plan_document`` builds the envelope of ``terraform show -json``, with the metadata and the plan structure of a supported plan and, when
-it has changes, ``resource_changes``. The alerts root has a state file (``infra/alerts/terraform.tfstate``) once an import or an apply created
-something. Without a state (no file, an empty file and no remote state) ``state pull`` prints nothing and exits 0 and ``state list`` exits 1, as
-Terraform does.
+A case can make one read return something else, as AWS or Terraform do: ``fail_list`` (every listing exits 255), ``list_raw`` (the listing prints that text),
+``fail_state_list`` (``terraform state list`` exits 1, also for the two states that look empty, with a message that is not the no-state one),
+``fail_state_pull`` (``terraform state pull`` exits 1), ``pull_raw`` (it prints that text), ``remote_state`` (the state lives in a remote backend: it is read
+with no local file), ``missing_remote_object`` (the backend holds no state object: ``state pull`` prints the empty state that Terraform makes up, serial 0
+with no lineage, and ``state list`` exits 1), ``zero_resource_state`` (a persisted state with no resources: ``state pull`` prints a state with a lineage and
+``state list`` prints nothing and exits 0), ``unlineaged_state`` (the same, but ``state pull`` prints serial 0 and no lineage, as ``terraform state push`` can
+write it, which looks like the made up empty state), ``state_extra`` (``state list`` also lists that resource), ``show_raw`` (``terraform show -json`` prints
+that text), ``plan_extra`` (the saved plan also changes that address), ``alerts_output`` and ``budget_output`` (the platform and IAM topic outputs print that
+text), ``run_alert_email`` (mail about failed runs is on in the alerts root, which is off without it; the output of the root follows it at the next apply, as
+Terraform's does), ``subscribed_output`` (the output of the alerts root prints that text), ``policy_steps`` (the SNS policy plan prints those step lines too),
+``digest`` (it replaces the plan digest) and ``wrapper_fail`` (the wrapper prints that text to standard error and exits 1). The saved plan reads as Terraform
+prints it: ``plan_document`` builds the envelope of ``terraform show -json``, with the metadata and the plan structure of a supported plan and, when it has
+changes, ``resource_changes``. The alerts root has a state file (``infra/alerts/terraform.tfstate``) once an import or an apply created something. Without a
+state (no file, an empty file and no remote state) ``state pull`` prints nothing and exits 0 and ``state list`` exits 1, as Terraform does.
 """
 
 from __future__ import annotations
@@ -118,6 +118,7 @@ def show(path: str, state: dict[str, Any]) -> int:
     plan = json.loads(Path(path).read_text())
     actions = ["delete"] if plan.get("destroy") else ["create"]
     changes = [{"address": address, "change": {"actions": actions}} for address in plan.get("planned", [])]
+    changes += [{"address": address, "change": {"actions": ["delete"]}} for address in plan.get("removed", [])]
     changes.append({"address": "aws_sns_topic.alerts", "change": {"actions": ["no-op"]}})
     if state.get("plan_extra"):
         changes.append({"address": state["plan_extra"], "change": {"actions": actions}})
@@ -145,6 +146,11 @@ def terraform(arguments: list[str], state: dict[str, Any]) -> int:
         return show(rest[2], state)
     if directory != "infra/alerts":
         return fail(f"the stand-in terraform does not know {directory} {rest}", 1)
+    if rest == ["output", "-json", "subscribed_topic_arns"]:
+        names = {ALERTS_ADDRESS: "alerts", BUDGET_ADDRESS: "budget"}
+        found = {names[address]: TOPICS[address] for address in state.get("applied", declared(state))}
+        sys.stdout.write(json.dumps(found) if state.get("subscribed_output") is None else state["subscribed_output"])
+        return 0
     if rest[:1] == ["init"]:
         sys.stdout.write("Terraform has been successfully initialized!\n")
         return 0
@@ -179,6 +185,11 @@ def terraform(arguments: list[str], state: dict[str, Any]) -> int:
     return fail(f"the stand-in terraform does not know {rest}", 1)
 
 
+def declared(state: dict[str, Any]) -> list[str]:
+    """The subscriptions that the alerts root declares: the budget topic always, the alerts topic when mail about failed runs is on."""
+    return [address for address in TOPICS if address == BUDGET_ADDRESS or state.get("run_alert_email")]
+
+
 def wrapper(arguments: list[str], state: dict[str, Any]) -> int:
     if state.get("wrapper_fail"):
         return fail(state["wrapper_fail"], 1)
@@ -196,18 +207,21 @@ def wrapper(arguments: list[str], state: dict[str, Any]) -> int:
     if stack != "alerts":
         return fail(f"the stand-in wrapper does not know {stack}", 1)
     if action == "plan":
-        planned = [address for address in TOPICS if (address in state["tf"]) == destroy]
-        path.write_text(json.dumps({"stack": stack, "destroy": destroy, "planned": planned}))
-        for address in planned:
-            sys.stdout.write(f"  # {address} will be {'destroyed' if destroy else 'created'}\n  topic_arn = {TOPICS[address]}\n")
+        planned = [address for address in (TOPICS if destroy else declared(state)) if (address in state["tf"]) == destroy]
+        removed = [] if destroy else [address for address in TOPICS if address in state["tf"] and address not in declared(state)]
+        path.write_text(
+            json.dumps({"stack": stack, "destroy": destroy, "planned": planned, "removed": removed, "declared": [] if destroy else declared(state)})
+        )
+        for address in (*planned, *removed):
+            sys.stdout.write(f"  # {address} will be {'destroyed' if destroy or address in removed else 'created'}\n  topic_arn = {TOPICS[address]}\n")
         sys.stdout.write(f"Plan: {len(planned)} to {'destroy' if destroy else 'add'}.\n")
         return 0
     if not path.is_file():
         return fail("no saved plan", 1)
     plan = json.loads(path.read_text())
-    for address in plan["planned"]:
+    for address in (*plan["planned"], *plan["removed"]):
         topic = TOPICS[address]
-        if plan["destroy"]:
+        if plan["destroy"] or address in plan["removed"]:
             state["tf"].remove(address)
             state["aws"][topic] = [row for row in state["aws"].get(topic, []) if row["arn"] != state["tf_arn"].get(address)]
         else:
@@ -215,6 +229,7 @@ def wrapper(arguments: list[str], state: dict[str, Any]) -> int:
             state["aws"].setdefault(topic, []).append({"arn": arn, "endpoint": state["address"], "status": "pending"})
             state["tf"].append(address)
             state["tf_arn"][address] = arn
+    state["applied"] = plan["declared"]
     save(state)
     touch_state()
     sys.stdout.write("Apply complete.\n")

@@ -1,5 +1,5 @@
-# The alert address root. Bootstrap applies it with the project profile after the platform stack: it subscribes the one address from .env to every alert topic
-# the project creates, so the owner sees run failures and cost alerts from the first run. It is a root of its own because a subscription holds the address:
+# The alert address root. Bootstrap applies it with the project profile after the platform stack: it subscribes the one address from .env to the budget alerts
+# topic and, when run_alert_email is on, to the alerts topic of failed runs. It is a root of its own because a subscription holds the address:
 # the GitHub plan role never reads it (sns:GetSubscriptionAttributes stays forbidden for CI), so no pull request plan may refresh this state. The root is
 # in no CI workflow and not in the plan role's stack list.
 provider "aws" {
@@ -24,12 +24,13 @@ locals {
   budget_topic_arn = "arn:aws:sns:${var.aws_region}:${var.expected_account_id}:${var.project_name}_budget_alerts_${var.environment}"
 
   # Whether an address is set is not a secret, the address is. An unset or empty address leaves every topic without a subscriber.
-  subscribe = nonsensitive(var.alert_email != "")
-  topics    = local.subscribe ? { alerts = var.alerts_topic_arn, budget = local.budget_topic_arn } : {}
+  subscribe  = nonsensitive(var.alert_email != "")
+  run_alerts = var.run_alert_email ? { alerts = var.alerts_topic_arn } : {}
+  topics     = local.subscribe ? merge(local.run_alerts, { budget = local.budget_topic_arn }) : {}
 }
 
 # Each subscription stays pending until the owner clicks the confirmation link in the email that AWS sends for it; Terraform cannot confirm it. The project user holds
-# sns:* on both topics and their subscriptions, so the same project profile creates the two subscriptions at bootstrap and destroys them at teardown.
+# sns:* on both topics and their subscriptions, so the same project profile creates the subscriptions at bootstrap and destroys them at teardown.
 resource "aws_sns_topic_subscription" "email" {
   for_each = local.topics
 

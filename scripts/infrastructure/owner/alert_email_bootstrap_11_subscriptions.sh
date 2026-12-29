@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Alert email at bootstrap, step 11 of 11: Check that both subscriptions are confirmed (project profile).
+# Alert email at bootstrap, step 11 of 11: Check that every subscription of the alerts root is confirmed (project profile).
 # Nothing in this step has run against AWS. Run it from any folder of the main checkout. It runs one call of the helper scripts.infrastructure.alert_email,
 # which reads .env and the Terraform outputs, checks every result, stops at the first failed or unexpected read or argument and prints status words only
 # (<subject>: <status>). Exit code 0 means the step is done, 1 means it stopped and 3 means a subscription is still pending. The identity and exit status of

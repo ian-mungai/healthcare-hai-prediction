@@ -42,7 +42,7 @@ The install script builds every environment with one Python 3.13 interpreter, th
    | `PROJECT_NAME` | The project name |
    | `ENVIRONMENT` | The environment name (`dev`) |
    | `S3_BUCKET` | The project data bucket |
-   | `ALERT_EMAIL` | Optional. One address for every project alert topic (failed runs and cost alerts). Empty creates no subscription |
+   | `ALERT_EMAIL` | Optional. One address for the cost alerts. Empty creates no subscription. For a mail about each failed run too, set the default of `run_alert_email` in `infra/alerts/variables.tf` to `true` |
    | `DHI_USERNAME` | Optional until an image build. The Docker ID that signs in to `dhi.io` for the hardened base images. No password, but it names a person, so keep it out of public text. The bootstrap step `scripts.infrastructure.external_secrets` asks for it |
    | `DHI_TOKEN_SECRET_NAME`, `BLS_SECRET_NAME`, `CENSUS_SECRET_NAME`, `HUD_SECRET_NAME`, `JEV_SECRET_NAME` | Optional. The Secrets Manager names of the five shared secrets: the Docker read token and the application programming interface (API) keys of the Bureau of Labor Statistics (BLS), the Census Bureau, the U.S. Department of Housing and Urban Development (HUD) and Jev. Empty keeps the committed default name. Names only, never a value |
 

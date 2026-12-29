@@ -62,7 +62,7 @@ variable "alerts_topic_arn" {
 }
 
 variable "alert_email" {
-  description = "The one address bootstrap subscribes to every alert topic, supplied from .env. Empty creates no subscription. The address is not a secret value but it names a person, so the input is sensitive and stays out of plan output."
+  description = "The one address bootstrap subscribes to the alert topics, supplied from .env. Empty creates no subscription. The address is not a secret value but it names a person, so the input is sensitive and stays out of plan output."
   type        = string
   default     = ""
   nullable    = false
@@ -72,4 +72,11 @@ variable "alert_email" {
     condition     = var.alert_email == "" || (length(var.alert_email) <= 254 && can(regex("^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)+$", var.alert_email)))
     error_message = "Set ALERT_EMAIL to empty or one plain address such as name@example.org, without a display name, spaces, a list or a scheme."
   }
+}
+
+variable "run_alert_email" {
+  description = "Whether the alert address also gets a mail about each failed run. Set it here, by its default: the wrapper refuses a saved plan made with a value that differs from the default in that plan. Off, those alerts reach the alerts topic only, and the address gets the budget alerts."
+  type        = bool
+  default     = false
+  nullable    = false
 }

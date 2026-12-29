@@ -191,6 +191,7 @@ def prepare_alerts_stack(work: Path, alerts_topic_arn: str, alert_email: str = "
         "expected_account_id": ACCOUNT,
         "alerts_topic_arn": alerts_topic_arn,
         "alert_email": alert_email,
+        "run_alert_email": True,
     }
     (stack / "inputs.auto.tfvars.json").write_text(json.dumps(values, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     code, text = run_terraform(init_arguments(stack, plugin_directory_for(ALERTS_STACK)), stack)

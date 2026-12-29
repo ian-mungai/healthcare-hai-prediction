@@ -1,8 +1,8 @@
 """The owner commands of the alert email, one subcommand per owner block.
 
-The project user subscribes the address in ``.env`` to every alert topic that the project's Terraform creates (the platform alerts topic and the IAM stack's
-budget alerts topic) from the alerts root, ``infra/alerts``. The owner clicks the confirmation link in each email. Teardown destroys the subscriptions with the
-same project profile. Run it from the repository root: ``.venv/bin/python -m scripts.infrastructure.alert_email <command>``.
+The project user subscribes the address in ``.env`` from the alerts root, ``infra/alerts``: to the IAM stack's budget alerts topic and, when the root's
+``run_alert_email`` is on, to the platform alerts topic of failed runs. The owner clicks the confirmation link in each email. Teardown destroys the
+subscriptions with the same project profile. Run it from the repository root: ``.venv/bin/python -m scripts.infrastructure.alert_email <command>``.
 
 Every read is strict and typed. A command that fails, prints something the parser does not expect or returns a value of the wrong type stops with a status
 word and exit code 1, and no later step runs. The only text a command prints is ``<subject>: <status>`` from two closed vocabularies (``Subject`` and
@@ -88,6 +88,7 @@ class Subject(StrEnum):
 class Status(StrEnum):
     READY = "ready"
     PLANNED = "planned"
+    REMOVAL = "removal planned"
     APPLIED = "applied"
     DESTROYED = "destroyed"
     SAVED = "saved"
@@ -211,6 +212,17 @@ def topics(config: Settings) -> None:
         raise Stop(Subject.TOPICS, Status.UNEXPECTED)
 
 
+def subscribed_topics(config: Settings) -> set[str]:
+    """The topics that the applied alerts root reports as subscribed, by name: the budget topic, and the alerts topic when mail about failed runs is on. Any
+    other report stops the step."""
+    budget = {"budget": config.budget_topic}
+    allowed = (budget, {"alerts": config.alerts_topic, **budget})
+    reported = read_json(Subject.ALERTS, run(Subject.ALERTS, "terraform", ["-chdir=infra/alerts", "output", "-json", "subscribed_topic_arns"]))
+    if reported not in allowed:
+        raise Stop(Subject.ALERTS, Status.UNEXPECTED)
+    return set(reported)
+
+
 def subscription_status(config: Settings, subject: Subject, topic: str) -> Status:
     """The state of the address on one topic from the project profile's own listing: none, pending or confirmed. Any other shape stops the step."""
     listing = read_json(
@@ -303,13 +315,15 @@ def read_plan(stack: str, plan: Path, subject: Subject) -> dict[str, tuple[str, 
 
 
 def check_plan(stack: str, destroy: bool, changes: dict[str, tuple[str, ...]], subject: Subject) -> None:
-    """The alerts plan creates only the two subscriptions, or destroys exactly the subscriptions in the state. The platform plan deletes nothing."""
+    """An alerts plan creates only subscriptions of the two topics and removes at most the one to failed runs, which goes when ``run_alert_email`` is turned
+    off. A destroy plan holds exactly the subscriptions in the state. The platform plan deletes nothing."""
     if stack == "platform":
         if any("delete" in actions for actions in changes.values()):
             raise Stop(subject, Status.UNEXPECTED)
         return
-    action = ("delete",) if destroy else ("create",)
-    if not set(changes) <= {ALERTS_ADDRESS, BUDGET_ADDRESS} or any(actions != action for actions in changes.values()):
+    create, delete = ("create",), ("delete",)
+    allowed = {ALERTS_ADDRESS: (delete,), BUDGET_ADDRESS: (delete,)} if destroy else {ALERTS_ADDRESS: (create, delete), BUDGET_ADDRESS: (create,)}
+    if any(actions not in allowed.get(address, ()) for address, actions in changes.items()):
         raise Stop(subject, Status.UNEXPECTED)
     if destroy and set(changes) != (state_addresses() or set()):
         raise Stop(subject, Status.UNEXPECTED)
@@ -417,7 +431,7 @@ def command_plan(arguments: argparse.Namespace) -> int:
     if stack == "alerts":
         for address, topic in ((ALERTS_ADDRESS, Subject.ALERTS_TOPIC), (BUDGET_ADDRESS, Subject.BUDGET_TOPIC)):
             if address in changes:
-                say(topic, Status.PLANNED)
+                say(topic, Status.REMOVAL if changes[address] == ("delete",) and not destroy else Status.PLANNED)
     say(subject, Status.PLANNED if changes else Status.NOTHING_TO_DO)
     return 0
 
@@ -448,20 +462,18 @@ def command_subscriptions(arguments: argparse.Namespace) -> int:
         say(Subject.ADDRESS, Status.EMPTY)
         return 0
     topics(config)
+    wanted = dict.fromkeys((Subject.ALERTS_TOPIC, Subject.BUDGET_TOPIC), Status.CONFIRMED if arguments.expect == "confirmed" else Status.NONE)
+    if arguments.expect == "confirmed" and "alerts" not in subscribed_topics(config):
+        wanted[Subject.ALERTS_TOPIC] = Status.NONE
     found = {
         Subject.ALERTS_TOPIC: subscription_status(config, Subject.ALERTS_TOPIC, config.alerts_topic),
         Subject.BUDGET_TOPIC: subscription_status(config, Subject.BUDGET_TOPIC, config.budget_topic),
     }
     for subject, status in found.items():
         say(subject, status)
-    states = set(found.values())
-    if arguments.expect == "any":
+    if arguments.expect == "any" or found == wanted:
         return 0
-    wanted = Status.CONFIRMED if arguments.expect == "confirmed" else Status.NONE
-    if states == {wanted}:
-        return 0
-    wrong = Status.NONE if wanted == Status.CONFIRMED else Status.CONFIRMED
-    return EXIT_STOPPED if wrong in states else EXIT_PENDING
+    return EXIT_PENDING if all(status in (wanted[subject], Status.PENDING) for subject, status in found.items()) else EXIT_STOPPED
 
 
 def command_state(arguments: argparse.Namespace) -> int:

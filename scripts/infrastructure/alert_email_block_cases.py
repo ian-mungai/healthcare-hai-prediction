@@ -282,9 +282,98 @@ def bootstrap_cases(section: str, sink: list[str], helper: str) -> tuple[dict[st
             scratch.set(**extra)
         return scratch
 
-    # The whole first bootstrap, block by block, from nothing in AWS to two confirmed subscriptions.
+    # The bootstrap with the committed default: the address gets the cost alerts, and failed runs reach their topic only.
     with tempfile.TemporaryDirectory(prefix="alert_run_") as folder:
         scratch = scratch_for(folder)
+        code, output, called = scratch.run(plan_alerts)
+        calls += called
+        case(
+            "with mail about failed runs off a first plan holds the budget subscription only",
+            code == 0 and output == "budget topic: planned\nalerts: planned\n",
+        )
+        code, output, called = scratch.run(apply_alerts)
+        calls += called
+        case("with mail about failed runs off the apply creates one subscription", code == 0 and scratch.read()["tf"] == [world.BUDGET_ADDRESS])
+        code, output, called = scratch.run(verify)
+        calls += called
+        case("a pending budget subscription alone gives exit code 3", code == 3 and output == "alerts topic: none\nbudget topic: pending\n")
+        scratch.confirm_all()
+        code, output, called = scratch.run(verify)
+        calls += called
+        case("a confirmed budget subscription alone passes the verification", code == 0 and output == "alerts topic: none\nbudget topic: confirmed\n")
+        for left, expected_code in (("pending", 3), ("confirmed", 1)):
+            scratch.read()["aws"].pop(world.ALERTS_TOPIC, None)
+            scratch.write()
+            scratch.subscribe(world.ALERTS_TOPIC, left, "4")
+            code, output, called = scratch.run(verify)
+            calls += called
+            case(
+                f"a {left} subscription to failed runs that the root does not declare gives exit code {expected_code}",
+                code == expected_code and output == f"alerts topic: {left}\nbudget topic: confirmed\n",
+            )
+
+    # The owner turns mail about failed runs off again: the plan removes that subscription, keeps the cost alerts and passes the verification.
+    with tempfile.TemporaryDirectory(prefix="alert_run_") as folder:
+        scratch = scratch_for(folder, run_alert_email=True)
+        for block in (plan_alerts, apply_alerts):
+            calls += scratch.run(block)[2]
+        scratch.confirm_all()
+        scratch.set(run_alert_email=False)
+        code, output, called = scratch.run(verify)
+        calls += called
+        case(
+            "the verification still expects both subscriptions until the removal is applied",
+            code == 0 and output == "alerts topic: confirmed\nbudget topic: confirmed\n",
+        )
+        code, output, called = scratch.run(plan_alerts)
+        calls += called
+        case("the switch from on to off plans one removal", code == 0 and output == "alerts topic: removal planned\nalerts: planned\n")
+        code, output, called = scratch.run(apply_alerts)
+        calls += called
+        case(
+            "the switch from on to off removes the subscription to failed runs and keeps the cost alerts",
+            code == 0 and output == "alerts: applied\n" and scratch.read()["tf"] == [world.BUDGET_ADDRESS],
+        )
+        code, output, called = scratch.run(verify)
+        calls += called
+        case("the verification passes after the switch from on to off", code == 0 and output == "alerts topic: none\nbudget topic: confirmed\n")
+        code, output, called = scratch.run(plan_alerts)
+        calls += called
+        case("a second plan after the switch from on to off has nothing to do", code == 0 and output == "alerts: nothing to do\n")
+
+    # The switch changes between the saved plan and its apply: the apply follows the plan that the owner saw, and so does the verification.
+    with tempfile.TemporaryDirectory(prefix="alert_run_") as folder:
+        scratch = scratch_for(folder)
+        calls += scratch.run(plan_alerts)[2]
+        scratch.set(run_alert_email=True)
+        calls += scratch.run(apply_alerts)[2]
+        scratch.confirm_all()
+        code, output, called = scratch.run(verify)
+        calls += called
+        case("the verification follows the applied plan, not a later switch", code == 0 and output == "alerts topic: none\nbudget topic: confirmed\n")
+
+    # The verification expects what the alerts root reports as subscribed. A report of another shape or another topic stops it before any AWS call.
+    for label, raw in (
+        ("an empty report", ""),
+        ("a report that is a list", "[]"),
+        ("a report without the budget topic", "{}"),
+        ("a report of the alerts topic alone", json.dumps({"alerts": world.ALERTS_TOPIC})),
+        ("a report with the two topics exchanged", json.dumps({"alerts": world.BUDGET_TOPIC, "budget": world.ALERTS_TOPIC})),
+        ("a report with a third topic", json.dumps({"budget": world.BUDGET_TOPIC, "other": world.ALERTS_TOPIC})),
+        ("a report with another alerts topic", json.dumps({"alerts": world.BUDGET_TOPIC, "budget": world.BUDGET_TOPIC})),
+    ):
+        with tempfile.TemporaryDirectory(prefix="alert_run_") as folder:
+            scratch = scratch_for(folder, subscribed_output=raw)
+            code, output, called = scratch.run(verify)
+            calls += called
+            case(
+                f"{label} of the alerts root stops the verification with a status word",
+                code == 1 and output == "alerts: unexpected\n" and not first_call(called, "aws "),
+            )
+
+    # The whole first bootstrap with mail about failed runs on, block by block, from nothing in AWS to two confirmed subscriptions.
+    with tempfile.TemporaryDirectory(prefix="alert_run_") as folder:
+        scratch = scratch_for(folder, run_alert_email=True)
         code, output, called = scratch.run(policy_apply)
         calls += called
         case(
@@ -580,6 +669,15 @@ def bootstrap_cases(section: str, sink: list[str], helper: str) -> tuple[dict[st
         ("a plan that names one address twice with no change", {"show_raw": json.dumps(world.plan_document(duplicate_changes(["no-op"], ["no-op"])))}),
         ("a plan that changes an unexpected resource", {"plan_extra": 'aws_sns_topic_subscription.email["reviewer@example.org"]'}),
         ("a plan that changes another resource type", {"plan_extra": "aws_sns_topic.audit"}),
+        *(
+            (label, {"show_raw": json.dumps(world.plan_document([{"address": address, "change": {"actions": actions}}]))})
+            for label, address, actions in (
+                ("a plan that removes the budget subscription", world.BUDGET_ADDRESS, ["delete"]),
+                ("a plan that replaces the budget subscription", world.BUDGET_ADDRESS, ["delete", "create"]),
+                ("a plan that replaces the subscription to failed runs", world.ALERTS_ADDRESS, ["delete", "create"]),
+                ("a plan that updates the subscription to failed runs", world.ALERTS_ADDRESS, ["update"]),
+            )
+        ),
     ):
         with tempfile.TemporaryDirectory(prefix="alert_run_") as folder:
             scratch = scratch_for(folder, **extra)
@@ -926,6 +1024,23 @@ MUTANTS = (
         "    if not set(listed) <= {ALERTS_ADDRESS, BUDGET_ADDRESS} or",
         "    if False and not set(listed) <= {ALERTS_ADDRESS, BUDGET_ADDRESS} or",
     ),
+    (
+        "the verification expects both subscriptions whatever the alerts root declares",
+        "        wanted[Subject.ALERTS_TOPIC] = Status.NONE\n",
+        "        pass\n",
+    ),
+    (
+        "an ordinary plan may remove the budget subscription",
+        "BUDGET_ADDRESS: (create,)}",
+        "BUDGET_ADDRESS: (create, delete)}",
+    ),
+    (
+        "an ordinary plan may not remove the subscription to failed runs",
+        "ALERTS_ADDRESS: (create, delete)",
+        "ALERTS_ADDRESS: (create,)",
+    ),
+    ("a removal reads as an addition", "Status.REMOVAL if", "Status.PLANNED if"),
+    ("the topics that the alerts root reports are not compared", "    if reported not in allowed:\n", "    if False:\n"),
     ("the digest is masked before it is stored", "DIGEST_FILE.write_text(digests[0] + ", "DIGEST_FILE.write_text(MASK.sub('************', digests[0]) + "),
     (
         "the plan is not checked before it is applied",

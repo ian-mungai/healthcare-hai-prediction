@@ -4,7 +4,9 @@
 # which reads .env and the Terraform outputs, checks every result, stops at the first failed or unexpected read or argument and prints status words only
 # (<subject>: <status>). Exit code 0 means the step is done, 1 means it stopped and 3 means a subscription is still pending. The identity and exit status of
 # every command (never their output) go to the ignored file plans/alert_email/last_run.log.
-# The plan must add one aws_sns_topic_subscription.email for the alerts topic and one for the budget alerts topic and nothing else. The helper stops on any other change and on any delete or replace.
+# The first plan adds one aws_sns_topic_subscription.email for the budget alerts topic and, when run_alert_email in infra/alerts/variables.tf is on, one for the
+# alerts topic of failed runs. After run_alert_email is turned off, the plan removes the one for the alerts topic ("removal planned"). The helper stops on any
+# other change, on any replace and on a removal of the budget subscription.
 set -euo pipefail
 trap 'echo "step: stopped"' ERR
 cd "$(dirname "$0")/../../.."
