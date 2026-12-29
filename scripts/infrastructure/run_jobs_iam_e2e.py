@@ -183,6 +183,7 @@ def main() -> int:
         REPO / "infra/iam/job_outputs.tf",
         REPO / "infra/iam/tests/job_writer_layers.tftest.hcl",
         REPO / "config/lakehouse/bronze_tables.json",
+        REPO / "config/lakehouse/raw_read_collections.json",
         *(directory / f"{name}.json" for name in layer_writer_policy_cases.POLICIES),
     ]
     before = {str(path.relative_to(REPO)): hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None for path in paths}

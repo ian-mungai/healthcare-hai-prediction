@@ -46,6 +46,6 @@
   "publisher_secret_arns_enabled": true,
   "restore_after_teardown_prepared": true,
   "serve_prepared": true,
-  "source_raw_root_enabled": false,
+  "source_raw_root_enabled": true,
   "training_prepared": true
 }

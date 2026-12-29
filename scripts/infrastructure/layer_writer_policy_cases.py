@@ -9,7 +9,16 @@ from pathlib import Path
 from string import Template
 from typing import Any
 
-from scripts.infrastructure.bronze_policy_cases import INLINE_QUOTA, INVENTORY_COLLECTIONS, KEY_PARAMETER, MANAGED_QUOTA, MARGIN, other_version
+from scripts.infrastructure.bronze_policy_cases import (
+    INLINE_QUOTA,
+    INVENTORY_COLLECTIONS,
+    KEY_PARAMETER,
+    MANAGED_QUOTA,
+    MARGIN,
+    RAW_READ_COLLECTIONS,
+    other_version,
+    source_arn,
+)
 from scripts.infrastructure.bronze_policy_cases import LARGEST_BUCKET as LARGEST_BUCKET_NAME
 from scripts.infrastructure.job_writer_policy_cases import BUCKET, OTHER_BUCKET, PARAMETER, PRODUCTION, TEST_NAMESPACES, WRITER_ACTIONS, Case
 from scripts.infrastructure.policy_evaluator import Request, decide, merged_context
@@ -102,7 +111,8 @@ def cases(collections: tuple[str, ...], raw: bool) -> list[Case]:
                 source_allowed = layer == "bronze" and collection in collections and root_enabled
                 for suffix in ("data/input.csv", "manifests/collection.json"):
                     resource = f"{BUCKET}/{root}{collection}/{suffix}"
-                    add(f"{layer} source version {root}{collection} {suffix}", layer, "s3:GetObjectVersion", resource, source_allowed)
+                    read_allowed = source_allowed and (root == "" or suffix.startswith("manifests/") or collection in RAW_READ_COLLECTIONS)
+                    add(f"{layer} source version {root}{collection} {suffix}", layer, "s3:GetObjectVersion", resource, read_allowed)
                     for action in (*WRITER_ACTIONS, "s3:DeleteObjectVersion"):
                         add(f"{layer} source refusal {root}{collection} {suffix} {action}", layer, action, resource, False)
                 for prefix in (f"{root}{collection}/", f"{root}{collection}/manifests/"):
@@ -448,7 +458,7 @@ def render_documents(root: Path, base: dict[str, dict[str, Any]], bucket: str, c
         documents[f"storage_{layer}"] = load(directory / ("bronze_writer_storage.json" if layer == "bronze" else "job_writer_layer_storage.json"), values)
     for suffix, name in (("root", ""), ("raw", "raw/")):
         if name in roots:
-            arns = [f"{bucket}/{name}{collection}/*" for collection in collections] + [f"{bucket}/{name}{PAYLOADS}/*"]
+            arns = [source_arn(bucket, name, collection) for collection in collections] + [f"{bucket}/{name}{PAYLOADS}/*"]
             arns += [f"{bucket}/{name}{collection}/manifests/*" for collection in INVENTORY_COLLECTIONS]
             documents[f"{MANAGED_PREFIX}source_objects_{suffix}"] = load(
                 directory / "bronze_writer_source_objects.json", {"SOURCE_OBJECT_ARNS": json.dumps(arns)}

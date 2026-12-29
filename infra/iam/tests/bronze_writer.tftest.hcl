@@ -364,7 +364,7 @@ run "bronze_largest_valid_configuration_keeps_inline_policies_under_the_role_quo
     condition = (
       toset(jsondecode(aws_iam_policy.bronze_writer["source_objects_raw"].policy).Statement[0].Resource) == toset(concat([
         for collection in distinct([for table in jsondecode(file("../../config/lakehouse/bronze_tables.json")).tables : table.collection]) :
-        "arn:aws:s3:::${var.data_bucket_name}/raw/${collection}/*"
+        "arn:aws:s3:::${var.data_bucket_name}/raw/${collection}/${contains(jsondecode(file("../../config/lakehouse/raw_read_collections.json")), collection) ? "*" : "manifests/*"}"
         ], [
         "arn:aws:s3:::${var.data_bucket_name}/raw/bronze_objects/sha256/*",
         "arn:aws:s3:::${var.data_bucket_name}/raw/ingestion_units/*", "arn:aws:s3:::${var.data_bucket_name}/raw/ingestion_stale/*"
@@ -429,7 +429,7 @@ run "bronze_largest_valid_configuration_keeps_inline_policies_under_the_role_quo
         ["${collection}/*", "raw/${collection}/*"]
       ]), ["raw/ingestion_units/*", "raw/ingestion_stale/*", "bronze_objects/sha256/*", "raw/bronze_objects/sha256/*"]))
     )
-    error_message = "The raw policy must hold every mapped collection under raw, the root policy is exactly this document and holds none of them, and the list policy both roots."
+    error_message = "The raw policy must hold every collection that follows the ingestion records under raw and only the manifests of every other one, the root policy is exactly this document and holds none of them, and the list policy both roots."
   }
 }
 

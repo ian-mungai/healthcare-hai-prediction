@@ -443,10 +443,13 @@ run "source_roots_add_raw_for_the_bronze_writer_and_qualification_roles" {
       toset(concat(
         jsondecode(aws_iam_policy.bronze_writer["source_objects_root"].policy).Statement[0].Resource,
         jsondecode(aws_iam_policy.bronze_writer["source_objects_raw"].policy).Statement[0].Resource
-        )) == toset(concat(flatten([
-          for collection in distinct([for table in jsondecode(file("../../config/lakehouse/bronze_tables.json")).tables : table.collection]) :
-          ["arn:aws:s3:::example-data-bucket/${collection}/*", "arn:aws:s3:::example-data-bucket/raw/${collection}/*"]
-          ]), [
+        )) == toset(concat([
+          for collection in distinct([for table in jsondecode(file("../../config/lakehouse/bronze_tables.json")).tables : table.collection]) : "arn:aws:s3:::example-data-bucket/${collection}/*"
+          ], [
+          for collection in jsondecode(file("../../config/lakehouse/raw_read_collections.json")) : "arn:aws:s3:::example-data-bucket/raw/${collection}/*"
+          ], [
+          for collection in distinct([for table in jsondecode(file("../../config/lakehouse/bronze_tables.json")).tables : table.collection]) : "arn:aws:s3:::example-data-bucket/raw/${collection}/manifests/*" if !contains(jsondecode(file("../../config/lakehouse/raw_read_collections.json")), collection)
+          ], [
           "arn:aws:s3:::example-data-bucket/bronze_objects/sha256/*", "arn:aws:s3:::example-data-bucket/raw/bronze_objects/sha256/*",
           "arn:aws:s3:::example-data-bucket/raw/ingestion_units/*", "arn:aws:s3:::example-data-bucket/raw/ingestion_stale/*"
           ], flatten([
@@ -459,20 +462,43 @@ run "source_roots_add_raw_for_the_bronze_writer_and_qualification_roles" {
       ]), ["raw/ingestion_units/*", "raw/ingestion_stale/*", "bronze_objects/sha256/*", "raw/bronze_objects/sha256/*"])) &&
       jsondecode(aws_iam_policy.bronze_writer["source_objects_raw"].policy).Statement[0].Action == ["s3:GetObjectVersion"]
     )
-    error_message = "The bronze writer must read each mapped collection at the root and under raw, the two ingestion record folders under raw and only the manifests of the collections that left the table map, with version reads only, and list what the source_objects inventory lists."
+    error_message = "The bronze writer must read each mapped collection at the root, under raw each collection that follows the ingestion records and only the manifests of every other one, the two ingestion record folders under raw and only the manifests of the collections that left the table map, with version reads only, and list what the source_objects inventory lists."
+  }
+
+  assert {
+    condition = (
+      jsondecode(aws_iam_role_policy.job_writer_e2e_storage[0].policy).Statement[2].Resource == ["arn:aws:s3:::example-data-bucket/cms/hospitals/*"] &&
+      jsondecode(aws_iam_role_policy.job_writer_e2e_storage[0].policy).Statement[3].Condition.StringLike["s3:prefix"] == ["cms/hospitals/*"]
+    )
+    error_message = "A qualification collection that does not follow the ingestion records is read at the root only."
+  }
+}
+
+run "qualification_reads_raw_for_a_collection_that_follows_the_ingestion_records" {
+  command = plan
+
+  variables {
+    source_raw_root_enabled         = true
+    job_writer_e2e_prepared         = true
+    bronze_writer_prepared          = true
+    bronze_qualification_collection = "census/sahie"
+    bronze_live_locations = {
+      bronze            = "s3://example-data-bucket/lakehouse/bronze/"
+      bronze_dictionary = "s3://example-data-bucket/lakehouse/bronze_dictionary/"
+    }
   }
 
   assert {
     condition = (
       toset(jsondecode(aws_iam_role_policy.job_writer_e2e_storage[0].policy).Statement[2].Resource) == toset([
-        "arn:aws:s3:::example-data-bucket/cms/hospitals/*", "arn:aws:s3:::example-data-bucket/raw/cms/hospitals/*",
+        "arn:aws:s3:::example-data-bucket/census/sahie/*", "arn:aws:s3:::example-data-bucket/raw/census/sahie/*",
         "arn:aws:s3:::example-data-bucket/raw/ingestion_units/*", "arn:aws:s3:::example-data-bucket/raw/ingestion_stale/*"
       ]) &&
       toset(jsondecode(aws_iam_role_policy.job_writer_e2e_storage[0].policy).Statement[3].Condition.StringLike["s3:prefix"]) == toset([
-        "cms/hospitals/*", "raw/cms/hospitals/*", "raw/ingestion_units/*", "raw/ingestion_stale/*"
+        "census/sahie/*", "raw/census/sahie/*", "raw/ingestion_units/*", "raw/ingestion_stale/*"
       ])
     )
-    error_message = "The qualification role must read its one collection at the root and under raw."
+    error_message = "The qualification role must read a collection that follows the ingestion records at the root and under raw, with the two record folders."
   }
 }
 

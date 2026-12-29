@@ -25,6 +25,8 @@ PAYLOADS = "bronze_objects/sha256"
 RECORD_FOLDERS = ("raw/ingestion_units/", "raw/ingestion_stale/")
 # The collections whose tables all left the table map. Registry Q4: the source_objects inventory lists them and reads their manifests, and nothing else of them.
 INVENTORY_COLLECTIONS = ("ahrq/patient_safety_indicators", "cms/chronic_conditions", "hrsa/nursing_workforce", "nsi/retention_and_staffing")
+# Under raw/ the bronze role reads the files of these collections only; of every other mapped collection it reads the manifests.
+RAW_READ_COLLECTIONS = tuple(json.loads((ROOT / "config/lakehouse/raw_read_collections.json").read_text()))
 KEY_PARAMETER = "arn:aws:ssm:us-west-2:111111111111:parameter/healthcare_hai_prediction/pseudonym_key_v1"
 PROJECT = "healthcare_hai_prediction"
 PROJECT_TAG = {"aws:RequestTag/Project": (PROJECT,), "aws:TagKeys": ("Project",)}
@@ -51,6 +53,11 @@ def load(name: str, values: dict[str, str], defect: tuple[str, str, str] | None 
             raise ValueError(f"storage defect has no source match in {name}")
         text = text.replace(defect[1], defect[2])
     return dict(json.loads(Template(text).substitute(values)))
+
+
+def source_arn(bucket: str, root: str, collection: str) -> str:
+    """The object ARN pattern that Terraform grants for one mapped collection under one root."""
+    return f"{bucket}/{root}{collection}/{'*' if root == '' or collection in RAW_READ_COLLECTIONS else 'manifests/*'}"
 
 
 def render(
@@ -122,7 +129,7 @@ def render(
             defect,
         )
     for root in roots:
-        arns = [*(f"{bucket}/{root}{collection}/*" for collection in collections), f"{bucket}/{root}{PAYLOADS}/*"]
+        arns = [*(source_arn(bucket, root, collection) for collection in collections), f"{bucket}/{root}{PAYLOADS}/*"]
         arns += [f"{bucket}/{root}{collection}/manifests/*" for collection in INVENTORY_COLLECTIONS]
         arns += [f"{bucket}/{folder}*" for folder in RECORD_FOLDERS if root]
         documents[f"source_objects_{'raw' if root else 'root'}"] = load("bronze_writer_source_objects", {"SOURCE_OBJECT_ARNS": json.dumps(arns)}, defect)
@@ -175,7 +182,8 @@ def evaluate(documents: dict[str, dict[str, Any]], names: tuple[str, ...], colle
     for action in ("s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload", "s3:GetObject"):
         check(action, raw_payload, False)
     for collection in collections:
-        check("s3:GetObjectVersion", f"{BUCKET}/raw/{collection}/objects/source.csv", raw)
+        check("s3:GetObjectVersion", f"{BUCKET}/raw/{collection}/objects/source.csv", raw and collection in RAW_READ_COLLECTIONS)
+        check("s3:GetObjectVersion", f"{BUCKET}/raw/{collection}/manifests/capture/manifest.json", raw)
         check("s3:ListBucketVersions", BUCKET, raw, prefix=f"raw/{collection}/manifests/")
         for action in ("s3:PutObject", "s3:DeleteObject", "s3:GetObject"):
             check(action, f"{BUCKET}/raw/{collection}/objects/source.csv", False)

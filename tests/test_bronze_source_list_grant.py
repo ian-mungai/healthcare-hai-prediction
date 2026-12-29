@@ -2,9 +2,9 @@
 
 Live finding of Dec 5 2026 (run pipeline_c29bb5c3): the hook failed with "the source collection of a bronze table cannot be listed: AccessDenied from Glue".
 The refused call was an S3 ``ListObjectVersions`` for ``raw/california_hcai/hospital_utilization/manifests/``: the evidence listed both read roots, while the
-bronze writer's ``source_lists`` grant covers the ``raw/`` prefixes only with ``source_raw_root_enabled`` (off in ``config/aws/iam_preparation.json``),
-the switch that also sets ``HAI_READ_RAW_ROOT`` on the task. The fake bucket below refuses a listing like IAM does: ``s3:prefix`` must match one of the
-granted ``StringLike`` patterns, built the way ``infra/iam/bronze_writer.tf`` builds them."""
+bronze writer's ``source_lists`` grant covers the ``raw/`` prefixes only with ``source_raw_root_enabled`` (then off in
+``config/aws/iam_preparation.json``), the switch that also sets ``HAI_READ_RAW_ROOT`` on the task. The fake bucket below refuses a listing like IAM does:
+``s3:prefix`` must match one of the granted ``StringLike`` patterns, built the way ``infra/iam/bronze_writer.tf`` builds them."""
 
 from __future__ import annotations
 

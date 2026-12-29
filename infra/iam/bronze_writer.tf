@@ -8,6 +8,8 @@ locals {
   bronze_table_map    = jsondecode(file("${path.module}/../../config/lakehouse/bronze_tables.json"))
   bronze_collections  = sort(distinct([for table in local.bronze_table_map.tables : table.collection]))
   bronze_source_roots = var.source_raw_root_enabled ? ["", "raw/"] : [""]
+  # Under raw the loader reads the files of the collections that follow the ingestion records only (raw_read in scripts/lakehouse/bronze.py).
+  bronze_raw_read_collections = jsondecode(file("${path.module}/../../config/lakehouse/raw_read_collections.json"))
   # The source_objects inventory (scripts/lakehouse/source_objects.py) lists every captured version: the mapped collections, the collections whose tables all left
   # the table map and the content-addressed payloads. Of a collection that left the map it reads the manifests only, to link the versions it lists.
   bronze_leaving_map           = jsondecode(file("${path.module}/../../config/lakehouse/bronze_leaving_scope.json"))
@@ -94,7 +96,7 @@ locals {
       for root in local.bronze_source_roots : "source_objects_${root == "" ? "root" : "raw"}" => {
         description = "Read source object versions of each mapped collection and the content-addressed payloads, ${root == "" ? "at the bucket root" : "under raw"}."
         document = templatefile("${path.module}/owner_policies/bronze_writer_source_objects.json", {
-          SOURCE_OBJECT_ARNS = jsonencode(concat([for collection in local.bronze_collections : "${local.bronze_bucket_arn}/${root}${collection}/*"], ["${local.bronze_bucket_arn}/${root}bronze_objects/sha256/*"], [for collection in local.bronze_inventory_collections : "${local.bronze_bucket_arn}/${root}${collection}/manifests/*"], [for folder in local.bronze_record_folders : "${local.bronze_bucket_arn}/${folder}*" if root == "raw/"]))
+          SOURCE_OBJECT_ARNS = jsonencode(concat([for collection in local.bronze_collections : "${local.bronze_bucket_arn}/${root}${collection}/${root == "" || contains(local.bronze_raw_read_collections, collection) ? "*" : "manifests/*"}"], ["${local.bronze_bucket_arn}/${root}bronze_objects/sha256/*"], [for collection in local.bronze_inventory_collections : "${local.bronze_bucket_arn}/${root}${collection}/manifests/*"], [for folder in local.bronze_record_folders : "${local.bronze_bucket_arn}/${folder}*" if root == "raw/"]))
         })
       }
     }

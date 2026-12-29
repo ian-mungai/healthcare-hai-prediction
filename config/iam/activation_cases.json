@@ -302,13 +302,12 @@
       }
     },
     "reviewed_preparation": {
-      "about": "The flags of config/aws/iam_preparation.json at the time of this registry: every preparation on, job endpoints and the raw source root off, the reviewed qualification collection.",
+      "about": "The flags of config/aws/iam_preparation.json at the time of this registry: every preparation and the raw source root on, job endpoints off, the reviewed qualification collection.",
       "extends": "every_flag",
       "set": {
         "bronze_qualification_collection": "california_cdph/infection_prevention",
         "data_key_services": ["host_root", "budget_alerts"],
-        "job_endpoints_enabled": false,
-        "source_raw_root_enabled": false
+        "job_endpoints_enabled": false
       }
     },
     "training_off": {

@@ -1,14 +1,18 @@
 locals {
-  job_writer_e2e_namespaces = concat(["silver_e2e", "gold_e2e", "features_e2e", "silver_dictionary_e2e", "gold_dictionary_e2e"], local.bronze_test_namespaces)
-  job_writer_e2e_parameters = [var.aws_polaris_e2e_client_id_name, var.aws_polaris_e2e_client_secret_name]
+  # The qualification job reads under raw only when its collection follows the ingestion records.
+  job_writer_e2e_reads_raw      = contains(local.bronze_raw_read_collections, var.bronze_qualification_collection)
+  job_writer_e2e_source_roots   = local.job_writer_e2e_reads_raw ? local.bronze_source_roots : [""]
+  job_writer_e2e_record_folders = local.job_writer_e2e_reads_raw ? local.bronze_record_folders : []
+  job_writer_e2e_namespaces     = concat(["silver_e2e", "gold_e2e", "features_e2e", "silver_dictionary_e2e", "gold_dictionary_e2e"], local.bronze_test_namespaces)
+  job_writer_e2e_parameters     = [var.aws_polaris_e2e_client_id_name, var.aws_polaris_e2e_client_secret_name]
   job_writer_e2e_inputs = {
     BUCKET_ARN                = local.bronze_bucket_arn
     TEST_OBJECT_ARNS          = jsonencode([for name in local.job_writer_e2e_namespaces : "${local.bronze_bucket_arn}/lakehouse/${name}/*"])
     TEST_LIST_PREFIXES        = jsonencode([for name in local.job_writer_e2e_namespaces : "lakehouse/${name}/*"])
     BRONZE_TEST_OBJECT_ARNS   = jsonencode([for name in local.bronze_test_namespaces : "${local.bronze_bucket_arn}/lakehouse/${name}/*"])
     BRONZE_TEST_LIST_PREFIXES = jsonencode([for name in local.bronze_test_namespaces : "lakehouse/${name}/*"])
-    SOURCE_OBJECT_ARNS        = jsonencode(concat([for root in local.bronze_source_roots : "${local.bronze_bucket_arn}/${root}${var.bronze_qualification_collection}/*"], [for folder in local.bronze_record_folders : "${local.bronze_bucket_arn}/${folder}*"]))
-    SOURCE_LIST_PREFIXES      = jsonencode(concat([for root in local.bronze_source_roots : "${root}${var.bronze_qualification_collection}/*"], [for folder in local.bronze_record_folders : "${folder}*"]))
+    SOURCE_OBJECT_ARNS        = jsonencode(concat([for root in local.job_writer_e2e_source_roots : "${local.bronze_bucket_arn}/${root}${var.bronze_qualification_collection}/*"], [for folder in local.job_writer_e2e_record_folders : "${local.bronze_bucket_arn}/${folder}*"]))
+    SOURCE_LIST_PREFIXES      = jsonencode(concat([for root in local.job_writer_e2e_source_roots : "${root}${var.bronze_qualification_collection}/*"], [for folder in local.job_writer_e2e_record_folders : "${folder}*"]))
     E2E_PARAMETER_ARNS        = jsonencode([for name in local.job_writer_e2e_parameters : "arn:aws:ssm:${var.aws_region}:${var.expected_account_id}:parameter${name}"])
   }
 }

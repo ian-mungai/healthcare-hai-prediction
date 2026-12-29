@@ -1604,7 +1604,7 @@
       "code_sha256": "fafe3fdef33731c7736790b263e816db40768e724710f8b527400d4ef3a701c9",
       "problem": "whose program the check cannot prove",
       "occurrences": 4,
-      "file_sha256": "027aceb90a6187eeeea0d42ff804b409b9708d206814946a18a834c89f62aea1",
+      "file_sha256": "5045a3f1f7c63bedea4742b10a5ebe7f8c6098a75d1ec2a7a6e2e784797674b8",
       "dependencies": {
         "scripts/infrastructure/data_key_cutover.py": "sha256:e03fd259cd834eb27c5078aafc35277abd7bc9a082a585782843673782161a96",
         "scripts/infrastructure/render_jobs_config.py": "sha256:7f2e29c779104277d288289b9b27f5ca17f71089a3af0e22d2f48d0a2d02df60",
@@ -1617,11 +1617,11 @@
     },
     {
       "path": "tests/test_project_config.py",
-      "line": 1141,
+      "line": 1142,
       "code_sha256": "f8c56d974f57abe387f78f0bef9bbf3b8eef1ad258f002599ef6a36441d701a7",
       "problem": "whose program the check cannot prove",
       "occurrences": 1,
-      "file_sha256": "027aceb90a6187eeeea0d42ff804b409b9708d206814946a18a834c89f62aea1",
+      "file_sha256": "5045a3f1f7c63bedea4742b10a5ebe7f8c6098a75d1ec2a7a6e2e784797674b8",
       "dependencies": {
         "scripts/infrastructure/data_key_cutover.py": "sha256:e03fd259cd834eb27c5078aafc35277abd7bc9a082a585782843673782161a96",
         "scripts/infrastructure/render_jobs_config.py": "sha256:7f2e29c779104277d288289b9b27f5ca17f71089a3af0e22d2f48d0a2d02df60",
