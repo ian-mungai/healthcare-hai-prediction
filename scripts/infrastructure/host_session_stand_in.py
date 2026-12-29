@@ -122,6 +122,8 @@ class StandInHost:
     ``other_provider`` (it reports another capacity provider's name),
     ``deny_host_off`` (the call that sets the desired capacity to 0 answers AccessDeniedException),
     ``throttle:<n>`` (the next n describe calls fail), ``api_error`` (every describe call fails) and
+    ``refused:<family key>=<n>:<reason>`` (the first n run-task calls of that key answer a failure with the reason and start nothing),
+    ``slow_run_task:<n>`` (every run-task call takes n virtual seconds and times out, with nothing started, when its limit is shorter),
     ``interrupt_run_task`` (a run-task call raises KeyboardInterrupt), ``signal_run_task`` (a run-task call receives a real SIGTERM),
     ``interrupt_catalog_stop`` (the call that scales the catalog service to zero raises KeyboardInterrupt), ``signal_catalog_stop`` (it receives a real
     SIGTERM), ``second_signal:<name>`` (the cleanup's set-desired-capacity call to 0 receives a real SIGINT, SIGTERM or SIGHUP once),
@@ -229,6 +231,7 @@ class StandInHost:
         self.restore_snapshots: list[dict[str, dict[str, Any]]] = []
         self.final_backup_runs: list[dict[str, Any]] = []
         self.tokens: dict[str, str] = {}
+        self.refusals: dict[str, int] = {}
         self.lost_replies = next((int(fault.split(":")[1]) if ":" in fault else 1 for fault in self.faults if fault.startswith("lose_run_task_reply")), 0)
         self.latency = next((int(fault.split(":")[1]) for fault in self.faults if fault.startswith("slow_calls:")), 0)
         self.handlers = {
@@ -399,6 +402,11 @@ class StandInHost:
                 self.advance(limit)
                 raise TimeoutExpired(argv, limit)
             self.advance(self.latency)
+        slow = next((int(fault.split(":")[1]) for fault in self.faults if fault.startswith("slow_run_task:")), 0)
+        if operation == "run-task" and slow:
+            self.advance(slow if limit is None else min(slow, limit))
+            if limit is not None and limit < slow:
+                raise TimeoutExpired(argv, limit)
         if operation == "run-task" and self.instance_active() and not self.provider_member() and "run_task_failure" not in self.faults:
             return CompletedProcess(argv, 254, "", NO_INSTANCES)
         if operation == "run-task" and "interrupt_run_task" in self.faults:
@@ -521,6 +529,12 @@ class StandInHost:
         if "run_task_failure" in self.faults or not self.instance_active():
             return {"tasks": [], "failures": [{"reason": f"RESOURCE:MEMORY {LEAK}" if "leaky_reasons" in self.faults else "RESOURCE:MEMORY"}]}
         key = next(name for name, value in self.families.items() if value == family)
+        refusal = next((fault for fault in sorted(self.faults) if fault.startswith(f"refused:{key}=")), None)
+        if refusal is not None:
+            count, _, reason = refusal.split("=")[1].partition(":")
+            self.refusals[key] = self.refusals.get(key, 0) + 1
+            if self.refusals[key] <= int(count):
+                return {"tasks": [], "failures": [{"reason": reason}]}
         if key == "prometheus_restore":
             self.restore_snapshots.append(self.service_snapshot())
         if key == "postgres_final_backup":

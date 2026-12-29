@@ -229,6 +229,87 @@ def run_task_failures() -> dict[str, bool]:
     }
 
 
+def a_launch_waits_for_room() -> dict[str, bool]:
+    host, session, lines = build({"refused:online_reload=3:RESOURCE:CPU"})
+    message = failure(session.start)
+    waits = [line for line in lines if "asking again" in line]
+    asked = [entry["options"]["--client-token"][0] for entry in host.log if entry["operation"] == "run-task"]
+    memory_host, memory_session, _ = build({"refused:host_prepare=2:RESOURCE:MEMORY"})
+    memory_message = failure(memory_session.start)
+    return {
+        "a start goes on when the room is free after three refusals": message is None and host.desired == 1,
+        "each refusal is reported with its reason": len(waits) == 3 and all("RESOURCE:CPU" in line for line in waits),
+        "every online set loads once": sum(task["key"] == "online_reload" for task in host.tasks.values()) == len(session_module().online_sets()),
+        "each new request has its own client token": len(asked) == len(set(asked)),
+        "a refusal for memory is asked again too": memory_message is None and memory_host.desired == 1,
+    }
+
+
+def a_launch_without_room_ends_in_time() -> dict[str, bool]:
+    host, session, lines = build({"refused:host_prepare=9999:RESOURCE:CPU"})
+    session.host_on()
+    begun = host.now
+    message = failure(lambda: session.one_shot("host_prepare", 3600))
+    waited = host.now - begun
+    short_host, short_session, _ = build({"refused:host_prepare=9999:RESOURCE:CPU"})
+    short_session.host_on()
+    begun = short_host.now
+    short_message = failure(lambda: short_session.one_shot("host_prepare", 40))
+    short_waited = short_host.now - begun
+    other_host, other_session, other_lines = build({"refused:host_prepare=1:ATTRIBUTE"})
+    other_session.host_on()
+    begun = other_host.now
+    other_message = failure(lambda: other_session.one_shot("host_prepare", 3600))
+    return {
+        "the refusal is asked again for five minutes": 270 <= waited <= 300 and sum("asking again" in line for line in lines) == waited / 15,
+        "then the launch fails and names the refusal": message is not None and "host_prepare" in message and "RESOURCE:CPU" in message,
+        "a shorter deadline of the launch ends the wait": 25 <= short_waited <= 40,
+        "the shorter wait names the refusal too": short_message is not None and "RESOURCE:CPU" in short_message,
+        "another refusal is not asked again": other_message is not None and "ATTRIBUTE" in other_message and other_host.now == begun,
+        "another refusal reports no wait": not any("asking again" in line for line in other_lines),
+        "no task started": not host.tasks and not short_host.tasks and not other_host.tasks,
+    }
+
+
+def a_malformed_refusal_is_never_asked_again() -> dict[str, bool]:
+    checks: dict[str, bool] = {}
+    for name, change in (
+        ("missing", {}),
+        ("null", {"tasks": None}),
+        ("false", {"tasks": False}),
+        ("a failure without fields", {"tasks": [], "failures": ["x"]}),
+    ):
+        host, session, lines = build()
+        session.host_on()
+        launch = host.handlers["ecs", "run-task"]
+
+        def malformed(options: dict[str, list[str]], launch: Any = launch, change: dict[str, Any] = change) -> dict[str, Any]:
+            launch(options)
+            return {"failures": [{"reason": "RESOURCE:CPU"}], **change}
+
+        host.handlers["ecs", "run-task"] = malformed
+        message = failure(partial(session.one_shot, "host_prepare", 3600))
+        checks[f"a refusal with its tasks {name}: one launch, then the start fails"] = (
+            len(host.tasks) == 1 and message is not None and "host_prepare" in message
+        )
+        checks[f"a refusal with its tasks {name}: no wait is reported"] = not any("asking again" in line for line in lines)
+    return checks
+
+
+def slow_answers_do_not_stretch_the_wait_for_room() -> dict[str, bool]:
+    checks: dict[str, bool] = {}
+    for seconds in (12, 100, 170):
+        host, session, lines = build({"refused:host_prepare=9999:RESOURCE:CPU", f"slow_run_task:{seconds}"})
+        session.host_on()
+        begun = host.now
+        message = failure(partial(session.one_shot, "host_prepare", 3600))
+        waited = host.now - begun - seconds  # the limit counts from the first refusal
+        checks[f"answers after {seconds} s: the wait ends within 300 s"] = 0 < waited <= 300 and any("asking again" in line for line in lines)
+        checks[f"answers after {seconds} s: the error names the refusal"] = message is not None and "RESOURCE:CPU" in message
+        checks[f"answers after {seconds} s: the deadline around the launch is back"] = session.deadline is None
+    return checks
+
+
 def host_prepare_nonzero() -> dict[str, bool]:
     host, session, _ = build({"exit_code:host_prepare=2"})
     message = failure(session.start)
@@ -1532,6 +1613,10 @@ CASES: dict[str, Callable[[], dict[str, bool]]] = {
     "provider_membership_never": provider_membership_never,
     "provider_membership_other": provider_membership_other,
     "run_task_failures": run_task_failures,
+    "a_launch_waits_for_room": a_launch_waits_for_room,
+    "a_launch_without_room_ends_in_time": a_launch_without_room_ends_in_time,
+    "a_malformed_refusal_is_never_asked_again": a_malformed_refusal_is_never_asked_again,
+    "slow_answers_do_not_stretch_the_wait_for_room": slow_answers_do_not_stretch_the_wait_for_room,
     "host_prepare_nonzero": host_prepare_nonzero,
     "service_never_stable": service_never_stable,
     "circuit_breaker": circuit_breaker,

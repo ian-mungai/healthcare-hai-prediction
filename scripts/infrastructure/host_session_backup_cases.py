@@ -11,6 +11,7 @@ service back to one task.
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 import json
 import re
@@ -439,6 +440,88 @@ def a_refused_host_off_gives_the_interval_backup_service_back() -> dict[str, boo
     return checks
 
 
+def a_stop_during_the_wait_for_room_gives_the_interval_backup_back() -> dict[str, bool]:
+    checks: dict[str, bool] = {}
+    module = refresh.module()
+    for name, error in (("an interrupt", KeyboardInterrupt), ("a termination", module.TerminationRequested)):
+        host, session, lines = build()
+        host.faults.update({"deny_host_off", "refused:postgres_final_backup=9999:RESOURCE:CPU"})
+        clock, count = session.clock, len(host.log)
+
+        def sleep(seconds: float, lines: list[str] = lines, advance: Any = clock.sleep, error: Any = error) -> None:
+            if lines and "asking again" in lines[-1]:
+                raise error("stand-in")
+            advance(seconds)
+
+        session.clock = replace(clock, sleep=sleep)
+        with contextlib.suppress(KeyboardInterrupt, module.TerminationRequested, module.HostSessionError):
+            session.stop()
+        session.clock = clock
+        host.advance(600)
+        snapshot = host.service_snapshot()[BACKUP_SERVICE]
+        checks[f"{name}: the wait was reached and no final dump task started"] = any("asking again" in line for line in lines) and not any(
+            task["key"] == "postgres_final_backup" for task in host.tasks.values()
+        )
+        checks[f"{name}: the interval backup service is back at its count of 1 and runs"] = snapshot["desired"] == 1 and snapshot["running"] == 1
+        checks[f"{name}: it was scaled to zero first and given back once"] = interval_writes(host, count) == ["0", "1"]
+    return checks
+
+
+def a_lost_reply_after_a_refusal_keeps_the_interval_backup_off() -> dict[str, bool]:
+    host, session, lines = build()
+    host.faults.update({"deny_host_off", "refused:postgres_final_backup=1:RESOURCE:CPU"})
+    module = refresh.module()
+    call, count, requests = session.call, len(host.log), 0
+
+    def lose_later_replies(service: str, operation: str, arguments: list[str] | None = None) -> dict[str, Any]:
+        nonlocal requests
+        answer = call(service, operation, arguments)
+        if operation == "run-task" and any(BACKUP_FAMILY in argument for argument in arguments or []):
+            requests += 1
+            if requests > 1:
+                raise module.AwsCallFailed("run-task reply lost", module.UNCONFIRMED)
+        return answer
+
+    with mock.patch.object(session, "call", lose_later_replies):
+        refresh.failure(session.stop)
+    return {
+        "the launch was refused once, and the reply to the next request was lost": requests > 1 and any("asking again" in line for line in lines),
+        "one final dump task started": final_tasks(host) == 1,
+        "the interval backup service stays at zero, because the final dump may run": interval_writes(host, count) == ["0"],
+    }
+
+
+def a_malformed_final_launch_answer_keeps_the_interval_backup_off() -> dict[str, bool]:
+    checks: dict[str, bool] = {}
+    for refused in (0, 1):
+        for name, change in (
+            ("missing", {}),
+            ("null", {"tasks": None}),
+            ("false", {"tasks": False}),
+            ("not a list", {"tasks": {}}),
+            ("empty and a failure without a reason", {"tasks": [], "failures": [{}]}),
+            ("empty and a failure with a blank reason", {"tasks": [], "failures": [{"reason": " \t"}]}),
+            ("empty and one of two failures without a reason", {"tasks": [], "failures": [{"reason": "RESOURCE:CPU"}, {"reason": ""}]}),
+            ("empty and a failure that is not an object", {"tasks": [], "failures": ["x"]}),
+            ("empty and failures that are not a list", {"tasks": [], "failures": {"reason": "RESOURCE:CPU"}}),
+        ):
+            host, session, _ = build()
+            host.faults.update({"deny_host_off", f"refused:postgres_final_backup={refused}:RESOURCE:CPU"})
+            launch, count = host.handlers["ecs", "run-task"], len(host.log)
+
+            def malformed(options: dict[str, list[str]], launch: Any = launch, change: dict[str, Any] = change) -> dict[str, Any]:
+                answer: dict[str, Any] = launch(options)
+                final = options["--task-definition"][0].rsplit("/", 1)[-1].split(":")[0] == BACKUP_FAMILY
+                return {"failures": [{"reason": "RESOURCE:CPU"}], **change} if final and answer["tasks"] else answer
+
+            host.handlers["ecs", "run-task"] = malformed
+            refresh.failure(session.stop)
+            label = f"{refused} refusals, then an answer with its tasks {name}"
+            checks[f"{label}: one final dump task started"] = final_tasks(host) == 1
+            checks[f"{label}: the interval backup service stays at zero"] = interval_writes(host, count) == ["0"]
+    return checks
+
+
 def an_unanswered_host_off_request_does_not_give_the_interval_backup_back() -> dict[str, bool]:
     host, session, lines = build()
     module = refresh.module()
@@ -632,6 +715,9 @@ CASES: dict[str, Callable[[], dict[str, bool]]] = {
     "a_missing_script_in_the_cleanup_keeps_the_first_error_and_stops_the_host": a_missing_script_in_the_cleanup_keeps_the_first_error_and_stops_the_host,
     "a_missing_script_in_a_stop_is_reported_and_the_host_stops": a_missing_script_in_a_stop_is_reported_and_the_host_stops,
     "a_refused_host_off_gives_the_interval_backup_service_back": a_refused_host_off_gives_the_interval_backup_service_back,
+    "a_stop_during_the_wait_for_room_gives_the_interval_backup_back": a_stop_during_the_wait_for_room_gives_the_interval_backup_back,
+    "a_lost_reply_after_a_refusal_keeps_the_interval_backup_off": a_lost_reply_after_a_refusal_keeps_the_interval_backup_off,
+    "a_malformed_final_launch_answer_keeps_the_interval_backup_off": a_malformed_final_launch_answer_keeps_the_interval_backup_off,
     "an_unexpected_error_in_the_cleanup_dump_still_turns_the_host_off": an_unexpected_error_in_the_cleanup_dump_still_turns_the_host_off,
     "an_unanswered_host_off_request_does_not_give_the_interval_backup_back": an_unanswered_host_off_request_does_not_give_the_interval_backup_back,
     "a_failed_interval_recovery_keeps_the_host_off_error": a_failed_interval_recovery_keeps_the_host_off_error,

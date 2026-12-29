@@ -210,7 +210,46 @@ PLANTS: dict[str, tuple[str, str]] = {
     "sleeps past the deadline": ("self.clock.sleep(min(every, end - self.clock.now()))", "self.clock.sleep(every)"),
     "prints the stopped reason": ("category(stopped_task.get('stoppedReason'), STOPPED_REASONS)", "stopped_task.get('stoppedReason')"),
     "prints the rollout reason": ('category(deployment.get("rolloutStateReason", ""), ROLLOUT_REASONS)', 'deployment.get("rolloutStateReason", "")'),
-    "prints the RunTask reason": ('run_task_code(item.get("reason"))', 'str(item.get("reason"))'),
+    "gives up at the first refusal for room": ("            while refused_for_room(launched):", "            while False:"),
+    "asks again only for processors": ('frozenset({"RESOURCE:CPU", "RESOURCE:MEMORY"})', 'frozenset({"RESOURCE:CPU"})'),
+    "asks again after every refusal": ("started_nothing(launched) and set(run_task_refusals(launched)) <= ROOM_REASONS", "started_nothing(launched)"),
+    "asks again after a refusal without its task list": ('launched.get("tasks") == [] and bool(failures)', 'not launched.get("tasks") and bool(failures)'),
+    "asks again for longer than its limit": ("ROOM_SECONDS = 300", "ROOM_SECONDS = 1200"),
+    "waits for room past the deadline of the launch": (
+        "end = self.clock.now() + ROOM_SECONDS if outer is None else",
+        "end = self.clock.now() + ROOM_SECONDS if True else",
+    ),
+    "gives a repeated request more time than the wait has": (
+        "        self.deadline = end\n        try:\n            while refused",
+        "        try:\n            while refused",
+    ),
+    "keeps the deadline of the wait for room": (
+        "        finally:\n            self.deadline = outer\n        return launched",
+        "        finally:\n            pass\n        return launched",
+    ),
+    "drops the refusal from a later error": ("; ECS refused the request before it for {reasons}", ""),
+    "keeps a refused final dump open during the wait": (
+        "                if key == POSTGRES_FINAL_BACKUP:\n                    self.final_task_open = False\n                self.step",
+        "                self.step",
+    ),
+    "calls a repeated final dump request closed": (
+        "                    self.final_task_open = True\n                try:\n                    launched",
+        "                    pass\n                try:\n                    launched",
+    ),
+    "takes a final launch answer without its task list for a refusal": (
+        'launched.get("tasks") == [] and bool(failures)',
+        'launched.get("tasks", []) == [] and bool(failures)',
+    ),
+    "takes a failure without a reason for a refusal": (
+        'isinstance(item, dict) and isinstance(item.get("reason"), str) and item["reason"].strip() for',
+        "True for",
+    ),
+    "takes a blank reason for a named refusal": ('and item["reason"].strip() for', "for"),
+    "clears the final launch for any failure": ("if started_nothing(launched):", 'if launched.get("failures"):'),
+    "prints the RunTask reason": (
+        'run_task_code(item.get("reason") if isinstance(item, dict) else None)',
+        'str(item.get("reason") if isinstance(item, dict) else None)',
+    ),
     "ignores a FAILED rollout": ('deployment.get("rolloutState") == FAILED_ROLLOUT', 'deployment.get("rolloutState") == "NEVER"'),
     "skips the registration wait": ('"host registration", ready,', '"host registration", lambda: True,'),
     "skips the capacity provider wait": ('active[0].get("capacityProviderName") != self.names.provider', "False"),

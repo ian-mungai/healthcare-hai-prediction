@@ -87,6 +87,9 @@ POLL_SECONDS = 15
 STOP_PROGRESS_SECONDS = 60
 CALL_SECONDS = 180
 RUN_TASK_ATTEMPTS = 3
+ROOM_SECONDS = 300
+ROOM_POLL_SECONDS = 15
+ROOM_REASONS = frozenset({"RESOURCE:CPU", "RESOURCE:MEMORY"})  # a RunTask refusal that ends when a task that still stops gives its room back
 UNCONFIRMED = "request_unconfirmed"
 UNCLASSIFIED = frozenset({UNCONFIRMED, "request_failed", "invalid_response"})  # the codes of a call that has no provider error code: its effect is not known
 TASK_POLL_SECONDS = 6
@@ -365,6 +368,24 @@ def run_task_code(reason: object) -> str:
     """A RunTask failure reason when it is a fixed code such as ``RESOURCE:MEMORY``, otherwise a fixed category."""
     text = str(reason).split(" ", 1)[0]
     return text if RUN_TASK_CODE.fullmatch(text) else OTHER_REASON
+
+
+def run_task_refusals(launched: dict[str, Any]) -> list[str]:
+    """The codes of the failures that a RunTask answer names, in its order."""
+    failures = launched.get("failures")
+    return [run_task_code(item.get("reason") if isinstance(item, dict) else None) for item in failures] if isinstance(failures, list) else []
+
+
+def started_nothing(launched: dict[str, Any]) -> bool:
+    """True only when a RunTask answer holds an empty task list and a reason in every failure. Any other answer may stand for a started task."""
+    failures = launched.get("failures")
+    named = isinstance(failures, list) and all(isinstance(item, dict) and isinstance(item.get("reason"), str) and item["reason"].strip() for item in failures)
+    return launched.get("tasks") == [] and bool(failures) and named
+
+
+def refused_for_room(launched: dict[str, Any]) -> bool:
+    """True only when a RunTask answer started nothing and every failure in it names missing room."""
+    return started_nothing(launched) and set(run_task_refusals(launched)) <= ROOM_REASONS
 
 
 @dataclass(frozen=True)
@@ -757,6 +778,34 @@ class Session:
             return launched
         raise HostSessionError(f"{key} RunTask unconfirmed after {RUN_TASK_ATTEMPTS} attempts; the task may be running")
 
+    def run_task_with_room(self, key: str, family: str, overrides: dict[str, Any] | None = None, definition: str = "") -> dict[str, Any]:
+        """RunTask, asked again for at most ``ROOM_SECONDS`` after a refusal for missing room, or for the time that the session deadline leaves when that is
+        less. Such a refusal started no task, so each request is a new launch. The last answer is returned, a refusal included."""
+        launched = self.run_task(key, family, overrides, definition)
+        outer = self.deadline
+        end = self.clock.now() + ROOM_SECONDS if outer is None else min(self.clock.now() + ROOM_SECONDS, outer)
+        self.deadline = end
+        try:
+            while refused_for_room(launched):
+                reasons = ", ".join(sorted(set(run_task_refusals(launched))))
+                if self.clock.now() + ROOM_POLL_SECONDS >= end:
+                    break
+                if key == POSTGRES_FINAL_BACKUP:
+                    self.final_task_open = False
+                self.step(key, f"RunTask refused for {reasons}: a task that still stops may hold the room; asking again")
+                self.clock.sleep(ROOM_POLL_SECONDS)
+                flush_held_signals()
+                if key == POSTGRES_FINAL_BACKUP:
+                    self.final_task_open = True
+                try:
+                    launched = self.run_task(key, family, overrides, definition)
+                except HostSessionError as error:
+                    error.args = (f"{error}; ECS refused the request before it for {reasons}", *error.args[1:])
+                    raise
+        finally:
+            self.deadline = outer
+        return launched
+
     def one_shot(self, key: str, seconds: int, overrides: dict[str, Any] | None = None) -> str:
         """Run ``run_one_shot`` under one session deadline, so every AWS call of the one-shot, a RunTask retry included, gets only the time left of
         ``seconds`` and is refused once it has passed. The answer is the ARN of the task that ran."""
@@ -802,15 +851,15 @@ class Session:
             self.step(key, "a task of this family is already running; waiting for it")
         else:
             try:
-                launched = self.run_task(key, family, overrides, self.final_definition if key == POSTGRES_FINAL_BACKUP else "")
+                launched = self.run_task_with_room(key, family, overrides, self.final_definition if key == POSTGRES_FINAL_BACKUP else "")
             except HostSessionError as error:
                 if key == POSTGRES_FINAL_BACKUP and refused_by_provider(error) and not self.family_tasks_running(family):
                     self.final_task_open = False  # the provider refused the launch and ECS shows no task of the family
                 raise
-            tasks = launched.get("tasks", [])
-            if launched.get("failures") or len(tasks) != 1:
-                reasons = [run_task_code(item.get("reason")) for item in launched.get("failures", [])]
-                if launched.get("failures") and not tasks:
+            tasks = launched.get("tasks")
+            if launched.get("failures") or not isinstance(tasks, list) or len(tasks) != 1:
+                reasons = run_task_refusals(launched)
+                if started_nothing(launched):
                     self.final_task_open = False  # ECS named a failure and started no task
                 raise HostSessionError(f"{key} RunTask failures: {reasons or ['no task started']}")
             task = tasks[0]["taskArn"]
