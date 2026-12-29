@@ -1411,26 +1411,40 @@ def test_every_refused_kill_stays_in_the_record_when_a_retry_succeeds(tmp_path: 
 
 
 def test_a_stop_that_never_sees_the_kernel_report_no_child_fails_at_its_deadline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every KILL is followed by a new child, so the kernel never reports that the step has no child before the deadline (the arrivals stop three seconds
-    in, so a stop that ignores its deadline still ends). The stop must end at its one deadline with a failure that names the children it still had."""
+    """Every KILL is followed by a new child, so the kernel never reports that the step has no child before the deadline (the arrivals stop at three
+    seconds). Each clock read takes 0.01 s on the stop's clock and each sleep its seconds, at least 0.01, so the result does not depend on the speed of the
+    machine. The stop must go on until its one deadline, open no child at or past it and end with a failure that names the children it still had."""
     with linux_step(tmp_path, monkeypatch) as (step, table):
         table.reaper = True
         table.add(600)
         arrivals = iter(range(601, 100000))
-        started = time.monotonic()
+        clock = [0.0]
+        opens: list[float] = []
+        pidfd_open = table.pidfd_open
+
+        def advance(seconds: float = 0.01) -> float:
+            clock[0] += max(seconds, 0.01)
+            if clock[0] > 10:
+                raise TimeoutError("the stop went on nine seconds past its deadline and never ended")
+            return clock[0]
+
+        def opened(pid: int) -> int:
+            opens.append(clock[0])
+            return pidfd_open(pid)
 
         def respawn() -> None:
-            if time.monotonic() - started > 3:
+            if clock[0] > 3:
                 return
             pid = next(arrivals)
             table.add(pid)
             table.hooks[("SIGKILL", pid)] = respawn
 
         table.hooks[("SIGKILL", 600)] = respawn
-        problem = step.stop_children(started + 1)
-        took = time.monotonic() - started
+        monkeypatch.setattr(step.os, "pidfd_open", opened, raising=False)
+        monkeypatch.setattr(step, "time", SimpleNamespace(monotonic=advance, sleep=advance))
+        problem = step.stop_children(1.0)
     check(problem is not None and "deadline" in problem and any(str(pid) in problem for pid in table.live()), f"{problem} {table.live()}")
-    check(0.9 <= took <= 2.0, f"the stop did not end at its deadline: {took:.2f} s")
+    check(0.9 <= max(opens) < 1.0 <= clock[0] <= 1.1, f"the stop did not end at its deadline: last open at {max(opens):.2f} s, end at {clock[0]:.2f} s")
 
 
 def test_a_stop_whose_deadline_has_come_opens_nothing_and_names_what_it_finds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1502,7 +1516,7 @@ def test_a_deadline_that_comes_inside_a_pass_of_the_stop_ends_it_before_the_next
         monkeypatch.setattr(step.os, "waitpid", timed("waitpid", waitpid))
         monkeypatch.setattr(step.os, "pidfd_open", timed("open", pidfd_open), raising=False)
         monkeypatch.setattr(step, "own_children", slow_read)
-        monkeypatch.setattr(step, "time", SimpleNamespace(monotonic=monotonic, sleep=lambda seconds: None))
+        monkeypatch.setattr(step, "time", SimpleNamespace(monotonic=monotonic, sleep=lambda seconds: monotonic()))
         problem = step.stop_children(1.0)
     late = [(name, at, pid) for name, at, pid in calls if at >= 1.0 and name == ("open" if call == "read" else call)]
     check(not late, f"the stop made kernel calls past its deadline: {late}")
