@@ -377,13 +377,13 @@ jobs:
             timeout: 45  # 21.4 min
           - part: core_configuration_policy
             title: Core Configuration Policy Checks
-            timeout: 68  # wall time 31 min, estimate for the two groups side by side from hosted run 52600440489 (Dec 29 2026): the policy E2E took 1,502 s and the other eight commands 1,027 s, one after the other; the longer group and about 2 minutes of setup are 27 minutes, and the slowest of three runs took 1.13 times this one; 2.2 times that
+            timeout: 61  # wall time 24.4 min, measured on hosted run 52619898248 (Dec 29 2026)
           - part: core_configuration_pytest
             title: Core Configuration Pytest Checks
-            timeout: 66  # wall time 30 min, estimate for the two groups side by side from hosted run 52600440489 (Dec 29 2026): the time stamps of the progress lines give about 1,200 s for the data key, ingestion scope, KMS and manifest tests and 1,550 s for the others, one after the other in 2,746 s; the longer group and about 2 minutes of setup are 28 minutes, and the slowest of three runs took 1.06 times this one; 2.2 times that
+            timeout: 74  # wall time 31.7 min, measured on hosted run 52619898248 (Dec 29 2026)
           - part: core_configuration_pytest_policy
             title: Core Configuration Pytest Policy Checks
-            timeout: 90  # wall time 40 min, estimate for the two groups side by side: the progress lines of hosted run 52526530406 (Dec 29 2026), the slowest measured one, give about 1,480 s for the policy tests and 2,200 s for the IAM and role boundary tests; the longer group and about 3 minutes of setup; 2.25 times that
+            timeout: 97  # wall time 44.1 min, measured on hosted run 52619898248 (Dec 29 2026)
           - part: core_configuration_pytest_glossary
             title: Core Configuration Pytest Glossary Checks
             timeout: 71  # wall time 32 min, estimate from hosted run 51382069191 (Dec 23 2026), whose single pytest job passed its 84 minute timeout: the time stamps of its progress lines, 72 tests a line in the collection order of its commit and shared evenly in a line, give 1,608 s for all 416 tests of this job, so about 1,610 s, plus about 5 minutes of setup and gates; 2.2 times that

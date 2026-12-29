@@ -124,21 +124,21 @@
     },
     {
       "job": "Core Configuration Policy Checks",
-      "measured_minutes": 31,
-      "timeout_minutes": 68,
-      "basis": "estimate for the two groups side by side from hosted run 52600440489 (Dec 29 2026): the policy E2E took 1,502 s and the other eight commands 1,027 s, one after the other; the longer group and about 2 minutes of setup are 27 minutes, and the slowest of three runs took 1.13 times this one; 2.2 times that"
+      "measured_minutes": 24.4,
+      "timeout_minutes": 61,
+      "basis": "measured on hosted run 52619898248 (Dec 29 2026)"
     },
     {
       "job": "Core Configuration Pytest Checks",
-      "measured_minutes": 30,
-      "timeout_minutes": 66,
-      "basis": "estimate for the two groups side by side from hosted run 52600440489 (Dec 29 2026): the time stamps of the progress lines give about 1,200 s for the data key, ingestion scope, KMS and manifest tests and 1,550 s for the others, one after the other in 2,746 s; the longer group and about 2 minutes of setup are 28 minutes, and the slowest of three runs took 1.06 times this one; 2.2 times that"
+      "measured_minutes": 31.7,
+      "timeout_minutes": 74,
+      "basis": "measured on hosted run 52619898248 (Dec 29 2026)"
     },
     {
       "job": "Core Configuration Pytest Policy Checks",
-      "measured_minutes": 40,
-      "timeout_minutes": 90,
-      "basis": "estimate for the two groups side by side: the progress lines of hosted run 52526530406 (Dec 29 2026), the slowest measured one, give about 1,480 s for the policy tests and 2,200 s for the IAM and role boundary tests, one after the other in 3,688 s; the longer group and about 3 minutes of setup are 40 minutes; 2.25 times that"
+      "measured_minutes": 44.1,
+      "timeout_minutes": 97,
+      "basis": "measured on hosted run 52619898248 (Dec 29 2026)"
     },
     {
       "job": "Core Configuration Pytest Glossary Checks",

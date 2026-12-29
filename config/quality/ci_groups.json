@@ -656,12 +656,12 @@
     },
     "configuration_policy_checks": {
       "job": "Core Configuration Policy Checks",
-      "minutes": 68,
+      "minutes": 61,
       "cores": 2
     },
     "configuration_monitoring_checks": {
       "job": "Core Configuration Policy Checks",
-      "minutes": 68,
+      "minutes": 61,
       "cores": 2
     },
     "policy_script_defects": {
@@ -691,22 +691,22 @@
     },
     "configuration_pytest_checks": {
       "job": "Core Configuration Pytest Checks",
-      "minutes": 66,
+      "minutes": 74,
       "cores": 2
     },
     "configuration_pytest_data": {
       "job": "Core Configuration Pytest Checks",
-      "minutes": 66,
+      "minutes": 74,
       "cores": 2
     },
     "configuration_pytest_policy": {
       "job": "Core Configuration Pytest Policy Checks",
-      "minutes": 90,
+      "minutes": 97,
       "cores": 2
     },
     "configuration_pytest_iam": {
       "job": "Core Configuration Pytest Policy Checks",
-      "minutes": 90,
+      "minutes": 97,
       "cores": 2
     },
     "configuration_pytest_glossary": {
