@@ -31,7 +31,7 @@ import tomllib
 import unicodedata
 import urllib.parse
 from collections import deque
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence, Set
 from dataclasses import dataclass, fields
 from pathlib import Path
 from types import MappingProxyType
@@ -1198,10 +1198,49 @@ def git_text(*args: str) -> str:
     return run_command("git", args, check=True, errors="surrogateescape").stdout
 
 
-@functools.cache
+BLOBS: dict[str, bytes] = {}  # Git object name -> its bytes, for each object read in this run.
+
+
 def git_blob(spec: str) -> bytes:
-    """Return the bytes of the Git object ``spec`` (``<ref>:<path>``, or ``:<path>`` for the staged file)."""
-    return git_text("show", spec).encode("utf-8", "surrogateescape")
+    """Return the bytes of the Git object ``spec`` (``<ref>:<path>``, or ``:<path>`` for the staged file), with each line end as one newline."""
+    if spec not in BLOBS:
+        BLOBS[spec] = git_text("show", spec).encode("utf-8", "surrogateescape")
+    return BLOBS[spec]
+
+
+def read_diff_blobs(refs: list[str], old_ref: str, new_ref: str) -> None:
+    """Read both sides of every file of one diff into ``BLOBS`` with one Git process, as ``git_blob`` would with one process each.
+
+    The files and their object IDs come from Git's own list of the diff, never from the changed text, which can hold anything.
+    """
+    wanted: dict[str, str] = {}
+    entries = iter(git_text("diff", *refs, "--raw", "--no-abbrev", "-z").split("\0"))
+    for entry in entries:
+        if not entry:
+            continue
+        _, _, old_id, new_id, status = entry.split(" ")
+        old_path = next(entries)
+        new_path = next(entries) if status[0] in "RC" else old_path
+        for ref, path, object_id in ((old_ref, old_path, old_id), (new_ref, new_path, new_id)):
+            if object_id.strip("0") and f"{ref}:{path}" not in BLOBS:
+                wanted[f"{ref}:{path}"] = object_id
+    if not wanted:
+        return
+    ids = list(dict.fromkeys(wanted.values()))
+    result = run_command("git", ["cat-file", "--batch"], check=True, errors="surrogateescape", keep_newlines=True, input_text="\n".join(ids) + "\n")
+    data, start = result.stdout.encode("utf-8", "surrogateescape"), 0
+    found: dict[str, bytes] = {}
+    for object_id in ids:
+        end = data.index(b"\n", start)
+        header = data[start:end].split(b" ")
+        start = end + 1
+        if len(header) == 2:  # "<object ID> missing", as for a submodule's commit: no bytes follow.
+            continue
+        size = int(header[2])
+        if header[1] == b"blob":
+            found[object_id] = data[start : start + size].replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+        start += size + 1
+    BLOBS.update({spec: found[object_id] for spec, object_id in wanted.items() if object_id in found})
 
 
 def changed_lines_and_deletions(refs: list[str]) -> tuple[dict[str, list[str]], list[str]]:
@@ -1217,6 +1256,7 @@ def changed_lines_and_deletions(refs: list[str]) -> tuple[dict[str, list[str]], 
     inputs: dict[str, set[int]] = {}
     codecs: dict[str, str] = {}
     current, new_path, in_header, old_number = "", "", False, 0
+    read_diff_blobs(refs, old_ref, new_ref)
     for line in text_lines(git_text("diff", *refs, "-U0", "--inter-hunk-context=0", "--no-color")):
         binary = BINARY_DIFF.fullmatch(line) if in_header else None
         if line.startswith("diff --git "):
@@ -1660,9 +1700,15 @@ def python_declarations(lines: list[str]) -> set[str]:
     return names
 
 
-def python_top_level(lines: list[str]) -> set[str]:
+@functools.cache
+def top_level_in(text: str) -> frozenset[str]:
+    """``python_top_level`` of one file text, kept for the run like ``declared_in``."""
+    return frozenset(PY_TOP_LEVEL.findall("\n".join(python_literals(text.split("\n"), blanked, comments=True, drop_unread=True))))
+
+
+def python_top_level(lines: list[str]) -> frozenset[str]:
     """Return the functions and classes a Python file defines at module level, read without its strings, its comments and the text after a tokenizer error."""
-    return set(PY_TOP_LEVEL.findall("\n".join(python_literals(lines, blanked, comments=True, drop_unread=True))))
+    return top_level_in("\n".join(lines))
 
 
 def hcl_declarations(lines: list[str]) -> set[str]:
@@ -1676,12 +1722,25 @@ def hcl_declarations(lines: list[str]) -> set[str]:
     return names | {label for match in TF_BLOCK.findall("\n".join(code)) for label in match[1:] if label}
 
 
-def hcl_blocks(lines: list[str]) -> set[tuple[str, str, str]]:
+@functools.cache
+def blocks_in(text: str) -> frozenset[tuple[str, str, str]]:
+    """``hcl_blocks`` of one file text, kept for the run like ``declared_in``."""
+    return frozenset(TF_BLOCK.findall("\n".join(hcl_code(text.split("\n")))))
+
+
+def hcl_blocks(lines: list[str]) -> frozenset[tuple[str, str, str]]:
     """Return the (kind, name, second name) of each block Terraform code declares, not counting a comment or a heredoc."""
-    return set(TF_BLOCK.findall("\n".join(hcl_code(lines))))
+    return blocks_in("\n".join(lines))
 
 
-def structured_declarations(path: str, text: str) -> tuple[set[str], set[str]] | None:
+@functools.cache
+def env_names_used(code: str, config: str) -> frozenset[str]:
+    """The environment variables that the text ``code`` of the Python files reads or the text ``config`` of the other files uses, kept for the run."""
+    return frozenset(ENV_READ.findall(code)) | {a or b for a, b in ENV_USE.findall(config)}
+
+
+@functools.cache
+def structured_declarations(path: str, text: str) -> tuple[frozenset[str], frozenset[str]] | None:
     """Return the keys and the ``$id`` values of a JSON, YAML or TOML document at any depth, decoded, whatever its indentation or line breaks.
 
     None means text that does not parse. A YAML block scalar or a JSON string that holds a key-like text declares no key.
@@ -1708,7 +1767,7 @@ def structured_declarations(path: str, text: str) -> tuple[set[str], set[str]] |
             pending.extend(node.values())
         elif isinstance(node, list):
             pending.extend(node)
-    return keys, ids
+    return frozenset(keys), frozenset(ids)
 
 
 def declared_names(path: str, lines: list[str]) -> set[str]:
@@ -1726,7 +1785,7 @@ def declared_names(path: str, lines: list[str]) -> set[str]:
     if suffix in STRUCTURED_SUFFIXES:
         parsed = structured_declarations(path, "\n".join(lines))
         if parsed is not None:
-            return parsed[0] | parsed[1]
+            return set(parsed[0] | parsed[1])
         ids = {decoded_json_string(raw) for raw in SCHEMA_ID.findall("\n".join(lines))} if suffix == ".json" else set()
         return {key for line in lines if (key := config_key(line))} | ids
     if suffix in TERRAFORM_SUFFIXES:
@@ -1812,7 +1871,7 @@ def removed_declarations(before: dict[str, list[str]], files: dict[str, list[str
         if Path(path).suffix not in STRUCTURED_SUFFIXES or is_workflow_file(path):
             continue
         old = structured_declarations(path, "\n".join(lines))
-        now = structured_declarations(path, "\n".join(files[path])) if path in files else (set(), set())
+        now = structured_declarations(path, "\n".join(files[path])) if path in files else (frozenset[str](), frozenset[str]())
         if old is None or now is None:
             continue
         read.add(path)
@@ -2807,7 +2866,7 @@ def removed_definitions(
     names that script (``flag_pattern``). A command split over several lines is not seen: the flag and the script name must share one line.
     """
 
-    def gone(found: set[str], still: set[str]) -> set[str]:
+    def gone(found: set[str], still: Set[str]) -> set[str]:
         return {name for name in found - still if len(name) >= 3 and not (name.startswith("__") and name.endswith("__"))}
 
     def joined(lines_by_file: dict[str, list[str]], suffixes: set[str]) -> str:
@@ -2825,7 +2884,7 @@ def removed_definitions(
     code_now, code_removed = joined(files, {".py"}), joined(removed, {".py"})
     for flag, scripts in lost_flags(before, files).items():
         kinds["flag"][flag] = flag_pattern(flag, scripts)
-    env_now = set(ENV_READ.findall(code_now)) | {a or b for a, b in ENV_USE.findall(joined(files, {".sh", ".yml", ".yaml", ".json", ".tf", ".tpl", ".j2", ""}))}
+    env_now = env_names_used(code_now, joined(files, {".sh", ".yml", ".yaml", ".json", ".tf", ".tpl", ".j2", ""}))
     for name in gone(set(ENV_READ.findall(code_removed)), env_now):
         kinds["env"][name] = re.compile(rf"\b{name}\b")
     edited = {path: lines for path, lines in removed.items() if path not in deleted}
@@ -3325,6 +3384,7 @@ def removed_names(per_commit: bool = False) -> list[Finding]:
     allowed, findings = read_allowlist(CLEANUP_ALLOWLIST, REMOVED_KINDS + UNUSED_KINDS, CLEANUP_RULE, "why the reference stays")
     SKIPPED.clear()
     UNREADABLE.clear()
+    BLOBS.clear()
     binary: dict[str, bytes] = {}
     exact: dict[str, list[str]] = {}
     files = reference_files(record_skips=True, binary=binary, exact=exact)

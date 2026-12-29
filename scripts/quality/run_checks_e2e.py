@@ -3979,6 +3979,45 @@ NAME_ORDER_CASES = [
 ]
 
 
+# The removed-names check reads both sides of every changed file with one Git process (``read_diff_blobs``). Each sample needs the exact bytes of an object.
+# The variable name is assembled here, because each scratch repository holds a copy of this file and a read written out in it would keep the name live.
+USED_VARIABLE = "USED_" + "NAME"
+GIT_OBJECT_CASES = [
+    Case(
+        "changed lines that look like file headers, one names a path outside the repository",
+        "removed-names",
+        True,
+        committed={"docs/notes.md": "-- a/../outside\nkept\n", "docs/returns.md": b"text\rdiff --git a/x b/x\r--- a/../outside\r+++ b/other\n"},
+        files={"docs/notes.md": "++ b/other\nkept\n", "docs/returns.md": "kept\n"},
+    ),
+    Case(
+        "Terraform variable after a comment that ends in a lone carriage return removed, still used",
+        "removed-names",
+        False,
+        committed={"infra/names.tf": b'# note\rvariable "gone_name" {}\n', "infra/main.tf": "locals {\n  kept = var.gone_name\n}\n"},
+        files={"infra/names.tf": b"# note\n"},
+        reason=f"infra/main.tf:2: gone_name {LEFTOVER}",
+    ),
+    Case(
+        "task inventory with no final newline, the removed task is not used anywhere",
+        "removed-names",
+        True,
+        committed={TASK_INVENTORY: inventory_text(OLD_TASK).rstrip("\n")},
+        files={TASK_INVENTORY: inventory_text(NEW_TASK).rstrip("\n")},
+    ),
+    Case(
+        "Python read of an environment variable removed, a shell script still uses the variable",
+        "removed-names",
+        True,
+        committed={
+            "tools/show.py": f'import os\n\nos.environ["{USED_VARIABLE}"]\n',
+            "tools/show.sh": f'echo "${USED_VARIABLE}"\n',
+            "docs/show.md": f"Set {USED_VARIABLE}.\n",
+        },
+        files={"tools/show.py": "import os\n"},
+    ),
+]
+
 CASES = [
     Case("clean file", "gitleaks", True, {"notes.md": "Nothing secret here.\n"}),
     Case("GitHub token", "gitleaks", False, {"config.py": f'GITHUB = "{FAKE_PAT}"\n'}),
@@ -4685,6 +4724,7 @@ CASES = [
     ),
     *INPUT_CASES,
     *LATIN1_CASES,
+    *GIT_OBJECT_CASES,
     *DELETED_MODULE_CASES,
     *IN_USE_CASES,
     *CODE_VERSION_CASES,
@@ -6075,6 +6115,33 @@ LAUNCHER_COMMAND = ["-m", "scripts.quality.repo_checks", "launcher-list"]
 # Each planted regression reverts one rule in the scratch copy of a check: what the rule frees must then be blocked, and what it blocks must then pass.
 # Fields: rule, the cases that show it, the command, the source file, the marker text, its replacement and the exit code the damaged check must give.
 PLANTED_REGRESSIONS = [
+    (
+        "each line end of a Git object is one newline",
+        GIT_OBJECT_CASES[1:2],
+        REMOVED_NAMES_COMMAND,
+        "scripts/quality/repo_checks.py",
+        '.replace(b"\\r\\n", b"\\n").replace(b"\\r", b"\\n")',
+        "",
+        0,
+    ),
+    (
+        "a Git object is read to its last byte",
+        GIT_OBJECT_CASES[2:3],
+        REMOVED_NAMES_COMMAND,
+        "scripts/quality/repo_checks.py",
+        "data[start : start + size]",
+        "data[start : start + size - 1]",
+        1,
+    ),
+    (
+        "a script that uses an environment variable keeps its name live",
+        GIT_OBJECT_CASES[3:4],
+        REMOVED_NAMES_COMMAND,
+        "scripts/quality/repo_checks.py",
+        " | {a or b for a, b in ENV_USE.findall(config)}",
+        "",
+        1,
+    ),
     (
         "code-version history rule",
         CODE_VERSION_CASES[:1],
