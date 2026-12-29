@@ -1,4 +1,4 @@
-"""The pytest run with coverage is four groups in three hosted Core jobs, so each stays within the time target.
+"""The pytest run with coverage is five groups in three hosted Core jobs, so each stays within the time target.
 
 Core Configuration Policy Checks keeps the policy E2E.
 
@@ -23,6 +23,7 @@ GROUP = "configuration_pytest_checks"
 # The hosted part and job title of each pytest group.
 JOBS = {
     GROUP: ("core_configuration_pytest", "Core Configuration Pytest Checks"),
+    "configuration_pytest_data": ("core_configuration_pytest", "Core Configuration Pytest Checks"),
     "configuration_pytest_policy": ("core_configuration_pytest_policy", "Core Configuration Pytest Policy Checks"),
     "configuration_pytest_iam": ("core_configuration_pytest_policy", "Core Configuration Pytest Policy Checks"),
     "configuration_pytest_glossary": ("core_configuration_pytest_glossary", "Core Configuration Pytest Glossary Checks"),
@@ -31,6 +32,7 @@ POLICY_TITLE = "Core Configuration Policy Checks"
 TARGET_MINUTES = 45
 COVERAGE = '"$python_bin" -m pytest --cov=scripts.infrastructure --cov-report=term-missing -q -p no:cacheprovider'
 FILES = {
+    "configuration_pytest_data": ["tests/test_data_*.py", "tests/test_ingestion_s*.py", "tests/test_kms_*.py", "tests/test_manifest_*.py"],
     "configuration_pytest_policy": ["tests/test_policy_*.py"],
     "configuration_pytest_iam": ["tests/test_iam_*.py", "tests/test_role_boundary_*.py"],
     "configuration_pytest_glossary": ["tests/test_layer_*.py", "tests/test_glossary_*.py"],
@@ -66,7 +68,7 @@ def test_the_policy_group_runs_no_pytest() -> None:
 
 @pytest.mark.parametrize("group", JOBS)
 def test_each_pytest_group_writes_its_own_coverage_file(group: str) -> None:
-    """The policy and IAM groups run at the same time in one job, so a shared coverage file would lose or mix results."""
+    """Two groups run at the same time in one job, so a shared coverage file would lose or mix results."""
     lines = (ROOT / f"scripts/ci/groups/{group}.sh").read_text(encoding="utf-8").splitlines()
     code = [line.strip() for line in lines if not line.lstrip().startswith("#")]
     found = [line for line in code if "COVERAGE_FILE" in line]

@@ -246,6 +246,23 @@
       "^scripts/lakehouse/(aws_catalog_setup|catalog_restore|run_catalog_restore_e2e|catalog_setup_state|catalog_setup_stand_in|run_aws_catalog_setup_e2e|layer_acceptance|run_layer_acceptance_e2e|run_layer_report_e2e|principal_credentials|glue_mirror|run_glue_mirror_e2e|bronze_mirror|bronze_mirror_signoff)\\.py$",
       "^scripts/ci/groups/configuration_policy_checks\\.sh$"
     ],
+    "configuration_monitoring_checks": [
+      "^scripts/(infrastructure|quality|training)/",
+      "^monitoring/",
+      "^data_contracts/monitoring/",
+      "^data_contracts/infrastructure/",
+      "^dags/drift_monitoring_dag\\.py$",
+      "^orchestration/launcher\\.py$",
+      "^\\.dvc(ignore)?(/|$)",
+      "^tests/",
+      "^config/",
+      "^infra/",
+      "^monitoring/",
+      "^\\.env\\.example$",
+      "^orchestration/layer_report\\.py$",
+      "^scripts/lakehouse/(aws_catalog_setup|catalog_restore|run_catalog_restore_e2e|catalog_setup_state|catalog_setup_stand_in|run_aws_catalog_setup_e2e|layer_acceptance|run_layer_acceptance_e2e|run_layer_report_e2e|principal_credentials|glue_mirror|run_glue_mirror_e2e|bronze_mirror|bronze_mirror_signoff)\\.py$",
+      "^scripts/ci/groups/configuration_monitoring_checks\\.sh$"
+    ],
     "configuration_pytest_checks": [
       "^scripts/(infrastructure|quality|training)/",
       "^monitoring/",
@@ -262,6 +279,23 @@
       "^orchestration/layer_report\\.py$",
       "^scripts/lakehouse/(aws_catalog_setup|catalog_restore|run_catalog_restore_e2e|catalog_setup_state|catalog_setup_stand_in|run_aws_catalog_setup_e2e|layer_acceptance|run_layer_acceptance_e2e|run_layer_report_e2e|principal_credentials|glue_mirror|run_glue_mirror_e2e|bronze_mirror|bronze_mirror_signoff)\\.py$",
       "^scripts/ci/groups/configuration_pytest_checks\\.sh$"
+    ],
+    "configuration_pytest_data": [
+      "^scripts/(infrastructure|quality|training)/",
+      "^monitoring/",
+      "^data_contracts/monitoring/",
+      "^data_contracts/infrastructure/",
+      "^dags/drift_monitoring_dag\\.py$",
+      "^orchestration/launcher\\.py$",
+      "^\\.dvc(ignore)?(/|$)",
+      "^tests/",
+      "^config/",
+      "^infra/",
+      "^monitoring/",
+      "^\\.env\\.example$",
+      "^orchestration/layer_report\\.py$",
+      "^scripts/lakehouse/(aws_catalog_setup|catalog_restore|run_catalog_restore_e2e|catalog_setup_state|catalog_setup_stand_in|run_aws_catalog_setup_e2e|layer_acceptance|run_layer_acceptance_e2e|run_layer_report_e2e|principal_credentials|glue_mirror|run_glue_mirror_e2e|bronze_mirror|bronze_mirror_signoff)\\.py$",
+      "^scripts/ci/groups/configuration_pytest_data\\.sh$"
     ],
     "configuration_pytest_policy": [
       "^scripts/(infrastructure|quality|training)/",
@@ -510,6 +544,7 @@
   ],
   "always": [
     "configuration_pytest_checks",
+    "configuration_pytest_data",
     "configuration_pytest_policy",
     "configuration_pytest_iam",
     "configuration_pytest_glossary"
@@ -606,7 +641,7 @@
     },
     "orchestration_checks": {
       "job": "Core Orchestration Offline Checks",
-      "minutes": 43,
+      "minutes": 50,
       "cores": 2
     },
     "repository_code_checks": {
@@ -616,17 +651,22 @@
     },
     "configuration_checks": {
       "job": "Core Configuration Checks",
-      "minutes": 41,
+      "minutes": 45,
       "cores": 2
     },
     "configuration_policy_checks": {
       "job": "Core Configuration Policy Checks",
-      "minutes": 80,
+      "minutes": 68,
+      "cores": 2
+    },
+    "configuration_monitoring_checks": {
+      "job": "Core Configuration Policy Checks",
+      "minutes": 68,
       "cores": 2
     },
     "policy_script_defects": {
       "job": "Policy Script Defects (Shard 1 of 2)",
-      "minutes": 19,
+      "minutes": 25,
       "cores": 2
     },
     "policy_role_boundary_checks": {
@@ -651,7 +691,12 @@
     },
     "configuration_pytest_checks": {
       "job": "Core Configuration Pytest Checks",
-      "minutes": 78,
+      "minutes": 66,
+      "cores": 2
+    },
+    "configuration_pytest_data": {
+      "job": "Core Configuration Pytest Checks",
+      "minutes": 66,
       "cores": 2
     },
     "configuration_pytest_policy": {
@@ -671,7 +716,7 @@
     },
     "configuration_host_checks": {
       "job": "Core Configuration Host Checks",
-      "minutes": 53,
+      "minutes": 68,
       "cores": 2
     },
     "configuration_owner_checks": {
@@ -766,7 +811,7 @@
     },
     "lakehouse_features_sources": {
       "job": "Feature Sources (Shard 1 of 16)",
-      "minutes": 29,
+      "minutes": 33,
       "cores": 2
     },
     "lakehouse_features_columns": {
@@ -776,7 +821,7 @@
     },
     "lakehouse_features_sources_check": {
       "job": "Feature Sources (Shard 1 of 16)",
-      "minutes": 29,
+      "minutes": 33,
       "cores": 1
     },
     "lakehouse_features_columns_check": {
@@ -821,7 +866,7 @@
     },
     "hook_samples": {
       "job": "Repository Hooks (samples, shard 1 of 7)",
-      "minutes": 48,
+      "minutes": 54,
       "cores": 2
     },
     "hook_samples_combine": {
@@ -831,7 +876,7 @@
     },
     "acquisition_shard": {
       "job": "Acquisition Checks (Shard 1 of 6)",
-      "minutes": 62,
+      "minutes": 73,
       "cores": 2
     },
     "acquisition_combine": {
@@ -876,10 +921,12 @@
       "configuration_checks"
     ],
     "core_configuration_policy": [
-      "configuration_policy_checks"
+      "configuration_policy_checks",
+      "configuration_monitoring_checks"
     ],
     "core_configuration_pytest": [
-      "configuration_pytest_checks"
+      "configuration_pytest_checks",
+      "configuration_pytest_data"
     ],
     "core_configuration_pytest_policy": [
       "configuration_pytest_policy",

@@ -253,7 +253,9 @@ CORE = [
     "ci_tooling_runtime",
     "configuration_checks",
     "configuration_policy_checks",
+    "configuration_monitoring_checks",
     "configuration_pytest_checks",
+    "configuration_pytest_data",
     "configuration_pytest_policy",
     "configuration_pytest_iam",
     "configuration_pytest_glossary",
@@ -277,6 +279,8 @@ SPLIT_FROM = {
     "ci_tooling_runtime": "ci_tooling_checks",
     "configuration_host_checks": "configuration_checks",
     "configuration_policy_checks": "configuration_checks",
+    "configuration_monitoring_checks": "configuration_policy_checks",
+    "configuration_pytest_data": "configuration_pytest_checks",
     "configuration_pytest_policy": "configuration_pytest_checks",
     "configuration_pytest_iam": "configuration_pytest_policy",
     "configuration_pytest_glossary": "configuration_pytest_checks",
@@ -294,7 +298,13 @@ SPLIT_FROM = {
 
 # The groups that every scope selects in the parts that hold them. Written here and never read from the configuration, so a group that leaves its
 # ``always`` list fails the selection cases.
-ALWAYS_SELECTED = {"configuration_pytest_checks", "configuration_pytest_policy", "configuration_pytest_iam", "configuration_pytest_glossary"}
+ALWAYS_SELECTED = {
+    "configuration_pytest_checks",
+    "configuration_pytest_data",
+    "configuration_pytest_policy",
+    "configuration_pytest_iam",
+    "configuration_pytest_glossary",
+}
 
 
 def with_split_groups(wanted: list[str]) -> list[str]:
@@ -967,7 +977,7 @@ def admission_case(work: Path, out: Path) -> dict[str, Any]:
 
 
 def hosted_policy_part_cases(work: Path, out: Path) -> list[dict[str, Any]]:
-    """Hosted CI sets both policy switches to sharded, so its policy part admits the group alone; without them the same part admits every shard worker too."""
+    """Hosted CI sets both policy switches to sharded, so its policy part admits its two groups only; without them it admits every shard worker too."""
     part = {"CI_SCOPE": "full", "CI_PART": "core_configuration_policy", "CI_ADMISSION_ONLY": "1"}
     hosted_code, hosted_log, _ = run_entry(
         work, out, "admission_hosted_policy", {**part, "POLICY_SCRIPT_DEFECTS": "sharded", "POLICY_ROLE_BOUNDARIES": "sharded"}
@@ -978,13 +988,13 @@ def hosted_policy_part_cases(work: Path, out: Path) -> list[dict[str, Any]]:
     return [
         {
             "case": "hosted_policy_part_adds_no_shard_worker",
-            "passed": hosted_code == 0 and hosted == ["configuration_policy_checks"],
+            "passed": hosted_code == 0 and hosted == ["configuration_policy_checks", "configuration_monitoring_checks"],
             "exit": hosted_code,
             "workers": hosted,
         },
         {
             "case": "local_policy_part_adds_every_shard_worker",
-            "passed": local_code == 0 and sorted(local) == sorted(["configuration_policy_checks", *hosted_policy_items()]),
+            "passed": local_code == 0 and sorted(local) == sorted(["configuration_policy_checks", "configuration_monitoring_checks", *hosted_policy_items()]),
             "exit": local_code,
             "workers": local,
         },
@@ -2270,7 +2280,7 @@ HOSTED_ENTRY_POINTS = {
     "configuration_checks": (
         ("scripts.infrastructure.run_secret_store_e2e", ("scripts/infrastructure/run_secret_store_e2e.py", "scripts/infrastructure/secret_store.py")),
     ),
-    "configuration_policy_checks": (
+    "configuration_monitoring_checks": (
         ("scripts.infrastructure.run_push_images_e2e", ("scripts/infrastructure/run_push_images_e2e.py", "scripts/infrastructure/push_images.py")),
         ("scripts.infrastructure.run_aws_tasks_e2e", ("scripts/infrastructure/run_aws_tasks_e2e.py", "scripts/infrastructure/aws_tasks.py")),
         ("scripts.infrastructure.aws_tasks_plants", ("scripts/infrastructure/aws_tasks_plants.py", "scripts/infrastructure/aws_tasks.py")),
@@ -3212,7 +3222,7 @@ def pytest_split_case() -> dict[str, Any]:
         return [word for command in groups.get(group, []) if " -m pytest " in command for word in shlex.split(command)]
 
     ignored = [word.removeprefix("--ignore-glob=") for word in pytest_words("configuration_pytest_checks") if word.startswith("--ignore-glob=")]
-    others = ("registry_checks", "configuration_pytest_policy", "configuration_pytest_iam", "configuration_pytest_glossary")
+    others = ("registry_checks", "configuration_pytest_data", "configuration_pytest_policy", "configuration_pytest_iam", "configuration_pytest_glossary")
     named = [word for group in others for word in pytest_words(group) if word.startswith("tests/")]
     # Pytest matches --ignore-glob against the whole path, so its * also crosses folders. The shell's * does not.
     tests = {path.relative_to(ROOT).as_posix() for name in ("test_*.py", "*_test.py") for path in (ROOT / "tests").rglob(name)}
@@ -5296,7 +5306,9 @@ def dispatcher_scheduling_case(work: Path, out: Path, part: str, staged: bool = 
                 "ci_tooling_runtime",
                 "configuration_checks",
                 "configuration_policy_checks",
+                "configuration_monitoring_checks",
                 "configuration_pytest_checks",
+                "configuration_pytest_data",
                 "configuration_pytest_policy",
                 "configuration_pytest_iam",
                 "configuration_pytest_glossary",
@@ -5569,7 +5581,9 @@ BODY_SELECTION = {
     "ci_tooling_runtime": ["repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime"],
     "configuration_checks": ["configuration_checks", "repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime"],
     "configuration_policy_checks": ["configuration_policy_checks", "repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime"],
+    "configuration_monitoring_checks": ["configuration_monitoring_checks", "repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime"],
     "configuration_pytest_checks": ["configuration_pytest_checks", "repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime"],
+    "configuration_pytest_data": ["configuration_pytest_data", "repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime"],
     "configuration_pytest_policy": ["configuration_pytest_policy", "repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime"],
     "configuration_pytest_iam": ["configuration_pytest_iam", "repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime"],
     "configuration_pytest_glossary": ["configuration_pytest_glossary", "repository_code_checks", "ci_tooling_checks", "ci_tooling_runtime"],

@@ -226,8 +226,8 @@ jobs:
   hook_samples:
     name: Repository Hooks (samples, shard ${{ matrix.shard }} of 7)
     runs-on: ubuntu-24.04
-    # The longest shard took 23.8 minutes on hosted run 51453669621 (Dec 23 2026); the timeout is at least twice that.
-    timeout-minutes: 48
+    # The longest shard took 25.5 minutes on hosted run 52580026127 (Dec 29 2026); the timeout is at least twice that.
+    timeout-minutes: 54
     strategy:
       fail-fast: false
       matrix:
@@ -374,13 +374,13 @@ jobs:
             timeout: 56  # 27.7 min
           - part: core_configuration
             title: Core Configuration Checks
-            timeout: 41  # 20.2 min
+            timeout: 45  # 21.4 min
           - part: core_configuration_policy
             title: Core Configuration Policy Checks
-            timeout: 80  # wall time 36 min, estimate: the policy E2E without its script defects, its role boundary lanes (they run in the shard jobs) and the pytest run (Core Configuration Pytest Checks) took 750 CPU s and 1,300 s wall on the Mac (Dec 11 2026, load average 100 to 250: name defects 427 CPU s, size checks 176, planted policy defects 113), about 1,500 s hosted at 2.0 times the Mac CPU seconds (run 46065260865: registry tests 646 s on the Mac, about 1,290 s hosted); the other eight commands about 440 s hosted (Nov 21 2026); about 4 minutes of setup and gates; 2,180 s is 36 minutes, under the 45 minute target, so the name defects stay here; 2.2 times the 36 minute estimate
+            timeout: 68  # wall time 31 min, estimate for the two groups side by side from hosted run 52600440489 (Dec 29 2026): the policy E2E took 1,502 s and the other eight commands 1,027 s, one after the other; the longer group and about 2 minutes of setup are 27 minutes, and the slowest of three runs took 1.13 times this one; 2.2 times that
           - part: core_configuration_pytest
             title: Core Configuration Pytest Checks
-            timeout: 78  # wall time 35 min, estimate from hosted run 51382069191 (Dec 23 2026), whose single pytest job passed its 84 minute timeout: the time stamps of its progress lines, 72 tests a line in the collection order of its commit and shared evenly in a line, give 1,381 s for the 4,994 tests of this job that it reached and the same mean for the other 1,260, so about 1,730 s, plus about 5 minutes of setup and gates; 2.2 times that
+            timeout: 66  # wall time 30 min, estimate for the two groups side by side from hosted run 52600440489 (Dec 29 2026): the time stamps of the progress lines give about 1,200 s for the data key, ingestion scope, KMS and manifest tests and 1,550 s for the others, one after the other in 2,746 s; the longer group and about 2 minutes of setup are 28 minutes, and the slowest of three runs took 1.06 times this one; 2.2 times that
           - part: core_configuration_pytest_policy
             title: Core Configuration Pytest Policy Checks
             timeout: 90  # wall time 40 min, estimate for the two groups side by side: the progress lines of hosted run 52526530406 (Dec 29 2026), the slowest measured one, give about 1,480 s for the policy tests and 2,200 s for the IAM and role boundary tests; the longer group and about 3 minutes of setup; 2.25 times that
@@ -389,7 +389,7 @@ jobs:
             timeout: 71  # wall time 32 min, estimate from hosted run 51382069191 (Dec 23 2026), whose single pytest job passed its 84 minute timeout: the time stamps of its progress lines, 72 tests a line in the collection order of its commit and shared evenly in a line, give 1,608 s for all 416 tests of this job, so about 1,610 s, plus about 5 minutes of setup and gates; 2.2 times that
           - part: core_configuration_host
             title: Core Configuration Host Checks
-            timeout: 53  # 26.4 min
+            timeout: 68  # 32.3 min
           - part: core_configuration_owner
             title: Core Configuration Owner and Catalog Checks
             timeout: 85  # wall time 37 min, estimate for the two groups side by side: hosted run 52526530406 (Dec 29 2026), the slowest measured one, took 1,486 s for the owner scripts E2E and 1,501 s, 167 s and 81 s for the host session plants, the AWS catalog setup E2E and the Glue mirror E2E, one after the other; the owner scripts keep about 1 of the 4 cores busy and the plants about 3.5, so the longer group takes about 2,050 s; about 3 minutes of setup; 2.3 times that
@@ -425,7 +425,7 @@ jobs:
             timeout: 75  # wall time 30 min, estimate: job catalog 460 s on the Mac with four processes, up to 3 times that on a slow runner, plus about 5 minutes
           - part: core_orchestration_offline
             title: Core Orchestration Offline Checks
-            timeout: 43  # 21.1 min
+            timeout: 50  # 23.6 min
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -524,8 +524,8 @@ jobs:
     name: Secret Metadata E2E (Shard ${{ matrix.shard }} of 4)
     needs: start_order
     runs-on: ubuntu-24.04
-    # Hosted run 51475849627 (Dec 24 2026): 13.4 to 17.8 minutes.
-    timeout-minutes: 41
+    # The longest shard took 21.4 minutes on hosted run 52580026127 (Dec 29 2026); the timeout is at least twice that.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -656,9 +656,8 @@ jobs:
     name: Policy Script Defects (Shard ${{ matrix.shard }} of 2)
     needs: start_order
     runs-on: ubuntu-24.04
-    # Estimate made before hosted run 51424023238, whose longer shard took 8.7 minutes: each shard ran its 55 defects, with the whole script test file as the baseline, in 211 s and 212 s on the Mac with two workers
-    # (Dec 11 2026); hosted at 2.0 times that is 7.1 minutes, plus about 1.5 minutes of setup (84 s on hosted run 48822406501): 8.5 and 8.6 minutes. 19 minutes is 2.2 times that.
-    timeout-minutes: 19
+    # The longer shard took 11.6 minutes on hosted run 52600440489 (Dec 29 2026); the timeout is at least twice that.
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -1243,9 +1242,9 @@ jobs:
     name: Feature Sources (Shard ${{ matrix.shard }} of 16)
     needs: start_order
     runs-on: ubuntu-24.04
-    # The sixteen shards are packed by the saved case costs (config/quality/feature_case_costs.json): at most 440 s of cases in a shard. The longest shard took 14.1 minutes on
-    # hosted run 51453669621 (Dec 23 2026); the timeout is at least twice that.
-    timeout-minutes: 29
+    # The sixteen shards are packed by the saved case costs (config/quality/feature_case_costs.json): at most 440 s of cases in a shard. The longest shard took 15.4 minutes on
+    # hosted run 52565853547 (Dec 29 2026); the timeout is at least twice that.
+    timeout-minutes: 33
     strategy:
       fail-fast: false
       matrix:
@@ -1474,8 +1473,8 @@ jobs:
     name: Launcher E2E (Shard ${{ matrix.shard }} of 2)
     needs: start_order
     runs-on: ubuntu-24.04
-    # The longer shard took 20.2 minutes on hosted run 51424023238 (Dec 23 2026); the timeout is twice that.
-    timeout-minutes: 41
+    # The longer shard took 20.7 minutes on hosted run 52565853547 (Dec 29 2026); the timeout is at least twice that.
+    timeout-minutes: 44
     strategy:
       fail-fast: false
       matrix:
@@ -1544,9 +1543,9 @@ jobs:
   acquisition_shard:
     name: Acquisition Checks (Shard ${{ matrix.shard }} of 6)
     runs-on: ubuntu-24.04
-    # Four shards were too few: on hosted run 48387217941 (Dec 9 2026) two of four passed 40 minutes. The longest of the six took 30.6 minutes on
-    # hosted run 51453669621 (Dec 23 2026), twice the shortest, so the weights of config/acquisition/shard_weights.json are stale; the timeout is at least twice the longest.
-    timeout-minutes: 62
+    # Four shards were too few: on hosted run 48387217941 (Dec 9 2026) two of four passed 40 minutes. The longest of the six took 34.4 minutes on
+    # hosted run 52580026127 (Dec 29 2026); the timeout is at least twice that.
+    timeout-minutes: 73
     strategy:
       fail-fast: false
       matrix:

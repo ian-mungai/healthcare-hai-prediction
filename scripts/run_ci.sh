@@ -1067,7 +1067,7 @@ needs_terraform_provider_cache() {
   if [[ "${GITHUB_ACTIONS:-false}" == "true" ]]; then return 1; fi
   if [[ -z "${TF_PLUGIN_CACHE_DIR:-}" ]]; then return 1; fi
   local group
-  for group in terraform_checks terraform_services_checks terraform_replace_proofs terraform_state_migration configuration_checks configuration_policy_checks configuration_pytest_checks configuration_pytest_policy configuration_pytest_iam configuration_pytest_glossary; do
+  for group in terraform_checks terraform_services_checks terraform_replace_proofs terraform_state_migration configuration_checks configuration_policy_checks configuration_monitoring_checks configuration_pytest_checks configuration_pytest_data configuration_pytest_policy configuration_pytest_iam configuration_pytest_glossary; do
     if is_selected "$group"; then return 0; fi
   done
   return 1

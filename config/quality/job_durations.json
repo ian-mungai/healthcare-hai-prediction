@@ -40,45 +40,45 @@
     },
     {
       "job": "Repository Hooks (samples, shard 1 of 7)",
-      "measured_minutes": 23.8,
-      "timeout_minutes": 48,
-      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 23.8 minutes"
+      "measured_minutes": 25.5,
+      "timeout_minutes": 54,
+      "basis": "measured on hosted run 52580026127 (Dec 29 2026): the longest shard of this suite"
     },
     {
       "job": "Repository Hooks (samples, shard 2 of 7)",
-      "measured_minutes": 23.8,
-      "timeout_minutes": 48,
-      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 23.8 minutes"
+      "measured_minutes": 25.5,
+      "timeout_minutes": 54,
+      "basis": "measured on hosted run 52580026127 (Dec 29 2026): the longest shard of this suite"
     },
     {
       "job": "Repository Hooks (samples, shard 3 of 7)",
-      "measured_minutes": 23.8,
-      "timeout_minutes": 48,
-      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 23.8 minutes"
+      "measured_minutes": 25.5,
+      "timeout_minutes": 54,
+      "basis": "measured on hosted run 52580026127 (Dec 29 2026): the longest shard of this suite"
     },
     {
       "job": "Repository Hooks (samples, shard 4 of 7)",
-      "measured_minutes": 23.8,
-      "timeout_minutes": 48,
-      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 23.8 minutes"
+      "measured_minutes": 25.5,
+      "timeout_minutes": 54,
+      "basis": "measured on hosted run 52580026127 (Dec 29 2026): the longest shard of this suite"
     },
     {
       "job": "Repository Hooks (samples, shard 5 of 7)",
-      "measured_minutes": 23.8,
-      "timeout_minutes": 48,
-      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 23.8 minutes"
+      "measured_minutes": 25.5,
+      "timeout_minutes": 54,
+      "basis": "measured on hosted run 52580026127 (Dec 29 2026): the longest shard of this suite"
     },
     {
       "job": "Repository Hooks (samples, shard 6 of 7)",
-      "measured_minutes": 23.8,
-      "timeout_minutes": 48,
-      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 23.8 minutes"
+      "measured_minutes": 25.5,
+      "timeout_minutes": 54,
+      "basis": "measured on hosted run 52580026127 (Dec 29 2026): the longest shard of this suite"
     },
     {
       "job": "Repository Hooks (samples, shard 7 of 7)",
-      "measured_minutes": 23.8,
-      "timeout_minutes": 48,
-      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 23.8 minutes"
+      "measured_minutes": 25.5,
+      "timeout_minutes": 54,
+      "basis": "measured on hosted run 52580026127 (Dec 29 2026): the longest shard of this suite"
     },
     {
       "job": "Repository Hooks (samples)",
@@ -118,21 +118,21 @@
     },
     {
       "job": "Core Configuration Checks",
-      "measured_minutes": 20.2,
-      "timeout_minutes": 41,
-      "basis": "measured on hosted run 51424023238 (Dec 23 2026)"
+      "measured_minutes": 21.4,
+      "timeout_minutes": 45,
+      "basis": "measured on hosted run 52590665121 (Dec 29 2026)"
     },
     {
       "job": "Core Configuration Policy Checks",
-      "measured_minutes": 36,
-      "timeout_minutes": 80,
-      "basis": "estimate, made before hosted run 51424023238, which took 28.1 minutes: the policy E2E without its script defects, its role boundary lanes (they run in the shard jobs) and the pytest run (the Core Configuration Pytest Checks job) took 750 CPU s and 1,300 s wall on the Mac (Dec 11 2026, load average 100 to 250: name defects 427 CPU s, size checks 176, planted policy defects 113), about 1,500 s hosted at 2.0 times the Mac CPU seconds (run 46065260865: the registry tests took 646 s on the Mac and about 1,290 s hosted); the other eight commands about 440 s hosted (Nov 21 2026); about 4 minutes of setup and gates; 2,180 s is 36 minutes, under the 45 minute target, so the name defects stay in this job; 2.2 times the 36 minute estimate"
+      "measured_minutes": 31,
+      "timeout_minutes": 68,
+      "basis": "estimate for the two groups side by side from hosted run 52600440489 (Dec 29 2026): the policy E2E took 1,502 s and the other eight commands 1,027 s, one after the other; the longer group and about 2 minutes of setup are 27 minutes, and the slowest of three runs took 1.13 times this one; 2.2 times that"
     },
     {
       "job": "Core Configuration Pytest Checks",
-      "measured_minutes": 35,
-      "timeout_minutes": 78,
-      "basis": "estimate from hosted run 51382069191 (Dec 23 2026), whose single pytest job passed its 84 minute timeout: the time stamps of its progress lines, 72 tests a line in the collection order of its commit and shared evenly in a line, give 1,381 s for the 4,994 tests of this job that it reached and the same mean for the other 1,260, so about 1,730 s, plus about 5 minutes of setup and gates; 2.2 times that"
+      "measured_minutes": 30,
+      "timeout_minutes": 66,
+      "basis": "estimate for the two groups side by side from hosted run 52600440489 (Dec 29 2026): the time stamps of the progress lines give about 1,200 s for the data key, ingestion scope, KMS and manifest tests and 1,550 s for the others, one after the other in 2,746 s; the longer group and about 2 minutes of setup are 28 minutes, and the slowest of three runs took 1.06 times this one; 2.2 times that"
     },
     {
       "job": "Core Configuration Pytest Policy Checks",
@@ -148,27 +148,27 @@
     },
     {
       "job": "Secret Metadata E2E (Shard 1 of 4)",
-      "measured_minutes": 17.8,
-      "timeout_minutes": 41,
-      "basis": "measured on hosted run 51475849627 (Dec 24 2026): the longest of the four shards"
+      "measured_minutes": 21.4,
+      "timeout_minutes": 45,
+      "basis": "measured on hosted run 52580026127 (Dec 29 2026): the longest shard of this suite"
     },
     {
       "job": "Secret Metadata E2E (Shard 2 of 4)",
-      "measured_minutes": 17.8,
-      "timeout_minutes": 41,
-      "basis": "measured on hosted run 51475849627 (Dec 24 2026): the longest of the four shards"
+      "measured_minutes": 21.4,
+      "timeout_minutes": 45,
+      "basis": "measured on hosted run 52580026127 (Dec 29 2026): the longest shard of this suite"
     },
     {
       "job": "Secret Metadata E2E (Shard 3 of 4)",
-      "measured_minutes": 17.8,
-      "timeout_minutes": 41,
-      "basis": "measured on hosted run 51475849627 (Dec 24 2026): the longest of the four shards"
+      "measured_minutes": 21.4,
+      "timeout_minutes": 45,
+      "basis": "measured on hosted run 52580026127 (Dec 29 2026): the longest shard of this suite"
     },
     {
       "job": "Secret Metadata E2E (Shard 4 of 4)",
-      "measured_minutes": 17.8,
-      "timeout_minutes": 41,
-      "basis": "measured on hosted run 51475849627 (Dec 24 2026): the longest of the four shards"
+      "measured_minutes": 21.4,
+      "timeout_minutes": 45,
+      "basis": "measured on hosted run 52580026127 (Dec 29 2026): the longest shard of this suite"
     },
     {
       "job": "Secret Metadata E2E",
@@ -178,15 +178,15 @@
     },
     {
       "job": "Policy Script Defects (Shard 1 of 2)",
-      "measured_minutes": 8.5,
-      "timeout_minutes": 19,
-      "basis": "estimate, made before hosted run 51424023238, which took 8.7 minutes: 55 planted script defects with the whole script test file as the baseline, run in 211 s wall on the Mac with two workers (Dec 11 2026, measured per shard); 2.0 times that hosted (7.0 min) plus 1.5 min of setup (84 s measured on hosted run 48822406501); the timeout is 2.2 times the 8.5 min measured-basis estimate"
+      "measured_minutes": 11.6,
+      "timeout_minutes": 25,
+      "basis": "measured on hosted run 52600440489 (Dec 29 2026): the longest shard of this suite"
     },
     {
       "job": "Policy Script Defects (Shard 2 of 2)",
-      "measured_minutes": 8.6,
-      "timeout_minutes": 19,
-      "basis": "estimate, made before hosted run 51424023238, which took 7.5 minutes: 55 planted script defects with the whole script test file as the baseline, run in 212 s wall on the Mac with two workers (Dec 11 2026, measured per shard); 2.0 times that hosted (7.1 min) plus 1.5 min of setup (84 s measured on hosted run 48822406501); the timeout is 2.2 times the 8.6 min measured-basis estimate"
+      "measured_minutes": 11.6,
+      "timeout_minutes": 25,
+      "basis": "measured on hosted run 52600440489 (Dec 29 2026): the longest shard of this suite"
     },
     {
       "job": "Policy Script Defects",
@@ -358,9 +358,9 @@
     },
     {
       "job": "Core Configuration Host Checks",
-      "measured_minutes": 26.4,
-      "timeout_minutes": 53,
-      "basis": "measured on hosted run 51424023238 (Dec 23 2026)"
+      "measured_minutes": 32.3,
+      "timeout_minutes": 68,
+      "basis": "measured on hosted run 52590665121 (Dec 29 2026)"
     },
     {
       "job": "Core Configuration Owner and Catalog Checks",
@@ -412,9 +412,9 @@
     },
     {
       "job": "Core Orchestration Offline Checks",
-      "measured_minutes": 21.1,
-      "timeout_minutes": 43,
-      "basis": "measured on hosted run 51453669621 (Dec 23 2026)"
+      "measured_minutes": 23.6,
+      "timeout_minutes": 50,
+      "basis": "measured on hosted run 52600440489 (Dec 29 2026)"
     },
     {
       "job": "CI Checks",
@@ -454,99 +454,99 @@
     },
     {
       "job": "Feature Sources (Shard 1 of 16)",
-      "measured_minutes": 14.1,
-      "timeout_minutes": 29,
-      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 14.1 minutes"
+      "measured_minutes": 15.4,
+      "timeout_minutes": 33,
+      "basis": "measured on hosted run 52565853547 (Dec 29 2026): the longest shard of this suite"
     },
     {
       "job": "Feature Sources (Shard 2 of 16)",
-      "measured_minutes": 14.1,
-      "timeout_minutes": 29,
-      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 14.1 minutes"
+      "measured_minutes": 15.4,
+      "timeout_minutes": 33,
+      "basis": "measured on hosted run 52565853547 (Dec 29 2026): the longest shard of this suite"
     },
     {
       "job": "Feature Sources (Shard 3 of 16)",
-      "measured_minutes": 14.1,
-      "timeout_minutes": 29,
-      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 14.1 minutes"
+      "measured_minutes": 15.4,
+      "timeout_minutes": 33,
+      "basis": "measured on hosted run 52565853547 (Dec 29 2026): the longest shard of this suite"
     },
     {
       "job": "Feature Sources (Shard 4 of 16)",
-      "measured_minutes": 14.1,
-      "timeout_minutes": 29,
-      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 14.1 minutes"
+      "measured_minutes": 15.4,
+      "timeout_minutes": 33,
+      "basis": "measured on hosted run 52565853547 (Dec 29 2026): the longest shard of this suite"
     },
     {
       "job": "Feature Sources (Shard 5 of 16)",
-      "measured_minutes": 14.1,
-      "timeout_minutes": 29,
-      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 14.1 minutes"
+      "measured_minutes": 15.4,
+      "timeout_minutes": 33,
+      "basis": "measured on hosted run 52565853547 (Dec 29 2026): the longest shard of this suite"
     },
     {
       "job": "Feature Sources (Shard 6 of 16)",
-      "measured_minutes": 14.1,
-      "timeout_minutes": 29,
-      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 14.1 minutes"
+      "measured_minutes": 15.4,
+      "timeout_minutes": 33,
+      "basis": "measured on hosted run 52565853547 (Dec 29 2026): the longest shard of this suite"
     },
     {
       "job": "Feature Sources (Shard 7 of 16)",
-      "measured_minutes": 14.1,
-      "timeout_minutes": 29,
-      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 14.1 minutes"
+      "measured_minutes": 15.4,
+      "timeout_minutes": 33,
+      "basis": "measured on hosted run 52565853547 (Dec 29 2026): the longest shard of this suite"
     },
     {
       "job": "Feature Sources (Shard 8 of 16)",
-      "measured_minutes": 14.1,
-      "timeout_minutes": 29,
-      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 14.1 minutes"
+      "measured_minutes": 15.4,
+      "timeout_minutes": 33,
+      "basis": "measured on hosted run 52565853547 (Dec 29 2026): the longest shard of this suite"
     },
     {
       "job": "Feature Sources (Shard 9 of 16)",
-      "measured_minutes": 14.1,
-      "timeout_minutes": 29,
-      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 14.1 minutes"
+      "measured_minutes": 15.4,
+      "timeout_minutes": 33,
+      "basis": "measured on hosted run 52565853547 (Dec 29 2026): the longest shard of this suite"
     },
     {
       "job": "Feature Sources (Shard 10 of 16)",
-      "measured_minutes": 14.1,
-      "timeout_minutes": 29,
-      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 14.1 minutes"
+      "measured_minutes": 15.4,
+      "timeout_minutes": 33,
+      "basis": "measured on hosted run 52565853547 (Dec 29 2026): the longest shard of this suite"
     },
     {
       "job": "Feature Sources (Shard 11 of 16)",
-      "measured_minutes": 14.1,
-      "timeout_minutes": 29,
-      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 14.1 minutes"
+      "measured_minutes": 15.4,
+      "timeout_minutes": 33,
+      "basis": "measured on hosted run 52565853547 (Dec 29 2026): the longest shard of this suite"
     },
     {
       "job": "Feature Sources (Shard 12 of 16)",
-      "measured_minutes": 14.1,
-      "timeout_minutes": 29,
-      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 14.1 minutes"
+      "measured_minutes": 15.4,
+      "timeout_minutes": 33,
+      "basis": "measured on hosted run 52565853547 (Dec 29 2026): the longest shard of this suite"
     },
     {
       "job": "Feature Sources (Shard 13 of 16)",
-      "measured_minutes": 14.1,
-      "timeout_minutes": 29,
-      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 14.1 minutes"
+      "measured_minutes": 15.4,
+      "timeout_minutes": 33,
+      "basis": "measured on hosted run 52565853547 (Dec 29 2026): the longest shard of this suite"
     },
     {
       "job": "Feature Sources (Shard 14 of 16)",
-      "measured_minutes": 14.1,
-      "timeout_minutes": 29,
-      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 14.1 minutes"
+      "measured_minutes": 15.4,
+      "timeout_minutes": 33,
+      "basis": "measured on hosted run 52565853547 (Dec 29 2026): the longest shard of this suite"
     },
     {
       "job": "Feature Sources (Shard 15 of 16)",
-      "measured_minutes": 14.1,
-      "timeout_minutes": 29,
-      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 14.1 minutes"
+      "measured_minutes": 15.4,
+      "timeout_minutes": 33,
+      "basis": "measured on hosted run 52565853547 (Dec 29 2026): the longest shard of this suite"
     },
     {
       "job": "Feature Sources (Shard 16 of 16)",
-      "measured_minutes": 14.1,
-      "timeout_minutes": 29,
-      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 14.1 minutes"
+      "measured_minutes": 15.4,
+      "timeout_minutes": 33,
+      "basis": "measured on hosted run 52565853547 (Dec 29 2026): the longest shard of this suite"
     },
     {
       "job": "Feature Columns (Shard 1 of 2)",
@@ -574,57 +574,57 @@
     },
     {
       "job": "Launcher E2E (Shard 1 of 2)",
-      "measured_minutes": 20.2,
-      "timeout_minutes": 41,
-      "basis": "measured on hosted run 51424023238 (Dec 23 2026): the longest shard of this suite took 20.2 minutes and this one 20.2"
+      "measured_minutes": 20.7,
+      "timeout_minutes": 44,
+      "basis": "measured on hosted run 52565853547 (Dec 29 2026): the longest shard of this suite"
     },
     {
       "job": "Launcher E2E (Shard 2 of 2)",
-      "measured_minutes": 20.2,
-      "timeout_minutes": 41,
-      "basis": "measured on hosted run 51424023238 (Dec 23 2026): the longest shard of this suite took 20.2 minutes and this one 15.1"
+      "measured_minutes": 20.7,
+      "timeout_minutes": 44,
+      "basis": "measured on hosted run 52565853547 (Dec 29 2026): the longest shard of this suite"
     },
     {
       "job": "Orchestration Image Checks / Airflow Image",
-      "measured_minutes": 12,
-      "timeout_minutes": 30,
-      "basis": "estimate: the image section of offline_checks took 7.8 minutes on the Mac (Dec 9 2026, launcher and the local image) plus about 4 minutes for the setup and the image build; resize it from the first hosted run"
+      "measured_minutes": 16.0,
+      "timeout_minutes": 34,
+      "basis": "measured on hosted run 52565853547 (Dec 29 2026)"
     },
     {
       "job": "Acquisition Checks (Shard 1 of 6)",
-      "measured_minutes": 30.6,
-      "timeout_minutes": 62,
-      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 30.6 minutes"
+      "measured_minutes": 34.4,
+      "timeout_minutes": 73,
+      "basis": "measured on hosted run 52580026127 (Dec 29 2026): the longest shard of this suite"
     },
     {
       "job": "Acquisition Checks (Shard 2 of 6)",
-      "measured_minutes": 30.6,
-      "timeout_minutes": 62,
-      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 30.6 minutes"
+      "measured_minutes": 34.4,
+      "timeout_minutes": 73,
+      "basis": "measured on hosted run 52580026127 (Dec 29 2026): the longest shard of this suite"
     },
     {
       "job": "Acquisition Checks (Shard 3 of 6)",
-      "measured_minutes": 30.6,
-      "timeout_minutes": 62,
-      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 30.6 minutes"
+      "measured_minutes": 34.4,
+      "timeout_minutes": 73,
+      "basis": "measured on hosted run 52580026127 (Dec 29 2026): the longest shard of this suite"
     },
     {
       "job": "Acquisition Checks (Shard 4 of 6)",
-      "measured_minutes": 30.6,
-      "timeout_minutes": 62,
-      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 30.6 minutes"
+      "measured_minutes": 34.4,
+      "timeout_minutes": 73,
+      "basis": "measured on hosted run 52580026127 (Dec 29 2026): the longest shard of this suite"
     },
     {
       "job": "Acquisition Checks (Shard 5 of 6)",
-      "measured_minutes": 30.6,
-      "timeout_minutes": 62,
-      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 30.6 minutes"
+      "measured_minutes": 34.4,
+      "timeout_minutes": 73,
+      "basis": "measured on hosted run 52580026127 (Dec 29 2026): the longest shard of this suite"
     },
     {
       "job": "Acquisition Checks (Shard 6 of 6)",
-      "measured_minutes": 30.6,
-      "timeout_minutes": 62,
-      "basis": "measured on hosted run 51453669621 (Dec 23 2026): the longest shard of this suite took 30.6 minutes"
+      "measured_minutes": 34.4,
+      "timeout_minutes": 73,
+      "basis": "measured on hosted run 52580026127 (Dec 29 2026): the longest shard of this suite"
     },
     {
       "job": "Acquisition Checks",

@@ -31,8 +31,8 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    # Estimate (no hosted run yet): the image section took 7.8 minutes on the Mac (Dec 9 2026); the image build and the setup add about 4. Resize from the first hosted run.
-    timeout-minutes: 30
+    # 16.0 minutes on hosted run 52565853547 (Dec 29 2026); the timeout is at least twice that.
+    timeout-minutes: 34
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
