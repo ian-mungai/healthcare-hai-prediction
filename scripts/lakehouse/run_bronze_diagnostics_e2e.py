@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 
 from orchestration import launcher
-from scripts.lakehouse import bronze, bronze_entry_cases, bronze_metadata, bronze_mirror, care_compare_tables, catalog, dictionary
+from scripts.lakehouse import bronze, bronze_entry_cases, bronze_metadata, bronze_mirror, care_compare_tables, catalog, dictionary, person_fields
 from scripts.quality.model_metadata import load_yaml
 
 TABLE = {"table": "files", "collection": "cms/synthetic", "roles": ["data"], "format": "csv", "encodings": ["utf-8"], "member_pattern": r"\.csv$"}
@@ -201,6 +201,7 @@ def command_case(
         patch.setattr(bronze, "LEAVING", deployment.parent / "no_leaving_scope.json")
         patch.setattr(bronze, "S3Storage", lambda *, task_role=False: storage)
         patch.setattr(bronze, "load_table_map", lambda: {"namespace": "synthetic", "tables": tables or [TABLE]})
+        patch.setattr(person_fields, "check_tables", lambda _tables: None)
         patch.setattr(bronze, "load_retired", bronze.RetiredObjects)
         if ownership is not None:
             patch.setattr(bronze_metadata, "BOOTSTRAP_OWNERSHIP", ownership, raising=False)
@@ -355,6 +356,7 @@ def publish_command(
         patch.setattr(bronze, "LEAVING", record)
         patch.setattr(bronze, "S3Storage", lambda *, task_role=False: ManifestStorage(documents))
         patch.setattr(bronze, "load_table_map", lambda: config)
+        patch.setattr(person_fields, "check_tables", lambda _tables: None)
         patch.setattr(bronze, "load_retired", bronze.RetiredObjects)
         patch.setattr(bronze_metadata, "BOOTSTRAP_OWNERSHIP", ownership, raising=False)
         patch.setattr(bronze_metadata, "read", lambda *_args: previous)
@@ -900,6 +902,7 @@ def bootstrap_repair_case(
         patch.setattr(bronze, "LEAVING", deployment.parent / "no_leaving_scope.json")
         patch.setattr(bronze, "S3Storage", lambda *, task_role=False: storage)
         patch.setattr(bronze, "load_table_map", lambda: config)
+        patch.setattr(person_fields, "check_tables", lambda _tables: None)
         patch.setattr(bronze, "load_retired", bronze.RetiredObjects)
         patch.setattr(bronze_metadata, "read", lambda *_args: [])
         patch.setattr(bronze_metadata, "build", build)

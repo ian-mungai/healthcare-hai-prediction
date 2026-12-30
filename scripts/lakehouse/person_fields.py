@@ -25,7 +25,7 @@ import secrets
 import threading
 import time
 import unicodedata
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -44,6 +44,8 @@ POLICY_PATH = Path("config/lakehouse/person_policies.json")
 PROJECT_TAG = {"Key": "Project", "Value": pseudonymize.PARAMETER_PREFIX.split("/")[1]}  # project fact 2: every resource carries Project = the project
 KEY_WAIT_SECONDS = 10.0
 KEY_POLL_SECONDS = 0.25
+# What a policy file that cannot be used raises: no file or text, a wrong type or field, and a pattern that is wrong, too large or nested too deep.
+POLICY_ERRORS = (OSError, ValueError, LookupError, TypeError, AttributeError, re.PatternError, OverflowError, RecursionError)
 
 
 class PersonFieldError(ValueError):
@@ -58,35 +60,64 @@ class Protected:
     stats: dict[str, int]
 
 
+def one_key_each(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """An object of the policy file. A key given twice is refused without its text: Python would keep the last policy and lose the first in silence."""
+    found = dict(pairs)
+    if len(found) != len(pairs):
+        raise PersonFieldError("an object holds a key twice")
+    return found
+
+
+def check_entry(entry: Any) -> None:
+    """Validate the policies, the guards or the sheet rule of one table. A refusal holds a fixed text only."""
+    if "blocked" in entry:
+        if set(entry) != {"blocked"} or not isinstance(entry["blocked"], str):
+            raise PersonFieldError("person policy entry invalid")
+        return
+    if set(entry) == {"reason", "sheet_cells"}:
+        check_sheet_rule(entry["sheet_cells"])
+        return
+    if set(entry) != {"reason", "policies", "unchanged"} or not entry["policies"]:
+        raise PersonFieldError("person policy entry invalid")
+    for policy in entry["policies"]:
+        pseudonymize.validate_policy(policy)
+    for layout in entry["unchanged"]:
+        pseudonymize.validate_condition(layout["guard"], layout["headers"])
+
+
 @lru_cache(maxsize=4)
 def read_policies(path: Path) -> dict[str, Any]:
-    """Read the policy file and validate every policy and guard with the pseudonymization rules; a bad file stops the load."""
-    document = json.loads(path.read_text())
-    if set(document) != {"version", "key_version", "tables"} or document["version"] != 1 or not pseudonymize.KEY_VERSION.fullmatch(document["key_version"]):
-        raise PersonFieldError("person policy file invalid")
-    for table, entry in document["tables"].items():
-        if "blocked" in entry:
-            if set(entry) != {"blocked"} or not isinstance(entry["blocked"], str):
-                raise PersonFieldError(f"{table}: person policy entry invalid")
-            continue
-        if set(entry) == {"reason", "sheet_cells"}:
-            check_sheet_rule(table, entry["sheet_cells"])
-            continue
-        if set(entry) != {"reason", "policies", "unchanged"} or not entry["policies"]:
-            raise PersonFieldError(f"{table}: person policy entry invalid")
-        try:
-            for policy in entry["policies"]:
-                pseudonymize.validate_policy(policy)
-            for layout in entry["unchanged"]:
-                pseudonymize.validate_condition(layout["guard"], layout["headers"])
-        except (PseudonymizationError, KeyError, TypeError) as error:
-            raise PersonFieldError(f"{table}: person policy invalid ({error})") from None
-    return dict(document)
+    """Read the policy file and validate every policy and guard with the pseudonymization rules; a bad file stops the load.
+
+    Every failure is one ``PersonFieldError`` with the file name, the position of the table and a fixed text or the class name of the problem. It is raised
+    outside the handler, because a parser error holds the whole text of the file.
+    """
+    place = path.name
+    try:
+        document = json.loads(path.read_text(), object_pairs_hook=one_key_each)
+        if set(document) != {"version", "key_version", "tables"} or document["version"] != 1 or not pseudonymize.KEY_VERSION.fullmatch(document["key_version"]):
+            raise PersonFieldError("person policy file invalid")
+        for position, entry in enumerate(document["tables"].values(), 1):
+            place = f"{path.name}: policy table {position}"
+            check_entry(entry)
+        return dict(document)
+    except (PersonFieldError, PseudonymizationError) as error:
+        problem = str(error)
+    except POLICY_ERRORS as error:
+        problem = type(error).__name__
+    raise PersonFieldError(f"{place}: {problem}")
 
 
 def load_policies(path: Path = POLICY_PATH) -> dict[str, Any]:
     """The per-table entries of the reviewed policy file."""
     return dict(read_policies(path)["tables"])
+
+
+def check_tables(tables: Collection[str], path: Path = POLICY_PATH) -> None:
+    """Refuse a policy, a blocked one too, whose name is not exactly that of a table of the bronze table map: the load finds a policy by that name."""
+    for position, table in enumerate(load_policies(path), 1):
+        if table not in tables:
+            raise PersonFieldError(f"{path.name}: policy table {position} is not a table of the bronze table map")
 
 
 def refuse_blocked(table: str, path: Path = POLICY_PATH) -> None:
@@ -304,16 +335,16 @@ def check_sheet_columns(rule: dict, header: list[str]) -> None:
         raise PersonFieldError("two reviewed owner types read the same once their spelling is normalized")
 
 
-def check_sheet_rule(table: str, rule: dict) -> None:
+def check_sheet_rule(rule: dict) -> None:
     """The reviewed layouts of a workbook table: unique sheet names holding the data sheets, and a complete header that passes the column review."""
     layouts = rule.get("layouts")
     shape = rule.get("pseudonym")
     if not isinstance(shape, dict) or set(shape) != {"kind", "namespace"} or shape["kind"] != "name" or not isinstance(shape["namespace"], str):
-        raise PersonFieldError(f"{table}: person policy entry invalid (workbook pseudonym rule)")
+        raise PersonFieldError("person policy entry invalid (workbook pseudonym rule)")
     if pseudonymize.NAME_PATTERN.fullmatch(shape["namespace"]) is None:
-        raise PersonFieldError(f"{table}: person policy entry invalid (workbook pseudonym namespace)")
+        raise PersonFieldError("person policy entry invalid (workbook pseudonym namespace)")
     if not isinstance(layouts, list) or not layouts:
-        raise PersonFieldError(f"{table}: person policy entry invalid (no reviewed workbook layout)")
+        raise PersonFieldError("person policy entry invalid (no reviewed workbook layout)")
     for layout in layouts:
         sheets, header = layout.get("sheets"), layout.get("header")
         valid = (
@@ -325,11 +356,8 @@ def check_sheet_rule(table: str, rule: dict) -> None:
             and set(rule["data_sheets"]) <= set(sheets)
         )
         if not valid:
-            raise PersonFieldError(f"{table}: person policy entry invalid (workbook layout)")
-        try:
-            check_sheet_columns(rule, header)
-        except PersonFieldError as error:
-            raise PersonFieldError(f"{table}: {error}") from None
+            raise PersonFieldError("person policy entry invalid (workbook layout)")
+        check_sheet_columns(rule, header)
 
 
 def owner_type_key(value: str | None) -> str:

@@ -19,7 +19,7 @@ from typing import Any
 
 import pytest
 
-from scripts.lakehouse import bronze, bronze_metadata, bronze_pin, dictionary, period_receipts, session
+from scripts.lakehouse import bronze, bronze_metadata, bronze_pin, dictionary, period_receipts, person_fields, session
 from tests import test_bronze_completion_records as f
 from tests import test_pin_tables as sql
 from tests.support import check
@@ -93,6 +93,7 @@ def harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> types.SimpleName
     monkeypatch.setitem(sys.modules, "pyspark.sql.functions", functions)
     monkeypatch.setattr(bronze, "S3Storage", lambda **kwargs: lake)
     monkeypatch.setattr(bronze, "load_table_map", lambda: config)
+    monkeypatch.setattr(person_fields, "check_tables", lambda _tables: None)
     monkeypatch.setattr(bronze, "load_retired", bronze.RetiredObjects)
     monkeypatch.setattr(bronze, "REPORT_ROOT", tmp_path / "reports")
     monkeypatch.setattr(session, "job_memory", lambda: "1g")

@@ -112,7 +112,7 @@ class Spark:
 
 def namespace_arguments(subject: ModuleType, journal: ModuleType, out: Path) -> dict[str, Any]:
     """Run the actual dictionary, removal, smoke and fixture entry points with bound namespace arguments."""
-    from scripts.lakehouse import bronze, checksums, dictionary
+    from scripts.lakehouse import bronze, checksums, dictionary, person_fields
     from scripts.lakehouse.bronze_writer_cases import require
 
     spark = Spark()
@@ -134,6 +134,7 @@ def namespace_arguments(subject: ModuleType, journal: ModuleType, out: Path) -> 
             spark.tables["bronze_dictionary_e2e.sample"] = [("synthetic",)]
             with (
                 patch.object(bronze, "load_table_map", return_value={"namespace": "bronze", "tables": [{"table": "sample"}]}),
+                patch.object(person_fields, "check_tables", lambda _tables: None),
                 patch.object(bronze, "REPORT_ROOT", out / "qualification_removal"),
             ):
                 removed = bronze.main(

@@ -2172,8 +2172,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.namespace is not None:
         config["namespace"] = args.namespace
     try:
+        person_fields.check_tables([table["table"] for table in config["tables"]])
         leaving = load_leaving(LEAVING, config, load_removed(REMOVED, config))
-    except BronzeError as error:
+    except (BronzeError, person_fields.PersonFieldError) as error:
         sys.stderr.write(f"bronze: {error}\n")
         return 1
     repair_names = args.repair_tables.split(",") if args.repair_tables is not None else []

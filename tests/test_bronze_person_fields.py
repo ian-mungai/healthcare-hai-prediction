@@ -11,8 +11,11 @@ import csv
 import hashlib
 import json
 import re
+import shutil
+import traceback
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -305,3 +308,145 @@ def test_an_organisation_name_holding_a_collected_person_name_is_scrubbed(tmp_pa
         check(row["ORGANIZATION NAME"] == ("[REDACTED]" if scrubbed else name), f"organisation name handled wrongly: {name}")
     check(found["stats"]["person_cells_scrubbed"] == sum(scrubbed for _, scrubbed in ORGANISATION_NAME_CASES), "the scrub count is wrong")
     check(not re.search("fixturegiven fixture(middle )?surname", text, re.IGNORECASE), "a collected full name survived in the rows")
+
+
+def start_with_policies(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], root: Path, content: str | bytes | None
+) -> tuple[int, str, list[str]]:
+    """Run the real ``bronze.main`` over a copy of the bronze configuration with this policy file: its exit code, its error text and the steps after it.
+    An error that leaves it is code -1 and its class name."""
+    shutil.copytree("config/lakehouse", root / "config/lakehouse")
+    policies = root / person_fields.POLICY_PATH
+    if content is None:
+        policies.unlink()
+    else:
+        policies.write_bytes(content.encode() if isinstance(content, str) else content)
+    steps: list[str] = []
+
+    def storage(**_kwargs: Any) -> Any:
+        steps.append("storage")
+        raise RuntimeError("the start reached the source storage")
+
+    monkeypatch.setattr(bronze, "S3Storage", storage)
+    monkeypatch.chdir(root)
+    person_fields.read_policies.cache_clear()
+    try:
+        code = bronze.main(["--tables", ONC_TABLE, "--bucket", "synthetic-bucket", "--task-role"])
+    except Exception as error:
+        code = -1
+        steps += [] if steps else [error.__class__.__name__]
+    finally:
+        person_fields.read_policies.cache_clear()
+    return code, capsys.readouterr().err, steps
+
+
+@pytest.mark.parametrize("name", ["other letters", "unknown"])
+@pytest.mark.parametrize("kind", ["treated", "blocked", "sheet"])
+def test_a_policy_of_no_bronze_table_stops_the_start_before_any_source_is_read(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path, kind: str, name: str
+) -> None:
+    """The load finds a policy by its exact table name, so a policy under another name would protect nothing."""
+    document = json.loads(person_fields.POLICY_PATH.read_text())
+    tables = document["tables"]
+    table = "hcai_util_workbook_sheet_rows" if kind == "sheet" else OWNER_TABLE
+    entry = tables.pop(table)
+    tables[table.upper() if name == "other letters" else "zz_planted_table"] = {"blocked": "synthetic reason"} if kind == "blocked" else entry
+    code, error, steps = start_with_policies(monkeypatch, capsys, tmp_path, json.dumps(document))
+    expected = "bronze: person_policies.json: policy table 3 is not a table of the bronze table map\n"
+    check((code, error, steps) == (1, expected, []), f"a policy of no table must stop the start: {code} {error} {steps}")
+
+
+@pytest.mark.parametrize("key", ["table", "field"])
+def test_a_policy_file_with_a_key_given_twice_stops_the_start(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path, key: str
+) -> None:
+    """Python keeps the last of two equal keys, so the first policy of the table would be lost in silence."""
+    text = person_fields.POLICY_PATH.read_text()
+    place, first = (f'"{OWNER_TABLE}": {{', f'"{OWNER_TABLE}": {{"blocked": "synthetic"}}, ') if key == "table" else ('"key_version":', '"key_version": "v9", ')
+    check(text.count(place) == 1, "the committed file holds the key once")
+    code, error, steps = start_with_policies(monkeypatch, capsys, tmp_path, text.replace(place, first + place))
+    check((code, error, steps) == (1, "bronze: person_policies.json: an object holds a key twice\n", []), f"{code} {error} {steps}")
+
+
+PLANTED = "zz_planted_value"
+
+
+def changed_policies(change: Callable[[dict[str, Any]], Any]) -> bytes:
+    """The committed policy file with a change of its tables. The table of each changed entry gets the planted name, which no message may show."""
+    document = json.loads(person_fields.POLICY_PATH.read_text())
+    change(document["tables"])
+    return json.dumps(document).encode()
+
+
+def planted_entry(entry: Any) -> bytes:
+    return changed_policies(lambda tables: tables.update({PLANTED: entry}))
+
+
+def planted_sheet_rule(**fields: Any) -> bytes:
+    def change(tables: dict[str, Any]) -> None:
+        entry = tables.pop("hcai_util_workbook_sheet_rows")
+        tables[PLANTED] = {**entry, "sheet_cells": {**entry["sheet_cells"], **fields}}
+
+    return changed_policies(change)
+
+
+def planted_treatment(tables: dict[str, Any]) -> None:
+    entry = tables[PLANTED] = tables.pop(OWNER_TABLE)
+    entry["policies"][0]["treatments"][PLANTED] = {"treatment": PLANTED}
+
+
+ENTRY = "policy table 4: person policy entry invalid"
+# A policy file that cannot be used, each with the planted text, and what the start says of it: the position of the entry and a fixed text or a class name.
+UNUSABLE_POLICY_FILES: dict[str, tuple[bytes | None, str]] = {
+    "blocked with another value": (planted_entry({"blocked": [PLANTED]}), ENTRY),
+    "blocked with another field": (planted_entry({"blocked": PLANTED, PLANTED: 1}), ENTRY),
+    "entry with another field": (planted_entry({"reason": PLANTED, PLANTED: []}), ENTRY),
+    "entry that is a text": (planted_entry(PLANTED), ENTRY),
+    "entry that is nothing": (planted_entry(None), "policy table 4: TypeError"),
+    "policy without its fields": (planted_entry({"reason": PLANTED, "policies": [{PLANTED: PLANTED}], "unchanged": []}), "policy table 4: policy_invalid"),
+    "treatment that is unknown": (changed_policies(planted_treatment), "policy table 3: policy_invalid"),
+    "sheet pattern of an unknown group": (planted_sheet_rule(personal_pattern=f"(?P={PLANTED})"), "policy table 3: PatternError"),
+    "sheet pattern with a number too large": (planted_sheet_rule(personal_pattern=PLANTED + "{99999999999}"), "policy table 3: OverflowError"),
+    "sheet pattern nested too deep": (planted_sheet_rule(personal_pattern=PLANTED + "(" * 20_000), "policy table 3: RecursionError"),
+    "sheet pattern that is no text": (planted_sheet_rule(personal_pattern=[PLANTED]), "policy table 3: TypeError"),
+    "sheet rule without layouts": (
+        planted_sheet_rule(layouts=PLANTED),
+        "policy table 3: person policy entry invalid (no reviewed workbook layout)",
+    ),
+    "tables that are a list": (json.dumps({"version": 1, "key_version": "v1", "tables": [PLANTED]}).encode(), "AttributeError"),
+    "another shape": (json.dumps({PLANTED: PLANTED}).encode(), "person policy file invalid"),
+    "a list": (json.dumps([PLANTED]).encode(), "person policy file invalid"),
+    "no JSON": (f'{{"{PLANTED}": {PLANTED}'.encode(), "JSONDecodeError"),
+    "no text": (PLANTED.encode() + b"\xff", "UnicodeDecodeError"),
+    "nested too deep": (f'{{"{PLANTED}": '.encode() + b"[" * 200_000, "RecursionError"),
+    "no file": (None, "FileNotFoundError"),
+}
+
+
+def everything_of(error: BaseException | None) -> str:
+    """The message, the traceback and the fields of an error and of every error attached to it."""
+    if error is None:
+        return ""
+    fields = {name: getattr(error, name, "") for name in ("args", "doc", "pattern", "object")}
+    return f"{''.join(traceback.format_exception(error))} {vars(error)} {fields} {everything_of(error.__cause__)} {everything_of(error.__context__)}"
+
+
+@pytest.mark.parametrize("what", UNUSABLE_POLICY_FILES)
+def test_a_policy_file_that_cannot_be_used_stops_the_start_without_its_text(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path, what: str
+) -> None:
+    """The start prints one line of its own, and the error behind it has no other error and no text of the file."""
+    content, problem = UNUSABLE_POLICY_FILES[what]
+    code, error, steps = start_with_policies(monkeypatch, capsys, tmp_path, content)
+    with pytest.raises(person_fields.PersonFieldError) as raised:
+        person_fields.read_policies(tmp_path / person_fields.POLICY_PATH)
+    check((code, error, steps) == (1, f"bronze: person_policies.json: {problem}\n", []), f"{code} {error[-300:]} {steps}")
+    check(raised.value.__cause__ is None and raised.value.__context__ is None, "another error is attached to the refusal")
+    check(PLANTED not in everything_of(raised.value) + error, "the refusal shows a text of the policy file")
+
+
+def test_the_committed_policies_let_the_start_go_on_to_the_source_storage(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    code, error, steps = start_with_policies(monkeypatch, capsys, tmp_path, person_fields.POLICY_PATH.read_text())
+    check((code, error, steps) == (-1, "", ["storage"]), f"the committed policies must pass: {code} {error} {steps}")

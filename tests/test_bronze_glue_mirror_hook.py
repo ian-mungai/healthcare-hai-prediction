@@ -19,7 +19,7 @@ from unittest import mock
 
 import pytest
 
-from scripts.lakehouse import bronze, bronze_mirror, glue_mirror
+from scripts.lakehouse import bronze, bronze_mirror, glue_mirror, person_fields
 from scripts.lakehouse.run_glue_mirror_e2e import COLUMNS, FakeGlue
 from tests.support import check
 
@@ -211,8 +211,8 @@ def run_main(
     arguments += ["--unsourced-tables", ",".join(left_out)] if left_out else []
     with (
         mock.patch.dict("sys.modules", {"scripts.lakehouse.session": SimpleNamespace(spark_session=lambda *_a, **_k: spark, job_memory=lambda: "1g")}),
-        mock.patch.object(bronze, "load_table_map", return_value=table_map),
-        mock.patch.object(bronze, "S3Storage", return_value=object()),
+        mock.patch.multiple(bronze, load_table_map=mock.Mock(return_value=table_map), S3Storage=mock.Mock(return_value=object())),
+        mock.patch.object(person_fields, "check_tables", lambda _tables: None),
         mock.patch.object(bronze, "load_retired", return_value=None),
         mock.patch.object(bronze, "discover", return_value=([], [])),
         mock.patch.object(bronze, "load_objects", step("load", {})),

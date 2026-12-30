@@ -38,7 +38,7 @@ from typing import Any
 from unittest.mock import patch
 
 from scripts.acquisition import cms_owners_contract
-from scripts.lakehouse import bronze, bronze_metadata, care_compare_tables, dictionary, file_readers, source_objects_cases
+from scripts.lakehouse import bronze, bronze_metadata, care_compare_tables, dictionary, file_readers, person_fields, source_objects_cases
 from scripts.lakehouse.session import spark_session
 
 REPORT_ROOT = Path("data/e2e/bronze")
@@ -2086,6 +2086,7 @@ def bootstrap_repair_scenarios(spark: Any, root: Path) -> dict[str, bool]:
         patch.object(bronze, "SCRATCH", root / "repair_scratch"),
         patch.object(bronze, "S3Storage", lambda *, task_role=False: storage),
         patch.object(bronze, "load_table_map", lambda: config),
+        patch.object(person_fields, "check_tables", lambda _tables: None),
         patch.object(bronze, "load_retired", bronze.RetiredObjects),
         patch.object(sys, "argv", ["bronze", "--bootstrap-all", "--repair-tables", "repair_first,repair_second"]),
     ):
@@ -2202,6 +2203,7 @@ def leaving_scope_run(
         patch.object(bronze, "LEAVING", left_scope_record(root, label, leaving)),
         patch.object(bronze, "S3Storage", lambda *, task_role=False: storage),
         patch.object(bronze, "load_table_map", lambda: config),
+        patch.object(person_fields, "check_tables", lambda _tables: None),
         patch.object(bronze, "load_retired", bronze.RetiredObjects),
         patch.object(sys, "argv", ["bronze", *tokens]),
     ):

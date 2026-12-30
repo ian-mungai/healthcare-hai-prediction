@@ -26,7 +26,7 @@ from scripts.acquisition.tests.test_capture import Opener, Response, setup_captu
 from scripts.acquisition.tests.test_s3_store import OUTPUTS, FakeS3
 from scripts.acquisition.transport import CaptureError
 from scripts.command_flags import Once
-from scripts.lakehouse import bronze, bronze_metadata, ipps_file_labels, manifest_source, pins, storage_metadata_comparison
+from scripts.lakehouse import bronze, bronze_metadata, ipps_file_labels, manifest_source, person_fields, pins, storage_metadata_comparison
 from scripts.lakehouse.duckdb_cli import duckdb_binary
 from scripts.process import run_command
 
@@ -989,6 +989,7 @@ def pre_load_successor_guard(root: Path) -> bool:
         patch.setattr(sys, "argv", ["bronze", "--tables", "preload"])
         patch.setattr(bronze, "DEPLOYMENT", deployment)
         patch.setattr(bronze, "load_table_map", lambda: {"namespace": "synthetic", "tables": [{"table": "preload"}]})
+        patch.setattr(person_fields, "check_tables", lambda _tables: None)
         patch.setattr(bronze, "S3Storage", lambda *, task_role=False: None)
         session = SimpleNamespace(spark_session=lambda *_args, **_kwargs: SimpleNamespace(stop=lambda: None), job_memory=lambda: "synthetic")
         patch.setitem(sys.modules, "scripts.lakehouse.session", session)

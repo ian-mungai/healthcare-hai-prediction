@@ -51,6 +51,7 @@ def entry(inventory: dict[str, Any], source: Path | None = None) -> tuple[Comple
         (site / "sitecustomize.py").write_text(SITE, encoding="utf-8")
         for name, text in (
             ("config/lakehouse/bronze_tables.json", json.dumps({"namespace": "bronze", "tables": [TABLE]})),
+            ("config/lakehouse/person_policies.json", json.dumps({"version": 1, "key_version": "v1", "tables": {}})),
             ("infra/deployment.auto.tfvars.json", json.dumps({"data_bucket_name": "synthetic"})),
             ("inventory.json", json.dumps(inventory)),
         ):
