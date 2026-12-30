@@ -12,7 +12,9 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
+from scripts.acquisition import source_registry
 from scripts.acquisition.cli_tools import run_argv
 from scripts.acquisition.registry_additions_boundary import BOUNDARY_RULES, PROBE_REPLACEMENTS, SENSITIVITY_RULES
 from scripts.acquisition.s3_store import encoded_json, fingerprint, write_once
@@ -22,7 +24,7 @@ from scripts.process import CompletedProcess, SubprocessError
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CONFIG = REPO_ROOT / "config" / "acquisition"
 CONTROL_SEED = REPO_ROOT / "dbt/seeds/gold/registry_controls.csv"
-LEGACY_ARCHIVE = REPO_ROOT / "data/acquisition_planning/registry_legacy_20260929"
+SHIPPED = CONFIG / "baseline_run/plan_inputs"
 FILES = ("source_registry.json", "source_registry_lock.json", "registry_additions.json", "registry_additions_lock.json")
 PINNED_BATCH = CONFIG / "planning_v1" / "bounded_batch_v1.json"
 
@@ -586,12 +588,9 @@ def run_cases(root: Path) -> list[dict[str, Any]]:
     pinned = read_json(PINNED_BATCH)["registry_sha256"]
     base_hash = canonical_hash(registry)
     base_checks = [{"name": "matches_base_lock", "passed": base_hash == read_json(CONFIG / FILES[1])["registry_sha256"]}]
-    # The legacy archive is private by design and never in Git, so a clean checkout (CI) cannot resolve the
-    # pinned legacy registry; that one check is recorded as skipped there and always runs where the archive exists.
-    if LEGACY_ARCHIVE.is_dir():
+    # The pinned version resolves from its tracked copy, which a publisher run installs into the data folder of its code root.
+    with patch.object(source_registry, "REPO_ROOT", SHIPPED):
         base_checks.insert(0, {"name": "pinned_batch_version_resolves_exactly", "passed": canonical_hash(load_registry(expected_sha256=pinned)) == pinned})
-    else:
-        base_checks.insert(0, {"name": "pinned_batch_version_resolves_exactly", "passed": True, "skipped": "private legacy registry archive absent"})
     record("registry_versions_preserved", None, base_checks)
     case = prepare(root, "baseline_valid")
     result = cli(case)

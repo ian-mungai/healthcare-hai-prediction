@@ -39,6 +39,7 @@ SUITES = [
     "history",
     "redownload",
     "registry_additions",
+    "registry_migration",
     "manifest_correction",
     "single_copy_index",
     # Off macOS, the HUD and WONDER suites substitute only the browser-download metadata reads (see run_hud_xlsx_e2e).

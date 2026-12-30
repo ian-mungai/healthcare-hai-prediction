@@ -325,11 +325,11 @@
     },
     {
       "path": "scripts/acquisition/tests/test_offline_e2e.py",
-      "line": 101,
+      "line": 102,
       "code_sha256": "c778c734aa2a198b9557d74507cafc1069d4045bcfc914d4e529fd92e245b12e",
       "problem": "imported by a computed name",
       "occurrences": 1,
-      "file_sha256": "20be4b858bbcbc9ad8a6e9b24aa685d0cb7251f3f51b96d31db99f45aa79a9be",
+      "file_sha256": "dbae983c0f6463e1cd226bb69aa51960757ebf4b5348b7ba334fcfda4e97fe90",
       "dependencies": {
         "scripts/acquisition/collection_layout.py": "sha256:dcc4c7e6a949f3e8c98200df56a1cde91884e5543b601d967d1f5054e8686621",
         "scripts/acquisition/s3_store.py": "sha256:8eda95295586f7467c6d4afd0ba95bdbe5f38c77d8f107b006eacf75b0fb9b7e",
