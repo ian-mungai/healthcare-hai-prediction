@@ -618,31 +618,68 @@ def case_missing_committed_snapshot_is_refused() -> Check:
     }
 
 
+class Held:
+    """A blocked call that ends only when the test releases it, at the latest at the end of its ``with`` block. Whether the mirror waited for the call is read
+    from the call, never from a clock: a slow machine makes the mirror return late, but not after a call that is still open. ``LONGEST`` only bounds a mirror
+    that does wait."""
+
+    LONGEST = 30.0
+
+    def __init__(self) -> None:
+        self.opened, self.waited_out = threading.Event(), False
+        self.workers: list[threading.Thread] = []
+
+    def __enter__(self) -> Held:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.release()
+
+    def wait(self) -> None:
+        self.workers.append(threading.current_thread())
+        self.waited_out = not self.opened.wait(self.LONGEST) or self.waited_out
+
+    def release(self) -> bool:
+        """End the call and wait for its worker, so nothing can leave later. True when the call had started, was still open and its worker has ended."""
+        self.opened.set()
+        for worker in self.workers:
+            worker.join(10)
+        return bool(self.workers) and not self.waited_out and not any(worker.is_alive() for worker in self.workers)
+
+
+def stay(delay: float | Held) -> None:
+    """Hold a call for ``delay`` seconds or until the test releases it."""
+    if isinstance(delay, Held):
+        delay.wait()
+    else:
+        time.sleep(delay)
+
+
 class SlowSource(FakeSource):
     """A source whose reads block, as a stalled Spark collection does. ``delay`` is how long each read holds."""
 
-    def __init__(self, pointers: dict[str, str | None], delay: float, **kwargs: Any) -> None:
+    def __init__(self, pointers: dict[str, str | None], delay: float | Held, **kwargs: Any) -> None:
         super().__init__(pointers, **kwargs)
         self.delay = delay
 
     def pointer(self, table: str, snapshot_id: int | None = None) -> str | None:
-        time.sleep(self.delay)
+        stay(self.delay)
         return super().pointer(table, snapshot_id)
 
     def columns(self, table: str) -> list[tuple[str, str]]:
-        time.sleep(self.delay)
+        stay(self.delay)
         return super().columns(table)
 
 
 class SlowGlue(FakeGlue):
     """A Glue client whose writes block. ``delay`` is how long a write holds before it lands."""
 
-    def __init__(self, delay: float, **kwargs: Any) -> None:
+    def __init__(self, delay: float | Held, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self.delay = delay
 
     def create_table(self, DatabaseName: str, TableInput: dict[str, Any]) -> dict[str, Any]:
-        time.sleep(self.delay)
+        stay(self.delay)
         return super().create_table(DatabaseName, TableInput)
 
 
@@ -652,13 +689,11 @@ def short(seconds: float) -> glue_mirror.MirrorConfig:
 
 def case_deadline_bounds_a_blocking_read() -> Check:
     glue = FakeGlue()
-    source = SlowSource({PILOT: FIRST}, delay=0.6)
-    started = time.monotonic()
-    report = glue_mirror.mirror(short(0.3), "gold", "real", ids([PILOT]), source, glue, RUN_ID)
-    returned_after = time.monotonic() - started
-    time.sleep(1.5)
+    with Held() as read:
+        report = glue_mirror.mirror(short(2), "gold", "real", ids([PILOT]), SlowSource({PILOT: FIRST}, delay=read), glue, RUN_ID)
+        still_open = read.release()
     return {
-        "returned_at_the_deadline": returned_after < 0.55,
+        "returned_at_the_deadline": still_open,
         "reported_failed_with_the_deadline": report.get("status") == "failed" and "deadline" in report.get("reason", ""),
         "no_write_followed_the_late_read": glue.writes() == [],
     }
@@ -676,16 +711,13 @@ def case_no_write_is_issued_after_the_deadline() -> Check:
 
 
 def case_a_write_past_the_deadline_is_reported_as_possibly_landed() -> Check:
-    glue = SlowGlue(delay=0.6)
-    started = time.monotonic()
-    report = glue_mirror.mirror(short(0.3), "gold", "real", ids([PILOT]), FakeSource({PILOT: FIRST}), glue, RUN_ID)
-    returned_after = time.monotonic() - started
-    time.sleep(1.0)
+    with Held() as write:
+        report = glue_mirror.mirror(short(5), "gold", "real", ids([PILOT]), FakeSource({PILOT: FIRST}), SlowGlue(delay=write), RUN_ID)
+        still_open = write.release()
     return {
-        "returned_at_the_deadline": returned_after < 0.55,
+        "returned_at_the_deadline": still_open,
         "reported_failed": report.get("status") == "failed",
         "says_the_write_may_have_landed_or_may_still_land": "may have landed or may still land" in json.dumps(report) and "check" in json.dumps(report),
-        "later_tables_not_attempted": True,
     }
 
 
@@ -769,21 +801,18 @@ def case_later_tables_are_not_attempted_after_the_deadline() -> Check:
 
 
 def case_hook_deadline_starts_at_entry() -> Check:
-    glue = FakeGlue()
-    config = short(0.3)
+    glue, ledger = FakeGlue(), Held()
 
     def slow_ledger(ctx: Any) -> list[dict[str, Any]]:
-        time.sleep(0.6)
+        ledger.wait()
         return [{"run_id": RUN_ID, "snapshot_set": ids([PILOT, SECOND_TABLE])}]
 
-    started = time.monotonic()
-    with tempfile.TemporaryDirectory(prefix="glue_mirror_") as directory, mock.patch.object(gold_publish, "published_runs", side_effect=slow_ledger):
+    with tempfile.TemporaryDirectory(prefix="glue_mirror_") as directory, mock.patch.object(gold_publish, "published_runs", side_effect=slow_ledger), ledger:
         ctx = replace(context(Path(directory)), spark=LedgerSpark([]))
-        report = gold_publish.mirror_after_commit(ctx, source=FakeSource(dict(FIRST_OF)), glue=glue, config=config)
-    returned_after = time.monotonic() - started
-    time.sleep(0.8)
+        report = gold_publish.mirror_after_commit(ctx, source=FakeSource(dict(FIRST_OF)), glue=glue, config=short(2))
+        still_open = ledger.release()
     return {
-        "returned_at_the_deadline": returned_after < 0.55,
+        "returned_at_the_deadline": still_open,
         "reported_failed_with_the_deadline": report.get("status") == "failed" and "deadline" in report.get("reason", ""),
         "no_glue_call": glue.calls == [],
     }
@@ -1491,7 +1520,7 @@ BROKEN_FILES: dict[str, tuple[dict[str, Any], str]] = {
 class FakeS3:
     """The two read calls the S3 source may use. There is no write call: any other attribute raises, so a write fails the case."""
 
-    def __init__(self, objects: dict[str, bytes] | None = None, delay: float = 0.0) -> None:
+    def __init__(self, objects: dict[str, bytes] | None = None, delay: float | Held = 0.0) -> None:
         self.objects = objects or {}
         self.calls: list[tuple[str, str]] = []
         self.delay = delay
@@ -1509,7 +1538,7 @@ class FakeS3:
                 if Bucket != BUCKET:
                     raise AssertionError(Bucket)
                 outer.calls.append(("list_objects_v2", Prefix))
-                time.sleep(outer.delay)
+                stay(outer.delay)
                 keys = sorted(key for key in outer.objects if key.startswith(Prefix))
                 pages: list[dict[str, Any]] = [{"Contents": [{"Key": key} for key in keys[index : index + 2]]} for index in range(0, len(keys), 2)] or [{}]
                 for number, page in enumerate(pages, 1):
@@ -1700,14 +1729,13 @@ def case_s3_register_stays_inside_the_layer_folder() -> Check:
 
 
 def case_s3_register_obeys_one_deadline() -> Check:
-    glue, s3 = FakeGlue(), FakeS3(delay=0.6)
-    s3.put(metadata_key(PILOT, 1), metadata_document(PILOT, 10))
-    started = time.monotonic()
-    report = register(s3, glue, [PILOT, SECOND_TABLE], config=short(0.3))
-    returned_after = time.monotonic() - started
-    time.sleep(1.5)
+    with Held() as read:
+        glue, s3 = FakeGlue(), FakeS3(delay=read)
+        s3.put(metadata_key(PILOT, 1), metadata_document(PILOT, 10))
+        report = register(s3, glue, [PILOT, SECOND_TABLE], config=short(2))
+        still_open = read.release()
     return {
-        "returned_at_the_deadline": returned_after < 0.8,
+        "returned_at_the_deadline": still_open,
         "failed_and_names_the_deadline": report["status"] == "failed" and "deadline" in json.dumps(report),
         "no_write_followed_the_late_read": glue.writes() == [],
     }
@@ -3154,9 +3182,9 @@ def case_two_first_registrations_end_at_the_newer_run() -> Check:
     return checks
 
 
-def another_version(glue: FakeGlue, delay: float = 0.0) -> None:
+def another_version(glue: FakeGlue, delay: float | Held = 0.0) -> None:
     """Another writer saves the same registration again, so only its version moves."""
-    time.sleep(delay)
+    stay(delay)
     held = table_of(glue)
     glue.tables[("gold", PILOT)] = {**held, "VersionId": str(int(held["VersionId"]) + 1)}
 
@@ -3235,9 +3263,9 @@ class Wire(FakeGlue):
     """The network under the client that ``glue_mirror.glue_client`` builds. It counts what leaves the AWS library, so a repeat inside the library shows.
 
     ``steps`` holds the faults of the next reads and writes: whether the request reaches Glue, and then the exception or the error code with its HTTP status
-    that the caller gets instead of the answer. A request without a step is answered. ``hold`` is how long a faulty request stays open."""
+    that the caller gets instead of the answer. A request without a step is answered. ``hold`` keeps a faulty request open."""
 
-    def __init__(self, writes: Sequence[tuple[bool, Any]] = (), reads: Sequence[tuple[bool, Any]] = (), hold: float = 0.0) -> None:
+    def __init__(self, writes: Sequence[tuple[bool, Any]] = (), reads: Sequence[tuple[bool, Any]] = (), hold: float | Held = 0.0) -> None:
         super().__init__()
         self.steps = {"writes": list(writes), "reads": list(reads)}
         self.sent: list[tuple[str, float]] = []
@@ -3256,7 +3284,7 @@ class Wire(FakeGlue):
         self.sent.append((kind, time.monotonic()))
         lands, fault = self.steps[kind].pop(0) if self.steps[kind] else (True, None)
         if fault is not None:
-            time.sleep(self.hold)
+            stay(self.hold)
         calls: dict[str, Callable[..., dict[str, Any]]] = {"GetTable": self.get_table, "CreateTable": self.create_table, "UpdateTable": self.update_table}
         status, answer = 200, {}
         if lands:
@@ -3302,16 +3330,17 @@ def case_a_call_leaves_the_library_once_and_never_after_the_deadline() -> Check:
     checks["a repeat waits"] = second - first >= glue_mirror.REPEAT_PAUSE > 0
     checks["two reads leave and no write follows them"] = [kind for kind, _ in unread.sent] == ["reads", "reads"] and failed.get("status") == "failed"
     steps = [(False, NO_ANSWER)] * 9
-    for kind, wire in (("writes", Wire(writes=steps, hold=0.7)), ("reads", Wire(reads=steps, hold=0.7))):
-        started = time.monotonic()
-        report = through(wire, exists=False, guarded=True, config=short(0.5))
-        returned = time.monotonic()
-        time.sleep(1.8)
-        checks[f"{kind}: the mirror returns at the deadline"] = returned - started < 0.7 and "deadline" in str(report.get("reason"))
+    for kind in ("writes", "reads"):
+        with Held() as request:
+            wire = Wire(**{kind: steps}, hold=request)
+            report = through(wire, exists=False, guarded=True, config=short(5))
+            returned, still_open = time.monotonic(), request.release()
+        checks[f"{kind}: the mirror returns at the deadline"] = still_open and "deadline" in str(report.get("reason"))
         checks[f"{kind}: no request leaves after the deadline"] = wire.count(kind) == 1 and all(when < returned for _, when in wire.sent)
     started = time.monotonic()
-    through(Wire(writes=steps, hold=0.3), exists=False, guarded=True, config=short(0.5))
-    checks["a pause ends at the deadline"] = time.monotonic() - started < 0.7
+    with mock.patch.object(glue_mirror, "REPEAT_PAUSE", Held.LONGEST):
+        through(Wire(writes=steps), exists=False, guarded=True, config=short(2))
+    checks["a pause ends at the deadline"] = time.monotonic() - started < Held.LONGEST / 2
     return checks
 
 
@@ -3464,22 +3493,22 @@ def case_a_table_that_keeps_losing_its_race_fails_by_name() -> Check:
     """Another writer moves the version before every write. The table fails by name after three writes, and the deadline ends a retry that is still running."""
     checks: Check = {}
     source = FakeSource({}, by_snapshot=files_of([PILOT, SECOND_TABLE], (5, 10)))
-    for label, config, delay in (("three lost races", enabled(), 0.0), ("the deadline", short(0.5), 0.3)):
-        with tempfile.TemporaryDirectory(prefix="glue_mirror_") as directory:
+    for label, config, late in (("three lost races", enabled(), None), ("the deadline", short(10), Held())):
+        with tempfile.TemporaryDirectory(prefix="glue_mirror_") as directory, late or contextlib.nullcontext():
             glue = RacedGlue()
             glue_mirror.mirror(enabled(), "gold", "real", {PILOT: 5}, source, glue, FIRST_RUN)
             glue.calls.clear()
-            glue.before = [functools.partial(another_version, glue, delay)] * 4
-            names = [PILOT] if delay else [PILOT, SECOND_TABLE]
-            started = time.monotonic()
+            glue.before = [functools.partial(another_version, glue)] * 4
+            if late:
+                glue.before[1] = functools.partial(another_version, glue, late)
+            names = [PILOT] if late else [PILOT, SECOND_TABLE]
             report = committing(OLDER_RUN, 10, names, LedgerSpark([(FIRST_RUN, {PILOT: 5})]), source, glue, Path(directory) / "run", config)
-            spent = time.monotonic() - started
-            time.sleep(delay * 2)
+            still_open = late.release() if late else False
         failure, tried = str(report.get("tables", {}).get(PILOT)), len([call for call in glue.writes() if call[2] == PILOT])
         checks[f"{label}: the table fails by name"] = report.get("status") == "failed" and f"{PILOT} failed" in str(report.get("reason"))
         checks[f"{label}: the registration stays"] = held_by(glue) == (FIRST_RUN, "5")
-        if delay:
-            checks[f"{label}: the retry ends at it"] = spent < 0.75 and "deadline" in failure and tried == 2
+        if late:
+            checks[f"{label}: the retry ends at it"] = still_open and "deadline" in failure and tried == 2
         else:
             checks[f"{label}: three writes were sent and the last refusal is named"] = tried == 3 and "ConcurrentModificationException" in failure
     return checks
