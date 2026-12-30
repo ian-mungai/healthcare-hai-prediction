@@ -49,6 +49,7 @@ LEFT = {
     "monitoring/current_window.py": "converts the JSON lines of rows it holds to Parquet with duckdb.read_json on the default connection",
     "monitoring/drift_check.py": "reads Parquet files with duckdb.read_parquet on the default in-memory connection",
     "scripts/lakehouse/bronze_consumer_lineage.py": "parses compiled dbt SQL with json_serialize_sql on the default in-memory connection, in a CI check only",
+    "scripts/lakehouse/column_classification.py": "binds the compiled models over empty in-memory tables, in the CI check and the local map update",
     "scripts/features/feature_fixture.py": "builds the fixture databases of the feature checks in CI, never in a task",
     "scripts/features/materialize_compare.py": "compares the tables of measured local features builds, a benchmark only, never in a task",
 }

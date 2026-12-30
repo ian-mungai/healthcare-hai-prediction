@@ -15,6 +15,7 @@ import ast
 import builtins
 import contextlib
 import hashlib
+import http.client
 import http.server
 import importlib
 import importlib.metadata
@@ -192,30 +193,41 @@ class RestClientStandIn:
 
     PyIceberg copies every ``header.<name>`` property into the session headers and then calls
     ``setdefault`` for the access delegation header, so only a property that is already present keeps the default out.
+    A header whose value is None is not sent, as in the session of that client.
     Its table load sends no timeout, like the table request of that client, so only a closed connection ends a stalled reply.
     """
 
     def __init__(self, name: str, **properties: str | None) -> None:
         del name
-        requests = importlib.import_module("requests")
-        self.uri = str(properties["uri"]).rstrip("/")
-        self.session = requests.Session()
-        self.session.headers.update({key[len("header.") :]: value for key, value in properties.items() if key.startswith("header.")})
-        self.session.headers["Authorization"] = f"Bearer {properties['token']}"
-        self.session.headers.setdefault(DELEGATION_HEADER, "vended-credentials")
-        self.session.get(f"{self.uri}/v1/config", params={"warehouse": properties["warehouse"]}, timeout=5).raise_for_status()
+        self.uri = urllib.parse.urlsplit(str(properties["uri"]).rstrip("/"))
+        self.headers = {key[len("header.") :].lower(): value for key, value in properties.items() if key.startswith("header.")}
+        self.headers["authorization"] = f"Bearer {properties['token']}"
+        self.headers.setdefault(DELEGATION_HEADER.lower(), "vended-credentials")
+        self._call("GET", f"/v1/config?{urllib.parse.urlencode({'warehouse': properties['warehouse']})}", timeout=5)
+
+    def _call(self, method: str, path: str, payload: Mapping[str, Any] | None = None, timeout: float | None = None) -> None:
+        body = None if payload is None else json.dumps(payload).encode()
+        connection = http.client.HTTPConnection(str(self.uri.hostname), self.uri.port, timeout=timeout)
+        try:
+            connection.request(method, f"{self.uri.path}{path}", body, {name: value for name, value in self.headers.items() if value is not None})
+            reply = connection.getresponse()
+            reply.read()
+        finally:
+            connection.close()
+        if reply.status >= 400:
+            raise http.client.HTTPException(f"status {reply.status}")
 
     def load_table(self, identifier: str) -> Any:
         namespace, table = identifier.split(".", 1)
-        self.session.get(f"{self.uri}/v1/namespaces/{namespace}/tables/{table}").raise_for_status()
+        self._call("GET", f"/v1/namespaces/{namespace}/tables/{table}")
         return None
 
     def create_namespace_if_not_exists(self, namespace: str) -> None:
-        self.session.post(f"{self.uri}/v1/namespaces", json={"namespace": [namespace]}, timeout=5).raise_for_status()
+        self._call("POST", "/v1/namespaces", {"namespace": [namespace]}, timeout=5)
 
     def create_table_if_not_exists(self, identifier: str, schema: Any) -> None:
         namespace, table = identifier.split(".", 1)
-        self.session.post(f"{self.uri}/v1/namespaces/{namespace}/tables", json={"name": table, "schema": str(schema)}, timeout=5).raise_for_status()
+        self._call("POST", f"/v1/namespaces/{namespace}/tables", {"name": table, "schema": str(schema)}, timeout=5)
 
 
 def aws_environment(**changes: str | None) -> dict[str, str]:
@@ -943,6 +955,12 @@ def case_fa18(c: Checker) -> None:
         c.check(f"no request carries the {DELEGATION_HEADER} header", delegated == [])
         refused = [request["path"] for request in server.requests if request["status"] == 400]
         c.check("no table load is refused for credential vending", refused == [] and "BadRequestError" not in outcome.get("error", ""))
+        for label, value in {"left out": None, "custom": "custom"}.items():
+            for name in ("x-iceberg-access-delegation", "X-ICEBERG-access-delegation"):
+                before = len(server.requests)
+                RestClientStandIn("hai", uri=endpoint, token=ISSUED, warehouse="hai", **{f"header.{name}": value})
+                sent = [request["headers"].get(DELEGATION_HEADER.lower()) for request in server.requests[before:]]
+                c.check(f"the stand-in matches the header name {name} in any case ({label})", sent == [value])
 
 
 REGISTRY_STORE_MODULE = "scripts.features.feast_registry_store"
