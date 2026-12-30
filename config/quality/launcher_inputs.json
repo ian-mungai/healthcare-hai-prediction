@@ -295,7 +295,7 @@
     {
       "module": "scripts/lakehouse/run_bronze_e2e.py",
       "pattern": null,
-      "why": "reviewed: the repair case globs report_*.json in report_root = root / \"repair_report\" (scripts/lakehouse/run_bronze_e2e.py:1983, root :1960), a temporary case folder"
+      "why": "reviewed: bootstrap_repair_scenarios and leaving_scope_run glob report_*.json in their report folders, and scratch_peaks and batch_expansion_scenarios list the scratch folder of their loads (scripts/lakehouse/run_bronze_e2e.py); all are temporary case folders under the root of the run, never a repository folder"
     },
     {
       "module": "scripts/lakehouse/run_duckdb_spill_cases.py",
@@ -491,7 +491,7 @@
     "scripts/lakehouse/package_fixture.py": 2,
     "scripts/lakehouse/pipeline_build.py": 1,
     "scripts/lakehouse/provenance.py": 3,
-    "scripts/lakehouse/run_bronze_e2e.py": 2,
+    "scripts/lakehouse/run_bronze_e2e.py": 4,
     "scripts/lakehouse/run_duckdb_spill_cases.py": 1,
     "scripts/lakehouse/run_gold_e2e.py": 2,
     "scripts/lakehouse/run_gold_publish_cases.py": 5,

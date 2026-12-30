@@ -9,8 +9,8 @@ import os
 import re
 import tempfile
 from collections import defaultdict
-from collections.abc import Iterable
-from contextlib import suppress
+from collections.abc import Callable, Iterable
+from contextlib import AbstractContextManager, nullcontext, suppress
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -849,10 +849,16 @@ def stamps(rows: list[dict[str, Any]]) -> set[tuple[str, str, str | None]]:
     return {(row["kind"], row["observation_id"], row["load_generation"]) for row in rows}
 
 
-def publish(spark: Any, namespace: str, rows: list[dict[str, Any]], leaving: Iterable[str] = ()) -> str:
+def publish(
+    spark: Any,
+    namespace: str,
+    rows: list[dict[str, Any]],
+    leaving: Iterable[str] = (),
+    schema_stage: Callable[[], AbstractContextManager[None]] = nullcontext,
+) -> str:
     """Publish one complete generation with conflict detection, retaining the snapshot on an identical retry: the same content digest and the same load
     generation on every row. A table made before load generations gains the column first. Every row names a load generation (silver refuses a table whose
-    metadata names none), and the rows of the tables that left the scope (``leaving``) leave the generation."""
+    metadata names none), and the rows of the tables that left the scope (``leaving``) leave the generation. ``schema_stage`` times the added column."""
     validate(rows)
     refuse_unnamed(rows)
     lit = importlib.import_module("pyspark.sql.functions").lit
@@ -870,7 +876,8 @@ def publish(spark: Any, namespace: str, rows: list[dict[str, Any]], leaving: Ite
         writer.using("iceberg").tableProperty("format-version", "2").create()
     else:
         if "load_generation" not in spark.table(f"{namespace}.{TABLE}").columns:
-            spark.sql(f"ALTER TABLE {namespace}.{TABLE} ADD COLUMNS (load_generation STRING)")
+            with schema_stage():
+                spark.sql(f"ALTER TABLE {namespace}.{TABLE} ADD COLUMNS (load_generation STRING)")
         writer.option("isolation-level", "serializable").option("validate-from-snapshot-id", str(head)).overwrite(lit(True))
     return str(rows[0]["generation"])
 

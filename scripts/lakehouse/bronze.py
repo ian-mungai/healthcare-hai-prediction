@@ -10,11 +10,15 @@ name pattern that select its files, the file format and any expected counts. For
 ``manifest.json`` under the collection's ``manifests/`` prefix, reads each by exact version and selects its ``data``
 objects. Each object is downloaded by key and version into a scratch folder, checked against the manifest's SHA-256
 and size, validated as strict UTF-8 CSV in one streaming pass and read by Spark with an all-text schema, so every
-value stays exactly as published. Each object's rows replace that object's partition in one Iceberg commit and carry
-lineage back to the manifest and the stored file; ``bronze.column_map`` records each published header, and any SAS
-variable label, beside its column. After the counts pass, each loaded table's dictionary in ``bronze_dictionary`` is
-rebuilt (``scripts/lakehouse/dictionary.py``). Only S3 and the committed table map are read, so a clean checkout can
-rebuild bronze. A table may declare how its CSV is laid out (delimiter, byte-order mark, label row, preamble, unnamed
+value stays exactly as published. The files of a table load in batches (``BATCH_FILES``, ``BATCH_BYTES``, ``BATCH_ROWS_BYTES``). When every file
+of a batch has passed its checks, one Iceberg commit replaces the partitions of its objects; a bad file commits nothing of
+its batch. A later file whose rows do not fit the batch is put off: it starts the next batch and is downloaded and parsed a second time, at most once for each
+filled batch. The rows carry lineage back to the manifest and the stored file; ``bronze.column_map`` records each published
+header, and any SAS variable label, beside its column, and ``bronze.file_preambles`` the lines before a header. Both are
+committed before the table, so a load that stops between the commits leaves side rows that the next load replaces. After
+the counts pass, each loaded table's dictionary in ``bronze_dictionary`` is rebuilt (``scripts/lakehouse/dictionary.py``).
+Only S3 and the committed table map are read, so a clean checkout can rebuild bronze.
+A table may declare how its CSV is laid out (delimiter, byte-order mark, label row, preamble, unnamed
 headers) and narrow its files by capture with a snapshot pattern. While the raw read capability is on (``HAI_READ_RAW_ROOT=true``), a collection that
 ``config/lakehouse/raw_read_collections.json`` lists follows the ingestion records, and every other collection loads what it loads with the capability off.
 In a listed collection the completion and stale records of the ingestion units choose what loads (``scripts/lakehouse/unit_records.py``). Every earlier
@@ -51,12 +55,15 @@ import os
 import re
 import sys
 import tempfile
+import time
 import uuid
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from datetime import UTC, datetime
+from functools import partial, reduce
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -66,7 +73,7 @@ from scripts.acquisition.raw_root import RAW_ROOT, read_roots, strip_root
 from scripts.acquisition.source_registry import reject_constant, unique_object
 from scripts.command_flags import Once
 from scripts.lakehouse import bronze_consumer_columns, person_fields
-from scripts.lakehouse.file_readers import UTF16_MARKS, ReaderError, parse_line
+from scripts.lakehouse.file_readers import UTF16_MARKS, ReaderError, RowsBudgetSpent, open_rows, parse_line, rows_budget
 from scripts.lakehouse.namespace_binding import DICTIONARY_NAMESPACE, namespace_name
 from scripts.pseudonym_core import PseudonymizationError
 
@@ -92,6 +99,12 @@ KeyReader = Callable[[str], str | None]
 RECOVERY_SECTION = "Recovery from a refused load"
 SCRATCH = Path(tempfile.gettempdir()) / "bronze_scratch"
 REPORT_ROOT = Path("data/e2e/bronze_load")
+# The files of one table that share its commits: at most this many files, and at most this many source bytes. A larger file is a batch alone.
+BATCH_FILES = 32
+BATCH_BYTES = 256 * 1024 * 1024
+# The rows files of a batch of two or more files never hold more than this many bytes in the scratch folder, also while one is written: a compressed file can
+# grow many times. A file that needs more than what is left starts the next batch, and the first file of a batch has no limit.
+BATCH_ROWS_BYTES = 1024 * 1024 * 1024
 # Format -> file extensions. text_lines, sheet_rows and sas store files losslessly without interpretation [68]-[80].
 # pdf_rows has no extension list: PDFs are recognized by content, since some are stored without one [99].
 # CSV tables accept .txt and .dat names; their content must still pass strict CSV validation [120] [121].
@@ -924,9 +937,8 @@ def _stream_rows(path: Path, jsonl: Path | None, encoding: str, options: dict[st
     """Read every row strictly in one encoding, checking widths and writing JSON Lines when asked."""
     rows = markers = blanks = 0
     preamble: list[str] = []
-    sink = jsonl.open("w", encoding="ascii") if jsonl is not None else None
     try:
-        with path.open(encoding=encoding, errors="strict", newline="") as handle:
+        with path.open(encoding=encoding, errors="strict", newline="") as handle, open_rows(jsonl) if jsonl is not None else nullcontext() as sink:
             source: Iterator[str] = iter(handle)
             if "preamble" in options:
                 pattern = re.compile(options["preamble"]["header_pattern"])
@@ -979,9 +991,6 @@ def _stream_rows(path: Path, jsonl: Path | None, encoding: str, options: dict[st
                     sink.write(json.dumps({"r": rows, "v": row}, ensure_ascii=True) + "\n")
     except csv.Error as error:
         raise BronzeError(f"the file is not valid CSV ({error})") from None
-    finally:
-        if sink is not None:
-            sink.close()
     return {"headers": headers, "labels": labels, "rows": rows, "preamble": preamble, "end_of_file_markers": markers, "trailing_blank_lines": blanks}
 
 
@@ -1160,92 +1169,214 @@ def parse_object(
         raise BronzeError(str(error)) from None
 
 
-def load_object(spark: Any, item: dict[str, Any], storage: Storage, namespace: str, scratch: Path, keys: KeyReader | None = None) -> tuple[int, dict[str, int]]:
-    """Load one object and return its rows and format counts; any failure names its table, snapshot and file (51)."""
+class StageSeconds(dict[str, float]):
+    """The seconds of each stage of a load, added up over its files and batches. A stage timed inside another one has its seconds to itself, so no second is in
+    two stages. ``schema`` holds every statement that only creates a table or adds columns; a statement that creates a table with its rows is a commit."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.inner: list[float] = []
+
+    @contextmanager
+    def timed(self, stage: str) -> Iterator[None]:
+        began = time.monotonic()
+        self.inner.append(0.0)
+        try:
+            yield
+        finally:
+            spent = time.monotonic() - began
+            self[stage] = self.get(stage, 0.0) + spent - self.inner.pop()
+            if self.inner:
+                self.inner[-1] += spent
+
+
+@dataclass(frozen=True)
+class StagedFile:
+    """One file of a batch that passed its checks: its Spark rows, read from its rows file in the scratch folder, and what the commits write beside them."""
+
+    item: dict[str, Any]
+    frame: Any
+    rows: int
+    encoding: str
+    headers: list[str]
+    labels: list[str | None]
+    stats: dict[str, int]
+    preamble: list[str]
+
+
+def file_label(item: dict[str, Any]) -> str:
+    return f"{item['table']} {item['snapshot_id']} {item['file_name']}"
+
+
+@contextmanager
+def named_failure(label: str) -> Iterator[None]:
+    """Any failure names what was loading: the table, snapshot and file (51)."""
     try:
-        return _load_object(spark, item, storage, namespace, scratch, keys)
+        yield
     except BronzeError as error:
-        raise BronzeError(f"{item['table']} {item['snapshot_id']} {item['file_name']}: {error}") from None
+        raise BronzeError(f"{label}: {error}") from None
     except Exception as error:
         # Storage, network and Spark errors name the file too (failure mode 52); the original stays chained.
-        raise BronzeError(f"{item['table']} {item['snapshot_id']} {item['file_name']}: {type(error).__name__}: {error}") from error
+        raise BronzeError(f"{label}: {type(error).__name__}: {error}") from error
 
 
-def _load_object(
-    spark: Any, item: dict[str, Any], storage: Storage, namespace: str, scratch: Path, keys: KeyReader | None = None
-) -> tuple[int, dict[str, int]]:
-    """Download, check and validate one object, then replace its rows and column map, each in one Iceberg commit."""
-    from pyspark.sql.functions import lit
+def scratch_paths(scratch: Path, item: dict[str, Any]) -> tuple[Path, Path]:
+    """The scratch copy of one object and its rows file. The copy keeps the published extension: the Excel readers choose their parser by it."""
+    return scratch / f"{item['object_key']}{Path(item['file_name']).suffix.lower()}", scratch / f"{item['object_key']}.jsonl"
 
-    scratch.mkdir(parents=True, exist_ok=True)
-    # Keep the published extension: the Excel readers choose their parser by it.
-    path = scratch / f"{item['object_key']}{Path(item['file_name']).suffix.lower()}"
-    rows_path = scratch / f"{item['object_key']}.jsonl"
+
+def remove_scratch(scratch: Path, items: Iterable[dict[str, Any]]) -> None:
+    for item in items:
+        for path in scratch_paths(scratch, item):
+            path.unlink(missing_ok=True)
+
+
+def batches(items: Iterable[dict[str, Any]]) -> Iterator[list[dict[str, Any]]]:
+    """Cut the files of one table, in order, into batches under both caps. A repeated object key starts a new batch, so the later file replaces the earlier."""
+    batch: list[dict[str, Any]] = []
+    for item in items:
+        full = len(batch) == BATCH_FILES or sum(held["byte_count"] for held in batch) + item["byte_count"] > BATCH_BYTES
+        if batch and (full or item["object_key"] in {held["object_key"] for held in batch}):
+            yield batch
+            batch = []
+        batch.append(item)
+    if batch:
+        yield batch
+
+
+def stage_file(spark: Any, item: dict[str, Any], storage: Storage, scratch: Path, keys: KeyReader | None, seconds: StageSeconds) -> StagedFile:
+    """Download, check and validate one object into its rows file, and remove the downloaded copy."""
+    path, rows_path = scratch_paths(scratch, item)
     try:
-        storage.download(item["bucket"], item["key"], item["version_id"], path)
-        if sha256_file(path) != (item["sha256"], item["byte_count"]):
+        with seconds.timed("download"):
+            storage.download(item["bucket"], item["key"], item["version_id"], path)
+        with seconds.timed("hash"):
+            read = sha256_file(path)
+        if read != (item["sha256"], item["byte_count"]):
             raise BronzeError(f"{item['snapshot_id']} {item['table']}: the bytes read do not match the recorded SHA-256 and size")
-        target = f"{namespace}.{item['table']}"
-        ensure_table(spark, namespace, item["table"], item.get("format", "csv"))
-        frame, rows, encoding, headers, labels, stats, preamble = parse_object(spark, item, path, rows_path, keys)
-        names = [name for name in frame.columns if name != "_row_number"]
-        if frame.count() != rows:
-            raise BronzeError(f"{item['snapshot_id']} {item['table']}: Spark read a different row count from the validation pass")
-        lineage = {
-            "_object_key": item["object_key"],
-            "_source_id": item["source_id"],
-            "_snapshot_id": item["snapshot_id"],
-            "_dataset_id": item["dataset_id"],
-            "_release_id": item["release_id"],
-            "_manifest_key": item["manifest_key"],
-            "_manifest_version_id": item["manifest_version_id"],
-            "_manifest_sha256": item["manifest_sha256"],
-            "_s3_key": item["key"],
-            "_s3_version_id": item["version_id"],
-            "_member_path": "!".join(item["member_chain"]),
-            "_member_sha256": item["sha256"],
-            "_release_partition": item["release_partition"],
-            "_source_encoding": encoding,
-        }
-        existing = spark.table(target).columns
-        added = [name for name in names if name not in existing]
-        if added:
-            spark.sql(f"ALTER TABLE {target} ADD COLUMNS ({', '.join(f'{name} STRING' for name in added)})")
-        # Line columns up with the table: lineage first; a column this file lacks stays null, never an empty string.
-        ordered = []
-        for name in [*existing, *added]:
-            if name in lineage:
-                ordered.append(lit(lineage[name]).alias(name))
-            elif name in frame.columns:
-                ordered.append(frame[name])
-            else:
-                ordered.append(lit(None).cast("string").alias(name))
-        frame.select(*ordered).writeTo(target).overwritePartitions()
-        if headers:
-            mapping = [
-                (item["object_key"], item["table"], position, header, name, label)
-                for position, (header, name, label) in enumerate(zip(headers, names, labels, strict=True), 1)
-            ]
-            spark.createDataFrame(mapping, COLUMN_MAP_SCHEMA).writeTo(f"{namespace}.column_map").overwritePartitions()
-        if "preamble" in item:
-            write_preamble(spark, namespace, item, preamble)
-        return rows, stats
+        with seconds.timed("parse"):
+            return StagedFile(item, *parse_object(spark, item, path, rows_path, keys))
     finally:
         path.unlink(missing_ok=True)
-        rows_path.unlink(missing_ok=True)
 
 
-def write_preamble(spark: Any, namespace: str, item: dict[str, Any], lines: list[str]) -> None:
-    """Replace one object's preamble lines with their numbers; an object without any keeps none [117]."""
-    from pyspark.sql.functions import col, lit
+def spark_counts(staged: list[StagedFile]) -> dict[str, int]:
+    """The rows that Spark reads of each file, by object key, in one read of the batch. A file without rows has no entry."""
+    from pyspark.sql.functions import lit
 
-    spark.sql(
-        f"CREATE TABLE IF NOT EXISTS {namespace}.file_preambles ({PREAMBLE_SCHEMA}) USING iceberg "
-        "PARTITIONED BY (_object_key) TBLPROPERTIES ('format-version'='2')"
-    )
-    rows = [(item["object_key"], item["table"], number, text) for number, text in enumerate(lines, 1)]
-    # Replace exactly this object's rows, also when it now has none.
-    spark.createDataFrame(rows, PREAMBLE_SCHEMA).writeTo(f"{namespace}.file_preambles").overwrite(col("_object_key") == lit(item["object_key"]))
+    keys = reduce(lambda left, right: left.unionAll(right), [file.frame.select(lit(file.item["object_key"]).alias("_object_key")) for file in staged])
+    return {row["_object_key"]: row["count"] for row in keys.groupBy("_object_key").count().collect()}
+
+
+def aligned_rows(file: StagedFile, columns: list[str]) -> Any:
+    """One file's rows in the table's columns: lineage first; a column this file lacks stays null, never an empty string."""
+    from pyspark.sql.functions import lit
+
+    item = file.item
+    lineage = {
+        "_object_key": item["object_key"],
+        "_source_id": item["source_id"],
+        "_snapshot_id": item["snapshot_id"],
+        "_dataset_id": item["dataset_id"],
+        "_release_id": item["release_id"],
+        "_manifest_key": item["manifest_key"],
+        "_manifest_version_id": item["manifest_version_id"],
+        "_manifest_sha256": item["manifest_sha256"],
+        "_s3_key": item["key"],
+        "_s3_version_id": item["version_id"],
+        "_member_path": "!".join(item["member_chain"]),
+        "_member_sha256": item["sha256"],
+        "_release_partition": item["release_partition"],
+        "_source_encoding": file.encoding,
+    }
+    present = set(file.frame.columns)
+    ordered = []
+    for name in columns:
+        if name in lineage:
+            ordered.append(lit(lineage[name]).alias(name))
+        elif name in present:
+            ordered.append(file.frame[name])
+        else:
+            ordered.append(lit(None).cast("string").alias(name))
+    return file.frame.select(*ordered)
+
+
+def commit_batch(spark: Any, namespace: str, staged: list[StagedFile], seconds: StageSeconds) -> None:
+    """Replace the rows of a batch's files: one commit on the preambles, one on the column map and the last one on the table itself."""
+    item = staged[0].item
+    target = f"{namespace}.{item['table']}"
+    with_preamble = [file for file in staged if "preamble" in file.item]
+    with seconds.timed("schema"):
+        ensure_table(spark, namespace, item["table"], item.get("format", "csv"))
+        columns = spark.table(target).columns
+        added = [name for name in dict.fromkeys(name for file in staged for name in file.frame.columns) if name not in columns]
+        if added:
+            spark.sql(f"ALTER TABLE {target} ADD COLUMNS ({', '.join(f'{name} STRING' for name in added)})")
+        if with_preamble:
+            spark.sql(
+                f"CREATE TABLE IF NOT EXISTS {namespace}.file_preambles ({PREAMBLE_SCHEMA}) USING iceberg "
+                "PARTITIONED BY (_object_key) TBLPROPERTIES ('format-version'='2')"
+            )
+    if with_preamble:
+        with seconds.timed("commit_file_preambles"):
+            write_preambles(spark, namespace, with_preamble)
+    mapping = [
+        (file.item["object_key"], file.item["table"], position, header, name, label)
+        for file in staged
+        if file.headers
+        for position, (header, name, label) in enumerate(
+            zip(file.headers, [name for name in file.frame.columns if name != "_row_number"], file.labels, strict=True), 1
+        )
+    ]
+    if mapping:
+        with seconds.timed("commit_column_map"):
+            spark.createDataFrame(mapping, COLUMN_MAP_SCHEMA).writeTo(f"{namespace}.column_map").overwritePartitions()
+    with seconds.timed("commit_table"):
+        rows = reduce(lambda left, right: left.unionAll(right), [aligned_rows(file, [*columns, *added]) for file in staged])
+        rows.writeTo(target).overwritePartitions()
+
+
+def load_batch(
+    spark: Any, batch: list[dict[str, Any]], storage: Storage, namespace: str, scratch: Path, keys: KeyReader | None, seconds: StageSeconds
+) -> list[StagedFile]:
+    """Load the first files of a batch, at least one and as many as ``BATCH_ROWS_BYTES`` holds the rows files of, and return them: every one of them passes its
+    checks before the first commit, and no scratch file outlives the call."""
+    scratch.mkdir(parents=True, exist_ok=True)
+    staged: list[StagedFile] = []
+    written = 0
+    try:
+        for item in batch:
+            try:
+                with named_failure(file_label(item)), rows_budget(BATCH_ROWS_BYTES - written if staged else None):
+                    staged.append(stage_file(spark, item, storage, scratch, keys, seconds))
+                    written += scratch_paths(scratch, item)[1].stat().st_size
+            except RowsBudgetSpent:
+                remove_scratch(scratch, [item])
+                break
+            if written >= BATCH_ROWS_BYTES:
+                break
+        first, last = file_label(staged[0].item), file_label(staged[-1].item)
+        label = first if len(staged) == 1 else f"{first} to {last} (a batch of {len(staged)} files)"
+        with seconds.timed("count"), named_failure(label):
+            counted = spark_counts(staged)
+        for file in staged:
+            if counted.get(file.item["object_key"], 0) != file.rows:
+                raise BronzeError(f"{file_label(file.item)}: Spark read a different row count from the validation pass")
+        with named_failure(label):
+            commit_batch(spark, namespace, staged, seconds)
+        return staged
+    finally:
+        remove_scratch(scratch, batch)
+
+
+def write_preambles(spark: Any, namespace: str, files: list[StagedFile]) -> None:
+    """Replace the preamble lines of the files with their numbers; a file without any keeps none [117]."""
+    from pyspark.sql.functions import col
+
+    rows = [(file.item["object_key"], file.item["table"], number, text) for file in files for number, text in enumerate(file.preamble, 1)]
+    # Replace exactly the rows of these files, also of a file that now has none.
+    replaced = col("_object_key").isin([file.item["object_key"] for file in files])
+    spark.createDataFrame(rows, PREAMBLE_SCHEMA).writeTo(f"{namespace}.file_preambles").overwrite(replaced)
 
 
 class TableCounts(dict[str, tuple[int, int]]):
@@ -1428,14 +1559,17 @@ def write_copies(
     unselected: list[dict[str, Any]],
     counts: dict[str, dict[str, tuple[int, int]]] | None = None,
     generation: str | None = None,
+    seconds: StageSeconds | None = None,
 ) -> int:
     """Replace the named tables' rows in the copies table: every loaded input and every listed copy [206], each with the rows and checksums its table holds
     and ``generation``, the load generation of the attempt, which it publishes with its metadata after the copies.
 
     ``counts`` is ``object_counts`` of the named tables; without it they are read here. A table that has no counts to obtain (its bronze table does not exist)
-    is written once, so silver can refuse it by name, and is left alone while its stored rows are what would be written: a retry makes no new snapshot."""
+    is written once, so silver can refuse it by name, and is left alone while its stored rows are what would be written: a retry makes no new snapshot.
+    ``seconds`` receives the time of the table's creation and of its added columns."""
     from pyspark.sql.functions import col
 
+    seconds = StageSeconds() if seconds is None else seconds
     chosen = sorted(set(names))
     if counts is None:
         counts = object_counts(spark, namespace, chosen)
@@ -1465,11 +1599,13 @@ def write_copies(
         for item, loaded in copies
         if item["table"] in chosen
     ]
-    spark.sql(f"CREATE NAMESPACE IF NOT EXISTS {namespace}")
-    spark.sql(
-        f"CREATE TABLE IF NOT EXISTS {namespace}.stored_copies ({COPIES_SCHEMA}) USING iceberg PARTITIONED BY (table_name) TBLPROPERTIES ('format-version'='2')"
-    )
-    add_missing_columns(spark, f"{namespace}.stored_copies", ADDED_TYPES)
+    with seconds.timed("schema"):
+        spark.sql(f"CREATE NAMESPACE IF NOT EXISTS {namespace}")
+        spark.sql(
+            f"CREATE TABLE IF NOT EXISTS {namespace}.stored_copies ({COPIES_SCHEMA}) USING iceberg "
+            "PARTITIONED BY (table_name) TBLPROPERTIES ('format-version'='2')"
+        )
+        add_missing_columns(spark, f"{namespace}.stored_copies", ADDED_TYPES)
     unchanged = held_without_counts(spark, f"{namespace}.stored_copies", rows, counts) | held_empty(spark, f"{namespace}.stored_copies", chosen, rows)
     rows = [row for row in rows if row[0] not in unchanged]
     chosen = [name for name in chosen if name not in unchanged]
@@ -1487,7 +1623,14 @@ def add_missing_columns(spark: Any, target: str, types: dict[str, str]) -> None:
         spark.sql(f"ALTER TABLE {target} ADD COLUMNS ({', '.join(f'{column} {types[column]}' for column in missing)})")
 
 
-def backfill_counts(spark: Any, namespace: str, tables: Iterable[str], counts: dict[str, dict[str, tuple[int, int]]], generation: str | None = None) -> int:
+def backfill_counts(
+    spark: Any,
+    namespace: str,
+    tables: Iterable[str],
+    counts: dict[str, dict[str, tuple[int, int]]],
+    generation: str | None = None,
+    seconds: StageSeconds | None = None,
+) -> int:
     """Count the loaded copies of the named tables that the copies table holds without counts, or with counts of another snapshot than their table's main
     snapshot now, whatever tables the load selected, and stamp the rows of each table it counts with ``generation`` (the load generation of this attempt)
     when one is given; return the rows written. The rows of every other table keep their counts and their load generation. The attempt publishes its load
@@ -1497,16 +1640,18 @@ def backfill_counts(spark: Any, namespace: str, tables: Iterable[str], counts: d
     A copies table written before the counts existed holds every table's copies uncounted, a load writes only the rows of its selected tables, and a load
     stopped between a table's rewrite and the copies write leaves that table's counts at its earlier snapshot, so those tables are counted here. ``counts``
     holds the tables already counted by this load; the others are read once. A table that does not exist stays uncounted, and a copies table whose counts
-    are those of the current snapshots is not written."""
+    are those of the current snapshots is not written. ``seconds`` receives the time of the added columns, of the counts and of the commit."""
     from pyspark.sql.functions import col
 
+    seconds = StageSeconds() if seconds is None else seconds
     target = f"{namespace}.stored_copies"
     if not spark.catalog.tableExists(target):
         return 0
     frame = spark.table(target)
     if any(column not in frame.columns for column in COUNT_COLUMNS):
         return 0
-    add_missing_columns(spark, target, ADDED_TYPES)
+    with seconds.timed("schema"):
+        add_missing_columns(spark, target, ADDED_TYPES)
     frame = spark.table(target)
     existing = [name for name in sorted(set(tables)) if spark.catalog.tableExists(f"{namespace}.{name}")]
     pending = sorted(
@@ -1514,7 +1659,8 @@ def backfill_counts(spark: Any, namespace: str, tables: Iterable[str], counts: d
         | stale_tables(frame, current_snapshots(spark, namespace, existing, counts))
     )
     known = {table: counts[table] for table in pending if table in counts}
-    known.update(object_counts(spark, namespace, [table for table in pending if table not in known]))
+    with seconds.timed("table_counts"):
+        known.update(object_counts(spark, namespace, [table for table in pending if table not in known]))
     # Only the tables whose counts were obtained are counted again; one that does not exist keeps its counts, and a retry makes no new snapshot.
     pending = [table for table in pending if table in known]
     if not pending:
@@ -1527,22 +1673,37 @@ def backfill_counts(spark: Any, namespace: str, tables: Iterable[str], counts: d
         if generation is not None:
             values["generation"] = generation
         rows.append(tuple(values[column] for column in columns))
-    spark.createDataFrame(rows, COPIES_SCHEMA).writeTo(target).overwrite(col("table_name").isin(pending))
+    with seconds.timed("commit_stored_copies"):
+        spark.createDataFrame(rows, COPIES_SCHEMA).writeTo(target).overwrite(col("table_name").isin(pending))
     return len(rows)
 
 
 def load_objects(
-    spark: Any, inputs: list[dict[str, Any]], storage: Storage, namespace: str, scratch: Path = SCRATCH, keys: KeyReader | None = None
+    spark: Any,
+    inputs: list[dict[str, Any]],
+    storage: Storage,
+    namespace: str,
+    scratch: Path = SCRATCH,
+    keys: KeyReader | None = None,
+    seconds: StageSeconds | None = None,
 ) -> dict[str, dict[str, int]]:
-    """Load every input object in order and return per-table object and row counts."""
-    summary: dict[str, dict[str, int]] = {}
+    """Load the input objects table by table, in batches, and return per-table object and row counts. ``seconds`` receives the time of each stage."""
+    seconds = StageSeconds() if seconds is None else seconds
+    tables: dict[str, list[dict[str, Any]]] = {}
     for item in inputs:
-        rows, stats = load_object(spark, item, storage, namespace, scratch, keys)
-        counts = summary.setdefault(item["table"], {"objects": 0, "rows": 0})
-        counts["objects"] += 1
-        counts["rows"] += rows
-        for key, value in stats.items():
-            counts[key] = counts.get(key, 0) + value
+        tables.setdefault(item["table"], []).append(item)
+    summary: dict[str, dict[str, int]] = {}
+    for table, items in tables.items():
+        counts = summary[table] = {"objects": 0, "rows": 0}
+        for batch in batches(items):
+            while batch:
+                loaded = load_batch(spark, batch, storage, namespace, scratch, keys, seconds)
+                batch = batch[len(loaded) :]
+                for file in loaded:
+                    counts["objects"] += 1
+                    counts["rows"] += file.rows
+                    for key, value in file.stats.items():
+                        counts[key] = counts.get(key, 0) + value
     return summary
 
 
@@ -1625,14 +1786,18 @@ def verify(
     return results
 
 
-def prune(spark: Any, config: dict[str, Any], names: Iterable[str], inputs: list[dict[str, Any]], namespace: str) -> dict[str, int]:
+def prune(
+    spark: Any, config: dict[str, Any], names: Iterable[str], inputs: list[dict[str, Any]], namespace: str, seconds: StageSeconds | None = None
+) -> dict[str, int]:
     """Drop each run table's partitions that its inputs no longer select, with their column-map and preamble rows [150].
 
     Only the named tables are touched; a table with no inputs in this run is left as it is and counts 0. Side-table rows
-    are matched against the inputs directly, so rows left by a run that stopped partway are removed too [223].
+    are matched against the inputs directly, so rows left by a run that stopped partway are removed too [223]. ``seconds``
+    receives the time of each commit, under the name of the load's commit on the same table.
     """
     from pyspark.sql.functions import col
 
+    seconds = StageSeconds() if seconds is None else seconds
     pruned: dict[str, int] = {}
     tables = {table["table"] for table in config["tables"]}
     keep: dict[str, set[str]] = {}
@@ -1648,7 +1813,8 @@ def prune(spark: Any, config: dict[str, Any], names: Iterable[str], inputs: list
         stale = sorted(loaded - keys)
         if stale:
             # An empty overwrite with a filter deletes the matching rows in one commit, with no SQL text built from values.
-            spark.table(f"{namespace}.{name}").limit(0).writeTo(f"{namespace}.{name}").overwrite(col("_object_key").isin(stale))
+            with seconds.timed("commit_table"):
+                spark.table(f"{namespace}.{name}").limit(0).writeTo(f"{namespace}.{name}").overwrite(col("_object_key").isin(stale))
             pruned[name] = len(stale)
     # One row-level delete per side table for the whole run: a side-table file can hold rows of several objects, so a
     # whole-file overwrite may be refused [222], and one rewrite per table took hours [223]. Keys come from a view.
@@ -1662,7 +1828,8 @@ def prune(spark: Any, config: dict[str, Any], names: Iterable[str], inputs: list
             stale_rows = [(row["table_name"], row["_object_key"]) for row in present.collect() if row["_object_key"] not in keep[row["table_name"]]]
             if stale_rows:
                 spark.createDataFrame(stale_rows, "table_name STRING, _object_key STRING").createOrReplaceTempView("prune_keys")
-                spark.sql(statement)
+                with seconds.timed(f"commit_{side}"):
+                    spark.sql(statement)
     finally:
         # The catalog's default namespace can be empty, which cannot be set back; qualified names never depend on it.
         if previous:
@@ -1910,9 +2077,11 @@ def decide(
     leaving: Iterable[str],
     everything: list[str],
     rewrite: bool,
+    seconds: StageSeconds,
 ) -> Decision:
     """The one decision of a load before it writes: which tables' copies it writes and which tables it would publish without a load generation, which it
-    refuses (``rewrite`` is a load that never counts as an unchanged retry: a bootstrap, a repair or a copies-only run)."""
+    refuses (``rewrite`` is a load that never counts as an unchanged retry: a bootstrap, a repair or a copies-only run). ``seconds`` receives the time of
+    the counts."""
     from scripts.lakehouse import bronze_metadata
 
     metadata = bronze_metadata.build(names, inputs, unselected, previous, everything, unsourced, leaving)
@@ -1922,7 +2091,10 @@ def decide(
     unchanged = bool(previous) and previous[0]["generation"] == metadata[0]["generation"] and not rewrite
     # The tables are counted once, for the copies table and the verification: silver reads the counts and does not scan the tables again. An unchanged
     # retry loads and prunes nothing, so its counts are those after the load and decide here which copies it writes.
-    counts = object_counts(spark, config["namespace"], {item["table"] for item in inputs}) if unchanged else None
+    counts = None
+    if unchanged:
+        with seconds.timed("table_counts"):
+            counts = object_counts(spark, config["namespace"], {item["table"] for item in inputs})
     # A copies table without counts (written before they existed) is written again, also for an unchanged generation, and so are the copies of the
     # selected tables when one names another load generation than the published one of its table (an attempt that stopped or failed wrote it).
     written = written_tables(spark, config["namespace"], names, inputs, unselected, loads, counts)
@@ -2038,6 +2210,7 @@ def main(argv: list[str] | None = None) -> int:
     dictionaries: dict[str, int] = {}
     dictionary_lineage: dict[str, Any] = {}
     pruned: dict[str, int] = {}
+    seconds = StageSeconds()
     copies = 0
     counted_elsewhere = 0
     metadata_index: dict[str, str] = {}
@@ -2076,39 +2249,43 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 0 if diagnostic["passed"] else 1
         load_inputs = [item for item in inputs if item["table"] in repair_names] if repair_names else inputs
-        decision = decide(
-            spark, config, previous, names, inputs, unselected, unsourced, leaving, everything, bool(args.copies_only or args.bootstrap_all or repair_names)
-        )
+        rewrite = bool(args.copies_only or args.bootstrap_all or repair_names)
+        decision = decide(spark, config, previous, names, inputs, unselected, unsourced, leaving, everything, rewrite, seconds)
         metadata, loads, unchanged, counts, written = decision.metadata, decision.loads, decision.unchanged, decision.counts, decision.written
         if decision.unnamed:
             raise BronzeError(unnamed_refusal(decision.unnamed, names))
         summary = (
-            {} if unchanged or args.copies_only or (args.bootstrap_all and not repair_names) else load_objects(spark, load_inputs, storage, config["namespace"])
+            {}
+            if unchanged or args.copies_only or (args.bootstrap_all and not repair_names)
+            else load_objects(spark, load_inputs, storage, config["namespace"], SCRATCH, None, seconds)
         )
-        pruned = {} if unchanged or args.bootstrap_all else prune(spark, config, names, inputs, config["namespace"])
+        pruned = {} if unchanged or args.bootstrap_all else prune(spark, config, names, inputs, config["namespace"], seconds)
         if counts is None:
-            counts = object_counts(spark, config["namespace"], {item["table"] for item in inputs})
-        copies = write_copies(spark, config["namespace"], names, inputs, unselected, counts, generation=attempt) if written else 0
+            with seconds.timed("table_counts"):
+                counts = object_counts(spark, config["namespace"], {item["table"] for item in inputs})
+        if written:
+            with seconds.timed("commit_stored_copies"):
+                copies = write_copies(spark, config["namespace"], names, inputs, unselected, counts, generation=attempt, seconds=seconds)
         # The tables this load did not select are counted too, so no loaded copy of the map is left without its counts (silver refuses to read one). Their
         # rows carry this attempt's load generation, which their metadata does not name: their counts changed without a load that verified them.
         mapped = [table["table"] for table in config["tables"]]
-        counted_elsewhere = backfill_counts(spark, config["namespace"], mapped, counts, attempt)
-        checks = verify(spark, config, inputs, config["namespace"], counts)
+        counted_elsewhere = backfill_counts(spark, config["namespace"], mapped, counts, attempt, seconds)
+        with seconds.timed("checks"):
+            checks = verify(spark, config, inputs, config["namespace"], counts)
         snapshots = table_snapshots(spark, config["namespace"], names) if all(check["passed"] for check in checks.values()) else {}
         # Dictionaries follow every passing load, so they never describe an older bronze table [91].
         if all(check["passed"] for check in checks.values()):
             dictionary_names = sorted(set(repair_names) & checks.keys()) if args.bootstrap_all else sorted(checks)
             rebuild_began = dictionary.now()
-            dictionaries = (
-                dictionary.build(spark, config, dictionary_names, config["namespace"], dictionary_namespace=args.dictionary_namespace)
-                if dictionary_names and not unchanged
-                else {}
-            )
-            dictionary_lineage = dictionary.rebuilt(spark, args.dictionary_namespace, sorted(dictionaries), snapshots, rebuild_began)
+            with seconds.timed("dictionaries"):
+                if dictionary_names and not unchanged:
+                    dictionaries = dictionary.build(spark, config, dictionary_names, config["namespace"], dictionary_namespace=args.dictionary_namespace)
+                dictionary_lineage = dictionary.rebuilt(spark, args.dictionary_namespace, sorted(dictionaries), snapshots, rebuild_began)
             # The tables this attempt wrote the copies of, all verified above, name its load generation; every other table keeps the published one.
             # A retry that wrote nothing publishes what is published, which publish leaves as it is.
             metadata = [{**row, "load_generation": attempt if row["table_name"] in written else loads.get(row["table_name"])} for row in metadata]
-            generation = bronze_metadata.publish(spark, config["namespace"], metadata, leaving)
+            with seconds.timed("commit_metadata"):
+                generation = bronze_metadata.publish(spark, config["namespace"], metadata, leaving, partial(seconds.timed, "schema"))
             index_path = REPORT_ROOT / "object_index" / f"{generation}.json"
             index_sha256 = bronze_metadata.write_bootstrap(metadata, index_path)
             metadata_index = {"generation": generation, "path": str(index_path), "sha256": index_sha256}
@@ -2150,6 +2327,7 @@ def main(argv: list[str] | None = None) -> int:
         "repair_tables": repair_names,
         "inputs": len(inputs),
         "loaded": summary,
+        "stage_seconds": {stage: round(spent, 3) for stage, spent in seconds.items()},
         "checks": checks,
         "pruned": {name: count for name, count in pruned.items() if count},
         "stored_copies": copies,

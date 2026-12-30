@@ -18,9 +18,7 @@ import hashlib
 import io
 import json
 import re
-import sys
 import traceback
-import types
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
@@ -488,6 +486,29 @@ def test_a_native_xlsx_of_a_reviewed_layout_is_read_by_openpyxl_and_protected(tm
     check(stats["person_cells_replaced"] > 0 and stats["person_individual_owner_rows"] == 2, "the real workbook counts are wrong")
 
 
+def test_the_protected_copy_of_a_workbook_is_inside_the_budget_of_its_rows_files(tmp_path: Path) -> None:
+    records = sheet_records([data_row("100", INDIVIDUAL, "Pell Dunmore", "Zorba Quill", "Scanner")])
+    rows_path = tmp_path / "rows.jsonl"
+
+    def read(_workbook: Path, target: Path) -> tuple[int, str, dict[str, int]]:
+        """The rows file of the workbook, written as the real reader writes it; the host may have no workbook library."""
+        with file_readers.open_rows(target) as sink:
+            for record in records:
+                sink.write(json.dumps(record, ensure_ascii=True) + "\n")
+        return len(records), "xlsx", {}
+
+    read(tmp_path, rows_path)
+    both = rows_path.stat().st_size
+    person_fields.protect_sheets(TABLE, rows_path, KEY)
+    both += rows_path.stat().st_size
+    with file_readers.rows_budget(both):
+        read(tmp_path, rows_path)
+        person_fields.protect_sheets(TABLE, rows_path, KEY)
+    with patch.object(file_readers, "read_sheet_rows", read), pytest.raises(file_readers.RowsBudgetSpent), file_readers.rows_budget(both - 1):
+        bronze.parse_object(None, {"table": TABLE, "format": "sheet_rows"}, tmp_path / "book.xlsx", rows_path, KEY)
+    check(not list(tmp_path.iterdir()), "a workbook put off by the budget left a rows file or a staging file")
+
+
 @pytest.mark.parametrize(("mutate", "match"), UNREVIEWED)
 def test_a_native_xlsx_of_an_unreviewed_layout_is_refused_before_any_row_is_handed_on(tmp_path: Path, mutate: Any, match: str) -> None:
     rows = [data_row("100", CORPORATION, "Fixture Holdings LLC", "Zorba Quill", "Scanner")]
@@ -634,7 +655,7 @@ def test_a_workbook_the_native_reader_cannot_read_fails_with_a_fixed_code_and_no
     check(sorted(p.name for p in tmp_path.iterdir()) == ["book.xlsx"], "the unreadable workbook left a partly written rows file")
 
 
-def test_the_loader_reports_an_unreadable_workbook_by_its_fixed_code_only(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_the_loader_reports_an_unreadable_workbook_by_its_fixed_code_only(tmp_path: Path) -> None:
     source = tmp_path / "source.xlsx"
     workbook_with_a_text_in_a_numeric_cell(source)
 
@@ -663,14 +684,8 @@ def test_the_loader_reports_an_unreadable_workbook_by_its_fixed_code_only(monkey
         "sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
         "byte_count": source.stat().st_size,
     }
-    monkeypatch.setattr(bronze, "ensure_table", lambda *_args, **_kwargs: None)
-    # The loader imports Spark's column helpers before it reads the file; the host has no Spark, and a read that fails never reaches them.
-    functions = types.SimpleNamespace(lit=str)
-    monkeypatch.setitem(sys.modules, "pyspark", types.ModuleType("pyspark"))
-    monkeypatch.setitem(sys.modules, "pyspark.sql", types.ModuleType("pyspark.sql"))
-    monkeypatch.setitem(sys.modules, "pyspark.sql.functions", functions)
     with pytest.raises(bronze.BronzeError) as caught:
-        bronze.load_object(None, item, Store(), "ns", tmp_path / "scratch", KEY)
+        bronze.load_objects(None, [item], Store(), "ns", tmp_path / "scratch", KEY)
     shown = "".join(traceback.format_exception(caught.value))
     check(SOURCE_MARKER not in str(caught.value) and SOURCE_MARKER not in shown, "the cell text reached the loader error or its traceback")
     check(str(caught.value).endswith(bronze.WORKBOOK_UNREADABLE), f"the loader error is {str(caught.value)!r}")

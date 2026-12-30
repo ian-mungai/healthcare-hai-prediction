@@ -36,6 +36,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from scripts import data_key
 from scripts import pseudonym_core as pseudonymize
+from scripts.lakehouse.file_readers import open_rows
 from scripts.pseudonym_core import KeyReader, PseudonymizationError
 from scripts.sdk_logs import guard_client, quiet_sdk_logs, request_deadline
 
@@ -246,7 +247,7 @@ def transform_rows(policy: dict, key_version: str, reader: KeyReader, headers: l
     statistics, seen = pseudonymize.new_statistics(policy)
     staging = rows_path.with_name(rows_path.name + ".protected")
     try:
-        with staging.open("w", encoding="ascii") as sink:
+        with open_rows(staging) as sink:
             for number, row in stored_rows(rows_path, headers):
                 cells = pseudonymize.convert_row(policy, key, key_version, row, scan, statistics, seen)
                 sink.write(json.dumps({"r": number, "v": cells}, ensure_ascii=True) + "\n")
@@ -464,7 +465,9 @@ def protect_sheets(table: str, rows_path: Path, keys: KeyReader | None = None, p
                 stats["person_cells_replaced"] += 1
     staging = rows_path.with_name(rows_path.name + ".protected")
     try:
-        staging.write_text("".join(json.dumps(r, ensure_ascii=True) + "\n" for r in records), encoding="ascii")
+        with open_rows(staging) as sink:
+            for record in records:
+                sink.write(json.dumps(record, ensure_ascii=True) + "\n")
         os.replace(staging, rows_path)
     finally:
         staging.unlink(missing_ok=True)

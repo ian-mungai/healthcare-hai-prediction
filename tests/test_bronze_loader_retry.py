@@ -109,7 +109,7 @@ def harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> types.SimpleName
     backfilled: list[list[str]] = []
     stamped: list[str | None] = []
 
-    def record_backfill(spark: Any, namespace: str, tables: list[str], counts: dict, generation: str) -> int:
+    def record_backfill(spark: Any, namespace: str, tables: list[str], counts: dict, generation: str, seconds: bronze.StageSeconds) -> int:
         backfilled.append(sorted(tables))
         stamped.append(generation)
         return 0
@@ -524,7 +524,7 @@ def physical(case: types.SimpleNamespace, monkeypatch: pytest.MonkeyPatch, held:
             held[item["table"]].add(item["object_key"])
         return record(spark, inputs, *args)
 
-    def prune(spark: Any, config: Any, names: list[str], inputs: list[dict[str, Any]], namespace: str) -> dict[str, int]:
+    def prune(spark: Any, config: Any, names: list[str], inputs: list[dict[str, Any]], *args: Any) -> dict[str, int]:
         for name in names:
             if wanted := {item["object_key"] for item in inputs if item["table"] == name}:
                 held[name] &= wanted

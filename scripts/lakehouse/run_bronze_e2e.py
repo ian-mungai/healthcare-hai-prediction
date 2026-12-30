@@ -20,17 +20,20 @@ import csv
 import hashlib
 import io
 import json
+import os
 import re
 import shutil
 import sys
 import tempfile
 import threading
+import time
 import zipfile
-from collections.abc import Callable
-from contextlib import redirect_stderr
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, redirect_stderr
 from datetime import UTC, date, datetime
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
@@ -175,6 +178,15 @@ def expect_error(action: Callable[[], object], fragment: str) -> bool:
     except bronze.BronzeError as error:
         return fragment in str(error)
     return False
+
+
+def refusal(action: Callable[[], object]) -> str:
+    """The message of the BronzeError the action raises, or an empty text when it raises none."""
+    try:
+        action()
+    except bronze.BronzeError as error:
+        return str(error)
+    return ""
 
 
 # Workbook written with openpyxl; expected rows after dropping trailing empty cells [72] [73].
@@ -2029,6 +2041,13 @@ def metadata_commit_scenarios(spark: Any, original: list[dict], updated: list[di
     return results
 
 
+# The timed stages of a load that writes no preamble.
+REPAIR_STAGES = (
+    *("download", "hash", "parse", "schema", "count", "commit_column_map", "commit_table", "table_counts", "commit_stored_copies"),
+    *("checks", "dictionaries", "commit_metadata"),
+)
+
+
 def bootstrap_repair_scenarios(spark: Any, root: Path) -> dict[str, bool]:
     """Repair missing synthetic files through bronze.main while retaining an untouched native table."""
     from scripts.lakehouse import session
@@ -2104,6 +2123,13 @@ def bootstrap_repair_scenarios(spark: Any, root: Path) -> dict[str, bool]:
         and all(repeat_loads.get(name) not in (None, first_loads.get(name)) for name in ("repair_first", "repair_second")),
         "native_bootstrap_repair_checks_all_tables": bool(reports)
         and all(set(report["checks"]) == set(names) and report["passed"] and not report["pruned"] for report in reports),
+        "bronze_report_holds_the_seconds_of_each_stage": bool(reports)
+        and all(
+            set(report.get("stage_seconds", {})) == set(REPAIR_STAGES)
+            and all(seconds >= 0 for seconds in report["stage_seconds"].values())
+            and report["stage_seconds"]["commit_table"] > 0
+            for report in reports
+        ),
         "native_bootstrap_repair_dictionary_scope": all(set(report["dictionaries"]) == set(names[:2]) for report in reports),
         "native_bootstrap_repair_restores_session_stop": spark.stop == original_stop,
     }
@@ -2429,20 +2455,128 @@ def partial_upgrade_scenarios(spark: Any, root: Path) -> dict[str, bool]:
         code == 0 and not set(bronze.COUNT_COLUMNS) & set(legacy_columns) and report["passed"]
     )
     results["partial_upgrade_counts_every_table_not_only_the_selected_one"] = counted() == wanted
+    count_tables = bronze.object_counts
+    counting: list[tuple[list[str], float]] = []
+
+    def watched(session: Any, space: str, tables: Any) -> Any:
+        """The real counts, with the tables and the seconds of each read."""
+        chosen, began = sorted(tables), time.monotonic()
+        try:
+            return count_tables(session, space, chosen)
+        finally:
+            if chosen:
+                counting.append((chosen, time.monotonic() - began))
+
+    def counts_timed(found: dict[str, Any], reads: list[list[str]]) -> bool:
+        """The load read the counts of exactly these tables, and the seconds in its report hold every one of those reads."""
+        spent = [seconds for _tables, seconds in counting]
+        return [tables for tables, _seconds in counting] == reads and found["stage_seconds"].get("table_counts", 0) >= sum(spent) - min(spent) / 2
+
     # A table that is uncounted although the selected table is counted, as a failed earlier upgrade leaves it: the next run counts it and writes no other row.
     spark.sql("UPDATE partial_upgrade.stored_copies SET row_count = NULL, checksum_count = NULL WHERE table_name = 'upgrade_skipped'")
     selected_rows = sorted(
         json.dumps(row.asDict(), sort_keys=True) for row in spark.table(f"{namespace}.stored_copies").where("table_name = 'upgrade_selected'").collect()
     )
-    code, _report = leaving_scope_run(spark, root, "partial_upgrade_second", storage, config, [], ["--tables", "upgrade_selected"])
+    with patch.object(bronze, "object_counts", watched):
+        code, report = leaving_scope_run(spark, root, "partial_upgrade_second", storage, config, [], ["--tables", "upgrade_selected"])
+    results["partial_upgrade_report_times_the_counts_of_a_table_it_did_not_load"] = code == 0 and counts_timed(
+        report, [["upgrade_selected"], ["upgrade_skipped"]]
+    )
+    results["partial_upgrade_report_times_the_copies_of_a_table_it_did_not_load"] = report["stage_seconds"].get("commit_stored_copies", 0) > 0
     results["partial_upgrade_counts_an_uncounted_table_on_an_unchanged_retry"] = code == 0 and counted() == wanted
     results["partial_upgrade_leaves_the_selected_rows_as_they_were"] = selected_rows == sorted(
         json.dumps(row.asDict(), sort_keys=True) for row in spark.table(f"{namespace}.stored_copies").where("table_name = 'upgrade_selected'").collect()
     )
     # Every copy is counted now: a retry writes nothing to the copies table.
     snapshot = bronze.latest_snapshot(spark, namespace, "stored_copies")
-    code, _report = leaving_scope_run(spark, root, "partial_upgrade_third", storage, config, [], ["--tables", "upgrade_selected"])
+    counting.clear()
+    with patch.object(bronze, "object_counts", watched):
+        code, report = leaving_scope_run(spark, root, "partial_upgrade_third", storage, config, [], ["--tables", "upgrade_selected"])
+    results["partial_upgrade_unchanged_retry_reports_the_seconds_of_its_counts"] = code == 0 and counts_timed(report, [["upgrade_selected"]])
     results["partial_upgrade_counted_retry_writes_nothing"] = code == 0 and bronze.latest_snapshot(spark, namespace, "stored_copies") == snapshot
+    # Rows of an object that no input selects: a run without a load removes them, and the seconds of those commits have the names of the load's commits.
+    left_over = next({**item, "object_key": "f" * 32} for item in newer if item["table"] == "upgrade_selected")
+    bronze.load_objects(spark, [left_over], storage, namespace, root / "partial_upgrade_scratch")
+    code, report = leaving_scope_run(spark, root, "partial_upgrade_prune", storage, config, [], ["--tables", "upgrade_selected", "--copies-only"])
+    spent = report.get("stage_seconds", {})
+    results["partial_upgrade_report_times_the_commits_that_remove_rows"] = (
+        code == 0
+        and report["pruned"] == {"upgrade_selected": 1}
+        and "download" not in spent
+        and all(spent.get(stage, 0) > 0 for stage in ("commit_table", "commit_column_map"))
+    )
+    return results
+
+
+def schema_stage_scenarios(spark: Any, root: Path) -> dict[str, bool]:
+    """Every statement that creates a table or adds a column in a load is in the seconds of the ``schema`` stage and in no other stage."""
+    namespace = "schema_stage"
+    storage = FakeStorage()
+    store(storage, "cms/schema_stage", "noted", "snap_s", [(None, "noted.csv", b"Note\r\n" + csv_bytes(["Code"], [["a"]]))])
+    table = batch_table("noted", "cms/schema_stage", preamble={"header_pattern": "^Code"}, roles=["data"])
+    config = {"namespace": namespace, "tables": [table]}
+    statements: list[tuple[str, float]] = []
+    writes: dict[str, tuple[float, float]] = {}
+    run_statement = spark.sql
+
+    def watched_statement(text: str, *args: Any, **kwargs: Any) -> Any:
+        began = time.monotonic()
+        try:
+            return run_statement(text, *args, **kwargs)
+        finally:
+            if found := re.match(r"(CREATE|ALTER) TABLE (?:IF NOT EXISTS )?(\S+)", text):
+                statements.append((f"{found[1]} {found[2].removeprefix(f'{namespace}.')}", time.monotonic() - began))
+
+    def watched_write(stage: str, write: Callable[..., Any]) -> Callable[..., Any]:
+        """The real write, with its seconds and the seconds of the schema statements in it."""
+
+        def call(*args: Any, **kwargs: Any) -> Any:
+            first, began = len(statements), time.monotonic()
+            try:
+                return write(*args, **kwargs)
+            finally:
+                writes[stage] = (time.monotonic() - began, sum(seconds for _name, seconds in statements[first:]))
+
+        return call
+
+    def load(label: str) -> tuple[bool, list[str], bool, bool]:
+        """Whether the run passed, its schema statements, whether the ``schema`` stage holds them all and whether no second is in two stages."""
+        statements.clear()
+        writes.clear()
+        copies, publish = watched_write("commit_stored_copies", bronze.write_copies), watched_write("commit_metadata", bronze_metadata.publish)
+        began = time.monotonic()
+        with patch.object(spark, "sql", watched_statement), patch.object(bronze, "write_copies", copies), patch.object(bronze_metadata, "publish", publish):
+            code, report = leaving_scope_run(spark, root, label, storage, config, [], ["--tables", "noted"])
+        elapsed = time.monotonic() - began
+        spent = report.get("stage_seconds", {})
+        rounding = 0.002
+        held = spent.get("schema", 0) >= sum(seconds for _name, seconds in statements) - rounding
+        once = sum(spent.values()) <= elapsed + rounding and all(spent[stage] <= whole - schema + rounding for stage, (whole, schema) in writes.items())
+        return code == 0, [name for name, _seconds in statements], held, bool(writes) and once
+
+    passed, made, held, once = load("schema_stage_created")
+    results = {
+        "schema_stage_holds_every_table_that_a_load_creates": passed
+        and sorted(made) == ["ALTER noted", "CREATE column_map", "CREATE file_preambles", "CREATE noted", "CREATE stored_copies"]
+        and held,
+        "schema_stage_of_created_tables_counts_no_second_twice": once,
+    }
+    for column in bronze.ADDED_TYPES:
+        spark.sql(f"ALTER TABLE {namespace}.stored_copies DROP COLUMN {column}")
+    spark.sql(f"ALTER TABLE {namespace}.{bronze_metadata.TABLE} DROP COLUMN load_generation")
+    passed, made, held, once = load("schema_stage_upgraded")
+    results["schema_stage_holds_every_column_that_a_load_adds"] = (
+        passed and [name for name in made if name.startswith("ALTER")] == ["ALTER stored_copies", f"ALTER {bronze_metadata.TABLE}"] and held
+    )
+    results["schema_stage_of_added_columns_counts_no_second_twice"] = once
+    spark.sql(f"ALTER TABLE {namespace}.stored_copies DROP COLUMN generation")
+    statements.clear()
+    spent = bronze.StageSeconds()
+    with patch.object(spark, "sql", watched_statement):
+        bronze.backfill_counts(spark, namespace, ["noted"], {}, None, spent)
+    results["schema_stage_holds_the_column_that_a_count_of_another_table_adds"] = [name for name, _seconds in statements] == [
+        "ALTER stored_copies"
+    ] and spent.get("schema", 0) >= statements[0][1]
     return results
 
 
@@ -2656,6 +2790,361 @@ def person_field_scenarios(spark: Any, root: Path, storage: FakeStorage, scratch
     return results
 
 
+# The three-file person table, its column map and its preambles, as a load file by file writes them: rows and the SHA-256 of the sorted rows.
+GOLDEN_ROWS = {
+    PERSON_TABLE: (6, "5f16713c283d50917ebb0a5965f664d73dc52a606b9c3efe6ec9745495cb491c"),
+    "column_map": (100, "0a58effe5497bc3c844ec36c3988207823040a74ede8104fd3a92ad3040f16cc"),
+    "file_preambles": (2, "2d8ab66125f5be36a793101cdfa53dbe40b771a8b4bac3c9e88665c87a6f6bad"),
+}
+SIDE_TABLES = ("column_map", "file_preambles")
+
+
+def store_owner_files(storage: FakeStorage, collection: str) -> None:
+    """Store three files of the person table: two header layouts, and a preamble before the header of the second file only."""
+    names = {"FIRST NAME - OWNER": "Fixturegiven", "MIDDLE NAME - OWNER": "Fixturemiddle", "LAST NAME - OWNER": "Fixturesurname"}
+    for number, (layout, preamble) in enumerate((("v1", b""), ("v2", b"Synthetic owners file\r\n\r\n"), ("v1", b"")), 1):
+        header = cms_owners_contract.HEADERS[layout]
+        rows = [
+            owner_csv_row(header, "I", **{"ENROLLMENT ID": f"E-{number}", "ASSOCIATE ID - OWNER": f"012345678{number}", **names}),
+            owner_csv_row(header, "O", **{"ENROLLMENT ID": f"E-{number}", "ASSOCIATE ID - OWNER": f"B-{number}", "ORGANIZATION NAME": f"Clinic {number}"}),
+        ]
+        store(storage, collection, "cms_owners", f"snap_o{number}", [(None, f"owners_{number}.csv", preamble + csv_bytes(header, rows))])
+
+
+def was_empty(folder: Path) -> bool:
+    """Remove the folder, which works only when it exists and holds nothing. The next load makes it again."""
+    try:
+        folder.rmdir()
+    except OSError:
+        return False
+    return True
+
+
+def batch_table(name: str, collection: str, **options: Any) -> dict[str, Any]:
+    """The table map entry of one synthetic CSV table of the batch scenarios."""
+    return {"table": name, "group": "batches", "collection": collection, "dataset_ids": [name], "format": "csv", "encodings": ["utf-8"], **options}
+
+
+def batch_scenarios(spark: Any, root: Path) -> dict[str, bool]:
+    """The files of a table load in batches: the rows of a load file by file, one commit per batch on each table, and nothing of a batch with a bad file."""
+    results: dict[str, bool] = {}
+    storage = FakeStorage()
+    scratch = root / "batch_scratch"
+    store_owner_files(storage, "cms/batch_owners")
+    owners = batch_table(PERSON_TABLE, "cms/batch_owners", preamble={"header_pattern": "^ENROLLMENT ID,"}, dataset_ids=["cms_owners"])
+    inputs, _ = bronze.discover(storage, BUCKET, bronze.load_table_map(table_map(root / "batch_owners.json", [owners])), [PERSON_TABLE])
+
+    def stored(namespace: str, table: str) -> list[str]:
+        if not spark.catalog.tableExists(f"{namespace}.{table}"):
+            return []
+        return sorted(json.dumps(row.asDict(recursive=True), sort_keys=True, default=str) for row in spark.table(f"{namespace}.{table}").collect())
+
+    def golden(namespace: str) -> dict[str, tuple[int, str]]:
+        found = {table: stored(namespace, table) for table in GOLDEN_ROWS}
+        return {table: (len(rows), hashlib.sha256("\n".join(rows).encode()).hexdigest()) for table, rows in found.items()}
+
+    def commits(namespace: str, *tables: str) -> list[int]:
+        return [spark.table(f"{namespace}.{table}.snapshots").count() if spark.catalog.tableExists(f"{namespace}.{table}") else 0 for table in tables]
+
+    def replaced(item: dict[str, Any], data: bytes, **changes: Any) -> dict[str, Any]:
+        """The same object key with other bytes, as a later capture of one file."""
+        return {**item, "version_id": storage.put(item["key"], data), "sha256": hashlib.sha256(data).hexdigest(), "byte_count": len(data), **changes}
+
+    everything = (PERSON_TABLE, *SIDE_TABLES)
+    summary = bronze.load_objects(spark, inputs, storage, "batch_golden", scratch, person_key)
+    found = golden("batch_golden")
+    if found != GOLDEN_ROWS:
+        sys.stdout.write(f"batch_golden holds {found}\n")
+    results["batch_golden_rows_column_map_and_preambles"] = found == GOLDEN_ROWS and summary[PERSON_TABLE]["rows"] == 6
+    results["batch_files_under_the_caps_make_one_commit_on_each_table"] = commits("batch_golden", *everything) == [1, 1, 1]
+    with patch.object(bronze, "BATCH_FILES", 2):
+        bronze.load_objects(spark, inputs, storage, "batch_pairs", scratch, person_key)
+    results["batch_file_cap_splits_the_commits_and_keeps_the_rows"] = golden("batch_pairs") == found and commits("batch_pairs", *everything) == [2, 2, 2]
+    sizes = [item["byte_count"] for item in inputs]
+    with patch.object(bronze, "BATCH_BYTES", sizes[0] + sizes[1]):
+        bronze.load_objects(spark, inputs, storage, "batch_bytes", scratch, person_key)
+    with patch.object(bronze, "BATCH_BYTES", min(sizes) - 1):
+        bronze.load_objects(spark, inputs, storage, "batch_large", scratch, person_key)
+    results["batch_byte_cap_counts_source_bytes_and_a_larger_file_is_a_batch_alone"] = (
+        golden("batch_bytes") == golden("batch_large") == found
+        and commits("batch_bytes", PERSON_TABLE, "column_map") == [2, 2]
+        and commits("batch_large", PERSON_TABLE, "column_map") == [3, 3]
+    )
+
+    # One bad file in the middle of a batch: no table gains a commit, no scratch file stays, and the message names the file.
+    first, middle, last = inputs
+    parse = bronze.parse_object
+
+    def miscounted(session: Any, item: dict[str, Any], *args: Any) -> Any:
+        frame, rows, *rest = parse(session, item, *args)
+        return (frame, rows + (item is middle), *rest)
+
+    unreviewed = csv_bytes(["ENROLLMENT ID", "FIRST NAME - OWNER"], [["E-9", "Fixturegiven"]])
+    for label, bad, fragment in (
+        ("wrong_checksum", {**middle, "sha256": "0" * 64}, "do not match the recorded SHA-256"),
+        ("refused_person_field", replaced(middle, unreviewed), "person fields: "),
+        ("wrong_row_count", middle, "a different row count"),
+    ):
+        before = commits("batch_golden", *everything)
+        with patch.object(bronze, "parse_object", miscounted if label == "wrong_row_count" else parse):
+            message = refusal(partial(bronze.load_objects, spark, [first, bad, last], storage, "batch_golden", scratch, person_key))
+        results[f"batch_with_a_{label}_commits_nothing_and_names_the_file"] = (
+            message.startswith(f"{PERSON_TABLE} {middle['snapshot_id']} {middle['file_name']}: ")
+            and fragment in message
+            and "Fixturegiven" not in message
+            and commits("batch_golden", *everything) == before
+            and golden("batch_golden") == found
+        )
+        results[f"batch_with_a_{label}_leaves_no_scratch_file"] = was_empty(scratch)
+
+    # The table commit is the last of a batch: when it fails, the side rows are there and the next load replaces them.
+    store(storage, "cms/batch_order", "ordered", "snap_r", [(None, "ordered.csv", b"Made by hand\r\n" + csv_bytes(["Code", "Score"], [["a", "x"]]))])
+    ordered = batch_table("ordered", "cms/batch_order", preamble={"header_pattern": "^Code,"})
+    ordered_inputs, _ = bronze.discover(storage, BUCKET, bronze.load_table_map(table_map(root / "batch_order.json", [ordered])), ["ordered"])
+    bronze.ensure_table(spark, "batch_order", "ordered")
+    spark.sql("ALTER TABLE batch_order.ordered ADD COLUMNS (score INT)")
+    message = refusal(partial(bronze.load_objects, spark, ordered_inputs, storage, "batch_order", scratch))
+    results["batch_commits_the_side_rows_first_and_the_table_last"] = (
+        message.startswith("ordered snap_r ordered.csv: ")
+        and [len(stored("batch_order", name)) for name in SIDE_TABLES] == [2, 1]
+        and commits("batch_order", "ordered") == [0]
+    )
+    spark.sql("ALTER TABLE batch_order.ordered DROP COLUMN score")
+    bronze.load_objects(spark, ordered_inputs, storage, "batch_order", scratch)
+    results["batch_load_after_a_stop_between_commits_replaces_the_side_rows"] = [len(stored("batch_order", name)) for name in ("ordered", *SIDE_TABLES)] == [
+        1,
+        2,
+        1,
+    ]
+
+    # Tables whose files are not next to each other, a file without rows, a file that lost its preamble or header, and a repeated key.
+    for table, snapshot, value in (("left", "snap_l", "l"), ("right", "snap_m", "m"), ("left", "snap_n", "n"), ("right", "snap_q", "q")):
+        store(storage, f"cms/batch_{table}", table, snapshot, [(None, f"{value}.csv", b"Note\r\n" + csv_bytes(["Code"], [[value], [value * 2]]))])
+    pair = [batch_table(name, f"cms/batch_{name}", preamble={"header_pattern": "^Code"}) for name in ("left", "right")]
+    pair_inputs, _ = bronze.discover(storage, BUCKET, bronze.load_table_map(table_map(root / "batch_pair.json", pair)), ["left", "right"])
+    left, right = ([item for item in pair_inputs if item["table"] == name] for name in ("left", "right"))
+    mixed = bronze.load_objects(spark, [right[0], left[0], right[1], left[1]], storage, "batch_mixed", scratch)
+    results["batch_summary_keeps_its_counts_and_order_for_files_of_a_table_apart"] = list(mixed.items()) == [
+        ("right", {"objects": 2, "rows": 4}),
+        ("left", {"objects": 2, "rows": 4}),
+    ]
+    results["batch_files_of_a_table_apart_share_its_commit"] = commits("batch_mixed", "left", "right", "column_map") == [1, 1, 2]
+
+    def codes(table: str) -> list[tuple[str, str]]:
+        return sorted((row["_snapshot_id"], row["code"]) for row in spark.table(f"batch_mixed.{table}").collect())
+
+    def side_rows(name: str, item: dict[str, Any]) -> int:
+        return spark.table(f"batch_mixed.{name}").where(f"_object_key = '{item['object_key']}'").count()
+
+    empty = replaced(left[0], b"Note\r\nCode\r\n")
+    changed = replaced(left[1], b"Code\r\nnew\r\n")
+    bronze.load_objects(spark, [empty, changed], storage, "batch_mixed", scratch)
+    results["batch_replaces_only_the_partitions_of_its_files_with_rows"] = codes("left") == [("snap_l", "l"), ("snap_l", "ll"), ("snap_n", "new")] and codes(
+        "right"
+    ) == [("snap_m", "m"), ("snap_m", "mm"), ("snap_q", "q"), ("snap_q", "qq")]
+    results["batch_clears_the_preamble_of_a_file_that_has_none_now"] = [side_rows("file_preambles", item) for item in (*left, *right)] == [1, 0, 1, 1]
+    plain = {key: value for key, value in right[0].items() if key != "preamble"}
+    bronze.load_objects(spark, [replaced(plain, b"no header\n", format="text_lines"), right[1]], storage, "batch_mixed", scratch)
+    results["batch_keeps_the_side_rows_of_a_file_read_without_header_now"] = [side_rows(name, right[0]) for name in SIDE_TABLES] == [1, 1]
+    repeated = [left[1], replaced(left[1], b"Code\r\nlater\r\n")]
+    message = refusal(partial(bronze.load_objects, spark, repeated, storage, "batch_mixed", scratch))
+    results["batch_repeated_object_key_keeps_the_later_file"] = message == "" and codes("left") == [("snap_l", "l"), ("snap_l", "ll"), ("snap_n", "later")]
+    results["batch_scratch_folder_is_empty_after_every_load"] = was_empty(scratch)
+    return results
+
+
+def repetitive_workbook(text: str) -> bytes:
+    """A small workbook whose rows file is many times its size: one long text in every row."""
+    from openpyxl import Workbook
+
+    workbook = Workbook()
+    for _ in range(200):
+        workbook.active.append([text * 1000])
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    return buffer.getvalue()
+
+
+@contextmanager
+def scratch_peaks(scratch: Path) -> Iterator[list[tuple[int, int, int]]]:
+    """The contents of the scratch folder just before each file leaves it: the objects with rows files, the bytes of those files and the bytes of all files.
+
+    A file only grows until it is complete or given up, and it leaves the folder after that, so these are the largest contents."""
+    seen: list[tuple[int, int, int]] = []
+    unlink, replace = Path.unlink, os.replace
+
+    def note(path: Path) -> None:
+        if path.parent == scratch:
+            sizes = {held.name: held.stat().st_size for held in scratch.iterdir()}
+            rows = {name: size for name, size in sizes.items() if ".jsonl" in name}
+            seen.append((len({name.split(".")[0] for name in rows}), sum(rows.values()), sum(sizes.values())))
+
+    def watched_unlink(path: Path, missing_ok: bool = False) -> None:
+        note(path)
+        unlink(path, missing_ok=missing_ok)
+
+    def watched_replace(source: Any, target: Any, **options: Any) -> None:
+        note(Path(target))
+        replace(source, target, **options)
+
+    with patch.object(Path, "unlink", watched_unlink), patch.object(os, "replace", watched_replace):
+        yield seen
+
+
+def batch_expansion_scenarios(spark: Any, root: Path) -> dict[str, bool]:
+    """Files whose rows files do not fit the cap together split into more batches: the same tables, and never more than the cap beside a second file."""
+    storage = FakeStorage()
+    scratch = root / "expansion_scratch"
+    results: dict[str, bool] = {}
+    stopped: list[str] = []
+
+    def found(name: str, members: list[tuple[str, bytes]], **options: Any) -> list[dict[str, Any]]:
+        """The inputs of a synthetic table with one file in each capture, in the order given."""
+        for number, (file_name, data) in enumerate(members):
+            store(storage, f"cms/batch_{name}", name, f"snap_{number}", [(None, file_name, data)])
+        table = {key: value for key, value in batch_table(name, f"cms/batch_{name}", **options).items() if key != "encodings" or "encodings" in options}
+        return bronze.discover(storage, BUCKET, bronze.load_table_map(table_map(root / f"batch_{name}.json", [table])), [name])[0]
+
+    def rows(namespace: str, table: str) -> list[str]:
+        return sorted(json.dumps(row.asDict(recursive=True), sort_keys=True, default=str) for row in spark.table(f"{namespace}.{table}").collect())
+
+    def commits(namespace: str, table: str) -> int:
+        return spark.table(f"{namespace}.{table}.snapshots").count() if spark.catalog.tableExists(f"{namespace}.{table}") else 0
+
+    def load(
+        namespace: str, inputs: list[dict[str, Any]], cap: int = bronze.BATCH_ROWS_BYTES, keys: Any = None
+    ) -> tuple[dict[str, dict[str, int]], int, list[tuple[int, int, int]]]:
+        """Load under the cap; return the summary, the number of downloads and the contents of the scratch folder. A load that stops has no summary, and its
+        message is the last one of ``stopped``."""
+        before = len(storage.downloads)
+        summary: dict[str, dict[str, int]] = {}
+        with patch.object(bronze, "BATCH_ROWS_BYTES", cap), scratch_peaks(scratch) as seen:
+            try:
+                summary = bronze.load_objects(spark, inputs, storage, namespace, scratch, keys)
+            except Exception as error:
+                stopped.append(f"{type(error).__name__}: {error}")
+        return summary, len(storage.downloads) - before, seen
+
+    def largest(seen: list[tuple[int, int, int]], objects: int = 1) -> int:
+        """The most bytes of rows files in the scratch folder while it held those of at least this many objects."""
+        return max((size for held, size, _all in seen if held >= objects), default=0)
+
+    # Workbooks that expand: two fit the cap and a third does not.
+    books = found("books", [(f"book_{number}.xlsx", repetitive_workbook(text)) for number, text in enumerate("abcd")], format="sheet_rows")
+    whole, _, seen = load("books_whole", books)
+    one = largest(seen) // len(books)
+    cap = one * 5 // 2
+    split, downloads, seen = load("books_split", books, cap)
+    results["batch_rows_cap_splits_compressed_files_and_keeps_the_tables_and_the_summary"] = (
+        sum(item["byte_count"] for item in books) < one
+        and (commits("books_whole", "books"), commits("books_split", "books")) == (1, 2)
+        and len(rows("books_whole", "books")) == 800
+        and rows("books_split", "books") == rows("books_whole", "books")
+        and list(split.items()) == list(whole.items())
+    )
+    results["batch_rows_cap_reads_only_the_file_put_off_a_second_time"] = downloads == len(books) + 1
+    results["batch_rows_cap_holds_at_every_moment_with_two_files"] = one < largest(seen, 2) <= cap and max(
+        size for held, _rows, size in seen if held >= 2
+    ) <= cap + max(item["byte_count"] for item in books)
+
+    # A small file, then one that fits the cap alone but not beside it, and one that passes the cap alone.
+    small, large = csv_bytes(["Code"], [["s"]] * 100), csv_bytes(["Code", "Text"], [["l", "x" * 100]] * 1000)
+    pair = found("pair", [("small.csv", small), ("large.csv", large)])
+    whole, _, seen = load("pair_whole", pair)
+    both, first = largest(seen, 2), next(size for held, size, _all in seen if held == 1)
+    counted = bronze.spark_counts
+    beside: list[list[str]] = []
+
+    def watched_counts(staged: list[Any]) -> Any:
+        beside.append(sorted(path.name for path in scratch.iterdir()))
+        return counted(staged)
+
+    for label, cap in (("fits_alone", both - 1), ("passes_the_cap_alone", (both - first) // 2)):
+        beside.clear()
+        with patch.object(bronze, "spark_counts", watched_counts):
+            split, downloads, seen = load(f"pair_{label}", pair, cap)
+        results[f"batch_later_file_that_{label}_loads_alone_with_the_same_tables"] = (
+            commits(f"pair_{label}", "pair") == 2
+            and downloads == 3
+            and all(rows(f"pair_{label}", table) == rows("pair_whole", table) for table in ("pair", "column_map"))
+            and list(split.items()) == list(whole.items())
+        )
+        results[f"batch_later_file_that_{label}_never_takes_two_files_past_the_cap"] = first < largest(seen, 2) <= cap
+        results[f"batch_later_file_that_{label}_leaves_the_folder_before_the_commit"] = beside == [[f"{item['object_key']}.jsonl"] for item in pair]
+    _, downloads, _ = load("pair_exact", pair, both)
+    results["batch_rows_cap_that_two_files_fill_exactly_keeps_them_together"] = (commits("pair_exact", "pair"), downloads) == (1, 2)
+    _, downloads, _ = load("pair_reversed", pair[::-1], both - first)
+    results["batch_that_its_first_file_fills_ends_with_it"] = (commits("pair_reversed", "pair"), downloads) == (2, 2)
+
+    # A file put off that then fails its checks: the earlier batch stays, and nothing else does.
+    late = found("late", [("good.csv", small), ("bad.csv", large + b"one,two,three\r\n")])
+    results["batch_rows_cap_stops_no_load_of_good_files"] = not stopped
+    load("late_stopped", late, first * 2)
+    results["batch_file_put_off_that_fails_its_checks_keeps_the_earlier_batch"] = (
+        stopped[-1:] == ["BronzeError: late snap_1 bad.csv: line 1002 has 3 fields; the header has 2"]
+        and commits("late_stopped", "late") == 1
+        and {row["_object_key"] for row in spark.table("late_stopped.late").collect()} == {late[0]["object_key"]}
+    )
+    results["batch_file_put_off_that_fails_its_checks_leaves_no_scratch_file"] = was_empty(scratch)
+    refused = [pair[0], {**pair[1], "sha256": "0" * 64}]
+    load("pair_refused", refused, both - 1)
+    results["batch_later_file_that_is_refused_commits_nothing_under_the_rows_cap"] = (
+        "do not match the recorded SHA-256" in stopped[-1] and commits("pair_refused", "pair") == 0 and was_empty(scratch)
+    )
+
+    # A file read again in its second encoding starts its rows file again, and so its share of the cap.
+    accented = [csv_bytes(["Text"], [[text * 50]] * 2000) + "\u00e9\r\n".encode("cp1252") for text in "yz"]
+    encoded = found("encoded", [(f"text_{number}.csv", data) for number, data in enumerate(accented)], encodings=["utf-8", "cp1252"])
+    _, _, seen = load("encoded_whole", encoded)
+    _, downloads, _ = load("encoded_exact", encoded, largest(seen, 2))
+    results["batch_rows_cap_counts_a_file_read_in_two_encodings_once"] = (commits("encoded_exact", "encoded"), downloads) == (1, 2)
+
+    # The protected copy of a person file is beside its rows file until it replaces it: both count.
+    store_owner_files(storage, "cms/batch_owners_cap")
+    owner_map = batch_table(PERSON_TABLE, "cms/batch_owners_cap", preamble={"header_pattern": "^ENROLLMENT ID,"}, dataset_ids=["cms_owners"])
+    owners = bronze.discover(storage, BUCKET, bronze.load_table_map(table_map(root / "batch_owners_cap.json", [owner_map])), [PERSON_TABLE])[0][:2]
+    load("owners_whole", owners, keys=person_key)
+    alone = [[size for _held, size, _all in load("owners_alone", [item], keys=person_key)[2] if size] for item in owners]
+    cap = alone[0][-1] + max(alone[1]) - 1
+    _, downloads, seen = load("owners_split", owners, cap, person_key)
+    results["batch_rows_cap_counts_the_protected_copy_of_a_person_file"] = (
+        (commits("owners_split", PERSON_TABLE), downloads) == (2, 3)
+        and rows("owners_split", PERSON_TABLE) == rows("owners_whole", PERSON_TABLE)
+        and largest(seen, 2) <= cap
+    )
+
+    # Every format: a second file that does not fit beside the first is put off, so its reader writes through the shared opener.
+    workbook = root / "each_format.xlsx"
+    write_workbook(workbook)
+    samples: dict[str, tuple[str, bytes]] = {
+        "csv": ("each.csv", small),
+        "text_lines": ("each.txt", b"one\r\ntwo\r\n"),
+        "sheet_rows": ("each.xlsx", workbook.read_bytes()),
+        "sas": ("each.sas7bdat", b"synthetic"),
+        "pdf_rows": ("each.pdf", pdf_document([{"lines": ["one", "two"]}])),
+        "csv_rows": ("each.csv", small),
+        "json_variables": ("each.json", json.dumps(GROUP_JSON).encode()),
+        "docx_rows": ("each.docx", docx_bytes("<w:p><w:r><w:t>one</w:t></w:r></w:p>")),
+    }
+    # The suite has no SAS file to store, so the parser's answer is synthetic; the reader and its rows file are the real ones.
+    labels = SimpleNamespace(column_names=["ID"], column_labels=["Identifier"], number_rows=2, number_columns=1, file_encoding="utf-8")
+    parser = SimpleNamespace(read_sas7bdat=lambda *_args, **_kwargs: ({"ID": ["a", "b"]}, labels))
+    outcomes: dict[str, bool] = {}
+    with patch.dict(sys.modules, {"pyreadstat": parser}):
+        for file_format, member in samples.items():
+            name = f"each_{file_format}"
+            item = found(name, [member], format=file_format)[0]
+            _, _, seen = load("each_alone", [item])
+            cap = largest(seen) * 3 // 2
+            _, downloads, seen = load("each_split", [item, {**item, "object_key": "e" * 32}], cap)
+            outcomes[file_format] = (commits("each_split", name), downloads) == (2, 3) and largest(seen, 2) <= cap
+    if not all(outcomes.values()):
+        sys.stdout.write(f"formats under the rows cap: {outcomes}\n")
+    results["batch_rows_cap_reaches_every_format"] = set(outcomes) == set(bronze.FORMATS) and all(outcomes.values())
+    results["batch_rows_cap_leaves_no_scratch_file"] = was_empty(scratch)
+    return results
+
+
 def main() -> int:
     """Run the scenarios in a throwaway catalog and write an outcomes-only report."""
     root = Path(tempfile.mkdtemp(prefix="bronze_e2e_"))
@@ -2667,8 +3156,11 @@ def main() -> int:
         results.update(source_objects_cases.scenarios(spark, root / "warehouse"))
         results.update(dictionary_lineage_scenarios(spark, root))
         results.update(partial_upgrade_scenarios(spark, root))
+        results.update(schema_stage_scenarios(spark, root))
         results.update(uncounted_copy_scenarios(spark, root))
         results.update(empty_copies_scenarios(spark, root))
+        results.update(batch_scenarios(spark, root))
+        results.update(batch_expansion_scenarios(spark, root))
     finally:
         spark.stop()
         shutil.rmtree(root, ignore_errors=True)

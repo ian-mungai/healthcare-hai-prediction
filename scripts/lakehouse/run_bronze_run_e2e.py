@@ -284,6 +284,7 @@ def loader(job: bronze_run.Job, module: str, arguments: Sequence[str | Path], en
     stamp = (datetime(2026, 11, 18, 12, 0, 0, tzinfo=UTC) + timedelta(seconds=CLOCK[0])).strftime("%Y%m%dT%H%M%SZ")
     report = {"run_at_utc": stamp, "mode": "load", "tables": shown, "inputs": len(inputs), "checks": checks, "passed": "report_failed" not in DEFECTS}
     report["unsourced_tables"] = sorted(unsourced)
+    report["stage_seconds"] = {"download": 0.004, "commit_table": 1.25}
     report |= {"snapshots": snapshots, "metadata_index": {"generation": "1", "path": "stand_in", "sha256": "0" * 64}}
     rebuilt = [name for name in names if name != "beta_data" or "dictionary_not_rebuilt" not in DEFECTS]
     unread = [name for name in rebuilt if name == "beta_data" and "dictionary_snapshot_unread" in DEFECTS]

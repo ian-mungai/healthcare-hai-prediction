@@ -19,9 +19,12 @@ import math
 import re
 import zipfile
 from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 from xml.etree import ElementTree
 
 # Lines end only at CRLF, LF or CR; str.splitlines would also split on form feeds and other separators [68].
@@ -53,6 +56,60 @@ UTF16_MARKS = tuple(UTF16_CODECS)
 
 class ReaderError(ValueError):
     """A file cannot be stored losslessly; the message names the check, never a value."""
+
+
+class RowsBudgetSpent(BaseException):
+    """The next write would take the rows files past their budget. It says nothing about the file being read, so it is not an ``Exception``: no handler that
+    reports a file as bad can catch it."""
+
+
+@dataclass
+class RowsBudget:
+    """The bytes that the rows files of one source file may hold together, and the bytes each of them holds."""
+
+    limit: int
+    held: dict[Path, int] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class BudgetedRows:
+    """The open rows file ``path``, whose every write is counted before it is made."""
+
+    sink: TextIO
+    path: Path
+    budget: RowsBudget
+
+    def write(self, text: str) -> int:
+        # The files are ASCII, so a character is a byte.
+        if sum(self.budget.held.values()) + len(text) > self.budget.limit:
+            raise RowsBudgetSpent
+        self.budget.held[self.path] += len(text)
+        return self.sink.write(text)
+
+
+ROWS_BUDGET: ContextVar[RowsBudget | None] = ContextVar("rows_budget", default=None)
+
+
+@contextmanager
+def rows_budget(limit: int | None) -> Iterator[None]:
+    """Bound the bytes that ``open_rows`` lets the rows files opened inside hold together; None sets no bound."""
+    token = ROWS_BUDGET.set(None if limit is None else RowsBudget(limit))
+    try:
+        yield
+    finally:
+        ROWS_BUDGET.reset(token)
+
+
+@contextmanager
+def open_rows(path: Path) -> Iterator[TextIO | BudgetedRows]:
+    """Open a rows file for writing. Every writer of rows into the scratch folder opens its file here, so the budget in force reaches every format."""
+    budget = ROWS_BUDGET.get()
+    with path.open("w", encoding="ascii") as sink:
+        if budget is None:
+            yield sink
+            return
+        budget.held[path] = 0
+        yield BudgetedRows(sink, path, budget)
 
 
 def split_lines(text: str) -> Iterator[tuple[str, str]]:
@@ -92,7 +149,7 @@ def read_text_lines(path: Path, jsonl: Path, encodings: Iterable[str]) -> tuple[
             continue
         rows = 0
         rebuilt = hashlib.sha256(mark)
-        with jsonl.open("w", encoding="ascii") as sink:
+        with open_rows(jsonl) as sink:
             for line, terminator in split_lines(text):
                 rows += 1
                 rebuilt.update((line + terminator).encode(codec))
@@ -218,7 +275,7 @@ def read_sheet_rows(path: Path, jsonl: Path) -> tuple[int, str, dict[str, int]]:
         raise ReaderError(f"unsupported workbook extension {suffix!r}")
     rows = 0
     sheets = set()
-    with jsonl.open("w", encoding="ascii") as sink:
+    with open_rows(jsonl) as sink:
         for name, index, number, values, types in source:
             values, types = trimmed(values, types)
             rows += 1
@@ -261,7 +318,7 @@ def read_sas(path: Path, jsonl: Path) -> tuple[list[str], list[str | None], int,
     rows = lengths.pop()
     if meta.number_rows not in (None, rows) or meta.number_columns not in (None, len(headers)):
         raise ReaderError("the SAS row or column count differs from the file's metadata")
-    with jsonl.open("w", encoding="ascii") as sink:
+    with open_rows(jsonl) as sink:
         for number in range(rows):
             sink.write(json.dumps({"r": number + 1, "v": [sas_text(column[number]) for column in columns]}, ensure_ascii=True) + "\n")
     return headers, labels, rows, str(meta.file_encoding or "")
@@ -280,7 +337,7 @@ def read_pdf_rows(path: Path, jsonl: Path) -> tuple[int, dict[str, int]]:
         document = pdfplumber.open(path)
     except Exception as error:
         raise ReaderError(f"the PDF cannot be read ({type(error).__name__})") from None
-    with document, jsonl.open("w", encoding="ascii") as sink:
+    with document, open_rows(jsonl) as sink:
         for page_number, page in enumerate(document.pages, 1):
             for table_number, table in enumerate(page.extract_tables(), 1):
                 tables += 1
@@ -381,7 +438,7 @@ def read_csv_rows(
                 raise ReaderError(f"the file is not valid CSV ({error})") from None
             # The declared rule reads the file line by line; lines strict CSV accepts are read strictly [130].
             parsed = [parse_line(line, delimiter, True) for line, _ in split_lines(text)]
-        with jsonl.open("w", encoding="ascii") as sink:
+        with open_rows(jsonl) as sink:
             for number, row in enumerate(parsed, 1):
                 sink.write(json.dumps({"r": number, "c": row}, ensure_ascii=True) + "\n")
         return len(parsed), encoding
@@ -398,7 +455,7 @@ def read_json_variables(path: Path, jsonl: Path) -> int:
     if not isinstance(variables, dict) or not variables or not all(isinstance(value, dict) for value in variables.values()):
         raise ReaderError("the file has no Census-style variables object")
     rows = 0
-    with jsonl.open("w", encoding="ascii") as sink:
+    with open_rows(jsonl) as sink:
         for name, attributes in variables.items():
             rows += 1
             # Non-text attributes (limits, nested lists) are kept as their JSON text, never dropped.
@@ -479,7 +536,7 @@ def read_docx_rows(path: Path, jsonl: Path) -> tuple[int, dict[str, int]]:
         raise ReaderError(f"{DOCX_PART} has no document body")
     rows = paragraphs = 0
     counts = {"blocks": 0, "tables": 0}
-    with jsonl.open("w", encoding="ascii") as sink:
+    with open_rows(jsonl) as sink:
         for kind, block, table, row, cells in _docx_blocks(body, counts):
             rows += 1
             paragraphs += kind == "paragraph"
