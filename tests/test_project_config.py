@@ -991,6 +991,23 @@ def render_iam_cli(environment: dict[str, Any], tmp_path: Path, monkeypatch: pyt
     return tmp_path / "infra" / "iam" / "preparation.auto.tfvars.json"
 
 
+@pytest.mark.parametrize(("value", "expected"), [("true", True), ("false", None), ("", None), (None, None)])
+def test_the_new_bucket_setting_of_env_widens_the_raw_read_grant_of_bronze(
+    environment: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str | None, expected: bool | None
+) -> None:
+    if value is not None:
+        environment["BRONZE_RAW_WITHOUT_HISTORY"] = value
+    written = json.loads(render_iam_cli(environment, tmp_path, monkeypatch).read_text(encoding="utf-8"))
+    check(written.get("raw_without_history_enabled") is expected, "only true turns the grant on, and every other value leaves the committed default")
+
+
+@pytest.mark.parametrize("value", ["yes", "True", "1", " true"])
+def test_a_new_bucket_setting_other_than_true_or_false_is_refused(environment: dict[str, Any], value: str) -> None:
+    environment["BRONZE_RAW_WITHOUT_HISTORY"] = value
+    with pytest.raises(ConfigurationError, match="BRONZE_RAW_WITHOUT_HISTORY"):
+        build_configuration(environment)
+
+
 def test_cli_writes_the_derived_iam_inputs_and_none_of_the_preparation_only_settings(
     environment: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

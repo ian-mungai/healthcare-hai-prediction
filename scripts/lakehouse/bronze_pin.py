@@ -8,12 +8,14 @@ read through ``PinnedStorage``, which answers only from the inventory. A capture
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from scripts.acquisition.raw_root import RAW_ROOT
-from scripts.lakehouse.bronze import RECORD_FOLDERS, BronzeError, RetiredObjects, Storage, discover, raw_read, source_roots
+from scripts.lakehouse.bronze import RECORD_FOLDERS, WITHOUT_HISTORY, BronzeError, RetiredObjects, Storage, discover, raw_read, source_roots
 
 VERSION = 1
 SHA256_HEX = 64
@@ -32,8 +34,8 @@ def read_inventory(raw: bytes) -> dict[str, Any]:
     shapes = {"manifests": 3, "objects": 5, "documents": 2}
     if isinstance(inventory, dict) and "copies" in inventory:
         shapes["copies"] = 5
-    if not isinstance(inventory, dict) or inventory.get("version") != VERSION or set(inventory) != {"version", "tables", *shapes}:
-        raise BronzeError("the source inventory needs exactly version, tables, manifests, objects and documents, and may have copies")
+    if not isinstance(inventory, dict) or inventory.get("version") != VERSION or set(inventory) - {WITHOUT_HISTORY} != {"version", "tables", *shapes}:
+        raise BronzeError(f"the source inventory needs exactly version, tables, manifests, objects and documents, and may have copies and {WITHOUT_HISTORY}")
     if not isinstance(inventory["tables"], list) or not all(isinstance(name, str) for name in inventory["tables"]):
         raise BronzeError("the source inventory tables are not a list of names")
     for name, width in shapes.items():
@@ -43,6 +45,13 @@ def read_inventory(raw: bytes) -> dict[str, Any]:
     named = (value for name, width in shapes.items() for row in inventory[name] for value in row[: 3 if width == 5 else 2])
     if not all(isinstance(value, str) and value for value in named):
         raise BronzeError("every inventory entry needs a key and an object version, and an object its table")
+    decided = inventory.get(WITHOUT_HISTORY, [])
+    if (
+        not isinstance(decided, list)
+        or not all(isinstance(name, str) for name in decided)
+        or any(name <= before for before, name in itertools.pairwise(decided))
+    ):
+        raise BronzeError(f"the source inventory {WITHOUT_HISTORY} is not a sorted list of collection names")
     return inventory
 
 
@@ -77,6 +86,11 @@ class Recorder:
             self.listed.extend(self.listings[prefix])
         return list(self.listings[prefix])
 
+    def list_history(self, bucket: str, prefix: str) -> list[tuple[str, str, bool]]:
+        """The version history that ``bronze.decide_without_history`` asks for. It is no source the run reads, so nothing is kept."""
+        history: list[tuple[str, str, bool]] = cast(Any, self.inner).list_history(bucket, prefix)
+        return history
+
     def get(self, bucket: str, key: str, version_id: str) -> bytes:
         data = self.inner.get(bucket, key, version_id)
         self.manifests[(key, version_id)] = data
@@ -91,7 +105,9 @@ def object_row(item: dict[str, Any]) -> list[Any]:
     return [item["table"], item["key"], item["version_id"], item["sha256"], item["byte_count"]]
 
 
-def build_inventory(storage: Storage, bucket: str, config: dict[str, Any], names: list[str], retired: RetiredObjects | None = None) -> dict[str, Any]:
+def build_inventory(
+    storage: Storage, bucket: str, config: dict[str, Any], names: list[str], retired: RetiredObjects | None = None, left_out: Sequence[str] = ()
+) -> dict[str, Any]:
     """Discover the current sources of the tables once and list every manifest and object version the run may read.
 
     A stage passes its own ``Recorder``: the wrapper here answers from it, so every stage-side discovery reads the same listings.
@@ -99,9 +115,15 @@ def build_inventory(storage: Storage, bucket: str, config: dict[str, Any], names
     ``objects`` holds the copy this discovery picks of each content. The load may keep another stored copy of the same bytes, because it knows the published
     keys, so ``copies`` pins the other copies of a table of a listed collection (``bronze.raw_read``), as rows of the same form. Only ``verify_replay`` and the
     download read them: no listing answers from them. The field is absent when there is none, so without a listed collection the inventory has the same bytes as
-    before the list."""
+    before the list.
+
+    ``left_out`` names tables without an object whose manifests are pinned too, because the load lists their sources again from the inventory.
+
+    ``raw_without_history`` holds the run's decision (``bronze.decide_without_history``), an empty one too. It is absent where that setting is off."""
     recorder = Recorder(storage)
     inputs, unselected = discover(recorder, bucket, config, names, retired or RetiredObjects(), staging=True)
+    if left_out:
+        discover(recorder, bucket, config, left_out, retired or RetiredObjects(), staging=True)
     documents = {(key, version) for key, version in recorder.listed if key.startswith(tuple(f"{RAW_ROOT}{folder}" for folder in RECORD_FOLDERS))}
     prefixes = {prefix for table in config["tables"] for prefix in source_roots(config, table["collection"])}
     for (manifest_key, _), raw in list(recorder.manifests.items()):
@@ -123,6 +145,7 @@ def build_inventory(storage: Storage, bucket: str, config: dict[str, Any], names
         "objects": sorted(objects),
         "documents": sorted([key, version] for key, version in documents),
         **({"copies": copies} if copies else {}),
+        **({WITHOUT_HISTORY: config[WITHOUT_HISTORY]} if WITHOUT_HISTORY in config else {}),
     }
 
 

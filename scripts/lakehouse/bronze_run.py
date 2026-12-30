@@ -70,6 +70,8 @@ ENGINE_PHASES = ("load",)
 REQUEST_FILE = "bronze_request.json"
 INVENTORY_FILE = "bronze_inventory.json"
 STAGE_REPORT_FILE = "bronze_stage_report.json"
+# What an output folder of the owner ``inventory`` phase was asked for, and the digest of the inventory it got. It stays in the folder and is not staged.
+ASKED_FILE = "bronze_asked.json"
 ABSENT_CODES = ("NoSuchKey", "404", "AccessDenied", "403")
 STAGE_KEY = "lakehouse/run_stage/{run}/inputs/{name}"
 REQUEST_KEYS = {"tables", "target", "dry_run", "inventory_sha256", "skipped_tables"}
@@ -214,8 +216,6 @@ def pin(job: Job, archive: Path, code_sha256: str) -> None:
     skipped = check_skipped(request["skipped_tables"], job.tables, job.target, collections_of(config))
     if [item["table"] for item in staged_skipped(job)] != list(skipped):
         raise StepError("the stage report names other skipped tables than the staged request")
-    # The request and the report are written by the same stage, so the pin lists the sources again: a table with source objects cannot be left out.
-    bronze.check_unsourced(storage(), job.bucket, config, list(job.tables), list(skipped), [], bronze.load_retired(job.code / bronze.RETIRED))
     if request["dry_run"] and not job.dry_run:
         raise StepError("the request is a dry run and the task is not: a dry run request cannot run live")
     inventory_raw = read_staged(job.run, job.bucket, INVENTORY_FILE)
@@ -225,6 +225,9 @@ def pin(job: Job, archive: Path, code_sha256: str) -> None:
     if inventory["tables"] != sorted(job.tables):
         raise StepError("the staged inventory covers other tables than the dispatch")
     bronze_pin.require_objects(inventory)
+    config = bronze.recorded_without_history(config, inventory)
+    # The request and the report are written by the same stage, so the pin lists the sources again: a table with source objects cannot be left out.
+    bronze.check_unsourced(storage(), job.bucket, config, list(job.tables), list(skipped), [], bronze.load_retired(job.code / bronze.RETIRED))
     job.folder.mkdir(parents=True, exist_ok=True)
     (job.folder / INVENTORY_FILE).write_bytes(inventory_raw)
     record = {"run_id": job.run, "code_sha256": code_sha256, "git_revision": revision, "tables": list(job.tables), "target": job.target}
@@ -235,38 +238,82 @@ def pin(job: Job, archive: Path, code_sha256: str) -> None:
     )
 
 
+def stage_report(run: str, names: Sequence[str], skipped: Sequence[str]) -> bytes:
+    """The stage report of a run: the tables it requests and the ones it leaves out."""
+    items = [{"table": name, "reason": SKIPPED_REASON} for name in skipped]
+    return json_bytes({"schema": 1, "bronze_run": run, "requested_tables": list(names), "skipped_tables": items, "skipped_count": len(items)})
+
+
+def written_before(out: Path, asked: dict[str, Any]) -> dict[str, bytes]:
+    """The staged files that an earlier attempt of the same request wrote to ``out``, by name. A folder that holds those of another request, or another
+    inventory than the attempt wrote, is refused."""
+    paths = {name: out / name for name in (INVENTORY_FILE, STAGE_REPORT_FILE, REQUEST_FILE)}
+    found = {name: path.read_bytes() for name, path in paths.items() if path.exists()}
+    mark = out / ASKED_FILE
+    known = json.loads(mark.read_bytes()) if mark.exists() else {}
+    digest = known.pop("inventory_sha256", None)
+    if (found or known) and known != asked:
+        raise StepError(f"{out} holds the staged files of another request or run: nothing is overwritten, so name another --out folder")
+    if INVENTORY_FILE in found and hashlib.sha256(found[INVENTORY_FILE]).hexdigest() != digest:
+        raise StepError(f"{out / INVENTORY_FILE} is there and differs from what this run would write: nothing is overwritten")
+    return found
+
+
 def stage_inputs(code: Path, bucket: str, tables: str, target: str, dry_run: bool, out: Path, run: str) -> tuple[str, str]:
     """Owner side: list the current sources once and write the inventory and the request that names its digest. Stage both beside the code archive.
 
     A real run that requests only some tables also names the other tables that have no source object at all (no loadable object and no rejected or
     retired observation), as the stage job does for a full run: after a generation that left such a table out, a partial load needs that absence in its
     bound request. The tables that have sources are not named, and the stage report for ``run`` is written beside the request when any table is named.
+
+    ``out`` belongs to one request of one run. A repeated call keeps the inventory that is there, with the decision it holds, and writes only the files that
+    an interrupted call left out. Another request, or a file that differs, is refused before anything is written.
     """
     config = table_map(code)
     names = check_dispatch(tables, target, collections_of(config))
+    asked = {"run": run, "bucket": bucket, "tables": list(names), "target": target, "dry_run": dry_run}
+    found_before = written_before(out, asked)
     retired = bronze.load_retired(code / bronze.RETIRED)
     source = bronze_pin.Recorder(owner_storage())
-    inventory = bronze_pin.build_inventory(source, bucket, config, list(names), retired)
+    kept = bronze_pin.read_inventory(found_before[INVENTORY_FILE]) if INVENTORY_FILE in found_before else None
+    if kept is None:
+        # The qualification role lists its one collection only, so its run decides for the requested tables.
+        config = bronze.decide_without_history(source, bucket, config, names if target == "qualify" else None)
+        inventory = bronze_pin.build_inventory(source, bucket, config, list(names), retired)
+    else:
+        config, inventory = bronze.recorded_without_history(config, kept), kept
     bronze_pin.require_objects(inventory)
-    raw = bronze_pin.inventory_bytes(inventory)
-    digest = hashlib.sha256(raw).hexdigest()
     others = [name for name in collections_of(config) if name not in names] if target == "real" else []
     skipped: list[str] = []
-    if others:
+    if kept is not None and REQUEST_FILE in found_before:
+        skipped = json.loads(found_before[REQUEST_FILE])["skipped_tables"]
+    elif others:
         found, excluded = bronze.discover(source, bucket, config, others, retired, staging=True)
         known = {item["table"] for item in found} | {entry["copy"]["table"] for entry in excluded if "copy" in entry}
         skipped = [name for name in others if name not in known]
+    # The records under raw/ name manifests of every collection, so a left-out table that is read from raw/ alone needs its collection's manifests pinned.
+    alone = [name for name in skipped if collections_of(config)[name] in bronze.without_history(config)]
+    if alone and kept is None:
+        inventory = bronze_pin.build_inventory(source, bucket, config, list(names), retired, alone)
+    raw = bronze_pin.inventory_bytes(inventory) if kept is None else found_before[INVENTORY_FILE]
+    digest = hashlib.sha256(raw).hexdigest()
     request = json.dumps(
         {"tables": list(names), "target": target, "dry_run": dry_run, "inventory_sha256": digest, "skipped_tables": skipped}, sort_keys=True
     ).encode()
+    # The first file written names the digest of the next one, so a repeated call knows the inventory of the attempt that stopped.
+    files = {ASKED_FILE: json_bytes({**asked, "inventory_sha256": digest}), INVENTORY_FILE: raw}
+    files |= {**({STAGE_REPORT_FILE: stage_report(run, names, skipped)} if skipped else {}), REQUEST_FILE: request}
+    for name, body in found_before.items():
+        if files.get(name) != body:
+            raise StepError(f"{out / name} is there and differs from what this run would write: nothing is overwritten")
     out.mkdir(parents=True, exist_ok=True)
-    (out / INVENTORY_FILE).write_bytes(raw)
-    if skipped:
-        items = [{"table": name, "reason": SKIPPED_REASON} for name in skipped]
-        report = {"schema": 1, "bronze_run": run, "requested_tables": list(names), "skipped_tables": items, "skipped_count": len(items)}
-        (out / STAGE_REPORT_FILE).write_bytes(json_bytes(report))
-    (out / REQUEST_FILE).write_bytes(request)
-    sys.stdout.write(f"staged {len(inventory['objects'])} objects from {len(inventory['manifests'])} manifests: inventory {digest}\n")
+    for name, body in files.items():
+        if name not in found_before:
+            part = out / f".{name}.part"
+            part.write_bytes(body)
+            part.replace(out / name)
+    done = "staged" if kept is None else "kept"
+    sys.stdout.write(f"{done} {len(inventory['objects'])} objects from {len(inventory['manifests'])} manifests: inventory {digest}\n")
     if skipped:
         sys.stdout.write(f"skipped_tables {len(skipped)}: {','.join(skipped)}\n")
     return hashlib.sha256(request).hexdigest(), digest
@@ -283,6 +330,19 @@ def put_stage_object(client: Any, bucket: str, key: str, body: bytes) -> bytes:
     return bytes(client.get_object(Bucket=bucket, Key=key)["Body"].read())
 
 
+def staged_inventory(client: Any, bucket: str, key: str) -> dict[str, Any] | None:
+    """The inventory an earlier attempt of this run staged, or None when there is none. The role cannot list the folder, so a missing key answers 403."""
+    from botocore.exceptions import ClientError
+
+    try:
+        raw = bytes(client.get_object(Bucket=bucket, Key=key)["Body"].read())
+    except ClientError as error:
+        if str(error.response.get("Error", {}).get("Code")) in ABSENT_CODES:
+            return None
+        raise
+    return bronze_pin.read_inventory(raw)
+
+
 def stage_run(code: Path, bucket: str, run: str) -> dict[str, Any]:
     """Job side: stage the request and the source inventory of a pipeline run, for every table of the table map that has a source object, as a real load.
 
@@ -291,13 +351,17 @@ def stage_run(code: Path, bucket: str, run: str) -> dict[str, Any]:
 
     The sources are read with the task identity (the bronze role). The inventory is written first and the request last, each once, so the request only
     ever names an inventory that is staged. A retry keeps what is staged: it lists the sources again, but the staged inventory wins over the new one (and is
-    checked as the pin checks it), and a staged request that differs from the one this run would write is refused and never replaced.
+    checked as the pin checks it), and a staged request that differs from the one this run would write is refused and never replaced. The decision which
+    collections are read from raw/ alone (``bronze.decide_without_history``) is made by the first attempt; a retry takes it from the staged inventory before it
+    lists a source, whether or not the setting is still on.
     """
     config = table_map(code)
     names = check_dispatch(list(collections_of(config)), "real", collections_of(config))
     client = storage().client
     inventory_key, request_key = (STAGE_KEY.format(run=run, name=name) for name in (INVENTORY_FILE, REQUEST_FILE))
     source = bronze_pin.Recorder(storage())
+    staged = staged_inventory(client, bucket, inventory_key)
+    config = bronze.decide_without_history(source, bucket, config) if staged is None else bronze.recorded_without_history(config, staged)
     listed = bronze_pin.build_inventory(source, bucket, config, list(names), bronze.load_retired(code / bronze.RETIRED))
     present = {row[0] for row in listed["objects"]}
     left_out = [name for name in names if name not in present]
@@ -313,17 +377,16 @@ def stage_run(code: Path, bucket: str, run: str) -> dict[str, Any]:
         raise StepError("the staged inventory covers other tables than the table map")
     bronze_pin.require_objects(inventory)
     digest = hashlib.sha256(raw).hexdigest()
-    skipped = [{"table": name, "reason": SKIPPED_REASON} for name in collections_of(config) if name not in names]
-    report = {"schema": 1, "bronze_run": run, "requested_tables": list(names), "skipped_tables": skipped, "skipped_count": len(skipped)}
-    report_bytes = json_bytes(report)
+    skipped = [name for name in collections_of(config) if name not in names]
+    report_bytes = stage_report(run, names, skipped)
     if put_stage_object(client, bucket, STAGE_KEY.format(run=run, name=STAGE_REPORT_FILE), report_bytes) != report_bytes:
         raise StepError(f"{STAGE_REPORT_FILE} is staged and differs from the report of the staged inventory: it is not replaced")
-    document = {"tables": list(names), "target": "real", "dry_run": False, "inventory_sha256": digest, "skipped_tables": [item["table"] for item in skipped]}
+    document = {"tables": list(names), "target": "real", "dry_run": False, "inventory_sha256": digest, "skipped_tables": skipped}
     request = json.dumps(document, sort_keys=True).encode()
     if put_stage_object(client, bucket, request_key, request) != request:
         raise StepError(f"{request_key} is staged and differs from the request this stage would write: it is not replaced")
     request_digest = hashlib.sha256(request).hexdigest()
-    sys.stdout.write(f"skipped_tables {len(skipped)}{': ' + ','.join(item['table'] for item in skipped) if skipped else ''}\n")
+    sys.stdout.write(f"skipped_tables {len(skipped)}{': ' + ','.join(skipped) if skipped else ''}\n")
     sys.stdout.write(
         f"staged for {run}: {len(inventory['objects'])} objects from {len(inventory['manifests'])} manifests, inventory {digest}, request {request_digest}\n"
     )
@@ -345,6 +408,7 @@ def plan_load(job: Job) -> dict[str, Any]:
     """Dry-run ``load``: read the manifests and every object version, check each hash and size, then print and save the plan. Nothing shared is written."""
     config = table_map(job.code)
     inventory = pinned_inventory(job)
+    config = bronze.recorded_without_history(config, inventory)
     source = bronze_pin.PinnedStorage(storage(), inventory)
     inputs, _ = bronze.discover(source, job.bucket, config, job.tables, bronze.load_retired(job.code / bronze.RETIRED))
     bronze_pin.verify_replay(inventory, inputs)
@@ -387,7 +451,8 @@ def load(job: Job) -> None:
 def table_check_passed(check: object) -> bool:
     if not isinstance(check, dict):
         return False
-    optional = ("one_loaded_copy_per_file", "loaded_copies_match_rows", "distinct_files_match_expected", "distinct_rows_match_expected")
+    optional = ["one_loaded_copy_per_file", "loaded_copies_match_rows"]
+    optional += ["distinct_files_match_expected", "distinct_rows_match_expected", "file_rows_match_row_numbers"]
     return check.get("passed") is True and check.get("objects_match_inputs") is True and all(check[name] is True for name in optional if name in check)
 
 
@@ -476,7 +541,8 @@ def run_record(job: Job, report: dict[str, Any], report_bytes: bytes, inventory:
     tables, the snapshot of each (which the loader read from the catalog), the generation of the metadata it published, the digest of the loader report
     and every object the run loaded with its version, SHA-256 and size (from the pinned inventory). Where the load kept another pinned copy of the same bytes
     than the stage picked, the record names the copy of the loader report's freshness list, which holds every object of a listed collection (the only ones
-    with such copies). A report without snapshots or a generation gives no record."""
+    with such copies). ``raw_without_history`` holds the run's decision, an empty one too, where the pinned inventory has one. A report without snapshots or a
+    generation gives no record."""
     snapshots, index = report.get("snapshots"), report.get("metadata_index")
     if not isinstance(snapshots, dict) or set(snapshots) != set(job.tables) or any(type(value) is not int or value <= 0 for value in snapshots.values()):
         raise StepError("the loader report holds no snapshot of each requested table")
@@ -507,6 +573,7 @@ def run_record(job: Job, report: dict[str, Any], report_bytes: bytes, inventory:
         "snapshots": snapshots,
         "objects": objects,
         "skipped_tables": list(skipped),
+        **({bronze.WITHOUT_HISTORY: inventory[bronze.WITHOUT_HISTORY]} if bronze.WITHOUT_HISTORY in inventory else {}),
     }
     rebuilt = report.get("dictionary_lineage")
     if isinstance(rebuilt, dict):  # what the lineage events of the run's data dictionaries are built from (orchestration.ecs_lineage.dictionary_events)
@@ -864,6 +931,8 @@ def run_notice(job: Job, skipped: Sequence[dict[str, str]]) -> None:
 
 def check(job: Job) -> None:
     report, body = accept_report(job)
+    if report.get(bronze.WITHOUT_HISTORY, []) != pinned_inventory(job).get(bronze.WITHOUT_HISTORY, []):
+        raise StepError("the loader report read other collections from raw/ than the pinned inventory names")
     sys.stdout.write(f"bronze run {job.run} passed: {','.join(job.tables)} in {' and '.join(job.namespaces)}\n")
     show_mirror(report)
     if job.target == "real":
@@ -906,7 +975,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--work", type=Path, default=Path("/workspace"))
     parser.add_argument("--archive", type=Path)
     parser.add_argument("--code", type=Path, default=Path("."), help="inventory: the unpacked repository that holds the table map")
-    parser.add_argument("--out", type=Path, help="inventory: the folder that receives bronze_request.json and bronze_inventory.json")
+    parser.add_argument("--out", type=Path, help="inventory: the folder of this run that receives bronze_request.json and bronze_inventory.json")
     parser.add_argument("--code-sha256", default=os.environ.get("CODE_SHA256", ""))
     parser.add_argument("--bucket", default=os.environ.get("DATA_BUCKET_NAME", ""))
     parser.add_argument("--request-sha256", default=os.environ.get("BRONZE_REQUEST_SHA256", ""), help="digest of the request the preflight checked")

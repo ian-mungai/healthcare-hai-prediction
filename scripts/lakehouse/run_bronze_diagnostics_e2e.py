@@ -847,6 +847,7 @@ def bootstrap_repair_case(
     config = {"namespace": "synthetic", "tables": tables}
     storage = ManifestStorage(documents)
     contents = {name: all_loaded or (name == "untouched" and not unrelated_missing) for name in names}
+    held: dict[str, dict[str, tuple[int, int]]] = {}
     events: list[tuple[str, list[str]]] = []
     stops: list[bool] = []
     output = root / label
@@ -865,6 +866,7 @@ def bootstrap_repair_case(
         if load_failure:
             raise bronze.BronzeError("synthetic parser failure")
         contents.update(dict.fromkeys(chosen, True))
+        held.update({item["table"]: {item["object_key"]: (1, 1)} for item in inputs})
         return {name: {"objects": 1, "rows": 1} for name in chosen}
 
     def prune(*_args: Any) -> Any:
@@ -908,7 +910,7 @@ def bootstrap_repair_case(
         patch.setattr(bronze_metadata, "build", build)
         patch.setattr(bronze, "load_objects", load)
         patch.setattr(bronze, "prune", prune)
-        patch.setattr(bronze, "object_counts", lambda *_args: {})
+        patch.setattr(bronze, "object_counts", lambda *_args: held)
         patch.setattr(bronze, "write_copies", copies)
         patch.setattr(bronze, "backfill_counts", lambda *_args, **_kwargs: 0)
         patch.setattr(bronze, "verify", verify)

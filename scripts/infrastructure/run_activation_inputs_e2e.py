@@ -421,6 +421,7 @@ EXEMPT = {
     "allow_destructive_teardown": "teardown guard of the platform stack, never an activation",
     "bronze_writer_prepared": "required key of the committed IAM preparation file",
     "job_writer_e2e_prepared": "required key of the committed IAM preparation file",
+    "raw_without_history_enabled": "rendered from BRONZE_RAW_WITHOUT_HISTORY of .env, covered by tests/test_project_config.py",
     "host_job_memory_mib": "rendered by render_jobs_config from the job memory of the services stack output host_capacity_binding",
     "host_capacity_binding": "rendered by render_jobs_config from the services stack output host_capacity_binding",
 }

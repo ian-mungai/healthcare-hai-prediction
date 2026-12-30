@@ -291,12 +291,11 @@ run "no_bronze_container_fixes_an_engine_limit" {
 }
 
 # The IAM bronze writer contract states the read environment of the bronze writer role while the raw read grant is on. The host bronze job runs under that role.
-run "the_raw_read_environment_reaches_every_bronze_phase" {
+run "the_default_raw_read_environment_reaches_every_bronze_phase" {
   command = plan
 
   variables {
-    bronze_job_enabled      = true
-    bronze_read_environment = { HAI_READ_RAW_ROOT = "true" }
+    bronze_job_enabled = true
   }
 
   assert {
@@ -316,7 +315,8 @@ run "without_the_raw_read_environment_no_container_carries_it" {
   command = plan
 
   variables {
-    bronze_job_enabled = true
+    bronze_job_enabled      = true
+    bronze_read_environment = {}
   }
 
   assert {
@@ -331,6 +331,55 @@ run "another_read_environment_is_refused" {
   variables {
     bronze_job_enabled      = true
     bronze_read_environment = { HAI_READ_RAW_ROOT = "yes" }
+  }
+
+  expect_failures = [var.bronze_read_environment]
+}
+
+run "another_name_beside_the_raw_read_is_refused" {
+  command = plan
+
+  variables {
+    bronze_job_enabled      = true
+    bronze_read_environment = { HAI_READ_RAW_ROOT = "true", HAI_OTHER = "true" }
+  }
+
+  expect_failures = [var.bronze_read_environment]
+}
+
+run "the_raw_without_history_variable_reaches_every_bronze_phase" {
+  command = plan
+
+  variables {
+    bronze_job_enabled      = true
+    bronze_read_environment = { HAI_READ_RAW_ROOT = "true", HAI_RAW_WITHOUT_HISTORY = "true" }
+  }
+
+  assert {
+    condition = alltrue([
+      for container in slice(jsondecode(output.host_container_definitions["bronze"]), 1, 5) : contains(container.environment, { name = "HAI_RAW_WITHOUT_HISTORY", value = "true" })
+    ])
+    error_message = "Every bronze phase receives the whole read environment of the bronze writer contract."
+  }
+}
+
+run "the_raw_without_history_variable_alone_is_refused" {
+  command = plan
+
+  variables {
+    bronze_job_enabled      = true
+    bronze_read_environment = { HAI_RAW_WITHOUT_HISTORY = "true" }
+  }
+
+  expect_failures = [var.bronze_read_environment]
+}
+
+run "another_value_of_the_raw_without_history_variable_is_refused" {
+  command = plan
+
+  variables {
+    bronze_job_enabled      = true
+    bronze_read_environment = { HAI_READ_RAW_ROOT = "true", HAI_RAW_WITHOUT_HISTORY = "yes" }
   }
 
   expect_failures = [var.bronze_read_environment]
@@ -360,7 +409,8 @@ run "without_the_raw_read_or_the_topic_the_check_phase_gets_neither" {
   command = plan
 
   variables {
-    bronze_job_enabled = true
+    bronze_job_enabled      = true
+    bronze_read_environment = {}
   }
 
   assert {

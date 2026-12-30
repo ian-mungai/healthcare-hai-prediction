@@ -19,6 +19,7 @@ from scripts.infrastructure.render_project_config import (
     REPO_ROOT,
     ConfigurationError,
     load_configuration,
+    load_raw_without_history,
     project_data_key,
     storage_before_data_key,
     verify_plan_resources,
@@ -56,13 +57,16 @@ DIGEST_FORM = re.compile(r"sha256:[0-9a-f]{64}")
 # The jobs inputs that hold an account, the project or the environment, so they are built here and never committed. The job switches, the host job families,
 # the host repository path and the serve prefix are the committed Terraform defaults.
 JOB_ROLES = {
-    "job_role_arns": ("execution", "publisher_task", "write_silver_task", "write_gold_task", "write_features_task"),
+    "job_role_arns": ("execution", "publisher_task", "write_bronze_task", "write_silver_task", "write_gold_task", "write_features_task"),
     "train_roles": ("execution", "train_task"),
     "drift_roles": ("execution", "drift_task"),
     "serve_roles": ("serve_task",),
     "openmetadata_roles": ("execution", "openmetadata_task"),
 }
-WRITER_LAYERS = ("silver", "gold", "features")
+WRITER_LAYERS = ("bronze", "silver", "gold", "features")
+# What the bronze jobs read in a set whose bucket started empty (BRONZE_RAW_WITHOUT_HISTORY in .env); any other set keeps the committed default. It equals the
+# read environment that the IAM stack states for the bronze writer role.
+NEW_BUCKET_READS = {"HAI_READ_RAW_ROOT": "true", "HAI_RAW_WITHOUT_HISTORY": "true"}
 
 
 def jobs_values(storage: dict[str, str]) -> dict[str, str]:
@@ -282,6 +286,14 @@ def main() -> int:
         selection = effective_selection(prepared)
         needed = needed_images(selection)
         values.update(environment_values(storage, image_digests() if needed else {}, needed))
+        new_bucket = load_raw_without_history(arguments.env_file)
+        if new_bucket:
+            values["bronze_read_environment"] = NEW_BUCKET_READS
+        if "bronze_read_environment" in prepared and ("HAI_RAW_WITHOUT_HISTORY" in prepared["bronze_read_environment"]) != new_bucket:
+            raise ConfigurationError(
+                "The bronze_read_environment of the overrides file contradicts BRONZE_RAW_WITHOUT_HISTORY in .env, which also sets what the bronze role "
+                "may read. Remove it from the overrides or change .env. No Terraform action was run."
+            )
         read = outputs_read(selection)
         if "host_job_memory_mib" in read:
             values["host_job_memory_mib"], values["host_capacity_binding"] = host_job_room()

@@ -1,7 +1,7 @@
 variable "bronze_job_enabled" {
   description = "Supply the inputs of the bronze host definition. It needs the spark image digest, the execution role, the bronze writer role and its pair, and the jobs log group. The tables, the target and the dry run flag arrive at dispatch."
   type        = bool
-  default     = false
+  default     = true
   nullable    = false
 
   validation {
@@ -17,14 +17,16 @@ variable "bronze_job_enabled" {
 }
 
 variable "bronze_read_environment" {
-  description = "The read environment the IAM bronze_writer_contract states when the raw read grant is on. The bronze job runs under that writer role, so every bronze phase receives it. Empty keeps the containers as they were."
+  description = "The read environment the IAM bronze_writer_contract states when the raw read grant is on. The bronze job runs under that writer role, so every bronze phase receives it. In a set whose bucket started empty the renderer adds HAI_RAW_WITHOUT_HISTORY."
   type        = map(string)
-  default     = {}
+  default     = { HAI_READ_RAW_ROOT = "true" }
   nullable    = false
 
   validation {
-    condition     = alltrue([for name, value in var.bronze_read_environment : name == "HAI_READ_RAW_ROOT" && value == "true"])
-    error_message = "Only HAI_READ_RAW_ROOT with the value true is accepted."
+    condition = alltrue([for name, value in var.bronze_read_environment : contains(["HAI_READ_RAW_ROOT", "HAI_RAW_WITHOUT_HISTORY"], name) && value == "true"]) && (
+      contains(keys(var.bronze_read_environment), "HAI_READ_RAW_ROOT") || length(var.bronze_read_environment) == 0
+    )
+    error_message = "Only HAI_READ_RAW_ROOT, alone or with HAI_RAW_WITHOUT_HISTORY, and only the value true are accepted."
   }
 }
 

@@ -39,6 +39,8 @@ SERVICES_SETTINGS = {
     "streamlit_hai_types",
 }
 JOBS_SETTINGS = {
+    "bronze_job_enabled",
+    "bronze_read_environment",
     "drift_enabled",
     "host_jobs",
     "host_jobs_enabled",
@@ -108,7 +110,7 @@ def terraform_default(stack: str, name: str) -> Any:
             default = re.search(r"^\s+default\s*=\s*(.+)$", block.group(1), re.M)
             if default is None:
                 raise AssertionError(f"{name} has no default")
-            return json.loads(default.group(1).strip())
+            return json.loads(re.sub(r"(\w+) = ", r'"\1": ', default.group(1).strip()))
     raise AssertionError(f"{name} is not declared in infra/{stack}")
 
 
@@ -277,6 +279,20 @@ def test_jobs_environment_values_follow_the_project(tmp_path: Path, monkeypatch:
     )
 
 
+@pytest.mark.parametrize("value", ["", "false"])
+def test_a_set_with_bucket_history_keeps_the_committed_bronze_read_setting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    rendered = render_jobs(tmp_path, monkeypatch, settings={"BRONZE_RAW_WITHOUT_HISTORY": value})
+    check("bronze_read_environment" not in rendered, "the bronze jobs keep the committed default")
+
+
+def test_the_new_bucket_setting_of_env_reaches_the_bronze_jobs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    rendered = render_jobs(tmp_path, monkeypatch, settings={"BRONZE_RAW_WITHOUT_HISTORY": "true"})
+    check(
+        rendered["bronze_read_environment"] == {**terraform_default("jobs", "bronze_read_environment"), "HAI_RAW_WITHOUT_HISTORY": "true"},
+        "the bronze jobs read raw/ and take every collection without history from there",
+    )
+
+
 def test_the_publisher_secret_names_of_env_reach_the_jobs_inputs_and_unset_names_do_not(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     unset = render_jobs(tmp_path, monkeypatch)
     check(not {"bls_secret_name", "census_secret_name", "hud_secret_name"} & unset.keys(), "an unset name leaves the committed default of the jobs variable")
@@ -318,12 +334,13 @@ def test_one_off_services_overrides_take_the_named_file_and_leave_every_other_in
 
 
 def test_one_off_jobs_overrides_take_the_named_file_and_leave_every_other_input(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    selection = {"bronze_job_enabled": False, "publisher_job_enabled": False, "host_jobs": ["silver"]}
     plain = render_jobs(tmp_path, monkeypatch)
-    overridden = render_jobs(tmp_path, monkeypatch, *reviewed(tmp_path, "jobs", {"publisher_job_enabled": False, "host_jobs": ["silver"]}))
+    overridden = render_jobs(tmp_path, monkeypatch, *reviewed(tmp_path, "jobs", selection))
     # Every job that writes the data bucket names the data key, so the key stays with the jobs that are left.
     unneeded = {"host_private_ip", "alerts_topic_arn", "openmetadata_images"}
     check(
-        overridden == {name: value for name, value in plain.items() if name not in unneeded} | {"publisher_job_enabled": False, "host_jobs": ["silver"]},
+        overridden == {name: value for name, value in plain.items() if name not in unneeded} | selection,
         "the named inputs change and the inputs of the host jobs left out go with them",
     )
 
@@ -398,6 +415,7 @@ def test_the_hold_and_lock_names_follow_the_project() -> None:
 
 
 SILVER_ONLY = {
+    "bronze_job_enabled": False,
     "publisher_job_enabled": False,
     "train_enabled": False,
     "drift_enabled": False,

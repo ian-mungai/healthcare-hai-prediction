@@ -2,6 +2,10 @@
   "alerts_topic_arn": "arn:aws:sns:us-west-2:<account>:healthcare_hai_prediction_alerts_dev",
   "aws_profile": "healthcare_hai_prediction_dev",
   "aws_region": "us-west-2",
+  "bronze_job_enabled": true,
+  "bronze_read_environment": {
+    "HAI_READ_RAW_ROOT": "true"
+  },
   "data_bucket_name": "<bucket>",
   "data_key_arn": "arn:aws:kms:us-west-2:<account>:key/<key>",
   "drift_enabled": true,
@@ -37,7 +41,10 @@
     "train_m2",
     "train_m4",
     "train_m5",
-    "train_m6"
+    "train_m6",
+    "bronze",
+    "bronze_stage",
+    "source_objects"
   ],
   "host_jobs_enabled": true,
   "host_private_ip": "<host_ip>",
@@ -50,6 +57,7 @@
   "job_role_arns": {
     "execution": "arn:aws:iam::<account>:role/healthcare_hai_prediction_job_execution_dev",
     "publisher_task": "arn:aws:iam::<account>:role/healthcare_hai_prediction_job_publisher_task_dev",
+    "write_bronze_task": "arn:aws:iam::<account>:role/healthcare_hai_prediction_job_write_bronze_task_dev",
     "write_features_task": "arn:aws:iam::<account>:role/healthcare_hai_prediction_job_write_features_task_dev",
     "write_gold_task": "arn:aws:iam::<account>:role/healthcare_hai_prediction_job_write_gold_task_dev",
     "write_silver_task": "arn:aws:iam::<account>:role/healthcare_hai_prediction_job_write_silver_task_dev"
@@ -87,6 +95,10 @@
     "train_task": "arn:aws:iam::<account>:role/healthcare_hai_prediction_job_train_task_dev"
   },
   "writer_parameter_names": {
+    "write_bronze_task": [
+      "/healthcare_hai_prediction/aws_polaris_bronze_client_id",
+      "/healthcare_hai_prediction/aws_polaris_bronze_client_secret"
+    ],
     "write_features_task": [
       "/healthcare_hai_prediction/aws_polaris_features_client_id",
       "/healthcare_hai_prediction/aws_polaris_features_client_secret"

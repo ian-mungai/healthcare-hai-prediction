@@ -396,7 +396,15 @@
           "properties": {
             "HAI_READ_RAW_ROOT": {
               "const": "true"
+            },
+            "HAI_RAW_WITHOUT_HISTORY": {
+              "const": "true"
             }
+          },
+          "dependentRequired": {
+            "HAI_RAW_WITHOUT_HISTORY": [
+              "HAI_READ_RAW_ROOT"
+            ]
           }
         }
       }

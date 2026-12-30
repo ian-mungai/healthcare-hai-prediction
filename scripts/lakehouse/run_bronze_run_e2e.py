@@ -264,11 +264,13 @@ def loader(job: bronze_run.Job, module: str, arguments: Sequence[str | Path], en
     if "--inventory" in values:
         inventory = bronze_pin.read_inventory(Path(values[values.index("--inventory") + 1]).read_bytes())
         source = bronze_pin.PinnedStorage(source, inventory)
-    inputs, _ = bronze.discover(source, BUCKET, config, names, bronze.RetiredObjects())
+        config = bronze.recorded_without_history(config, inventory)
+    retired = bronze.load_retired(job.code / bronze.RETIRED)
+    inputs, _ = bronze.discover(source, BUCKET, config, names, retired)
     if "--inventory" in values:
         bronze_pin.verify_replay(inventory, inputs)
     unsourced = values[values.index("--unsourced-tables") + 1].split(",") if "--unsourced-tables" in values else []
-    bronze.check_unsourced(source, BUCKET, config, names, unsourced, [], bronze.RetiredObjects())
+    bronze.check_unsourced(source, BUCKET, config, names, unsourced, [], retired)
     tables = catalog()
     for item in inputs:
         tables.setdefault(f"{namespace}.{item['table']}", {})[item["object_key"]] = item["sha256"]
@@ -284,6 +286,8 @@ def loader(job: bronze_run.Job, module: str, arguments: Sequence[str | Path], en
     stamp = (datetime(2026, 11, 18, 12, 0, 0, tzinfo=UTC) + timedelta(seconds=CLOCK[0])).strftime("%Y%m%dT%H%M%SZ")
     report = {"run_at_utc": stamp, "mode": "load", "tables": shown, "inputs": len(inputs), "checks": checks, "passed": "report_failed" not in DEFECTS}
     report["unsourced_tables"] = sorted(unsourced)
+    if bronze.WITHOUT_HISTORY in config:
+        report[bronze.WITHOUT_HISTORY] = config[bronze.WITHOUT_HISTORY]
     report["stage_seconds"] = {"download": 0.004, "commit_table": 1.25}
     report |= {"snapshots": snapshots, "metadata_index": {"generation": "1", "path": "stand_in", "sha256": "0" * 64}}
     rebuilt = [name for name in names if name != "beta_data" or "dictionary_not_rebuilt" not in DEFECTS]
@@ -1378,6 +1382,7 @@ def case_report_table_checks(case: Case, change: Callable[[dict[str, Any]], obje
             "loaded_copies_match_rows": True,
             "distinct_files_match_expected": True,
             "distinct_rows_match_expected": True,
+            "file_rows_match_row_numbers": True,
         }
     if change is not None:
         change(report)
@@ -1752,6 +1757,7 @@ for assertion in (
     "loaded_copies_match_rows",
     "distinct_files_match_expected",
     "distinct_rows_match_expected",
+    "file_rows_match_row_numbers",
 ):
     CASES[f"the check phase refuses passed true with {assertion} false"] = partial(
         case_report_table_checks, change=partial(contradict_table_check, field=assertion)

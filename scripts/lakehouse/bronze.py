@@ -21,6 +21,11 @@ Only S3 and the committed table map are read, so a clean checkout can rebuild br
 A table may declare how its CSV is laid out (delimiter, byte-order mark, label row, preamble, unnamed
 headers) and narrow its files by capture with a snapshot pattern. While the raw read capability is on (``HAI_READ_RAW_ROOT=true``), a collection that
 ``config/lakehouse/raw_read_collections.json`` lists follows the ingestion records, and every other collection loads what it loads with the capability off.
+Where the setting ``HAI_RAW_WITHOUT_HISTORY=true`` is on too (a new bucket whose bronze role may read every mapped collection under ``raw/``), a run decides
+once, from the complete version history, which mapped collections never had a manifest under the bucket root. It reads those from ``raw/`` alone, as listed
+ones, and stores them in its inventory (``raw_without_history``), which every later step and retry uses. It refuses, and never switches by itself, when the
+root manifests of a collection are all deleted and when a published collection would be read from another root than before (``decide_without_history``,
+``refuse_other_root``).
 In a listed collection the completion and stale records of the ingestion units choose what loads (``scripts/lakehouse/unit_records.py``). Every earlier
 capture stays a retired observation, an object no record names stops its table, and an object the newest record names that an earlier generation retired loads
 again as a new observation bound to the run ID of a reversion record (any other record that names it stops its table); the old observation stays retired. A
@@ -40,7 +45,9 @@ requested and left out is refused, and so is one of the map that is neither:
    table that ``--unsourced-tables`` does not name.
 2. When the sources equal the published generation, that load writes no copy and is refused again. Run ``--bootstrap-all``: it writes the copies of every table,
    loads no data and stamps them.
-3. When a table lacks an object that its metadata lists, ``--bootstrap-all`` alone fails its verification and publishes nothing. Add ``--repair-tables``
+3. When a table holds another number of rows of a file than the last load that read it recorded (a load that lost rows was refused after its write), every
+   load that does not read the file again is refused and names the table. Run ``--bootstrap-all`` with ``--repair-tables`` and that table.
+4. When a table lacks an object that its metadata lists, ``--bootstrap-all`` alone fails its verification and publishes nothing. Add ``--repair-tables``
    with that table: it loads the table's objects before the verification.
 """
 
@@ -69,7 +76,7 @@ from typing import Any, Protocol
 
 from orchestration.training_contract import run_id_pattern
 from scripts import s3_listing
-from scripts.acquisition.raw_root import RAW_ROOT, read_roots, strip_root
+from scripts.acquisition.raw_root import RAW_ROOT, READ_RAW_VARIABLE, read_roots, strip_root
 from scripts.acquisition.source_registry import reject_constant, unique_object
 from scripts.command_flags import Once
 from scripts.lakehouse import bronze_consumer_columns, person_fields
@@ -91,6 +98,10 @@ CONSUMER_COLUMNS = Path("config/lakehouse/bronze_consumer_columns.json")
 SINGLE_DOCUMENT = frozenset({"role", "sha256", "byte_count", "source_id"})
 # The collections that follow the ingestion records, and so also read raw/, while the raw read capability is on. Read beside the table map.
 RAW_READ = Path("config/lakehouse/raw_read_collections.json")
+# Set to true only where the role may read every mapped collection under raw/: a collection without history under the bucket root is then read from raw/.
+WITHOUT_HISTORY_VARIABLE = "HAI_RAW_WITHOUT_HISTORY"
+# The field that holds those collections, in the table map a run carries, its pinned inventory and the loader report.
+WITHOUT_HISTORY = "raw_without_history"
 DEPLOYMENT = Path("infra/deployment.auto.tfvars.json")
 # The folders under raw/ that hold the completion and stale records of each ingestion unit.
 RECORD_FOLDERS = ("ingestion_units/", "ingestion_stale/")
@@ -354,22 +365,94 @@ def load_raw_read(path: Path, config: dict[str, Any]) -> list[str]:
 
 def raw_read(config: Mapping[str, Any]) -> frozenset[str]:
     """The collections that follow the ingestion records in this run: none while the raw read capability is off, otherwise those the table map ``config``
-    carries (``load_table_map``). Every rule about a listed collection asks this function."""
+    carries (``load_table_map``) and those the run decided to read from raw/ alone (``without_history``). Every rule about a listed collection asks this
+    function."""
     if RAW_ROOT not in read_roots():
         return frozenset()
     if RAW_READ.stem not in config:
         raise BronzeError(f"the raw read is on and the table map was read without {RAW_READ.name}")
-    return frozenset(config[RAW_READ.stem])
+    return frozenset(config[RAW_READ.stem]) | without_history(config)
+
+
+def without_history(config: Mapping[str, Any]) -> frozenset[str]:
+    """The collections this run reads from raw/ alone, because the bucket root held no manifest of them when the run was staged. None where the setting
+    (``HAI_RAW_WITHOUT_HISTORY``) is off."""
+    if WITHOUT_HISTORY not in config and os.environ.get(WITHOUT_HISTORY_VARIABLE) == "true":
+        raise BronzeError(f"{WITHOUT_HISTORY_VARIABLE} is on and this run has not decided which collections it reads from raw/")
+    return frozenset(config.get(WITHOUT_HISTORY, ()))
+
+
+def decide_without_history(storage: Any, bucket: str, config: dict[str, Any], names: Iterable[str] | None = None) -> dict[str, Any]:
+    """The table map with the run's decision: the collections (of the tables ``names``, or every mapped one) that never had a manifest under the bucket root.
+    The map is returned as it is where the setting is off.
+
+    The version history decides, so a deleted manifest still counts as history. A listing that fails or is cut off raises. A collection whose root manifests
+    are all deleted is refused: emptying a root folder never switches the collection to raw/.
+    """
+    if os.environ.get(WITHOUT_HISTORY_VARIABLE) != "true":
+        return config
+    if RAW_ROOT not in read_roots():
+        raise BronzeError(f"{WITHOUT_HISTORY_VARIABLE} needs {READ_RAW_VARIABLE}")
+    found = []
+    selected = None if names is None else set(names)
+    for collection in sorted({table["collection"] for table in config["tables"] if selected is None or table["table"] in selected}):
+        prefix = f"{collection}/manifests/"
+        if not any(key.endswith("/manifest.json") for key, _, _ in storage.list_history(bucket, prefix)):
+            found.append(collection)
+        elif not any(key.endswith("/manifest.json") for key, _ in storage.list_keys(bucket, prefix)):
+            raise BronzeError(
+                f"{collection}: every manifest under the bucket root is deleted, and the run does not switch to raw/ by itself. Restore them, or remove "
+                "every version of them to read the collection from raw/"
+            )
+    return {**config, WITHOUT_HISTORY: found}
+
+
+def recorded_without_history(config: dict[str, Any], inventory: Mapping[str, Any]) -> dict[str, Any]:
+    """The table map with the decision stored in the run's inventory. A run staged with the setting off stored none and reads as it did then."""
+    if WITHOUT_HISTORY not in inventory and os.environ.get(WITHOUT_HISTORY_VARIABLE) != "true":
+        return config
+    found = inventory.get(WITHOUT_HISTORY, [])
+    unknown = sorted(set(found) - {table["collection"] for table in config["tables"]})
+    if unknown:
+        raise BronzeError(f"the source inventory: {unknown[0]} is not a collection of the table map")
+    if found and RAW_ROOT not in read_roots():
+        raise BronzeError("the source inventory reads collections from raw/ and this task cannot read raw/")
+    return {**config, WITHOUT_HISTORY: found}
+
+
+def refuse_other_root(config: dict[str, Any], names: Iterable[str], previous: Iterable[dict[str, Any]]) -> None:
+    """Refuse a load that would read a published collection from another root than its published captures came from. A run that made no decision (the setting
+    is off) is not asked."""
+    if WITHOUT_HISTORY not in config:
+        return
+    selected = set(names)
+    collections = {table["table"]: table["collection"] for table in config["tables"] if table["table"] in selected}
+    published = sorted(
+        (row["table_name"], row["manifest_key"].startswith(RAW_ROOT)) for row in previous if row["kind"] == "observation" and row["table_name"] in collections
+    )
+    for table, raw in published:
+        collection = collections[table]
+        if not raw and collection in without_history(config):
+            raise BronzeError(
+                f"{collection}: {table} was loaded from the bucket root, which now holds no manifest of the collection, and the load does not switch to raw/ "
+                "by itself. Restore the root manifests and stage a new run"
+            )
+        if raw and collection not in raw_read(config):
+            raise BronzeError(
+                f"{collection}: {table} was loaded from raw/, and the bucket root now holds manifests of the collection. Remove every version of them, or "
+                f"list the collection in {RAW_READ.name}, and stage a new run"
+            )
 
 
 def source_roots(config: Mapping[str, Any], collection: str, roots: tuple[str, ...] | None = None) -> tuple[str, ...]:
     """The key prefixes under which a collection's captures are read, one for each read root. Raw joins the bucket root only for a listed collection
-    (``raw_read``).
+    (``raw_read``). A collection without history under the bucket root (``without_history``) is read from raw alone.
 
     Every listing of a collection's manifests asks this function. A document is read beside its manifest, under the same root.
     """
     if roots is None:
-        roots = tuple(root for root in read_roots() if root != RAW_ROOT or collection in raw_read(config))
+        alone = RAW_ROOT in read_roots() and collection in without_history(config)
+        roots = (RAW_ROOT,) if alone else tuple(root for root in read_roots() if root != RAW_ROOT or collection in raw_read(config))
     return tuple(f"{root}{collection}/" for root in roots)
 
 
@@ -668,7 +751,9 @@ def discover(
         by_collection.setdefault(table["collection"], []).append(table)
     inputs: list[dict[str, Any]] = []
     unselected: list[dict[str, Any]] = []
-    manifest_cache: dict[str, dict[tuple[str, str], bytes]] = {}
+    raw_alone = without_history(config) if roots is None else frozenset()
+    # A collection read from raw/ alone has no root manifest for this run, also when one appears after the run decided.
+    manifest_cache: dict[str, dict[tuple[str, str], bytes]] = {f"{collection}/": {} for collection in raw_alone}
 
     def manifests_of(prefix: str) -> dict[tuple[str, str], bytes]:
         """Every manifest stored under one collection prefix, read once."""
@@ -694,6 +779,7 @@ def discover(
             recorded,
             retired_before,
             published_observations,
+            raw_alone,
         )
     for collection, group in sorted(by_collection.items()):
         selection = records if collection in recorded else None
@@ -1639,8 +1725,9 @@ def backfill_counts(
 
     A copies table written before the counts existed holds every table's copies uncounted, a load writes only the rows of its selected tables, and a load
     stopped between a table's rewrite and the copies write leaves that table's counts at its earlier snapshot, so those tables are counted here. ``counts``
-    holds the tables already counted by this load; the others are read once. A table that does not exist stays uncounted, and a copies table whose counts
-    are those of the current snapshots is not written. ``seconds`` receives the time of the added columns, of the counts and of the commit."""
+    holds the tables already counted by this load; the others are read once. A table that does not exist stays uncounted, a table whose files hold other
+    numbers of rows than recorded keeps its counts (``changed_counts``), and a copies table whose counts are those of the current snapshots is not written.
+    ``seconds`` receives the time of the added columns, of the counts and of the commit."""
     from pyspark.sql.functions import col
 
     seconds = StageSeconds() if seconds is None else seconds
@@ -1661,8 +1748,10 @@ def backfill_counts(
     known = {table: counts[table] for table in pending if table in counts}
     with seconds.timed("table_counts"):
         known.update(object_counts(spark, namespace, [table for table in pending if table not in known]))
-    # Only the tables whose counts were obtained are counted again; one that does not exist keeps its counts, and a retry makes no new snapshot.
-    pending = [table for table in pending if table in known]
+    # Only the tables whose counts were obtained are counted again; one that does not exist keeps its counts, and a retry makes no new snapshot. A table that
+    # holds another number of rows of a file than recorded keeps its counts too: silver refuses it until a load reads the file again.
+    changed = changed_counts(spark, namespace, known)
+    pending = [table for table in pending if table in known and table not in changed]
     if not pending:
         return 0
     columns = copies_columns()
@@ -1705,6 +1794,45 @@ def load_objects(
                     for key, value in file.stats.items():
                         counts[key] = counts.get(key, 0) + value
     return summary
+
+
+def require_loaded_rows(summary: Mapping[str, Mapping[str, int]], inputs: Iterable[dict[str, Any]], counts: dict[str, dict[str, tuple[int, int]]]) -> None:
+    """Refuse a load whose tables hold another number of rows of the loaded files than the files hold (``summary``, from their validation pass)."""
+    held = dict.fromkeys(summary, 0)
+    for item in inputs:
+        if item["table"] in held:
+            held[item["table"]] += counts.get(item["table"], {}).get(item["object_key"], (0, 0))[0]
+    wrong = [table for table, loaded in summary.items() if held[table] != loaded["rows"]]
+    if wrong:
+        raise BronzeError("; ".join(f"{table}: the table holds {held[table]} rows of the loaded files, which hold {summary[table]['rows']}" for table in wrong))
+
+
+def changed_counts(spark: Any, namespace: str, counts: Mapping[str, Mapping[str, tuple[int, int]]]) -> dict[str, int]:
+    """Per table of ``counts``, the files of which it holds another number of rows than the copies table records, when it has any. The recorded number comes
+    from the last load that read the file, so only a load that reads the file again may replace it: a write that lost rows, whose own load was refused,
+    never becomes the recorded number through a later load. A file without a recorded number, or of which the table holds no row, is not compared."""
+    if not counts:
+        return {}
+    from pyspark.sql.functions import col
+
+    target = f"{namespace}.stored_copies"
+    if not spark.catalog.tableExists(target) or "row_count" not in spark.table(target).columns:
+        return {}
+    recorded = spark.table(target).where(col("table_name").isin(sorted(counts))).select("table_name", "_object_key", "loaded", "row_count").collect()
+    held = [(row["table_name"], row["row_count"], counts[row["table_name"]].get(row["_object_key"])) for row in recorded if row["loaded"]]
+    return dict(Counter(table for table, rows, now in held if rows is not None and now is not None and now[0] != rows))
+
+
+def require_recorded_rows(changed: Mapping[str, int], repaired: Iterable[str] = (), unsourced: Iterable[str] = ()) -> None:
+    """Refuse a load that would record another number of rows (``changed_counts``) for files that it did not read. The repair it names holds the tables of this
+    repair too (``repaired``): this attempt records nothing, so a repair of the other tables alone would be refused for these."""
+    if changed:
+        files = ", ".join(f"{table} ({number} file{'s' if number > 1 else ''})" for table, number in sorted(changed.items()))
+        raise BronzeError(
+            f"these tables hold another number of rows of a file than the last load that read it recorded: {files}. "
+            f"Load them again with --bootstrap-all --repair-tables {','.join(sorted({*changed, *repaired}))}"
+            + (f" --unsourced-tables {','.join(unsourced)}" if unsourced else "")
+        )
 
 
 def latest_snapshot(spark: Any, namespace: str, name: str) -> int | None:
@@ -1777,8 +1905,19 @@ def verify(
             check["one_loaded_copy_per_file"] = set(per_file) == live and all(count == 1 for count in per_file.values())
             check["loaded_copies_match_rows"] = {row["_object_key"] for row in copies if row["loaded"]} == loaded
             expectations += [check["one_loaded_copy_per_file"], check["loaded_copies_match_rows"]]
-        for field in ("distinct_files", "distinct_rows"):
-            if f"expected_{field}" in table:
+        fixed = [field for field in ("distinct_files", "distinct_rows") if f"expected_{field}" in table]
+        if fixed and table["collection"] in without_history(config):
+            # The table map counts the captures under the bucket root. A collection read from raw/ alone is held to the files its run pinned: exactly those, and
+            # of each the rows 1 to its last one, once.
+            check["fixed_counts"] = "not applied: they count captures under the bucket root"
+            count, numbers, last = functions.count(functions.lit(1)), functions.countDistinct("_row_number"), functions.max("_row_number")
+            files = frame.groupBy("_member_sha256").agg(count.alias("rows"), numbers.alias("row_numbers"), last.alias("last_row")).collect()
+            pinned = {item["sha256"] for item in inputs if item["table"] == table["table"]}
+            check["distinct_files_match_expected"] = {file["_member_sha256"] for file in files} == pinned
+            check["file_rows_match_row_numbers"] = all(file["rows"] == file["row_numbers"] == file["last_row"] for file in files)
+            expectations += [check["distinct_files_match_expected"], check["file_rows_match_row_numbers"]]
+        else:
+            for field in fixed:
                 check[f"{field}_match_expected"] = check[field] == table[f"expected_{field}"]
                 expectations.append(check[f"{field}_match_expected"])
         check["passed"] = all(expectations)
@@ -1949,8 +2088,9 @@ class S3Storage:
     def list_history(self, bucket: str, prefix: str) -> list[tuple[str, str, bool]]:
         """Return every version of every key under the prefix, noncurrent ones and delete markers included, as (key, version ID, is a delete marker).
 
-        The loader never calls this: it reads current versions only (``list_keys`` and ``list_current``). The catalog registrations call it to ask whether a
-        table ever had a source, because a delete marker hides a manifest from the current listing and leaves every earlier version readable by its exact ID.
+        Discovery never calls this: it reads current versions only (``list_keys`` and ``list_current``). The catalog registrations call it to ask whether a
+        table ever had a source, and a run to decide whether a collection has root history (``decide_without_history``), because a delete marker hides a
+        manifest from the current listing and leaves every earlier version readable by its exact ID.
         A key's versions come newest first, as S3 returns them.
         """
         found: list[tuple[str, str, bool]] = []
@@ -2202,6 +2342,14 @@ def main(argv: list[str] | None = None) -> int:
 
     inventory = bronze_pin.read_inventory(args.inventory.read_bytes()) if args.inventory else None
     history = storage
+    try:
+        if inventory is None:
+            config = decide_without_history(storage, bucket, config, names if args.selected_metadata else None)
+        else:
+            config = recorded_without_history(config, inventory)
+    except BronzeError as error:
+        sys.stderr.write(f"bronze: {error}\n")
+        return 1
     if inventory is not None:
         storage = bronze_pin.PinnedStorage(storage, inventory)
     everything = metadata_tables(config, names, config["namespace"]) if args.selected_metadata else [table["table"] for table in config["tables"]]
@@ -2225,6 +2373,7 @@ def main(argv: list[str] | None = None) -> int:
         canonical_observations = {(row["table_name"], row["sha256"]): row["observation_id"] for row in previous if row["kind"] == "object"}
         published_observations = {row["observation_id"] for row in previous if row["kind"] == "observation"}
         retired_before = {row["observation_id"]: row["retirement_record_json"] for row in previous if row["kind"] == "observation" and row["retired"]}
+        refuse_other_root(config, names, previous)
         inputs, unselected = discover(
             storage,
             bucket,
@@ -2264,6 +2413,9 @@ def main(argv: list[str] | None = None) -> int:
         if counts is None:
             with seconds.timed("table_counts"):
                 counts = object_counts(spark, config["namespace"], {item["table"] for item in inputs})
+        require_loaded_rows(summary, load_inputs, counts)
+        unread = {name: counts[name] for name in written if name in counts and name not in summary}
+        require_recorded_rows(changed_counts(spark, config["namespace"], unread), repair_names, unsourced)
         if written:
             with seconds.timed("commit_stored_copies"):
                 copies = write_copies(spark, config["namespace"], names, inputs, unselected, counts, generation=attempt, seconds=seconds)
@@ -2340,6 +2492,7 @@ def main(argv: list[str] | None = None) -> int:
         "mirror": mirror,
         "unselected": unloaded,
         "unsourced_tables": sorted(unsourced),
+        **({WITHOUT_HISTORY: config[WITHOUT_HISTORY]} if WITHOUT_HISTORY in config else {}),
         "passed": passed,
     }
     if freshness := freshness_report(inputs):

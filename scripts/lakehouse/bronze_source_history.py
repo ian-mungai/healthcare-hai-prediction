@@ -72,7 +72,8 @@ def payload_matches(table: dict[str, Any], key: str) -> bool:
 def evidence_roots(config: Mapping[str, Any], collection: str) -> tuple[str, ...]:
     """The roots under which the evidence of a role that runs the loader lists a collection: those the loader itself reads (``bronze.source_roots``). The
     ``raw/`` root joins them only for a listed collection and with ``HAI_READ_RAW_ROOT=true``, which the task definition sets together with the ``raw/`` list
-    grant (``source_raw_root_enabled``), so a role never lists a root it has no grant for."""
+    grant (``source_raw_root_enabled``), so a role never lists a root it has no grant for. A collection that the run reads from ``raw/`` alone
+    (``bronze.without_history``) has that one root."""
     return tuple(root for root in READ_ROOTS if f"{root}{collection}/" in bronze.source_roots(config, collection))
 
 

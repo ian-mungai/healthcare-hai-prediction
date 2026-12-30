@@ -398,7 +398,7 @@
       }
     },
     "bronze_only": {
-      "about": "The bronze writer and the qualification writer alone.",
+      "about": "The bronze writer and the qualification writer alone, with the read of every mapped collection under raw that a new bucket needs.",
       "set": {
         "bronze_live_locations": {
           "bronze": "s3://example-data-bucket/lakehouse/bronze/",
@@ -407,6 +407,7 @@
         "bronze_qualification_collection": "cms/hospitals",
         "bronze_writer_prepared": true,
         "job_writer_e2e_prepared": true,
+        "raw_without_history_enabled": true,
         "source_raw_root_enabled": true
       }
     },

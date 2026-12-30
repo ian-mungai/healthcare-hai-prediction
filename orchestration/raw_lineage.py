@@ -78,7 +78,9 @@ BRONZE_RECORD_KEYS = {
     "objects",
     "skipped_tables",
 }
-BRONZE_OPTIONAL_KEYS = {"dictionary"}  # the data dictionaries the load rebuilt, read by ecs_lineage for their lineage events
+# ``dictionary``: the data dictionaries the load rebuilt, read by ecs_lineage for their lineage events. ``raw_without_history``: the collections the run read
+# from raw/ alone, in the record of a run that decided it (scripts/lakehouse/bronze.py).
+BRONZE_OPTIONAL_KEYS = {"dictionary", "raw_without_history"}
 BRONZE_OBJECT_KEYS = {"table", "bucket", "key", "version_id", "sha256", "byte_count"}
 BRONZE_NAMESPACES = ["bronze", "bronze_dictionary"]
 SHA256 = re.compile(r"[a-f0-9]{64}")
@@ -105,6 +107,9 @@ def loaded_objects(record: Any, key: str, run_id: str) -> tuple[list[dict[str, A
     )
     if None in names or len(set(names)) != len(names) or set(names) & set(record["tables"]):
         raise LineageRefused(f"{key}: the skipped tables are not a list of distinct tables outside the requested ones, each with a reason")
+    decided = record.get("raw_without_history", [])
+    if not isinstance(decided, list) or not all(isinstance(name, str) for name in decided):
+        raise LineageRefused(f"{key}: raw_without_history is not a list of collection names")
     tables, snapshots = record["tables"], record["snapshots"]
     if not isinstance(tables, list) or not all(isinstance(name, str) for name in tables) or not isinstance(snapshots, dict) or set(snapshots) != set(tables):
         raise LineageRefused(f"{key}: the tables and their snapshots do not match")

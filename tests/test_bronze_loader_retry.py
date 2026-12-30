@@ -107,6 +107,7 @@ def harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> types.SimpleName
     monkeypatch.setattr(bronze, "object_counts", lambda *args: {name: {} for name in f.BOTH}, raising=False)
     monkeypatch.setattr(bronze, "counts_recorded", lambda *args: counted["recorded"], raising=False)
     monkeypatch.setattr(bronze, "copies_settled", lambda spark, namespace, names, loads: {loads.get(name) for name in names} == {state.get("copies")})
+    monkeypatch.setattr(bronze, "changed_counts", lambda *args: {}, raising=False)
     backfilled: list[list[str]] = []
     stamped: list[str | None] = []
 
@@ -254,7 +255,9 @@ def metadata_target_of() -> str:
 # --- a load stamps and publishes the load generation of the tables it wrote and verified, and no other table's ---
 
 
-LOADER_STEPS = {name: getattr(bronze, name) for name in ("counts_recorded", "copies_settled", "backfill_counts")}  # the real steps the harness stubs
+LOADER_STEPS = {
+    name: getattr(bronze, name) for name in ("counts_recorded", "copies_settled", "changed_counts", "backfill_counts")
+}  # the real steps the harness stubs
 
 
 class Column:

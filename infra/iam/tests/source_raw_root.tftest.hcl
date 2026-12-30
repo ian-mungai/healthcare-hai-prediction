@@ -502,6 +502,63 @@ run "qualification_reads_raw_for_a_collection_that_follows_the_ingestion_records
   }
 }
 
+# A new bucket has no history under its root. There the bronze roles read every mapped collection under raw, and the contract tells the job to use that.
+run "without_root_history_bronze_reads_every_mapped_collection_under_raw" {
+  command = plan
+
+  variables {
+    source_raw_root_enabled         = true
+    raw_without_history_enabled     = true
+    job_writer_e2e_prepared         = true
+    bronze_writer_prepared          = true
+    bronze_qualification_collection = "cms/hospitals"
+    bronze_live_locations = {
+      bronze            = "s3://example-data-bucket/lakehouse/bronze/"
+      bronze_dictionary = "s3://example-data-bucket/lakehouse/bronze_dictionary/"
+    }
+  }
+
+  assert {
+    condition = (
+      toset(jsondecode(aws_iam_policy.bronze_writer["source_objects_raw"].policy).Statement[0].Resource) == toset(concat([
+        for table in jsondecode(file("../../config/lakehouse/bronze_tables.json")).tables : "arn:aws:s3:::example-data-bucket/raw/${table.collection}/*"
+        ], [
+        for collection in ["ahrq/patient_safety_indicators", "cms/chronic_conditions", "hrsa/nursing_workforce", "nsi/retention_and_staffing"] : "arn:aws:s3:::example-data-bucket/raw/${collection}/manifests/*"
+        ], [
+        "arn:aws:s3:::example-data-bucket/raw/bronze_objects/sha256/*", "arn:aws:s3:::example-data-bucket/raw/ingestion_units/*", "arn:aws:s3:::example-data-bucket/raw/ingestion_stale/*"
+      ])) &&
+      length(jsondecode(aws_iam_policy.bronze_writer["source_objects_raw"].policy).Statement) == 1 &&
+      jsondecode(aws_iam_policy.bronze_writer["source_objects_raw"].policy).Statement[0].Action == ["s3:GetObjectVersion"]
+    )
+    error_message = "The bronze writer reads the files of every mapped collection under raw, only the manifests of the collections that left the table map, the payloads and the two record folders, with version reads only."
+  }
+
+  assert {
+    condition     = alltrue([for name in ["source_objects_raw", "source_objects_root", "source_lists"] : length(replace(aws_iam_policy.bronze_writer[name].policy, "/\\s/", "")) <= 6144])
+    error_message = "Each source policy stays inside the 6,144 character limit of a managed policy."
+  }
+
+  assert {
+    condition     = toset(jsondecode(aws_iam_role_policy.job_writer_e2e_storage[0].policy).Statement[2].Resource) == toset(["arn:aws:s3:::example-data-bucket/cms/hospitals/*", "arn:aws:s3:::example-data-bucket/raw/cms/hospitals/*", "arn:aws:s3:::example-data-bucket/raw/ingestion_units/*", "arn:aws:s3:::example-data-bucket/raw/ingestion_stale/*"])
+    error_message = "The qualification role reads its one collection under raw too, whether or not that collection is listed."
+  }
+
+  assert {
+    condition     = jsonencode(output.bronze_writer_contract.read_environment) == jsonencode({ HAI_RAW_WITHOUT_HISTORY = "true", HAI_READ_RAW_ROOT = "true" })
+    error_message = "The contract tells dispatch to set both variables together with the grant."
+  }
+}
+
+run "reading_raw_without_root_history_needs_the_raw_root" {
+  command = plan
+
+  variables {
+    raw_without_history_enabled = true
+  }
+
+  expect_failures = [var.raw_without_history_enabled]
+}
+
 run "publisher_job_class_is_off_by_default" {
   command = plan
 

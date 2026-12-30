@@ -37,7 +37,8 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
-from scripts.acquisition import cms_owners_contract
+from scripts.acquisition import cms_owners_contract, completion_record
+from scripts.acquisition.raw_root import READ_RAW_VARIABLE
 from scripts.lakehouse import bronze, bronze_metadata, care_compare_tables, dictionary, file_readers, person_fields, source_objects_cases
 from scripts.lakehouse.session import spark_session
 
@@ -71,6 +72,9 @@ class FakeStorage:
 
     def list_current(self, bucket: str, prefix: str) -> list[tuple[str, str]]:
         return self.list_keys(bucket, prefix)
+
+    def list_history(self, bucket: str, prefix: str) -> list[tuple[str, str, bool]]:
+        return [(key, version, False) for key, version in self.list_keys(bucket, prefix)]
 
     def get(self, bucket: str, key: str, version_id: str) -> bytes:
         return self.objects[(key, version_id)]
@@ -2325,6 +2329,191 @@ def leaving_scope_scenarios(spark: Any, root: Path) -> dict[str, bool]:
     return results
 
 
+def complete(storage: FakeStorage, base: str) -> None:
+    """Store the completion record of the raw capture under ``base`` that ``store`` made, as the capture writer does: it names every file of its manifest."""
+
+    def stored(name: str) -> dict[str, Any]:
+        key, version = next(identity for identity in storage.objects if identity[0] == f"{base}/{name}")
+        data = storage.objects[(key, version)]
+        return {"key": key, "version_id": version, "sha256": hashlib.sha256(data).hexdigest(), "byte_count": len(data)}
+
+    reference = stored("manifest.json")
+    entries = [entry for entry in json.loads(storage.objects[(reference["key"], reference["version_id"])])["objects"] if entry["role"] != "capture_receipt"]
+    files = [{"role": entry["role"], **{name: value for name, value in entry["object"].items() if name != "bucket"}} for entry in entries]
+    data_objects = [{**item, "stored_file_name": item["key"].rsplit("/", 1)[-1]} for item in files if item["role"] == "data"]
+    triples = sorted(["data", item["stored_file_name"], item["sha256"]] for item in data_objects)
+    unit, payload = (hashlib.sha256(completion_record.canonical(value)).hexdigest() for value in (base, triples))
+    record = {
+        "kind": completion_record.KIND,
+        "schema_version": completion_record.SCHEMA_VERSION,
+        "unit_key": unit,
+        "payload_sha256": payload,
+        "collection": "/".join(base.split("/")[1:3]),
+        "source_id": "SYNTHETIC",
+        "mode": "direct",
+        "run_id": "bronze_aaaaaaaa",
+        "code_sha256": "c" * 64,
+        "bundle_sha256": "d" * 64,
+        "retrieved_at_utc": "2026-11-01T10:00:00Z",
+        "receipt": stored("receipt.json"),
+        "manifests": [reference],
+        "data_objects": data_objects,
+        "other_objects": [item for item in files if item["role"] != "data"],
+    }
+    storage.put(f"raw/{completion_record.UNITS_FOLDER}{unit}/{payload}.json", completion_record.canonical(record) + b"\n")
+
+
+RAW_ONLY_FORMATS = ("csv", "text_lines", "sheet_rows", "pdf_rows", "docx_rows", "csv_rows", "json_variables")
+
+
+def raw_only_bucket(root: Path) -> tuple[FakeStorage, dict[str, Any]]:
+    """A bucket that holds one recorded raw capture for a table of each format that a synthetic file can be written for, and its table map. No writer makes a
+    SAS file here. The CSV table has the fixed counts of another bucket."""
+    storage = FakeStorage()
+    workbook = root / "raw_only.xlsx"
+    write_workbook(workbook)
+    files = {
+        "csv": ("rows.csv", csv_bytes(["value"], [["one"], ["two"]])),
+        "text_lines": ("lines.txt", b"one\ntwo\n"),
+        "sheet_rows": ("book.xlsx", workbook.read_bytes()),
+        "pdf_rows": ("dictionary.pdf", pdf_document(EDITION_NEW)),
+        "docx_rows": ("report.docx", docx_bytes(DOCX_BODY)),
+        "csv_rows": ("shells.csv", csv_bytes(["Name", "Label"], [["GEO_ID", "Geography"]])),
+        "json_variables": ("group.json", json.dumps(GROUP_JSON).encode()),
+    }
+    tables: list[dict[str, Any]] = []
+    for name in RAW_ONLY_FORMATS:
+        complete(storage, store(storage, f"raw/synthetic/{name}", name, f"capture_{name}", [(None, *files[name])]))
+        tables.append({"table": f"raw_{name}", "collection": f"synthetic/{name}", "format": name, "dataset_ids": [name]})
+    tables[0] |= {"expected_distinct_files": 30, "expected_distinct_rows": 5000}
+    (root / bronze.RAW_READ.name).write_text("[]")
+    with patch.dict(os.environ, {READ_RAW_VARIABLE: "true"}):
+        return storage, bronze.load_table_map(table_map(root / "raw_only.json", tables))
+
+
+def raw_only_check(spark: Any, config: dict[str, Any]) -> dict[str, Any]:
+    """``bronze.verify`` of the CSV table of the new bucket against the one file it holds, as a run that read its collection from raw/ alone."""
+    (file,) = spark.table("raw_only.raw_csv").select("_object_key", "_member_sha256").distinct().collect()
+    inputs = [{"table": "raw_csv", "object_key": file["_object_key"], "sha256": file["_member_sha256"]}]
+    return bronze.verify(spark, {**config, bronze.WITHOUT_HISTORY: ["synthetic/csv"]}, inputs, "raw_only")["raw_csv"]
+
+
+def lost_rows_scenario(spark: Any, root: Path) -> dict[str, bool]:
+    """A write that keeps fewer rows of a file than the file holds, with its last row lost: the load names the table and writes no copies row for it. After a
+    good load and a repair that loses the row, no load that does not read the file again accepts the short table: a retry, a metadata-only bootstrap and a
+    copies-only run refuse it, a load of another table leaves its recorded count alone, and a repair restores the row."""
+    from pyspark.sql.functions import col
+
+    storage, namespace, name = FakeStorage(), "lost_rows", "lost_last_row"
+    table: dict[str, Any] = {"table": name, "collection": f"synthetic/{name}", "format": "csv", "encodings": ["utf-8"], "roles": ["data"]}
+    table["dataset_ids"] = [name]
+    store(storage, table["collection"], name, "capture_lost", [(None, "data.csv", csv_bytes(["value"], [["one"], ["two"], ["three"]]))])
+    other = {**table, "table": "lost_other", "collection": "synthetic/lost_other", "dataset_ids": ["lost_other"]}
+    store(storage, other["collection"], "lost_other", "capture_other", [(None, "data.csv", csv_bytes(["value"], [["one"]]))])
+    write = bronze.commit_batch
+
+    def short(session: Any, target: str, staged: list[Any], *rest: Any) -> None:
+        write(session, target, staged, *rest)
+        session.table(f"{target}.{name}").where(col("_row_number") < 3).writeTo(f"{target}.{name}").overwritePartitions()
+
+    config = {"namespace": namespace, "tables": [table]}
+    errors = io.StringIO()
+    with patch.object(bronze, "commit_batch", short), redirect_stderr(errors):
+        lost, _ = leaving_scope_run(spark, root, "lost_rows_first", storage, config, [], ["--tables", name])
+    held = spark.table(f"{namespace}.{name}").count()
+    whole, report = leaving_scope_run(spark, root, "lost_rows_retry", storage, config, [], ["--tables", name])
+    whole_rows = spark.table(f"{namespace}.{name}").count()
+    both = {"namespace": namespace, "tables": [table, other]}
+    names = f"{name},lost_other"
+    published, _ = leaving_scope_run(spark, root, "lost_rows_both", storage, both, [], ["--tables", names])
+    repair = ["--bootstrap-all", "--repair-tables", name]
+
+    def recorded() -> int:
+        return int(spark.table(f"{namespace}.stored_copies").where(col("table_name") == name).collect()[0]["row_count"])
+
+    with patch.object(bronze, "commit_batch", short), redirect_stderr(io.StringIO()):
+        broken, _ = leaving_scope_run(spark, root, "lost_rows_repair", storage, both, [], repair)
+    short_rows = spark.table(f"{namespace}.{name}").count()
+    refused = {}
+    for label, tokens in {"retry": ["--tables", names], "bootstrap": ["--bootstrap-all"], "copies": ["--copies-only", "--tables", names]}.items():
+        said = io.StringIO()
+        with redirect_stderr(said):
+            code, _ = leaving_scope_run(spark, root, f"lost_rows_{label}", storage, both, [], tokens)
+        refused[label] = code == 1 and f"{name} (1 file)" in said.getvalue() and f"--repair-tables {name}" in said.getvalue() and recorded() == 3
+    elsewhere, _ = leaving_scope_run(spark, root, "lost_rows_elsewhere", storage, both, [], ["--tables", "lost_other"])
+    stale, recorded_before = not bronze.counts_recorded(spark, namespace, [name]), recorded()
+    repaired, _ = leaving_scope_run(spark, root, "lost_rows_repaired", storage, both, [], repair)
+    settled, _ = leaving_scope_run(spark, root, "lost_rows_settled", storage, both, [], ["--tables", names])
+    restored = recorded() == spark.table(f"{namespace}.{name}").count() == 3
+    # A reader that found fewer rows of the file recorded them: the repair reads the file again, so its own count replaces the recorded one.
+    spark.sql("UPDATE lost_rows.stored_copies SET row_count = 2 WHERE table_name = 'lost_last_row'")
+    replaced, _ = leaving_scope_run(spark, root, "lost_rows_replaced", storage, both, [], repair)
+    replaced_count = recorded()
+    # Two tables with other recorded counts: the repair of one names both, with the tables left out, so the named command ends the refusals.
+    spark.sql("UPDATE lost_rows.stored_copies SET row_count = row_count + 1")
+    absent = {**table, "table": "lost_absent", "collection": "synthetic/lost_absent", "dataset_ids": ["lost_absent"]}
+    three, said = {"namespace": namespace, "tables": [table, other, absent]}, io.StringIO()
+    left_out = ["--unsourced-tables", "lost_absent"]
+    with redirect_stderr(said):
+        one, _ = leaving_scope_run(spark, root, "lost_rows_one_of_two", storage, three, [], [*repair, *left_out])
+    named = f"--bootstrap-all --repair-tables {name},lost_other --unsourced-tables lost_absent"
+    ended, _ = leaving_scope_run(spark, root, "lost_rows_named", storage, three, [], named.split())
+    return {
+        **{
+            f"a_short_table_after_a_failed_repair_is_refused_by_{label}": published == 0 and broken == 1 and short_rows == 2 and ok
+            for label, ok in refused.items()
+        },
+        "a_load_of_another_table_keeps_the_recorded_count_so_silver_still_refuses_the_short_table": elsewhere == 0 and stale and recorded_before == 3,
+        "a_repair_restores_the_lost_row_and_the_next_retry_passes": repaired == 0 and settled == 0 and restored,
+        "a_repair_replaces_a_count_that_an_older_reader_recorded": replaced == 0 and replaced_count == 3,
+        "the_repair_that_a_refusal_names_holds_every_table_it_needs": one == 1 and named in said.getvalue() and ended == 0 and recorded() == 3,
+        "a_write_that_loses_the_last_row_of_a_file_is_refused": lost == 1
+        and held == 2
+        and f"{name}: the table holds 2 rows of the loaded files, which hold 3" in errors.getvalue(),
+        "the_retry_after_lost_rows_loads_the_whole_file": whole == 0 and report.get("loaded") == {name: {"objects": 1, "rows": 3}} and whole_rows == 3,
+    }
+
+
+def raw_only_scenarios(spark: Any, root: Path) -> dict[str, bool]:
+    """A new bucket without history under its root: ``bronze.main`` decides once, loads every format from raw/ and refuses to switch roots later."""
+    storage, config = raw_only_bucket(root)
+    config["namespace"] = "raw_only"
+    names = [table["table"] for table in config["tables"]]
+    tokens = ["--tables", ",".join(names)]
+    with patch.dict(os.environ, {READ_RAW_VARIABLE: "true", bronze.WITHOUT_HISTORY_VARIABLE: "true"}):
+        code, report = leaving_scope_run(spark, root, "raw_only_first", storage, config, [], tokens)
+        checks = report.get("checks", {})
+        rows = {name: spark.table(f"raw_only.{name}").count() if code == 0 else 0 for name in names}
+        again, repeated = leaving_scope_run(spark, root, "raw_only_retry", storage, config, [], tokens)
+        store(storage, "synthetic/csv", "csv", "capture_late", [(None, "rows.csv", csv_bytes(["value"], [["root"]]))])
+        errors = io.StringIO()
+        with redirect_stderr(errors):
+            switched, _ = leaving_scope_run(spark, root, "raw_only_switched", storage, config, [], tokens)
+        kept = spark.table("raw_only.raw_csv").count()
+        whole = raw_only_check(spark, config)
+        spark.sql("INSERT INTO raw_only.raw_csv SELECT * FROM raw_only.raw_csv")
+        doubled = raw_only_check(spark, config)
+    return {
+        **lost_rows_scenario(spark, root),
+        "raw_only_every_format_loads_and_passes_its_checks": code == 0 and set(checks) == set(names) and all(check["passed"] for check in checks.values()),
+        "raw_only_every_table_holds_the_rows_its_load_wrote": all(rows.values())
+        and rows["raw_csv"] == 2
+        and rows == {name: report.get("loaded", {}).get(name, {}).get("rows") for name in names},
+        "raw_only_report_names_the_collections_read_from_raw": report.get(bronze.WITHOUT_HISTORY) == sorted(table["collection"] for table in config["tables"]),
+        "raw_only_fixed_counts_of_another_bucket_are_not_applied": checks.get("raw_csv", {}).get("distinct_files_match_expected") is True
+        and "distinct_rows_match_expected" not in checks.get("raw_csv", {}),
+        "raw_only_retry_loads_nothing": again == 0 and repeated.get("loaded") == {},
+        "raw_only_root_history_that_appears_later_is_refused": switched == 1
+        and "synthetic/csv: raw_csv was loaded from raw/" in errors.getvalue()
+        and kept == 2,
+        "raw_only_a_file_loaded_twice_is_refused": whole["passed"] is True
+        and doubled["rows"] == 4
+        and doubled["distinct_files_match_expected"] is True
+        and doubled["file_rows_match_row_numbers"] is False
+        and doubled["passed"] is False,
+    }
+
+
 def dictionary_lineage_scenarios(spark: Any, root: Path) -> dict[str, bool]:
     """The loader report names each dictionary that the load rebuilt, with the snapshot it describes and its own snapshot, through bronze.main. A retry that
     changes nothing says that it rebuilt none, a dictionary whose snapshot cannot be read after its rebuild is named as rebuilt with that failure and no
@@ -2626,6 +2815,12 @@ def uncounted_copy_scenarios(spark: Any, root: Path) -> dict[str, bool]:
     return results
 
 
+def rewrite_table(spark: Any, target: str, rows: list[Any] | None = None) -> None:
+    """Commit a table's own rows again: its snapshot changes and its rows do not, as when a load writes the same file and stops before the copies."""
+    frame = spark.table(target)
+    spark.createDataFrame(frame.collect() if rows is None else rows, frame.schema).writeTo(target).overwritePartitions()
+
+
 def generation_stamp_scenarios(spark: Any, namespace: str, names: list[str]) -> dict[str, bool]:
     """The backfill counts the copies of a table whose counts are missing or of another snapshot, and stamps only those rows with the load generation of
     the attempt that counts them, which that attempt publishes only for the tables it wrote and verified: every other table's copies keep their counts and
@@ -2643,8 +2838,7 @@ def generation_stamp_scenarios(spark: Any, namespace: str, names: list[str]) -> 
         and bronze.latest_snapshot(spark, namespace, "stored_copies") == first
         and stamped() == before
     }
-    rows = spark.table(f"{namespace}.counted_table").limit(1).collect()
-    spark.createDataFrame(rows, spark.table(f"{namespace}.counted_table").schema).writeTo(f"{namespace}.counted_table").append()
+    rewrite_table(spark, f"{namespace}.counted_table")
     written = bronze.backfill_counts(spark, namespace, names, {}, attempt)
     after = stamped()
     results["the_backfill_stamps_only_the_copies_of_the_table_it_counts"] = (
@@ -2667,8 +2861,14 @@ def interrupted_rewrite_scenarios(spark: Any, namespace: str, counted_rows: Call
 
     before = bronze.main_snapshot(spark, namespace, "counted_table")
     named_before = counted_snapshots()
-    rows = spark.table(f"{namespace}.counted_table").limit(1).collect()
-    spark.createDataFrame(rows, spark.table(f"{namespace}.counted_table").schema).writeTo(f"{namespace}.counted_table").append()
+    # The counts are read at the snapshot that they name, not at the head: a commit after the snapshot is looked up leaves them as they were at it.
+    frame = spark.table(f"{namespace}.counted_table")
+    rows = frame.collect()
+    spark.createDataFrame(rows[:1], frame.schema).writeTo(f"{namespace}.counted_table").append()
+    head = bronze.object_counts(spark, namespace, ["counted_table"])["counted_table"]
+    with patch.object(bronze, "main_snapshot", return_value=before):
+        pinned = bronze.object_counts(spark, namespace, ["counted_table"])["counted_table"]
+    rewrite_table(spark, f"{namespace}.counted_table", rows)
     after = bronze.main_snapshot(spark, namespace, "counted_table")
     results = {
         "counts_name_the_main_snapshot_they_were_taken_at": named_before == {before} and before is not None,
@@ -2676,15 +2876,12 @@ def interrupted_rewrite_scenarios(spark: Any, namespace: str, counted_rows: Call
         and not bronze.counts_recorded(spark, namespace, ["counted_table"])
         and counted_rows() == {(2, 1)},
     }
-    # The counts are read at the snapshot that they name, not at the head: a commit after the snapshot is looked up leaves them as they were at it.
-    with patch.object(bronze, "main_snapshot", return_value=before):
-        pinned = bronze.object_counts(spark, namespace, ["counted_table"])["counted_table"]
     results["counts_are_read_at_the_snapshot_they_name"] = (
-        isinstance(pinned, bronze.TableCounts) and pinned.snapshot == before and set(pinned.values()) == {(2, 1)}
+        isinstance(pinned, bronze.TableCounts) and pinned.snapshot == before and set(pinned.values()) == {(2, 1)} and set(head.values()) == {(3, 1)}
     )
     written = bronze.backfill_counts(spark, namespace, ["counted_table"], {})
     results["the_next_load_counts_the_rewritten_table_at_its_new_snapshot"] = (
-        written == 1 and counted_rows() == {(3, 1)} and counted_snapshots() == {after} and bronze.counts_recorded(spark, namespace, ["counted_table"])
+        written == 1 and counted_rows() == {(2, 1)} and counted_snapshots() == {after} and bronze.counts_recorded(spark, namespace, ["counted_table"])
     )
     return results
 
@@ -3155,6 +3352,7 @@ def main() -> int:
         results = scenarios(spark, root)
         results.update(bootstrap_repair_scenarios(spark, root))
         results.update(leaving_scope_scenarios(spark, root))
+        results.update(raw_only_scenarios(spark, root))
         results.update(source_objects_cases.scenarios(spark, root / "warehouse"))
         results.update(dictionary_lineage_scenarios(spark, root))
         results.update(partial_upgrade_scenarios(spark, root))

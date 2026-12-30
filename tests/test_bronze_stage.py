@@ -203,12 +203,30 @@ def test_a_retry_after_the_inventory_alone_keeps_that_inventory_and_writes_only_
     check(request["inventory_sha256"] == done["inventory_sha256"], "the request names an inventory that is not the staged one")
 
 
-def test_a_fresh_stage_never_reads_a_key_that_does_not_exist_yet(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The bronze role cannot list the stage folder, so S3 answers 403 for a missing key: the stage writes first and reads only a key that is there."""
+def test_a_fresh_stage_asks_once_for_an_earlier_inventory_and_reads_no_other_missing_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A retry takes the run's decision from the staged inventory before it lists a source, so every stage asks for that one key. The bronze role cannot list
+    the stage folder, so S3 answers 403 when it is missing: that is a first stage."""
     store = Store()
     Setup(monkeypatch, store)
     stage(store)
-    check(not store.reads, f"a fresh stage read {store.reads}")
+    check(store.reads == [INVENTORY_KEY], f"a fresh stage read {store.reads}")
+    check([put["Key"] for put in store.puts] == [INVENTORY_KEY, REPORT_KEY, REQUEST_KEY], "a missing inventory does not stop a first stage")
+
+
+def test_a_stage_that_is_refused_the_read_of_a_staged_inventory_replaces_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A 403 does not say whether the inventory is missing. When it is there, the conditional write finds it and the stage stops."""
+    store = Store()
+    Setup(monkeypatch, store)
+    stage(store)
+    before, written = dict(store.objects), len(store.puts)
+
+    def denied(**arguments: Any) -> dict[str, Any]:
+        raise ClientError({"Error": {"Code": "AccessDenied", "Message": "stand-in"}}, "GetObject")
+
+    monkeypatch.setattr(store, "get_object", denied)
+    with pytest.raises(ClientError, match="AccessDenied"):
+        stage(store)
+    check(store.objects == before and len(store.puts) == written, "a staged file was replaced")
 
 
 def test_a_staged_request_that_differs_is_refused_and_never_replaced(monkeypatch: pytest.MonkeyPatch) -> None:

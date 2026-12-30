@@ -37,6 +37,7 @@ variables {
   job_role_arns = {
     execution           = "arn:aws:iam::111111111111:role/healthcare_hai_prediction_job_execution_dev"
     publisher_task      = "arn:aws:iam::111111111111:role/healthcare_hai_prediction_job_publisher_task_dev"
+    write_bronze_task   = "arn:aws:iam::111111111111:role/healthcare_hai_prediction_job_write_bronze_task_dev"
     write_silver_task   = "arn:aws:iam::111111111111:role/healthcare_hai_prediction_job_write_silver_task_dev"
     write_gold_task     = "arn:aws:iam::111111111111:role/healthcare_hai_prediction_job_write_gold_task_dev"
     write_features_task = "arn:aws:iam::111111111111:role/healthcare_hai_prediction_job_write_features_task_dev"
@@ -57,6 +58,7 @@ variables {
     openmetadata_task = "arn:aws:iam::111111111111:role/healthcare_hai_prediction_job_openmetadata_task_dev"
   }
   writer_parameter_names = {
+    write_bronze_task   = ["/healthcare_hai_prediction/aws_polaris_bronze_client_id", "/healthcare_hai_prediction/aws_polaris_bronze_client_secret"]
     write_silver_task   = ["/healthcare_hai_prediction/aws_polaris_silver_client_id", "/healthcare_hai_prediction/aws_polaris_silver_client_secret"]
     write_gold_task     = ["/healthcare_hai_prediction/aws_polaris_gold_client_id", "/healthcare_hai_prediction/aws_polaris_gold_client_secret"]
     write_features_task = ["/healthcare_hai_prediction/aws_polaris_features_client_id", "/healthcare_hai_prediction/aws_polaris_features_client_secret"]
@@ -69,9 +71,9 @@ run "the_defaults_are_the_live_settings" {
   assert {
     condition = (
       var.host_jobs_enabled && var.layer_jobs_enabled && var.train_enabled && var.drift_enabled && var.promote_enabled && var.serve_enabled &&
-      var.publisher_job_enabled && var.publisher_keys_enabled && !var.bronze_job_enabled
+      var.publisher_job_enabled && var.publisher_keys_enabled && var.bronze_job_enabled
     )
-    error_message = "Every job family of the live stack and the publisher are on by default, and the bronze job is off."
+    error_message = "Every job family of the live stack and the publisher are on by default."
   }
 
   assert {
@@ -81,9 +83,9 @@ run "the_defaults_are_the_live_settings" {
 
   assert {
     condition = toset(keys(aws_ecs_task_definition.host)) == toset([
-      "silver", "gold", "features", "features_m1", "features_m2", "features_m3", "features_m4", "features_m5", "features_m6", "train", "train_m1", "train_m2", "train_m4", "train_m5", "train_m6", "drift", "promote", "serve", "metadata"
+      "bronze", "bronze_stage", "source_objects", "silver", "gold", "features", "features_m1", "features_m2", "features_m3", "features_m4", "features_m5", "features_m6", "train", "train_m1", "train_m2", "train_m4", "train_m5", "train_m6", "drift", "promote", "serve", "metadata"
     ])
-    error_message = "The default host families are the live ones, with no bronze definition."
+    error_message = "The default host families are the live ones."
   }
 
   assert {

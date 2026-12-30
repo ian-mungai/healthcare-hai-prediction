@@ -112,8 +112,11 @@ SECRET_NAME_MAX = 60
 SECRET_NAME = re.compile(rf"[A-Za-z0-9/_+=.@-]{{1,{SECRET_NAME_MAX}}}")
 # A Docker ID is 4 to 30 lower-case letters and digits.
 DOCKER_ID = re.compile(r"[a-z0-9]{4,30}")
-# .env keys that may be left out; the alerts root reads ALERT_EMAIL, the IAM stack the secret names and the image build the Docker ID.
-OPTIONAL_ENV_KEYS = frozenset({"ALERT_EMAIL", DOCKER_ID_KEY, *SECRET_NAME_SETTINGS})
+# true for a set whose bucket starts empty: bronze then reads every collection from the fresh download under raw/, and its roles may read it there.
+NEW_BUCKET_KEY = "BRONZE_RAW_WITHOUT_HISTORY"
+# .env keys that may be left out; the alerts root reads ALERT_EMAIL, the IAM stack the secret names, the image build the Docker ID and the IAM and jobs
+# stacks the new bucket setting.
+OPTIONAL_ENV_KEYS = frozenset({"ALERT_EMAIL", DOCKER_ID_KEY, NEW_BUCKET_KEY, *SECRET_NAME_SETTINGS})
 # The one rule of every owner principal (--state-admin, --access-logging, their records, and the terraform_state_admin_principals and
 # access_logging_reader_principals validations in infra/variables.tf): role/NAME or user/NAME, where NAME is one or more path parts with none empty, so
 # role/, role//, user//x and role/x/ name no one; no wildcard, no full ARN, no account ID.
@@ -156,6 +159,7 @@ def build_configuration(environment: dict[str, str | None], admin_profile: str |
         raise ConfigurationError("Unsupported .env settings; keep only the keys documented in .env.example.")
     alert_email_input(environment)
     docker_id_input(environment)
+    raw_without_history(environment)
     secret_names = secret_name_inputs(environment)
     for name, pattern in rules.items():
         value = environment.get(name)
@@ -264,6 +268,19 @@ def load_docker_id(path: Path) -> str:
 def load_alert_email(path: Path) -> dict[str, str]:
     """Read the optional alert address from the dotenv file; it is validated again by load_configuration."""
     return alert_email_input(dict(dotenv_values(path, interpolate=False)))
+
+
+def raw_without_history(environment: Mapping[str, str | None]) -> bool:
+    """Whether BRONZE_RAW_WITHOUT_HISTORY says that the bucket started empty; an unset or empty key means false."""
+    value = environment.get(NEW_BUCKET_KEY) or "false"
+    if value not in ("true", "false"):
+        raise ConfigurationError(f"Set {NEW_BUCKET_KEY} in .env to true for a set whose bucket started empty, otherwise to false or leave it out.")
+    return value == "true"
+
+
+def load_raw_without_history(path: Path) -> bool:
+    """Read the new bucket setting from the dotenv file."""
+    return raw_without_history(dict(dotenv_values(path, interpolate=False)))
 
 
 def load_configuration(path: Path, admin_profile: str | None = None) -> tuple[dict[str, str], dict[str, str]]:
@@ -854,6 +871,8 @@ def main() -> None:
         preparation = load_preparation(storage["data_bucket_name"]) if arguments.stack in ("iam", "both") else None
         if preparation is not None:
             preparation = derive_environment_inputs(preparation, iam, lambda settings: storage_data_key_arn(settings, selected["storage"][0]))
+            if load_raw_without_history(arguments.env_file):
+                preparation = {**preparation, "raw_without_history_enabled": True}
         if arguments.check_plan:
             if arguments.stack in ("both", "dvc"):
                 raise ConfigurationError("Select one Terraform stack when checking a saved plan.")

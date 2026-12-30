@@ -238,11 +238,13 @@ def select(
     table_defs: dict[str, list[dict[str, Any]]] | None = None,
     retired_before: dict[str, str | None] | None = None,
     published: Collection[str] = (),
+    raw_alone: Collection[str] = (),
 ) -> Selection:
     """Pick, for the chosen tables' collections, the manifests and objects the newest record of each unit names. ``tables`` maps collection to table names.
 
     ``manifests_of`` lists the manifests under one collection prefix. Every object an older record of a unit names and the unit's newest record does not is
-    superseded: the loader keeps it as a retired observation and never loads it.
+    superseded: the loader keeps it as a retired observation and never loads it. A collection of ``raw_alone`` has no root capture, so it needs no entry in
+    the bootstrap map.
     """
     completions, stales = read_records(storage, bucket, tables)
     predecessors = bootstrap_supersession.load()
@@ -298,7 +300,7 @@ def select(
             selection.manifests[collection].update(outcome.manifests)
             for identity, kept in outcome.kept.items():
                 keep_predecessor(selection, collection, identity, kept, done[0])
-    for collection in sorted(set(tables) & predecessors.uncovered - recorded):
+    for collection in sorted(set(tables) & predecessors.uncovered - recorded - set(raw_alone)):
         refuse_uncovered(collection, ", ".join(tables[collection]))
     for collection, identities in older.items():
         selection.superseded[collection] = {identity: info for identity, info in identities.items() if identity not in selection.named[collection]}

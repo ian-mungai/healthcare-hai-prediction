@@ -90,7 +90,9 @@ def _derived() -> dict[str, Any]:
         "host_job_memory_mib": 23552,
         "host_private_ip": ADDRESS,
         "images": {"analytics": image("analytics"), "quality": image("quality"), "spark": image("spark")},
-        "job_role_arns": {name: role(name) for name in ("execution", "publisher_task", "write_features_task", "write_gold_task", "write_silver_task")},
+        "job_role_arns": {
+            name: role(name) for name in ("execution", "publisher_task", "write_bronze_task", "write_features_task", "write_gold_task", "write_silver_task")
+        },
         "log_group_name": "example_project_jobs_dev",
         "openmetadata_images": {"ingestion": image("openmetadata_ingestion")},
         "openmetadata_roles": {"execution": role("execution"), "openmetadata_task": role("openmetadata_task")},
@@ -99,7 +101,7 @@ def _derived() -> dict[str, Any]:
         "train_roles": {"execution": role("execution"), "train_task": role("train_task")},
         "writer_parameter_names": {
             f"write_{layer}_task": [f"/example_project/aws_polaris_{layer}_client_{part}" for part in ("id", "secret")]
-            for layer in ("features", "gold", "silver")
+            for layer in ("bronze", "features", "gold", "silver")
         },
     }
 
@@ -359,7 +361,21 @@ def _renderer_cases(folder: Path) -> dict[str, bool]:
     enabled = invoke(raw_read)
     rendered = json.loads(output.read_text()) if output.exists() else {}
     checks["raw_read_environment_is_rendered"] = enabled.returncode == 0 and rendered.get("bronze_read_environment") == {"HAI_READ_RAW_ROOT": "true"}
+    both = {"HAI_READ_RAW_ROOT": "true", "HAI_RAW_WITHOUT_HISTORY": "true"}
+    whole = bronze | {"variables": bronze["variables"] | {"bronze_read_environment": both}}
+    before, settings = output.read_bytes(), environment_file.read_text()
+    contrary = invoke(whole)
+    checks["raw_without_history_only_in_the_overrides_is_refused"] = _names_the_new_bucket_setting(contrary) and output.read_bytes() == before
+    environment_file.write_text(settings + "BRONZE_RAW_WITHOUT_HISTORY=true\n")
+    contrary = invoke(raw_read)
+    checks["overrides_without_the_raw_without_history_of_env_are_refused"] = _names_the_new_bucket_setting(contrary) and output.read_bytes() == before
+    agreed = invoke(whole)
+    rendered = json.loads(output.read_text())
+    checks["raw_without_history_environment_is_rendered"] = agreed.returncode == 0 and rendered.get("bronze_read_environment") == both
+    environment_file.write_text(settings)
     for label, wrong in (
+        ("without_history_alone", {"HAI_RAW_WITHOUT_HISTORY": "true"}),
+        ("without_history_of_another_value", {"HAI_READ_RAW_ROOT": "true", "HAI_RAW_WITHOUT_HISTORY": "1"}),
         ("another_name", {"HAI_OTHER": "true"}),
         ("another_value", {"HAI_READ_RAW_ROOT": "yes"}),
         ("an_extra_name", {"HAI_READ_RAW_ROOT": "true", "HAI_OTHER": "1"}),
@@ -371,6 +387,10 @@ def _renderer_cases(folder: Path) -> dict[str, bool]:
     checks.update(_host_room_cases(workspace, environment_file, prep, output, document, values, publisher["variables"]))
     checks.update(_host_address_cases(workspace, environment_file, prep, output, document, values, publisher["variables"]))
     return checks
+
+
+def _names_the_new_bucket_setting(result: Any) -> bool:
+    return result.returncode == 2 and "BRONZE_RAW_WITHOUT_HISTORY" in result.stderr
 
 
 def _host_room_cases(
@@ -415,7 +435,7 @@ def _host_room_cases(
         return [json.loads(line) for line in calls.read_text().splitlines()] if calls.exists() else []
 
     room_ask = ["-chdir=" + stack("services"), "output", "-json", "host_capacity_binding"]
-    host_variables = document["variables"] | {"host_jobs_enabled": True, "host_jobs": ["silver"]}
+    host_variables = document["variables"] | {"bronze_job_enabled": False, "host_jobs_enabled": True, "host_jobs": ["silver"]}
     silver_values = {name: value for name, value in values.items() if name not in SELECTION_OUTPUTS}
     checks: dict[str, bool] = {}
     answer(json.dumps(BINDING), 0)
@@ -475,7 +495,7 @@ def _host_room_cases(
     # The effective selection decides: with host jobs and the publisher both off, no job room is read and none is rendered.
     calls.unlink(missing_ok=True)
     answer(json.dumps(BINDING), 0)
-    result = invoke(document["variables"] | {"host_jobs_enabled": False, "publisher_job_enabled": False})
+    result = invoke(document["variables"] | {"bronze_job_enabled": False, "host_jobs_enabled": False, "publisher_job_enabled": False})
     checks["the_job_room_is_not_read_when_no_host_job_and_no_publisher_is_selected"] = (
         result.returncode == 0 and asked() == [] and not json.loads(output.read_text()).keys() & {"host_capacity_binding", "host_job_memory_mib"}
     )
@@ -550,8 +570,8 @@ def _host_address_cases(
 
     ask = ["-chdir=" + platform_directory, "output", "-json", "host_private_ip"]
     topic_ask = ["-chdir=" + platform_directory, "output", "-json", "alerts_topic_arn"]
-    metadata = document["variables"] | {"host_jobs_enabled": True, "host_jobs": ["metadata", "silver"]}
-    promote = document["variables"] | {"host_jobs_enabled": True, "host_jobs": ["promote", "silver"]}
+    metadata = document["variables"] | {"bronze_job_enabled": False, "host_jobs_enabled": True, "host_jobs": ["metadata", "silver"]}
+    promote = document["variables"] | {"bronze_job_enabled": False, "host_jobs_enabled": True, "host_jobs": ["promote", "silver"]}
     checks: dict[str, bool] = {}
     answer(json.dumps("10.40.0.20"), 0)
     # Each output is read only for the job that needs it: the address for metadata, the alerts topic for promote and the bronze job.
@@ -567,7 +587,7 @@ def _host_address_cases(
             [topic_ask],
             {"alerts_topic_arn": TOPIC},
         ),
-        ("host_jobs_turned_off", document["variables"] | {"host_jobs_enabled": False}, [], {}),
+        ("host_jobs_turned_off", document["variables"] | {"bronze_job_enabled": False, "host_jobs_enabled": False}, [], {}),
     ):
         calls.unlink(missing_ok=True)
         result = invoke(variables)

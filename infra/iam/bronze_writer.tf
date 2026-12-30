@@ -8,8 +8,10 @@ locals {
   bronze_table_map    = jsondecode(file("${path.module}/../../config/lakehouse/bronze_tables.json"))
   bronze_collections  = sort(distinct([for table in local.bronze_table_map.tables : table.collection]))
   bronze_source_roots = var.source_raw_root_enabled ? ["", "raw/"] : [""]
-  # Under raw the loader reads the files of the collections that follow the ingestion records only (raw_read in scripts/lakehouse/bronze.py).
-  bronze_raw_read_collections = jsondecode(file("${path.module}/../../config/lakehouse/raw_read_collections.json"))
+  # Under raw the loader reads the files of the collections that follow the ingestion records only (raw_read in scripts/lakehouse/bronze.py): the listed ones and,
+  # where the setting is on, every mapped collection without history under the bucket root.
+  bronze_raw_read_collections = var.raw_without_history_enabled ? local.bronze_collections : jsondecode(file("${path.module}/../../config/lakehouse/raw_read_collections.json"))
+  bronze_read_environment     = merge({ HAI_READ_RAW_ROOT = "true" }, var.raw_without_history_enabled ? { HAI_RAW_WITHOUT_HISTORY = "true" } : {})
   # The source_objects inventory (scripts/lakehouse/source_objects.py) lists every captured version: the mapped collections, the collections whose tables all left
   # the table map and the content-addressed payloads. Of a collection that left the map it reads the manifests only, to link the versions it lists.
   bronze_leaving_map           = jsondecode(file("${path.module}/../../config/lakehouse/bronze_leaving_scope.json"))
@@ -205,7 +207,7 @@ output "bronze_writer_contract" {
     credentials_owner        = "owner_administrator_profile"
     catalog_grant_contract   = jsondecode(file("${path.module}/../../config/lakehouse/aws_bronze_grants.json"))
     }, {
-    for key, value in { read_roots = local.bronze_source_roots, read_environment = { HAI_READ_RAW_ROOT = "true" } } : key => value
+    for key, value in { read_roots = local.bronze_source_roots, read_environment = local.bronze_read_environment } : key => value
     if var.source_raw_root_enabled
   })
 }

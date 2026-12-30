@@ -31,6 +31,18 @@ variable "source_raw_root_enabled" {
   nullable    = false
 }
 
+variable "raw_without_history_enabled" {
+  description = "For a new bucket, set by BRONZE_RAW_WITHOUT_HISTORY in .env: bronze reads each mapped collection that never had a manifest under the bucket root from raw/, and the bronze writer and qualification roles may read the files of every mapped collection there. Off, only the collections in config/lakehouse/raw_read_collections.json are read from raw/."
+  type        = bool
+  default     = false
+  nullable    = false
+
+  validation {
+    condition     = !var.raw_without_history_enabled || var.source_raw_root_enabled
+    error_message = "Reading collections without root history from raw/ needs source_raw_root_enabled."
+  }
+}
+
 variable "pseudonym_key_prefix" {
   description = "Parameter Store name prefix of the SecureString pseudonym keys. The key version of config/lakehouse/person_policies.json is appended. Must equal PARAMETER_PREFIX in scripts/pseudonym_core.py."
   type        = string
