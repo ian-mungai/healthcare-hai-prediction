@@ -151,6 +151,11 @@ class ImageJobTransport:
                 {"CreatedBy": "LABEL " + " ".join(f"{name}={value}" for name, value in platform["airflow"]["labels"].items())},
                 {"CreatedBy": "COPY /subreaper_exec /opt/hai/subreaper_exec"},
                 {"CreatedBy": "COPY /deadline_run /opt/hai/deadline_run"},
+                {
+                    "CreatedBy": "RUN /bin/bash -o pipefail -o errexit -o nounset -o nolog -c python -m pip install --no-cache-dir --no-deps --require-hashes "
+                    "--only-binary=:all: -r /opt/hai/upgrades.txt && python -m pip check # buildkit"
+                },
+                {"CreatedBy": "COPY upgrades.txt /opt/hai/upgrades.txt # buildkit"},
                 {"CreatedBy": "base layer"},
             ],
         }

@@ -459,6 +459,7 @@ RUN_FILES = {
     "state/pinned.json": "state/pinned.json",
     "target/run_results.json": "target/run_results.json",
     "result.json": "quality_silver/result.json",
+    "quality_silver/result.json": "quality_silver/result.json",
     "candidates.json": "publish/candidates.json",
     "reconcile.json": "publish/reconcile.json",
     "backup.json": "publish/backup.json",
