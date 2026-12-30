@@ -6728,6 +6728,7 @@ INHERITED_PATTERN = "^(CI_|RANGE_|LAUNCHER_|FEATURE_|ACQUISITION_|_?PRE_COMMIT_|
 NOT_CONTROLS = frozenset(
     {
         "BASH",
+        "BASH_REMATCH",
         "BASH_SOURCE",
         "SECONDS",
         "TMPDIR",

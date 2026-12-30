@@ -295,7 +295,7 @@
     {
       "module": "scripts/lakehouse/run_bronze_e2e.py",
       "pattern": null,
-      "why": "reviewed: bootstrap_repair_scenarios and leaving_scope_run glob report_*.json in their report folders, and scratch_peaks and batch_expansion_scenarios list the scratch folder of their loads (scripts/lakehouse/run_bronze_e2e.py); all are temporary case folders under the root of the run, never a repository folder"
+      "why": "reviewed: bootstrap_repair_scenarios (scripts/lakehouse/run_bronze_e2e.py:2102) and leaving_scope_run (:2211) glob report_*.json in their report folders, and scratch_peaks (:2980) and batch_expansion_scenarios (:3061) list the scratch folder of their loads; all are temporary case folders under the root of the run, never a repository folder"
     },
     {
       "module": "scripts/lakehouse/run_duckdb_spill_cases.py",
