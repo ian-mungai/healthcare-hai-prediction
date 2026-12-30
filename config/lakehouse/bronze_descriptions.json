@@ -18,21 +18,6 @@
     "cms_hsa_documents_pdf": "Publisher dictionary, methodology and reference documents of the CMS Hospital Service Area files published as PDF, one row per table row or text line of each page, every stored copy.",
     "cms_geographic_variation_documents_pdf": "Publisher dictionary, methodology and reference documents of the CMS Medicare Geographic Variation files published as PDF, one row per table row or text line of each page, every stored copy.",
     "hcai_finance_sheet_rows": "California HCAI hospital financial workbooks, one row per worksheet row with each cell's stored value as text, every stored copy.",
-    "hcai_util_workbook_sheet_rows": "California HCAI annual hospital utilization workbooks, one row per worksheet row with each cell's stored value as text, every stored copy.",
-    "texas_nurse_staffing_pdf": "Texas hospital nurse staffing reports published as PDF, one row per table row or text line of each page, every stored copy.",
-    "vermont_hospital_reports_pdf": "Vermont hospital reports published as PDF, one row per table row or text line of each page, every stored copy.",
-    "iroquois_workforce_pdf": "Iroquois Healthcare Alliance workforce reports published as PDF, one row per table row or text line of each page, every stored copy.",
-    "mississippi_workforce_pdf": "Mississippi hospital workforce reports published as PDF, one row per table row or text line of each page, every stored copy.",
-    "massachusetts_workforce_pdf": "Massachusetts health care workforce reports published as PDF, one row per table row or text line of each page, every stored copy.",
-    "massachusetts_workforce_sheet_rows": "Massachusetts health care workforce workbooks, one row per worksheet row with each cell's stored value as text, every stored copy.",
-    "massachusetts_workforce_documents_pdf": "Publisher dictionary, methodology and reference documents of the Massachusetts health care workforce collection published as PDF, one row per table row or text line of each page, every stored copy.",
-    "maryland_nurse_support_pdf": "Maryland nurse support reports published as PDF, one row per table row or text line of each page, every stored copy.",
-    "maryland_nurse_support_docx": "Maryland nurse support documents published as Word files, one row per paragraph or table row in document order, every stored copy.",
-    "maryland_nurse_support_sheet_rows": "Maryland nurse support workbooks, one row per worksheet row with each cell's stored value as text, every stored copy.",
-    "maryland_nurse_support_documents_pdf": "Publisher dictionary, methodology and reference documents of the Maryland nurse support collection published as PDF, one row per table row or text line of each page, every stored copy.",
-    "maryland_nurse_support_documents_sheets": "Publisher dictionary, methodology and reference documents of the Maryland nurse support collection published as workbooks, one row per worksheet row with each cell's stored value as text, every stored copy.",
-    "new_york_infections_pdf": "New York hospital infection reports published as PDF, one row per table row or text line of each page, every stored copy.",
-    "patientcarelink_workforce_pdf": "PatientCareLink nursing workforce reports published as PDF, one row per table row or text line of each page, every stored copy.",
-    "cdph_documents_pdf": "California Department of Public Health infection prevention reference documents published as PDF, one row per table row or text line of each page, every stored copy."
+    "hcai_util_workbook_sheet_rows": "California HCAI annual hospital utilization workbooks, one row per worksheet row with each cell's stored value as text, every stored copy."
   }
 }

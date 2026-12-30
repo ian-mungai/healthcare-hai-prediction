@@ -34,21 +34,21 @@ WITHOUT_HISTORY = "HAI_RAW_WITHOUT_HISTORY"
 FIELD = "raw_without_history"
 CONFIG_FILES = ("bronze_tables.json", bronze.RAW_READ.name, bronze.RETIRED.name)
 STAGED = (bronze_run.INVENTORY_FILE, bronze_run.REQUEST_FILE, bronze_run.STAGE_REPORT_FILE)
-# One table of each format: the collection, the file it loads, the role and the dataset of that file. census/sahie and census/acs have entries in other
-# records of the current bucket (the raw read list, the retired list), and the Illinois collection has no unit in the bootstrap map.
+# One table of each format that the table map uses: the collection, the file it loads, the role and the dataset of that file. census/sahie and census/acs
+# have entries in other records of the current bucket (the raw read list, the retired list). The Illinois and WONDER collections have no unit in the
+# bootstrap map.
 FORMATS: dict[str, tuple[str, str, str, str, str]] = {
     "csv": ("illinois_report_card_csv", "illinois/hospital_report_card", "report.csv", "data", "report"),
-    "text_lines": ("cms_occupational_mix_text_lines", "cms/occupational_mix", "occupational_mix.txt", "data", "occmix"),
+    "text_lines": ("wonder_exports_text_lines", "cdc/wonder_mortality", "wonder_D76_2020_2020.txt", "data", "wonder"),
     "sheet_rows": ("rucc_sheet_rows", "usda/rural_urban_continuum", "codes.xlsx", "data", "rucc"),
     "sas": ("cms_ipps_sas", "cms/ipps", "impact.sas7bdat", "data", "ipps"),
     "pdf_rows": ("cms_hospitals_dictionaries", "cms/hospitals", "HOSPITAL_Data_Dictionary.pdf", "dictionary", "hospitals"),
     "csv_rows": ("acs_documents_csv", "census/acs", "shells.csv", "dictionary", "acs"),
     "json_variables": ("acs_documents_json", "census/acs", "variables.json", "dictionary", "acs"),
-    "docx_rows": ("maryland_nurse_support_docx", "maryland/nurse_support", "report.docx", "data", "nurse_support"),
 }
 TABLES = sorted(entry[0] for entry in FORMATS.values())
-CURRENT_INVENTORY = "128930915f446f0b78aa910c94f9a9067a01fab894d1cb284085f927ba2b55a8"  # the inventory of ``current_bucket`` before the setting existed
-CURRENT_RECORD = "8d2c83f12de95fc5e00dbabc86c5473889c68aa41a1575bfdd63b583af958a88"  # the run record of ``current_bucket`` before the setting existed
+CURRENT_INVENTORY = "cb2780263654ba0b546df21390c56cc44ee393a28228683e3df3a94c80966d66"  # the inventory of ``current_bucket`` before the setting existed
+CURRENT_RECORD = "dd77845547119db4b6eb37664c78673594479a7350e5f1546d5e32db285e0055"  # the run record of ``current_bucket`` before the setting existed
 RECORD = f"lakehouse/bronze_runs/{e2e.RUN}/check.json"
 
 
@@ -217,7 +217,7 @@ def current_bucket(run: Run) -> dict[str, str]:
     """A bucket like the current one: one collection with root history only, one that also has a raw capture and one raw-only collection, none listed."""
     without_retired(run)
     return {
-        "root": capture(run.client, "", "maryland/nurse_support", "nurse_support", "report.docx", b"root report"),
+        "root": capture(run.client, "", "cdc/wonder_mortality", "wonder", "wonder_D76_2020_2020.txt", b"root export"),
         "both": capture(run.client, "", "cms/ipps", "ipps", "impact.sas7bdat", b"root impact"),
         "ignored": capture(run.client, "raw/", "cms/ipps", "ipps", "impact.sas7bdat", b"raw impact", snapshot="second"),
         "raw_only": capture(run.client, "raw/", "illinois/hospital_report_card", "report", "report.csv", b"raw report"),
@@ -228,7 +228,7 @@ def test_the_current_set_keeps_its_inventory_byte_for_byte_and_leaves_a_raw_only
     keys = current_bucket(run)
     e2e.CLOCK[0] = 0
     check(run.stage() == 0, run.case.err)
-    check(run.objects() == {"maryland_nurse_support_docx": keys["root"], "cms_ipps_sas": keys["both"]}, f"{run.objects()}")
+    check(run.objects() == {"wonder_exports_text_lines": keys["root"], "cms_ipps_sas": keys["both"]}, f"{run.objects()}")
     check(run.digest(bronze_run.INVENTORY_FILE) == CURRENT_INVENTORY, f"the inventory bytes changed: {run.digest(bronze_run.INVENTORY_FILE)}")
     check("illinois_report_card_csv" in json.loads(e2e.STAGED[bronze_run.REQUEST_FILE])["skipped_tables"], "the raw-only table is not left out")
     check(run.chain() == [0, 0, 0], run.case.err)
@@ -292,10 +292,10 @@ def test_a_unit_of_the_bootstrap_map_loads_in_a_new_bucket(run: Run, monkeypatch
 def test_a_collection_with_root_history_keeps_its_present_behavior_beside_one_without(run: Run, monkeypatch: pytest.MonkeyPatch) -> None:
     keys = current_bucket(switched(run, monkeypatch))
     check(run.stage() == 0, run.case.err)
-    wanted = {"maryland_nurse_support_docx": keys["root"], "cms_ipps_sas": keys["both"], "illinois_report_card_csv": keys["raw_only"]}
+    wanted = {"wonder_exports_text_lines": keys["root"], "cms_ipps_sas": keys["both"], "illinois_report_card_csv": keys["raw_only"]}
     check(run.objects() == wanted, f"{run.objects()}")
     decided = set(run.inventory[FIELD])
-    check(set(mapped()) - decided == {"maryland/nurse_support", "cms/ipps"}, f"{decided}")
+    check(set(mapped()) - decided == {"cdc/wonder_mortality", "cms/ipps"}, f"{decided}")
     check(run.chain() == [0, 0, 0], run.case.err)
 
 
@@ -329,7 +329,7 @@ def test_every_later_step_and_a_retry_use_the_stored_decision_when_root_history_
     check(run.stage() == 0, run.case.err)
     first = dict(e2e.STAGED)
     run.client.listed.clear()
-    capture(run.client, "", "maryland/nurse_support", "nurse_support", "report.docx", b"late root report")
+    capture(run.client, "", "cdc/wonder_mortality", "wonder", "wonder_D76_2020_2020.txt", b"late root export")
     # This collection's table was left out, so the pin lists its sources again: it must list raw/ alone, as the stored decision says.
     capture(run.client, "", "census/sahie", "sahie", "sahie_2020.csv", b"late root sahie")
     check(run.stage() == 0 and dict(e2e.STAGED) == first, f"a retry of the stage keeps the decision: {run.case.err}")
@@ -449,20 +449,20 @@ def test_a_malformed_stored_decision_is_refused(run: Run, monkeypatch: pytest.Mo
 def test_the_owner_inventory_stores_the_decision_of_the_collections_its_role_may_list(run: Run, monkeypatch: pytest.MonkeyPatch, target: str) -> None:
     keys = raw_captures(switched(run, monkeypatch).client)
     if target == "qualify":  # the qualification role lists its one collection only
-        run.client.denied = lambda prefix: not prefix.removeprefix("raw/").startswith(("maryland/nurse_support/", "ingestion_"))
+        run.client.denied = lambda prefix: not prefix.removeprefix("raw/").startswith(("cdc/wonder_mortality/", "ingestion_"))
     out = run.case.root / "staged"
     arguments = ["inventory", "--run", e2e.RUN, "--code", str(run.case.work() / "code"), "--bucket", e2e.BUCKET, "--target", target, "--out", str(out)]
-    check(bronze_run.main([*arguments, "--tables", "maryland_nurse_support_docx"]) == 0, "the owner inventory is written")
+    check(bronze_run.main([*arguments, "--tables", "wonder_exports_text_lines"]) == 0, "the owner inventory is written")
     for name in STAGED:
         if (out / name).exists():
             e2e.STAGED[name] = (out / name).read_bytes()
     run.case.shas = (run.digest(bronze_run.REQUEST_FILE), run.digest(bronze_run.INVENTORY_FILE))
-    check(run.inventory[FIELD] == (mapped() if target == "real" else ["maryland/nurse_support"]), f"{run.inventory[FIELD]}")
+    check(run.inventory[FIELD] == (mapped() if target == "real" else ["cdc/wonder_mortality"]), f"{run.inventory[FIELD]}")
     check(run.chain(target=target) == [0, 0, 0], run.case.err)
-    check(run.objects() == {"maryland_nurse_support_docx": keys["maryland_nurse_support_docx"]}, f"{run.objects()}")
+    check(run.objects() == {"wonder_exports_text_lines": keys["wonder_exports_text_lines"]}, f"{run.objects()}")
 
 
-MARYLAND = "maryland_nurse_support_docx"
+WONDER = "wonder_exports_text_lines"
 
 
 class Owner:
@@ -471,7 +471,7 @@ class Owner:
     def __init__(self, run: Run) -> None:
         self.run, self.out = run, run.case.root / "staged"
 
-    def __call__(self, *extra: str, tables: str = MARYLAND, target: str = "real", name: str = e2e.RUN, bucket: str = e2e.BUCKET) -> tuple[int, str]:
+    def __call__(self, *extra: str, tables: str = WONDER, target: str = "real", name: str = e2e.RUN, bucket: str = e2e.BUCKET) -> tuple[int, str]:
         code = str(self.run.case.work() / "code")
         arguments = ["inventory", "--run", name, "--code", code, "--bucket", bucket, "--tables", tables, "--target", target, "--out", str(self.out)]
         with contextlib.redirect_stderr(io.StringIO()) as error:
@@ -484,7 +484,7 @@ class Owner:
 
     def older_captures(self) -> None:
         """An older capture of the requested collection and of a left-out one, under the bucket root."""
-        capture(self.run.client, "", "maryland/nurse_support", "nurse_support", "report.docx", b"older root report")
+        capture(self.run.client, "", "cdc/wonder_mortality", "wonder", "wonder_D76_2020_2020.txt", b"older root export")
         capture(self.run.client, "", "cdc/places", "places", "rows.csv", b"older root places")
 
 
@@ -523,7 +523,7 @@ def test_a_repeated_owner_run_keeps_its_inventory_when_an_older_capture_arrives(
 
 OTHER_REQUESTS: dict[str, dict[str, Any]] = {
     "tables": {"tables": "cms_ipps_sas"},
-    "more_tables": {"tables": f"{MARYLAND},cms_ipps_sas"},
+    "more_tables": {"tables": f"{WONDER},cms_ipps_sas"},
     "target": {"target": "qualify"},
     "dry_run": {"extra": ["--dry-run"]},
     "run": {"name": "bronze_ffffffff"},

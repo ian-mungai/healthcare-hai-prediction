@@ -19,7 +19,7 @@
   "athena_mirror_prepared": true,
   "athena_owner_is_project_user": true,
   "bronze_live_locations": true,
-  "bronze_qualification_collection": "california_cdph/infection_prevention",
+  "bronze_qualification_collection": "onc/promoting_interoperability",
   "bronze_writer_prepared": true,
   "data_key_enabled": true,
   "data_key_services": ["host_root", "budget_alerts"],

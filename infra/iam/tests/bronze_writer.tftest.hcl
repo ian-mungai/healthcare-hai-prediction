@@ -212,17 +212,17 @@ run "bronze_rendered_storage_scope" {
         for collection in distinct([for table in jsondecode(file("../../config/lakehouse/bronze_tables.json")).tables : table.collection]) :
         "arn:aws:s3:::example-data-bucket/${collection}/*"
         ], ["arn:aws:s3:::example-data-bucket/bronze_objects/sha256/*"], [
-        for collection in ["ahrq/patient_safety_indicators", "cms/chronic_conditions", "hrsa/nursing_workforce", "nsi/retention_and_staffing"] : "arn:aws:s3:::example-data-bucket/${collection}/manifests/*"
+        for collection in ["ahrq/patient_safety_indicators", "california_cdph/infection_prevention", "cms/chronic_conditions", "hrsa/nursing_workforce", "iroquois_healthcare/workforce", "maryland/nurse_support", "massachusetts_chia/healthcare_workforce", "mississippi_hospitals/workforce", "new_york_health/hospital_infections", "nsi/retention_and_staffing", "patientcarelink/nursing_workforce", "texas_dshs/hospital_nurse_staffing", "vermont_health/hospital_reports"] : "arn:aws:s3:::example-data-bucket/${collection}/manifests/*"
       ])) &&
       jsondecode(aws_iam_policy.bronze_writer["source_objects_root"].policy).Statement[0].Action == ["s3:GetObjectVersion"]
     )
-    error_message = "The rendered source objects must match every mapped collection, the content-addressed payload prefix of the single-copy collector and the manifests alone of the four collections that left the table map, and permit only version reads."
+    error_message = "The rendered source objects must match every mapped collection, the content-addressed payload prefix of the single-copy collector and the manifests alone of the collections that left the table map, and permit only version reads."
   }
 
   assert {
     condition = (
       toset(jsondecode(aws_iam_policy.bronze_writer["source_lists"].policy).Statement[0].Condition.StringLike["s3:prefix"]) == toset(concat([
-        for collection in concat(distinct([for table in jsondecode(file("../../config/lakehouse/bronze_tables.json")).tables : table.collection]), ["ahrq/patient_safety_indicators", "cms/chronic_conditions", "hrsa/nursing_workforce", "nsi/retention_and_staffing"]) : "${collection}/*"
+        for collection in concat(distinct([for table in jsondecode(file("../../config/lakehouse/bronze_tables.json")).tables : table.collection]), ["ahrq/patient_safety_indicators", "california_cdph/infection_prevention", "cms/chronic_conditions", "hrsa/nursing_workforce", "iroquois_healthcare/workforce", "maryland/nurse_support", "massachusetts_chia/healthcare_workforce", "mississippi_hospitals/workforce", "new_york_health/hospital_infections", "nsi/retention_and_staffing", "patientcarelink/nursing_workforce", "texas_dshs/hospital_nurse_staffing", "vermont_health/hospital_reports"]) : "${collection}/*"
       ], ["bronze_objects/sha256/*"])) &&
       jsondecode(aws_iam_policy.bronze_writer["source_lists"].policy).Statement[0].Action == ["s3:ListBucketVersions"] &&
       jsondecode(aws_iam_policy.bronze_writer["source_lists"].policy).Statement[0].Resource == "arn:aws:s3:::example-data-bucket"
@@ -245,7 +245,6 @@ run "bronze_rendered_storage_scope" {
               StringLike = {
                 "s3:prefix" = [
                   "bls/local_area_unemployment/*",
-                  "california_cdph/infection_prevention/*",
                   "california_hcai/hospital_finance/*",
                   "california_hcai/hospital_utilization/*",
                   "cdc/places/*",
@@ -269,21 +268,22 @@ run "bronze_rendered_storage_scope" {
                   "hrsa/shortage_areas/*",
                   "hud/usps_crosswalk/*",
                   "illinois/hospital_report_card/*",
+                  "onc/promoting_interoperability/*",
+                  "usda/rural_urban_commuting/*",
+                  "usda/rural_urban_continuum/*",
+                  "ahrq/patient_safety_indicators/*",
+                  "california_cdph/infection_prevention/*",
+                  "cms/chronic_conditions/*",
+                  "hrsa/nursing_workforce/*",
                   "iroquois_healthcare/workforce/*",
                   "maryland/nurse_support/*",
                   "massachusetts_chia/healthcare_workforce/*",
                   "mississippi_hospitals/workforce/*",
                   "new_york_health/hospital_infections/*",
-                  "onc/promoting_interoperability/*",
+                  "nsi/retention_and_staffing/*",
                   "patientcarelink/nursing_workforce/*",
                   "texas_dshs/hospital_nurse_staffing/*",
-                  "usda/rural_urban_commuting/*",
-                  "usda/rural_urban_continuum/*",
                   "vermont_health/hospital_reports/*",
-                  "ahrq/patient_safety_indicators/*",
-                  "cms/chronic_conditions/*",
-                  "hrsa/nursing_workforce/*",
-                  "nsi/retention_and_staffing/*",
                   "bronze_objects/sha256/*",
                 ]
               }
@@ -369,7 +369,7 @@ run "bronze_largest_valid_configuration_keeps_inline_policies_under_the_role_quo
         "arn:aws:s3:::${var.data_bucket_name}/raw/bronze_objects/sha256/*",
         "arn:aws:s3:::${var.data_bucket_name}/raw/ingestion_units/*", "arn:aws:s3:::${var.data_bucket_name}/raw/ingestion_stale/*"
         ], [
-        for collection in ["ahrq/patient_safety_indicators", "cms/chronic_conditions", "hrsa/nursing_workforce", "nsi/retention_and_staffing"] : "arn:aws:s3:::${var.data_bucket_name}/raw/${collection}/manifests/*"
+        for collection in ["ahrq/patient_safety_indicators", "california_cdph/infection_prevention", "cms/chronic_conditions", "hrsa/nursing_workforce", "iroquois_healthcare/workforce", "maryland/nurse_support", "massachusetts_chia/healthcare_workforce", "mississippi_hospitals/workforce", "new_york_health/hospital_infections", "nsi/retention_and_staffing", "patientcarelink/nursing_workforce", "texas_dshs/hospital_nurse_staffing", "vermont_health/hospital_reports"] : "arn:aws:s3:::${var.data_bucket_name}/raw/${collection}/manifests/*"
       ])) &&
       jsondecode(aws_iam_policy.bronze_writer["source_objects_root"].policy) == {
         Version = "2012-10-17"
@@ -380,7 +380,6 @@ run "bronze_largest_valid_configuration_keeps_inline_policies_under_the_role_quo
             Action = ["s3:GetObjectVersion"]
             Resource = [
               "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/bls/local_area_unemployment/*",
-              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/california_cdph/infection_prevention/*",
               "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/california_hcai/hospital_finance/*",
               "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/california_hcai/hospital_utilization/*",
               "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/cdc/places/*",
@@ -404,28 +403,29 @@ run "bronze_largest_valid_configuration_keeps_inline_policies_under_the_role_quo
               "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/hrsa/shortage_areas/*",
               "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/hud/usps_crosswalk/*",
               "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/illinois/hospital_report_card/*",
-              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/iroquois_healthcare/workforce/*",
-              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/maryland/nurse_support/*",
-              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/massachusetts_chia/healthcare_workforce/*",
-              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/mississippi_hospitals/workforce/*",
-              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/new_york_health/hospital_infections/*",
               "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/onc/promoting_interoperability/*",
-              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/patientcarelink/nursing_workforce/*",
-              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/texas_dshs/hospital_nurse_staffing/*",
               "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/usda/rural_urban_commuting/*",
               "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/usda/rural_urban_continuum/*",
-              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/vermont_health/hospital_reports/*",
               "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/bronze_objects/sha256/*",
               "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/ahrq/patient_safety_indicators/manifests/*",
+              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/california_cdph/infection_prevention/manifests/*",
               "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/cms/chronic_conditions/manifests/*",
               "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/hrsa/nursing_workforce/manifests/*",
+              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/iroquois_healthcare/workforce/manifests/*",
+              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/maryland/nurse_support/manifests/*",
+              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/massachusetts_chia/healthcare_workforce/manifests/*",
+              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/mississippi_hospitals/workforce/manifests/*",
+              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/new_york_health/hospital_infections/manifests/*",
               "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/nsi/retention_and_staffing/manifests/*",
+              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/patientcarelink/nursing_workforce/manifests/*",
+              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/texas_dshs/hospital_nurse_staffing/manifests/*",
+              "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/vermont_health/hospital_reports/manifests/*",
             ]
           },
         ]
       } &&
       toset(jsondecode(aws_iam_policy.bronze_writer["source_lists"].policy).Statement[0].Condition.StringLike["s3:prefix"]) == toset(concat(flatten([
-        for collection in concat(distinct([for table in jsondecode(file("../../config/lakehouse/bronze_tables.json")).tables : table.collection]), ["ahrq/patient_safety_indicators", "cms/chronic_conditions", "hrsa/nursing_workforce", "nsi/retention_and_staffing"]) :
+        for collection in concat(distinct([for table in jsondecode(file("../../config/lakehouse/bronze_tables.json")).tables : table.collection]), ["ahrq/patient_safety_indicators", "california_cdph/infection_prevention", "cms/chronic_conditions", "hrsa/nursing_workforce", "iroquois_healthcare/workforce", "maryland/nurse_support", "massachusetts_chia/healthcare_workforce", "mississippi_hospitals/workforce", "new_york_health/hospital_infections", "nsi/retention_and_staffing", "patientcarelink/nursing_workforce", "texas_dshs/hospital_nurse_staffing", "vermont_health/hospital_reports"]) :
         ["${collection}/*", "raw/${collection}/*"]
       ]), ["raw/ingestion_units/*", "raw/ingestion_stale/*", "bronze_objects/sha256/*", "raw/bronze_objects/sha256/*"]))
     )

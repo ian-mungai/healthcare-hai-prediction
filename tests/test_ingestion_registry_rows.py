@@ -78,7 +78,7 @@ def test_authored_files_that_disagree_with_the_inputs_they_classify_fail_i2(tmp_
 
 
 def test_a_collection_that_left_the_bronze_load_still_needs_its_record(tmp_path: Path) -> None:
-    """I2: the four collections with no mapped table keep their records because the leaving record names them; dropping one fails and names it."""
+    """I2: the collections with no mapped table keep their records because the leaving record names them; dropping one fails and names it."""
     root = fresh_copy(tmp_path / "tree")
     edit_json(root, COLLECTIONS, lambda d: d.update(collections=[c for c in d["collections"] if c["collection"] != "nsi/retention_and_staffing"]))
     check(any("nsi/retention_and_staffing" in str(problem) for problem in checked(root)), "A leaving collection lost its record unnoticed")

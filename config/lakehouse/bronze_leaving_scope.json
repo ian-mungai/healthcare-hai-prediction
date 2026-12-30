@@ -1,8 +1,8 @@
 {
   "version": 1,
-  "basis": "Tables that left the bronze scope (owner decision of Nov 24 2026, project standard: bronze loads only the data files that silver and gold need, plus the publisher dictionaries of those tables). Silver reads the tables of config/lakehouse/bronze_silver_readers.json, and gold and features read silver only. Capture still stores every file. Only the bronze load changed.",
+  "basis": "Tables that left the bronze scope (owner decision of Nov 24 2026, project standard: bronze loads only the data files that silver and gold need, plus the publisher dictionaries of those tables; and owner decision of Dec 30 2026 for the document-only state sources of the group state_sources, whose layout profile gives no reason for a silver model). Silver reads the tables of config/lakehouse/bronze_silver_readers.json, and gold and features read silver only. Capture still stores every file. Only the bronze load changed.",
   "decision": "The scope switch only. No load writes these tables, and no step drops or deletes an existing table from the catalog, Glue or S3: physical retirement waits for a maintained searchable inventory (owner decision Registry Q4, Nov 18 2026).",
-  "interim_record": "The stored_copies rows of these tables, the earlier file_metadata snapshots and their object indexes, and the S3 manifests stay as the searchable record of what bronze held. The metadata build publishes only the tables of the current table map, so their file_metadata rows leave it at the next publish; the source_objects acceptance reads them at the last file_metadata snapshot before that publish (acceptance-sql --metadata-snapshot). Each entry keeps the group and the dataset_ids and member_pattern selectors it had in the bronze table map, so the source registry and the source verification log still derive their evidence from the same selectors.",
+  "interim_record": "The stored_copies rows of these tables, the earlier file_metadata snapshots and their object indexes, and the S3 manifests stay as the searchable record of what bronze held. The metadata build publishes only the tables of the current table map, so the file_metadata rows of a table leave it at the first publish after the table left the map. The tables of the two decisions leave at different publishes; the source_objects acceptance reads all of them at one snapshot, the last file_metadata snapshot before the first of those publishes (acceptance-sql --metadata-snapshot). Each entry keeps the group and the dataset_ids and member_pattern selectors it had in the bronze table map, so the source registry and the source verification log still derive their evidence from the same selectors.",
   "trigger": "The first new capture in a leaving collection, or raw read acceptance.",
   "follow_up": "The source_objects inventory (registry design v3 section 4.4), then physical retirement.",
   "tables": [
@@ -1949,6 +1949,96 @@
       "dataset_ids": [
         "cms_legacy_ygty_mm5a"
       ]
+    },
+    {
+      "table": "texas_nurse_staffing_pdf",
+      "collection": "texas_dshs/hospital_nurse_staffing",
+      "group": "state_sources",
+      "member_pattern": "(?i)\\.pdf$"
+    },
+    {
+      "table": "vermont_hospital_reports_pdf",
+      "collection": "vermont_health/hospital_reports",
+      "group": "state_sources",
+      "member_pattern": "(?i)\\.pdf$"
+    },
+    {
+      "table": "iroquois_workforce_pdf",
+      "collection": "iroquois_healthcare/workforce",
+      "group": "state_sources",
+      "member_pattern": "(?i)\\.pdf$"
+    },
+    {
+      "table": "mississippi_workforce_pdf",
+      "collection": "mississippi_hospitals/workforce",
+      "group": "state_sources",
+      "member_pattern": "(?i)\\.pdf$"
+    },
+    {
+      "table": "massachusetts_workforce_pdf",
+      "collection": "massachusetts_chia/healthcare_workforce",
+      "group": "state_sources",
+      "member_pattern": "(?i)\\.pdf$"
+    },
+    {
+      "table": "massachusetts_workforce_sheet_rows",
+      "collection": "massachusetts_chia/healthcare_workforce",
+      "group": "state_sources",
+      "member_pattern": "(?i)\\.xlsx$"
+    },
+    {
+      "table": "massachusetts_workforce_documents_pdf",
+      "collection": "massachusetts_chia/healthcare_workforce",
+      "group": "state_sources",
+      "member_pattern": "(?i)\\.pdf$"
+    },
+    {
+      "table": "maryland_nurse_support_pdf",
+      "collection": "maryland/nurse_support",
+      "group": "state_sources",
+      "member_pattern": "(?i)\\.pdf$"
+    },
+    {
+      "table": "maryland_nurse_support_docx",
+      "collection": "maryland/nurse_support",
+      "group": "state_sources",
+      "member_pattern": "(?i)\\.docx$"
+    },
+    {
+      "table": "maryland_nurse_support_sheet_rows",
+      "collection": "maryland/nurse_support",
+      "group": "state_sources",
+      "member_pattern": "(?i)\\.xlsx$"
+    },
+    {
+      "table": "maryland_nurse_support_documents_pdf",
+      "collection": "maryland/nurse_support",
+      "group": "state_sources",
+      "member_pattern": "(?i)\\.pdf$"
+    },
+    {
+      "table": "maryland_nurse_support_documents_sheets",
+      "collection": "maryland/nurse_support",
+      "group": "state_sources",
+      "member_pattern": "(?i)\\.xlsx$"
+    },
+    {
+      "table": "new_york_infections_pdf",
+      "collection": "new_york_health/hospital_infections",
+      "group": "state_sources",
+      "member_pattern": "(?i)\\.pdf$"
+    },
+    {
+      "table": "patientcarelink_workforce_pdf",
+      "collection": "patientcarelink/nursing_workforce",
+      "group": "state_sources",
+      "member_pattern": "(?i)\\.pdf$"
+    },
+    {
+      "table": "cdph_documents_pdf",
+      "collection": "california_cdph/infection_prevention",
+      "group": "state_sources",
+      "member_pattern": "(?i)\\.pdf$"
     }
   ]
 }

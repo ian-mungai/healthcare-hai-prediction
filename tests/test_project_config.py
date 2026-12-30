@@ -836,10 +836,11 @@ def sanitize(document: dict[str, object], environment: dict[str, Any]) -> dict[s
 
 
 def live_inputs() -> dict[str, Any]:
-    """The sanitized live inputs with what the committed file changes ahead of them: the services on the key, which the owner changes one at a time, and the raw
-    read switch, which the owner's next IAM apply turns on."""
+    """The sanitized live inputs with what the committed file changes ahead of them: the services on the key, which the owner changes one at a time, the
+    qualification collection and the raw read switch, which the owner's next IAM apply turns on."""
     committed = json.loads(renderer.PREPARATION_PATH.read_text(encoding="utf-8"))
-    return {**json.loads(LIVE_INPUTS.read_text(encoding="utf-8")), "data_key_services": sorted(committed["data_key_services"]), "source_raw_root_enabled": True}
+    ahead = {"bronze_qualification_collection": committed["bronze_qualification_collection"], "source_raw_root_enabled": True}
+    return {**json.loads(LIVE_INPUTS.read_text(encoding="utf-8")), "data_key_services": sorted(committed["data_key_services"]), **ahead}
 
 
 def test_committed_iam_inputs_render_every_live_key(environment: dict[str, Any]) -> None:

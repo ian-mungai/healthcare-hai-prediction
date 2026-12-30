@@ -19,7 +19,8 @@ import pytest
 from orchestration import ecs_lineage
 from scripts.acquisition import source_registry
 from scripts.ingestion import scope
-from scripts.lakehouse import bronze, dbt_package_archive, glue_mirror, manifest_source, pins
+from scripts.lakehouse import bronze, bronze_metadata, dbt_package_archive, glue_mirror, manifest_source, pins
+from scripts.lakehouse.run_storage_single_copy_e2e import synthetic_metadata_item
 from scripts.process import run_command
 from scripts.quality import dbt_manifest_labels
 from scripts.quality.run_worktree_checks_e2e import PACKAGE_ENTRY, synthetic_archive
@@ -38,31 +39,32 @@ SILVER_READERS = ROOT / "config/lakehouse/bronze_silver_readers.json"
 # and the dictionaries of the table map. The code under test writes no part of it.
 EXPECTED_DECLARATION = ROOT / "tests/fixtures/ingestion_scope_expected_declaration.json"
 POLICIES = ROOT / "config/acquisition/projection_policies.json"
-# The mapped tables that no consumer derives, by the owner decision that keeps each group loaded (the bronze scope trim). The report lists them as leaving the
-# consumer scope; config/lakehouse/bronze_leaving_scope.json does not list them, because bronze still loads them.
-# The nine document-only state sources stay until their bronze layout profile is decided.
+# The tables of the nine document-only state sources, with the collection and member pattern each had in the table map. Their layout profile gives no silver
+# model a reason, so they left the bronze load, and the departure record keeps these selectors.
 DOCUMENT_STATE_TABLES = {
-    "cdph_documents_pdf",
-    "iroquois_workforce_pdf",
-    "maryland_nurse_support_documents_pdf",
-    "maryland_nurse_support_documents_sheets",
-    "maryland_nurse_support_docx",
-    "maryland_nurse_support_pdf",
-    "maryland_nurse_support_sheet_rows",
-    "massachusetts_workforce_documents_pdf",
-    "massachusetts_workforce_pdf",
-    "massachusetts_workforce_sheet_rows",
-    "mississippi_workforce_pdf",
-    "new_york_infections_pdf",
-    "patientcarelink_workforce_pdf",
-    "texas_nurse_staffing_pdf",
-    "vermont_hospital_reports_pdf",
+    "cdph_documents_pdf": ("california_cdph/infection_prevention", r"(?i)\.pdf$"),
+    "iroquois_workforce_pdf": ("iroquois_healthcare/workforce", r"(?i)\.pdf$"),
+    "maryland_nurse_support_documents_pdf": ("maryland/nurse_support", r"(?i)\.pdf$"),
+    "maryland_nurse_support_documents_sheets": ("maryland/nurse_support", r"(?i)\.xlsx$"),
+    "maryland_nurse_support_docx": ("maryland/nurse_support", r"(?i)\.docx$"),
+    "maryland_nurse_support_pdf": ("maryland/nurse_support", r"(?i)\.pdf$"),
+    "maryland_nurse_support_sheet_rows": ("maryland/nurse_support", r"(?i)\.xlsx$"),
+    "massachusetts_workforce_documents_pdf": ("massachusetts_chia/healthcare_workforce", r"(?i)\.pdf$"),
+    "massachusetts_workforce_pdf": ("massachusetts_chia/healthcare_workforce", r"(?i)\.pdf$"),
+    "massachusetts_workforce_sheet_rows": ("massachusetts_chia/healthcare_workforce", r"(?i)\.xlsx$"),
+    "mississippi_workforce_pdf": ("mississippi_hospitals/workforce", r"(?i)\.pdf$"),
+    "new_york_infections_pdf": ("new_york_health/hospital_infections", r"(?i)\.pdf$"),
+    "patientcarelink_workforce_pdf": ("patientcarelink/nursing_workforce", r"(?i)\.pdf$"),
+    "texas_nurse_staffing_pdf": ("texas_dshs/hospital_nurse_staffing", r"(?i)\.pdf$"),
+    "vermont_hospital_reports_pdf": ("vermont_health/hospital_reports", r"(?i)\.pdf$"),
 }
-# The state workbook sheet tables stay with those state sources.
+# The mapped tables that no consumer derives, by the owner decision that keeps each group loaded. The report lists them as leaving the consumer scope;
+# config/lakehouse/bronze_leaving_scope.json does not list them, because bronze still loads them.
+# The state workbook sheet tables stay with the California sources that silver reads or defers.
 WORKBOOK_SHEET_TABLES = {"hcai_finance_sheet_rows", "hcai_util_workbook_sheet_rows"}
 # The derivative policy check still reads these from the table map: three tables a policy names and the dictionary of two of them.
 POLICY_CHECK_TABLES = {"acs_api_detailed", "acs_api_profile", "acs_documents_json", "wonder_exports_text_lines"}
-HELD_TABLES = DOCUMENT_STATE_TABLES | WORKBOOK_SHEET_TABLES | POLICY_CHECK_TABLES
+HELD_TABLES = WORKBOOK_SHEET_TABLES | POLICY_CHECK_TABLES
 OPERATIONAL = "stg_bronze__file_copies"
 READ = "union all select 1 from {{ source('bronze', 'TABLE') }}\n"
 PROFILES = "synth:\n  target: lint\n  outputs:\n    lint:\n      type: duckdb\n      path: ':memory:'\n      threads: 1\n"
@@ -180,12 +182,18 @@ def test_addition_in_the_real_project_names_the_missing_copy_table() -> None:
 
     def add_reader(project: Path) -> None:
         sources = project / "models/silver/staging/_bronze__sources.yml"
-        sources.write_text(sources.read_text() + "      - name: cdph_documents_pdf\n")
-        (project / "models/silver/staging/stg_probe_reader.sql").write_text("{{ canonical_rows('cdph_documents_pdf') }}\n")
+        sources.write_text(sources.read_text() + "      - name: hcai_util_workbook_sheet_rows\n")
+        (project / "models/silver/staging/stg_probe_reader.sql").write_text("{{ canonical_rows('hcai_util_workbook_sheet_rows') }}\n")
 
     report, problems = mutated_real(add_reader)
-    check("cdph_documents_pdf" in {entry["table"] for entry in report["in_scope"]}, "cdph_documents_pdf is not a root after a model reads it")
-    check(any("cdph_documents_pdf" in line and "copy_tables" in line for line in problems), f"no problem names cdph_documents_pdf: {problems}")
+    check(
+        "hcai_util_workbook_sheet_rows" in {entry["table"] for entry in report["in_scope"]},
+        "hcai_util_workbook_sheet_rows is not a root after a model reads it",
+    )
+    check(
+        any("hcai_util_workbook_sheet_rows" in line and "copy_tables" in line for line in problems),
+        f"no problem names hcai_util_workbook_sheet_rows: {problems}",
+    )
 
 
 # 3. Circle case.
@@ -291,14 +299,14 @@ def test_the_operational_model_alone_does_not_make_a_root() -> None:
 
 
 # 6. Real project.
-def test_real_project_has_74_roots_11_dictionaries_and_21_outside_the_consumer_scope(real_scope: tuple[dict[str, Any], list[str], float]) -> None:
-    """The counts of the trimmed map: 74 data roots, 11 dictionaries, 85 in default scope, 21 outside it of 106 mapped; no problem."""
+def test_real_project_has_74_roots_11_dictionaries_and_6_outside_the_consumer_scope(real_scope: tuple[dict[str, Any], list[str], float]) -> None:
+    """The counts of the trimmed map: 74 data roots, 11 dictionaries, 85 in default scope, 6 outside it of 91 mapped; no problem."""
     report, problems, _ = real_scope
     check(problems == [], f"the real project has problems: {problems}")
     counts = report["counts"]
     got = (counts["mapped"], counts["in_scope_data"], counts["dictionary"], counts["default_scope"], counts["leaving"])
-    check(got == (106, 74, 11, 85, 21), f"counts: {got}")
-    check((len(report["in_scope"]), len(report["dictionary"]), len(report["leaving"])) == (74, 11, 21), "the lists disagree with the counts")
+    check(got == (91, 74, 11, 85, 6), f"counts: {got}")
+    check((len(report["in_scope"]), len(report["dictionary"]), len(report["leaving"])) == (74, 11, 6), "the lists disagree with the counts")
 
 
 def trim_names(table_map_path: Path, leaving_path: Path, pretrim_path: Path) -> tuple[set[str], set[str], set[str]]:
@@ -343,7 +351,41 @@ def test_the_report_agrees_with_the_bronze_scope_trim(real_scope: tuple[dict[str
     check(outside == HELD_TABLES, f"mapped tables outside the consumer scope: unexpected {outside - HELD_TABLES}, missing {HELD_TABLES - outside}")
     check(derived == mapped - HELD_TABLES, f"the derived scope differs from the loaded map less the held tables: {derived ^ (mapped - HELD_TABLES)}")
     check(mapped | recorded == approved, f"loaded plus departures is not the map before the trim: {(mapped | recorded) ^ approved}")
-    check((len(approved), len(recorded), len(approved - derived)) == (331, 225, 246), f"{len(approved)} {len(recorded)} {len(approved - derived)}")
+    check((len(approved), len(recorded), len(approved - derived)) == (331, 240, 246), f"{len(approved)} {len(recorded)} {len(approved - derived)}")
+
+
+def test_the_document_only_state_tables_left_the_load_with_the_selectors_they_had() -> None:
+    """Each of the 15 tables is off the map and in the departure record with its group, collection and member pattern. The state sources that stay are the
+    California and Illinois ones."""
+    mapped = {entry["table"]: entry for entry in bronze.load_table_map(TABLE_MAP)["tables"]}
+    recorded = {entry["table"]: entry for entry in json.loads(LEAVING_RECORD.read_text())["tables"]}
+    expected = {
+        name: {"table": name, "group": "state_sources", "collection": collection, "member_pattern": pattern}
+        for name, (collection, pattern) in DOCUMENT_STATE_TABLES.items()
+    }
+    check(not set(expected) & set(mapped), f"still loaded: {sorted(set(expected) & set(mapped))}")
+    found = {name: recorded.get(name) for name in expected}
+    check(found == expected, f"departure rows differ: {[name for name in expected if found[name] != expected[name]]}")
+    stay = {name for name, entry in mapped.items() if entry["group"] == "state_sources"}
+    check(
+        stay == WORKBOOK_SHEET_TABLES | {"hcai_finance_csv", "hcai_util_pages_csv", "hcai_util_nonresponse_csv", "illinois_report_card_csv"}, f"{sorted(stay)}"
+    )
+
+
+def test_the_next_publish_lets_the_metadata_of_the_document_only_state_tables_go_and_keeps_every_other_table() -> None:
+    """A published generation still holds the 15 tables. The committed map and departure record publish a successor without their rows and with the rows of
+    every mapped table, and the list of tables that a drop removes names none of them."""
+    config = bronze.load_table_map(TABLE_MAP)
+    removed = bronze.load_removed(ROOT / bronze.REMOVED, config)
+    leaving = bronze.load_leaving(LEAVING_RECORD, config, removed)
+    mapped = [entry["table"] for entry in config["tables"]]
+    items = {name: synthetic_metadata_item(name) for name in {*mapped, *DOCUMENT_STATE_TABLES}}
+    before = bronze_metadata.build(sorted(items), list(items.values()), [], [], sorted(items))
+    after = bronze_metadata.build(mapped, [items[name] for name in mapped], [], before, mapped, leaving=leaving)
+    bronze_metadata.validate_successor(before, after, leaving)
+    check(set(DOCUMENT_STATE_TABLES) <= {row["table_name"] for row in before}, "the published generation holds no row of the tables")
+    check({row["table_name"] for row in after} == set(mapped) and not set(DOCUMENT_STATE_TABLES) & set(mapped), "the successor holds other tables than the map")
+    check(not set(DOCUMENT_STATE_TABLES) & set(removed), "a departed table is on the list of tables to drop")
 
 
 def test_the_policy_check_tables_follow_from_the_derivative_policies(real_scope: tuple[dict[str, Any], list[str], float]) -> None:
@@ -365,7 +407,7 @@ def test_only_the_deferred_finance_table_is_a_root_without_an_analytical_reader(
     unread = {entry["table"]: entry["deferred_staging_model"] for entry in report["in_scope"] if not entry["analytical_readers"]}
     check(unread == {"hcai_finance_csv": "stg_hcai_finance_csv"}, f"{unread}")
     check(sum(entry["deferred_staging_model"] is not None for entry in report["in_scope"]) == 1, "another root carries a deferral")
-    check(report["counts"]["collections_leaving"] == 9, f"collections leaving: {report['counts']['collections_leaving']}")
+    check(report["counts"]["collections_leaving"] == 0, f"collections leaving: {report['counts']['collections_leaving']}")
     got = (report["silver_source_declaration"]["analytical_roots"], report.get("data_roots_with_an_analytical_reader"))
     check(got == (74, 73), f"the declared roots and the data roots with an analytical reader: {got}")
 

@@ -1,6 +1,6 @@
 """Evaluate the bronze policy templates with synthetic resources and the project's IAM evaluator.
 
-Four collections have no table left in the bronze table map (``INVENTORY_COLLECTIONS``). The bronze role still lists their versions and reads their capture
+Some collections have no table left in the bronze table map (``INVENTORY_COLLECTIONS``). The bronze role still lists their versions and reads their capture
 manifests, by version and nothing else, because Registry Q4 (owner, Nov 18 2026) requires a maintained searchable inventory of every captured object, which
 ``scripts.lakehouse.source_objects`` fills as that role.
 """
@@ -24,7 +24,21 @@ TWINS = ("bronze_e2e", "bronze_dictionary_e2e", "smoke_check_e2e", "duckdb_view_
 PAYLOADS = "bronze_objects/sha256"
 RECORD_FOLDERS = ("raw/ingestion_units/", "raw/ingestion_stale/")
 # The collections whose tables all left the table map. Registry Q4: the source_objects inventory lists them and reads their manifests, and nothing else of them.
-INVENTORY_COLLECTIONS = ("ahrq/patient_safety_indicators", "cms/chronic_conditions", "hrsa/nursing_workforce", "nsi/retention_and_staffing")
+INVENTORY_COLLECTIONS = (
+    "ahrq/patient_safety_indicators",
+    "california_cdph/infection_prevention",
+    "cms/chronic_conditions",
+    "hrsa/nursing_workforce",
+    "iroquois_healthcare/workforce",
+    "maryland/nurse_support",
+    "massachusetts_chia/healthcare_workforce",
+    "mississippi_hospitals/workforce",
+    "new_york_health/hospital_infections",
+    "nsi/retention_and_staffing",
+    "patientcarelink/nursing_workforce",
+    "texas_dshs/hospital_nurse_staffing",
+    "vermont_health/hospital_reports",
+)
 # Under raw/ the bronze role reads the files of these collections only; of every other mapped collection it reads the manifests.
 RAW_READ_COLLECTIONS = tuple(json.loads((ROOT / "config/lakehouse/raw_read_collections.json").read_text()))
 KEY_PARAMETER = "arn:aws:ssm:us-west-2:111111111111:parameter/healthcare_hai_prediction/pseudonym_key_v1"

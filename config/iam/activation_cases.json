@@ -305,7 +305,7 @@
       "about": "The flags of config/aws/iam_preparation.json at the time of this registry: every preparation and the raw source root on, job endpoints off, the reviewed qualification collection.",
       "extends": "every_flag",
       "set": {
-        "bronze_qualification_collection": "california_cdph/infection_prevention",
+        "bronze_qualification_collection": "onc/promoting_interoperability",
         "data_key_services": ["host_root", "budget_alerts"],
         "job_endpoints_enabled": false
       }

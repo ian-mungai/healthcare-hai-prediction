@@ -312,11 +312,11 @@
     },
     {
       "path": "config/lakehouse/bronze_leaving_scope.json",
-      "sha256": "96af33190ac29a81f63e23fb8c515fb6dcfa14810e3636d1f02ad7ae4bc68d70"
+      "sha256": "112053793495f2a82d4cf189a7dc002d3693bc7ef05b70174e91a08f9dc91818"
     },
     {
       "path": "config/lakehouse/bronze_tables.json",
-      "sha256": "5495751f75f0d5d20e3846269392a12c72c9def8c6d2ee4cc0ca6debd214eb07"
+      "sha256": "d20d75967be8150dd1eae3307b28704f0833455b27ed0236c20080f098347139"
     },
     {
       "path": "config/lakehouse/retired_objects.json",
@@ -324,7 +324,7 @@
     }
   ],
   "kind": "registry_lock",
-  "map_sha256": "c086ae101af53af1335aac402395e9aa0d3d994745171d1f3ddc5796eb82c681",
+  "map_sha256": "e987ad1da9092544a39c09c02bfc6c12b75b71f7400d7532c111787e28af64ae",
   "parents": {
     "source_registry": {
       "path": "config/acquisition/source_registry.json",
@@ -374,7 +374,7 @@
         "table": "illinois_report_card_csv"
       }
     ],
-    "map_sha256": "c086ae101af53af1335aac402395e9aa0d3d994745171d1f3ddc5796eb82c681",
+    "map_sha256": "e987ad1da9092544a39c09c02bfc6c12b75b71f7400d7532c111787e28af64ae",
     "seat_gaps": {
       "census_acs_tables": [
         "PLAN_MODES"
@@ -382,5 +382,5 @@
     }
   },
   "schema_version": 1,
-  "scope_report_sha256": "75e8d46aa9485e34065ccbc94fc6272920eb363dd4f0a53127a0e19029bd9b60"
+  "scope_report_sha256": "848b41f3a51361b19d707ed562b4a987e66dc50ba8eff77b9fa7dd68a8f8e1f8"
 }

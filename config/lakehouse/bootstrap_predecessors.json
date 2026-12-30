@@ -5,17 +5,10 @@
  "queue_sha256": "1c91be6be34fd11f48b3248c32f1631f854e8639133cfd94e47e90d98ae8b71a",
  "specs_sha256": "4340b5228aa458f0d29ea878b02eee6c59d8cb75db2b2951511485a07e3096b2",
  "uncovered_collections": [
-  "california_cdph/infection_prevention",
   "hhs/hospital_capacity",
-  "illinois/hospital_report_card",
-  "iroquois_healthcare/workforce",
-  "mississippi_hospitals/workforce",
-  "new_york_health/hospital_infections",
-  "patientcarelink/nursing_workforce",
-  "texas_dshs/hospital_nurse_staffing",
-  "vermont_health/hospital_reports"
+  "illinois/hospital_report_card"
  ],
- "uncovered_sha256": "03b710d82f396750c1446697d24d83bf21c60d86d9f114f099ff8bcc4acc7775",
+ "uncovered_sha256": "b0854b8b5e8966d6520834b8b468644500817955a1eb0b64b2bef625f661387c",
  "units": [
   {
    "collection": "census/acs",
@@ -448,14 +441,6 @@
    ],
    "source_id": "MMD",
    "unit_sha256": "07511f67d74992f80514f20c98fc0f90c6550b1f9180919fbd280f4896de410f"
-  },
-  {
-   "collection": "maryland/nurse_support",
-   "snapshot_ids": [
-    "MARY__20260924T061149Z__9e44026fcc8d4666ac70bdf2a30dd34c"
-   ],
-   "source_id": "MARY",
-   "unit_sha256": "07793055a9055fac1ef5c416896aaeddc0912c2b0c3214567fd395441d028469"
   },
   {
    "collection": "cms/ipps",
@@ -1512,14 +1497,6 @@
    ],
    "source_id": "BLS",
    "unit_sha256": "17ba638af38fd5053c7c3df665b60ef80c671bd1860f4769469bb7a88b5ef110"
-  },
-  {
-   "collection": "massachusetts_chia/healthcare_workforce",
-   "snapshot_ids": [
-    "CHIA__20260924T061119Z__cc29ec7b6e02484589579d71e9ee739e"
-   ],
-   "source_id": "CHIA",
-   "unit_sha256": "17d05f84612134604362fb9d9c97e9b2518fd50f64e27a7d5e58d88698a4bb31"
   },
   {
    "collection": "cms/occupational_mix",
@@ -8762,14 +8739,6 @@
    "unit_sha256": "8e5cf7b322cc611186a3f16c95eff1f8240aa749082b52bab70f5708305e8c00"
   },
   {
-   "collection": "maryland/nurse_support",
-   "snapshot_ids": [
-    "MARY__20260924T172945Z__24d8bd42f9a440ea98299392a50ad578"
-   ],
-   "source_id": "MARY",
-   "unit_sha256": "8e6e0255a33ec5fe11d91dba46ef9783d4966dad644359e8e49226135868c3c0"
-  },
-  {
    "collection": "cms/hospital_ownership",
    "snapshot_ids": [
     "CMS_OWNERS_ORG__20260929T153755Z__7fbb30ce77bba0581d1f78b76b700d23"
@@ -15882,6 +15851,6 @@
    "unit_sha256": "fffafc447e7d70c7f8333061ab7ff49f34a3e5ba9e0c8f14a00a53981527e04b"
   }
  ],
- "units_sha256": "f9a488d419da07bacee9f2413f91d9498dedb271008ad124d8b645ab98058329",
+ "units_sha256": "305a659cd40e75c703fe612381f7ec525c5d7131b1557904e33677058c94c8f7",
  "version": 1
 }
