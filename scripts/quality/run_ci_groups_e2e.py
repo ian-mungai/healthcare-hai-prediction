@@ -1656,8 +1656,13 @@ def layer_cases(work: Path) -> list[dict[str, Any]]:
         ),
         path_case(
             "layer_gold_only_change_selects_gold_and_features",
-            "scripts/lakehouse/gold_publish.py",
+            "scripts/lakehouse/gold_export.py",
             ["python_lint", *LAYERS[2:], "orchestration_checks", "repository_code_checks"],
+        ),
+        path_case(
+            "layer_gold_publish_read_by_the_column_classification_selects_silver_gold_and_features",
+            "scripts/lakehouse/gold_publish.py",
+            ["python_lint", *silver_downstream, "orchestration_checks", "repository_code_checks"],
         ),
         path_case(
             "layer_shared_change_selects_every_layer",
@@ -1689,11 +1694,20 @@ def layer_cases(work: Path) -> list[dict[str, Any]]:
             "config/lakehouse/identity_classification.csv",
             [*LAYERS, "configuration_checks"],
         ),
-        path_case("layer_gold_seed_selects_gold_and_features", "dbt/seeds/gold/identity_splits.csv", [*LAYERS[2:], "orchestration_checks", "sql_style"]),
         path_case(
-            "layer_county_change_seed_selects_gold_and_features",
+            "layer_gold_seed_read_by_the_column_classification_selects_silver_gold_and_features",
+            "dbt/seeds/gold/identity_splits.csv",
+            [*silver_downstream, "orchestration_checks", "sql_style"],
+        ),
+        path_case(
+            "layer_county_change_seed_read_by_the_column_classification_selects_silver_gold_and_features",
             "dbt/seeds/census_county_change_events.csv",
-            [*LAYERS[2:], "orchestration_checks", "sql_style"],
+            [*silver_downstream, "orchestration_checks", "sql_style"],
+        ),
+        path_case(
+            "layer_feature_test_compiled_by_the_column_classification_selects_silver_gold_and_features",
+            "dbt/tests/features/new_probe.sql",
+            [*silver_downstream, "orchestration_checks", "sql_style"],
         ),
         path_case(
             "layer_county_change_pin_selects_gold_and_features", "config/acquisition/census_county_change_golden.json", [*LAYERS[2:], "configuration_checks"]
@@ -1713,9 +1727,9 @@ def layer_cases(work: Path) -> list[dict[str, Any]]:
         ),
         path_case("layer_training_targets_config_selects_gold_and_features", "config/training/targets.json", [*LAYERS[2:], "configuration_checks"]),
         path_case(
-            "layer_training_targets_bridge_selects_gold_and_features",
+            "layer_training_targets_bridge_selects_silver_gold_and_features",
             "dbt/seeds/gold/hai_outcome_measures_bridge.csv",
-            [*LAYERS[2:], "orchestration_checks", "sql_style"],
+            [*silver_downstream, "orchestration_checks", "sql_style"],
         ),
         path_case("layer_county_label_seed_selects_every_layer", "dbt/seeds/alaska_county_code_labels.csv", [*LAYERS, "orchestration_checks", "sql_style"]),
         path_case("layer_gold_macro_read_by_bronze_selects_every_layer", "dbt/macros/gold_facts.sql", [*LAYERS, "orchestration_checks", "sql_style"]),
@@ -1758,9 +1772,9 @@ def layer_cases(work: Path) -> list[dict[str, Any]]:
             [*silver_downstream, "orchestration_checks", "sql_style"],
         ),
         path_case(
-            "layer_feature_recipe_seed_selects_gold_and_features",
+            "layer_feature_recipe_seed_selects_silver_gold_and_features",
             "dbt/seeds/features/mup_measures_recipe.csv",
-            [*LAYERS[2:], "orchestration_checks", "sql_style"],
+            [*silver_downstream, "orchestration_checks", "sql_style"],
         ),
         path_case("layer_silver_columns_read_by_bronze_select_every_layer", "data_contracts/lakehouse/silver_columns.json", [*LAYERS, "orchestration_checks"]),
         path_case(

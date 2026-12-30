@@ -165,6 +165,8 @@ def engine_cases() -> dict[str, bool]:
     out["engine_an_alias_that_could_also_be_an_input_column_makes_the_table_any"] = isinstance(found["t1"], str) and "int_a" in found["t1"]
     found = needs({**base, "int_a": sql("with q as (select * exclude(hidden) from @t1) select a from q")})
     out["engine_a_star_exclusion_reads_the_excluded_column"] = names_of(found, "t1") >= {"a", "hidden"}
+    found = needs({**base, "int_a": sql("with q as (select * replace (b as a) from @t1) select a from q")})
+    out["engine_a_star_replacement_reads_the_replaced_column_and_its_input"] = names_of(found, "t1") >= {"a", "b"}
     found = needs({**base, "int_a": sql("select q.renamed from (select * from @t1) q(renamed)")})
     out["engine_a_positional_column_alias_never_invents_a_bronze_column"] = "renamed" not in names_of(found, "t1") and isinstance(found["t1"], str)
     found = needs({**base, "int_a": sql("select a as x, x + 1 as y from @t1")})

@@ -14,6 +14,9 @@ lakehouse_silver() {
   # compiled models, so it is checked here, in the group that every model, macro, seed, test and project-file change selects (a staging-only or intermediate-only
   # change selects this group but not lakehouse_bronze): it fails on a drift, on a staged table with no declaration and on a gold model that reads staging.
   timed "lakehouse_silver: bronze consumer columns" "$python_bin" -m scripts.lakehouse.bronze_consumer_columns
+  # The column classification map lists each person-treated source column, its dbt readers and its published carriers, and forbids pseudonym outputs in any publish contract.
+  timed "lakehouse_silver: column classification" "$python_bin" -m scripts.lakehouse.column_classification
+  timed "lakehouse_silver: column classification E2E" "$python_bin" -m scripts.lakehouse.run_column_classification_e2e
   # The bounded dbt profiles against a real spill and a second cursor, with the pinned adapter from .tools/sqlfluff (DuckDB and dbt are not in .venv).
   timed "lakehouse_silver: DuckDB spill cases" "$repo_root/.tools/sqlfluff/bin/python" -m scripts.lakehouse.run_duckdb_spill_cases
   # A real silver layer build, with the selection that the build step passes, must keep its build marker: validation reads it first.

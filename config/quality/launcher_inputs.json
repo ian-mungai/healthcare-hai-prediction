@@ -624,6 +624,7 @@
     "config/lakehouse/bronze_leaving_scope.json",
     "config/lakehouse/bronze_silver_readers.json",
     "config/lakehouse/bronze_tables.json",
+    "config/lakehouse/column_classification.json",
     "config/lakehouse/dbt_package_archive.json",
     "config/lakehouse/description_sources.json",
     "config/lakehouse/glossary.json",

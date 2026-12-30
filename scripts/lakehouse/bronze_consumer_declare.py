@@ -75,7 +75,7 @@ DYNAMIC_READERS = (
 )
 
 
-def compile_project(project: Path, target: Path) -> Path:
+def compile_project(project: Path, target: Path, select: str | None = None) -> Path:
     """Compile the dbt project with the lint target and return the folder of the compiled models."""
     from scripts.process import run_command
 
@@ -88,7 +88,18 @@ def compile_project(project: Path, target: Path) -> Path:
         "JOB_THREADS": "1",
         **packages,
     }
-    arguments = ["compile", "--target", "lint", "--project-dir", str(project), "--profiles-dir", str(project), "--target-path", str(target)]
+    arguments = [
+        "compile",
+        "--target",
+        "lint",
+        *(["--select", select] if select else []),
+        "--project-dir",
+        str(project),
+        "--profiles-dir",
+        str(project),
+        "--target-path",
+        str(target),
+    ]
     result = run_command(str(DBT), arguments, env=environment, timeout=COMPILE_SECONDS)
     if result.returncode != 0:
         tail = result.stdout.strip().splitlines()[-1:] or result.stderr.strip()[-300:]
@@ -115,7 +126,7 @@ def deferred_tables(project: Mapping[str, Any]) -> dict[str, str]:
 
 
 def dynamic_reads(root: Path) -> dict[str, dict[str, set[str]]]:
-    """The reads that the lint compile cannot see: table to column to models, from the seeds of ``DYNAMIC_READERS``."""
+    """The reads that the lint compile cannot see: table to column, as the seed spells it, to models, from the seeds of ``DYNAMIC_READERS``."""
     found: dict[str, dict[str, set[str]]] = {}
     for reader in DYNAMIC_READERS:
         with (root / reader.seed).open(newline="") as handle:
@@ -123,7 +134,7 @@ def dynamic_reads(root: Path) -> dict[str, dict[str, set[str]]]:
                 if any(row[key] != value for key, value in reader.filter.items()):
                     continue
                 table = found.setdefault(row[reader.table_column], {})
-                table.setdefault(row[reader.name_column].lower(), set()).add(reader.model)
+                table.setdefault(row[reader.name_column], set()).add(reader.model)
                 for name in reader.always:
                     table.setdefault(name, set()).add(reader.model)
     return found
@@ -180,7 +191,8 @@ def derive(compiled: Path, root: Path = ROOT, parser: lineage.Parser = lineage.p
         entry = entries.get(table)
         if entry is None or "any" in entry:
             continue
-        for name, readers in added.items():
+        for spelled, readers in added.items():
+            name = spelled.lower()
             entry["columns"][name] = sorted({*entry["columns"].get(name, []), *readers})
         entry["columns"] = dict(sorted(entry["columns"].items()))
     for table, note in deferred_tables(read_project(root)).items():

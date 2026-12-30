@@ -1,0 +1,433 @@
+{
+ "version": 1,
+ "basis": "Source columns that name or identify a person and bronze pseudonym outputs, derived from config/lakehouse/person_policies.json, config/lakehouse/bronze_consumer_columns.json, the compiled dbt models and the publish contracts in data_contracts/lakehouse/. Regenerate with `.venv/bin/python -m scripts.lakehouse.column_classification --write`. DuckDB gives the output names of each model and the columns that its plan scans, over empty tables. Limits: a column is followed by its name, so a model that gives the value another name is listed as a reader and the new column is not followed further. A reader with an output of the same name counts as a carrier. A model that copies a bronze table with select * is listed only for the columns that a model, the dbt source YAML or a fixed layout names. A published table that no dbt model builds is listed only for the columns that its publish contract names. Columns that a model chooses when it runs are not seen, except the reads that scripts/lakehouse/bronze_consumer_declare.py declares.",
+ "tables": {
+  "cms_hospital_owners": {
+   "columns": {
+    "address_line_1_owner": {
+     "kind": "source_column",
+     "source_column": "ADDRESS LINE 1 - OWNER",
+     "treatment": "blank_when",
+     "condition": "TYPE - OWNER = I",
+     "models": [],
+     "published_columns": []
+    },
+    "address_line_2_owner": {
+     "kind": "source_column",
+     "source_column": "ADDRESS LINE 2 - OWNER",
+     "treatment": "blank_when",
+     "condition": "TYPE - OWNER = I",
+     "models": [],
+     "published_columns": []
+    },
+    "associate_id_owner": {
+     "kind": "source_column",
+     "source_column": "ASSOCIATE ID - OWNER",
+     "treatment": "blank_when",
+     "condition": "TYPE - OWNER = I",
+     "models": [
+      "dim_hospital_owner_history",
+      "fct_hospital_owner_release",
+      "int_hospital_owner_periods",
+      "int_hospital_owner_rows",
+      "int_hospital_ownership_history",
+      "int_spine_operations_measures",
+      "stg_cms_hospital_owners"
+     ],
+     "published_columns": [
+      {
+       "layer": "features",
+       "model": "int_hospital_ownership_history",
+       "column": "associate_id_owner",
+       "classification": "Public"
+      },
+      {
+       "layer": "gold",
+       "model": "dim_hospital_owner_history",
+       "column": "associate_id_owner",
+       "classification": "Public"
+      },
+      {
+       "layer": "gold",
+       "model": "fct_hospital_owner_release",
+       "column": "associate_id_owner",
+       "classification": "Public"
+      },
+      {
+       "layer": "silver",
+       "model": "int_hospital_owner_periods",
+       "column": "associate_id_owner",
+       "classification": "Public"
+      },
+      {
+       "layer": "silver",
+       "model": "int_hospital_owner_rows",
+       "column": "associate_id_owner",
+       "classification": "Public"
+      },
+      {
+       "layer": "silver",
+       "model": "stg_cms_hospital_owners",
+       "column": "associate_id_owner",
+       "classification": "Public"
+      }
+     ]
+    },
+    "city_owner": {
+     "kind": "source_column",
+     "source_column": "CITY - OWNER",
+     "treatment": "blank_when",
+     "condition": "TYPE - OWNER = I",
+     "models": [],
+     "published_columns": []
+    },
+    "doing_business_as_name_owner": {
+     "kind": "source_column",
+     "source_column": "DOING BUSINESS AS NAME - OWNER",
+     "treatment": "scrub_names",
+     "models": [
+      "fct_hospital_owner_release",
+      "int_hospital_owner_rows",
+      "stg_cms_hospital_owners"
+     ],
+     "published_columns": [
+      {
+       "layer": "gold",
+       "model": "fct_hospital_owner_release",
+       "column": "doing_business_as_name_owner",
+       "classification": "Public"
+      },
+      {
+       "layer": "silver",
+       "model": "int_hospital_owner_rows",
+       "column": "doing_business_as_name_owner",
+       "classification": "Public"
+      },
+      {
+       "layer": "silver",
+       "model": "stg_cms_hospital_owners",
+       "column": "doing_business_as_name_owner",
+       "classification": "Public"
+      }
+     ]
+    },
+    "first_name_owner": {
+     "kind": "source_column",
+     "source_column": "FIRST NAME - OWNER",
+     "treatment": "drop",
+     "models": [],
+     "published_columns": []
+    },
+    "last_name_owner": {
+     "kind": "source_column",
+     "source_column": "LAST NAME - OWNER",
+     "treatment": "drop",
+     "models": [],
+     "published_columns": []
+    },
+    "middle_name_owner": {
+     "kind": "source_column",
+     "source_column": "MIDDLE NAME - OWNER",
+     "treatment": "drop",
+     "models": [],
+     "published_columns": []
+    },
+    "organization_name": {
+     "kind": "source_column",
+     "source_column": "ORGANIZATION NAME",
+     "treatment": "scrub_names",
+     "models": [
+      "fct_hospital_owner_release",
+      "int_hospital_owner_rows",
+      "stg_cms_hospital_owners"
+     ],
+     "published_columns": [
+      {
+       "layer": "gold",
+       "model": "fct_hospital_owner_release",
+       "column": "organization_name",
+       "classification": "Public"
+      },
+      {
+       "layer": "silver",
+       "model": "int_hospital_owner_rows",
+       "column": "organization_name",
+       "classification": "Public"
+      },
+      {
+       "layer": "silver",
+       "model": "stg_cms_hospital_owners",
+       "column": "organization_name",
+       "classification": "Public"
+      }
+     ]
+    },
+    "organization_name_owner": {
+     "kind": "source_column",
+     "source_column": "ORGANIZATION NAME - OWNER",
+     "treatment": "scrub_names",
+     "models": [
+      "fct_hospital_owner_release",
+      "int_hospital_owner_rows",
+      "int_hospital_ownership_history",
+      "stg_cms_hospital_owners"
+     ],
+     "published_columns": [
+      {
+       "layer": "features",
+       "model": "int_hospital_ownership_history",
+       "column": "organization_name_owner",
+       "classification": "Public"
+      },
+      {
+       "layer": "gold",
+       "model": "fct_hospital_owner_release",
+       "column": "organization_name_owner",
+       "classification": "Public"
+      },
+      {
+       "layer": "silver",
+       "model": "int_hospital_owner_rows",
+       "column": "organization_name_owner",
+       "classification": "Public"
+      },
+      {
+       "layer": "silver",
+       "model": "stg_cms_hospital_owners",
+       "column": "organization_name_owner",
+       "classification": "Public"
+      }
+     ]
+    },
+    "other_type_text_owner": {
+     "kind": "source_column",
+     "source_column": "OTHER TYPE TEXT - OWNER",
+     "treatment": "scrub_names",
+     "models": [
+      "fct_hospital_owner_release",
+      "int_hospital_owner_rows",
+      "stg_cms_hospital_owners"
+     ],
+     "published_columns": [
+      {
+       "layer": "gold",
+       "model": "fct_hospital_owner_release",
+       "column": "other_type_text_owner",
+       "classification": "Public"
+      },
+      {
+       "layer": "silver",
+       "model": "int_hospital_owner_rows",
+       "column": "other_type_text_owner",
+       "classification": "Public"
+      },
+      {
+       "layer": "silver",
+       "model": "stg_cms_hospital_owners",
+       "column": "other_type_text_owner",
+       "classification": "Public"
+      }
+     ]
+    },
+    "owner_name_match_pseudonym": {
+     "kind": "pseudonym",
+     "treatment": "pseudonym_name",
+     "namespace": "person_name",
+     "derived_from": [
+      "first_name_owner",
+      "last_name_owner",
+      "middle_name_owner"
+     ],
+     "condition": "TYPE - OWNER = I",
+     "models": [],
+     "published_columns": []
+    },
+    "owner_person_pseudonym": {
+     "kind": "pseudonym",
+     "treatment": "pseudonym_id",
+     "namespace": "cms_associate_id",
+     "derived_from": [
+      "associate_id_owner"
+     ],
+     "condition": "TYPE - OWNER = I",
+     "models": [],
+     "published_columns": []
+    },
+    "title_owner": {
+     "kind": "source_column",
+     "source_column": "TITLE - OWNER",
+     "treatment": "drop",
+     "models": [],
+     "published_columns": []
+    },
+    "zip_code_owner": {
+     "kind": "source_column",
+     "source_column": "ZIP CODE - OWNER",
+     "treatment": "blank_when",
+     "condition": "TYPE - OWNER = I",
+     "models": [],
+     "published_columns": []
+    }
+   }
+  },
+  "hcai_util_workbook_sheet_rows": {
+   "columns": {
+    "fac_admin_name": {
+     "kind": "source_column",
+     "source_column": "FAC_ADMIN_NAME",
+     "treatment": "pseudonym_in_cell",
+     "namespace": "hcai_person_name",
+     "models": [],
+     "published_columns": []
+    },
+    "fac_par_corp_bus_addr": {
+     "kind": "source_column",
+     "source_column": "FAC_PAR_CORP_BUS_ADDR",
+     "treatment": "blank",
+     "models": [],
+     "published_columns": []
+    },
+    "fac_par_corp_city": {
+     "kind": "source_column",
+     "source_column": "FAC_PAR_CORP_CITY",
+     "treatment": "blank_when",
+     "condition": "LICEE_TOC = Investor - Individual",
+     "models": [],
+     "published_columns": []
+    },
+    "fac_par_corp_name": {
+     "kind": "source_column",
+     "source_column": "FAC_PAR_CORP_NAME",
+     "treatment": "pseudonym_in_cell_when",
+     "condition": "LICEE_TOC = Investor - Individual",
+     "namespace": "hcai_person_name",
+     "models": [],
+     "published_columns": []
+    },
+    "fac_par_corp_zip": {
+     "kind": "source_column",
+     "source_column": "FAC_PAR_CORP_ZIP",
+     "treatment": "blank_when",
+     "condition": "LICEE_TOC = Investor - Individual",
+     "models": [],
+     "published_columns": []
+    },
+    "fac_phone": {
+     "kind": "source_column",
+     "source_column": "FAC_PHONE",
+     "treatment": "blank",
+     "models": [],
+     "published_columns": []
+    },
+    "fac_str_addr": {
+     "kind": "source_column",
+     "source_column": "FAC_STR_ADDR",
+     "treatment": "blank",
+     "models": [],
+     "published_columns": []
+    },
+    "rept_prep_name": {
+     "kind": "source_column",
+     "source_column": "REPT_PREP_NAME",
+     "treatment": "pseudonym_in_cell",
+     "namespace": "hcai_person_name",
+     "models": [],
+     "published_columns": []
+    },
+    "rev_rept_prep_name": {
+     "kind": "source_column",
+     "source_column": "REV_REPT_PREP_NAME",
+     "treatment": "pseudonym_in_cell",
+     "namespace": "hcai_person_name",
+     "models": [],
+     "published_columns": []
+    }
+   }
+  },
+  "onc_pi_attestations_csv": {
+   "columns": {
+    "npi": {
+     "kind": "source_column",
+     "source_column": "NPI",
+     "treatment": "blank_when",
+     "condition": "Provider_Type = EP",
+     "models": [
+      "fct_onc_attestation",
+      "int_onc_attestation_rows",
+      "stg_onc_pi_attestations_csv"
+     ],
+     "published_columns": [
+      {
+       "layer": "gold",
+       "model": "fct_onc_attestation",
+       "column": "npi",
+       "classification": "Public"
+      },
+      {
+       "layer": "silver",
+       "model": "int_onc_attestation_rows",
+       "column": "npi",
+       "classification": "Public"
+      },
+      {
+       "layer": "silver",
+       "model": "stg_onc_pi_attestations_csv",
+       "column": "npi",
+       "classification": "Public"
+      }
+     ]
+    },
+    "provider_pseudonym": {
+     "kind": "pseudonym",
+     "treatment": "pseudonym_id",
+     "namespace": "onc_npi",
+     "derived_from": [
+      "npi"
+     ],
+     "condition": "Provider_Type = EP",
+     "models": [],
+     "published_columns": []
+    },
+    "specialty": {
+     "kind": "source_column",
+     "source_column": "Specialty",
+     "treatment": "drop",
+     "models": [],
+     "published_columns": []
+    },
+    "zip": {
+     "kind": "source_column",
+     "source_column": "ZIP",
+     "treatment": "blank_when",
+     "condition": "Provider_Type = EP",
+     "models": [
+      "dim_zip",
+      "fct_onc_attestation",
+      "int_onc_attestation_rows",
+      "stg_onc_pi_attestations_csv"
+     ],
+     "published_columns": [
+      {
+       "layer": "gold",
+       "model": "fct_onc_attestation",
+       "column": "zip",
+       "classification": "Public"
+      },
+      {
+       "layer": "silver",
+       "model": "int_onc_attestation_rows",
+       "column": "zip",
+       "classification": "Public"
+      },
+      {
+       "layer": "silver",
+       "model": "stg_onc_pi_attestations_csv",
+       "column": "zip",
+       "classification": "Public"
+      }
+     ]
+    }
+   }
+  }
+ }
+}
