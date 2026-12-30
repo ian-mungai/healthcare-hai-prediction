@@ -4,7 +4,6 @@
     "ruff": "tool: formatter and linter run by pre-commit",
     "mypy": "tool: type checker run by pre-commit",
     "pre-commit": "tool: hook runner",
-    "checkov": "tool: Terraform policy scan",
     "types-jsonschema": "tool: type stubs for MyPy",
     "types-defusedxml": "tool: type stubs for MyPy (defusedxml)",
     "boto3-stubs": "tool: type stubs for MyPy (boto3, matches boto3)",
@@ -15,10 +14,9 @@
     "vulture": "tool: unused-code check",
     "deptry": "tool: unused-dependencies check",
     "yamllint": "tool: YAML source checks through scripts/quality/lint_sources.py",
+    "virtualenv": "transitive: a package of pre-commit, held at a release with every fix of the virtualenv advisories (pyproject.toml host group)",
     "distlib": "transitive: held on Linux at its pre-Airflow-3.4.0 version so the resolver does not give the host the image's newer one (pyproject.toml host group)",
-    "filelock": "transitive: held on Linux at filelock 4.3.3, a release that fixes the filelock advisories, so the resolver keeps neither filelock 3.32.6 nor the older virtualenv that needs it (pyproject.toml host group)",
-    "markdown": "transitive: held on Linux at its pre-Airflow-3.4.0 version so the resolver does not give the host the image's newer one (pyproject.toml host group)",
-    "python-discovery": "transitive: held on Linux at its pre-Airflow-3.4.0 version so the resolver does not give the host the image's newer one (pyproject.toml host group)"
+    "filelock": "transitive: held on Linux at filelock 4.3.3, a release that fixes the filelock advisories, so the resolver keeps neither filelock 3.32.6 nor the older virtualenv that needs it (pyproject.toml host group)"
   },
   "direct_groups": [
     "host"
@@ -168,6 +166,13 @@
         "scripts/streamlit_app/app.py",
         "scripts/streamlit_app/app_cases.py"
       ]
+    },
+    "checkov": {
+      "reason": "A tool environment (.tools/checkov) with no project code: the pinned Checkov that scripts/quality/static_checks.py runs.",
+      "groups": [
+        "checkov"
+      ],
+      "code": []
     },
     "sqlfluff": {
       "reason": "A tool environment (.tools/sqlfluff) with no project code.",

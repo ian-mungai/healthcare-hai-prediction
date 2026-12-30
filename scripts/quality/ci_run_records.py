@@ -83,8 +83,8 @@ ALWAYS_RUN = re.compile(r"hook_(?:privacy|documentation|code|orphans|lock)|combi
 # Ignored paths that hold outputs, caches or an input that another part reads. Every other ignored path counts as an input.
 OUTPUT_NAMES = {"__pycache__", ".DS_Store", ".grimp_cache", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".terraform", "htmlcov"}
 OUTPUT_PATHS = {".agent_handoff", ".pre_commit_cache", ".tools", ".venv", ".venvs", ".worktrees", "data", "dbt/logs", "dbt/target", "logs", "plans"}
-# The orchestration checks write this ignored file from uv.lock, a tracked file, each time before they read it.
-OUTPUT_PATHS |= set(lock_env.PIN_FILES.values())
+# The orchestration checks write these ignored files from uv.lock, a tracked file, each time before they read them.
+OUTPUT_PATHS |= {*lock_env.PIN_FILES.values(), *lock_env.UPGRADE_FILES.values()}
 # The ignored input below data/: the archive of the dbt packages. The package sets beside it are no input: a dbt command writes a missing set from the archive,
 # and each use compares the whole set with the archive and refuses another one (scripts/lakehouse/dbt_package_archive.py).
 DATA_INPUTS = ("data/analytics/dbt/package_archive",)

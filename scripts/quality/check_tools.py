@@ -11,7 +11,7 @@ It checks six things and names each problem with its fix:
    executables the hooks start from ``.tools``, the receipt of each release binary names the pinned version, and the yamllint that the lint command runs
    (``lint_sources.yamllint_environment``, probed even when ``.tools/bin/yamllint`` exists) reports the pinned version (an executable that only runs is
    not enough).
-3. The requirements copy that the installer of each tool that installs from ``uv.lock`` (SQLFluff, DVC, import-linter and check-jsonschema) saved in
+3. The requirements copy that the installer of each tool that installs from ``uv.lock`` (SQLFluff, DVC, import-linter, check-jsonschema and Checkov) saved in
    ``.tools/<tool>`` equals the export of the tool's group of the lock now (``.tools/<tool>/requirements.txt``; DVC also saves ``build_requirements.txt``). The
    check compares those saved files with a fresh ``uv`` export. It does not inspect the installed packages. A copy that differs, is missing or cannot be read,
    a lock that cannot be read and a uv command of the export that does not finish within its own timeout are each named with the command

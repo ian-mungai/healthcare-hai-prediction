@@ -97,7 +97,7 @@ import sys
 from packaging.requirements import Requirement
 for line in open(sys.argv[1], encoding="utf-8"):
     if line[:1].isalnum():
-        pin = Requirement(line.split("\\")[0])
+        pin = Requirement(line.split("\\")[0].strip())
         if pin.marker is None or pin.marker.evaluate():
             sys.stdout.write(f"{pin.name} {str(pin.specifier)[2:]}\n")
 ' "$argument" | while read -r name version; do

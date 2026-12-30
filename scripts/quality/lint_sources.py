@@ -121,7 +121,7 @@ def native(name: str) -> str:
     pinned = json.loads((ROOT / "config/quality_tools.json").read_text())["tools"][name]["version"]
     flag = "-version" if name == "actionlint" else "--version"
     version = run_command(str(program), [flag], cwd=ROOT, timeout=30)
-    if version.returncode or not re.search(rf"(?<![\d.]){re.escape(pinned)}(?![\d.])", version.stdout + version.stderr):
+    if version.returncode or not re.search(rf"(?<![\d.]){re.escape(pinned)}(?![\w.+-])", version.stdout + version.stderr):
         raise ValueError(f"config/quality_tools.json:1: {name} must be version {pinned}. Run scripts/quality/install_tools.py.")
     return str(program)
 

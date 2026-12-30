@@ -330,6 +330,12 @@
       "group": "check_jsonschema",
       "executable": ".tools/check-jsonschema/bin/check-jsonschema"
     },
+    "checkov": {
+      "version": "3.3.19",
+      "installer": "scripts/quality/install_lint_tools.py",
+      "group": "checkov",
+      "executable": ".tools/checkov/bin/checkov"
+    },
     "uv": {
       "version": "0.13.7",
       "checksum_source": "https://github.com/astral-sh/uv/releases/download/0.13.7/sha256.sum",

@@ -10,9 +10,10 @@ Run from the repository root:
 hashes of every release file. The lock is universal: it names no platform, so a clone resolves on every operating system. The groups never install
 together, so the lock holds one independent resolution per group. ``export`` writes ``requirements.txt`` (and ``build_requirements.txt`` for a group
 that names build tools) through the pinned ``uv`` of ``config/quality_tools.json``; pip installs each file with ``--require-hashes``.
-``images`` writes the requirement files the Dockerfiles copy into each image from the group of that image, and the Airflow pin list the in-image
-check mounts; they are Git-ignored generated inputs, so run it before every image build (``--check`` fails when a file is missing or differs from the
-lock). ``check`` fails when the lock is stale, when a host group does not resolve on a platform of ``PLATFORMS``, when a group other than the named
+``images`` writes the requirement files the Dockerfiles copy into each image from the group of that image, the Airflow pin list the in-image
+check mounts and the hashed pins of the packages that the Airflow image upgrades; they are Git-ignored generated inputs, so run
+it before every image build (``--check`` fails when a file is missing or differs from the lock).
+``check`` fails when the lock is stale, when a host group does not resolve on a platform of ``PLATFORMS``, when a group other than the named
 exceptions needs a source build, or when the model API group and the training group disagree on a model library.
 """
 
@@ -36,7 +37,9 @@ BUILD_PACKAGES = {
 SOURCE_ONLY = {
     "dvc": ("antlr4-python3-runtime",)
 }  # The one accepted exception to wheels only: hydra-core pins this package, which is published as a source archive.
-UNINSTALLED_GROUPS = ("orchestration",)  # Pins only: the official Airflow image installs nothing, so its packages are never installed from this lock.
+UNINSTALLED_GROUPS = (
+    "orchestration",
+)  # Pins only: the packages come with the official Airflow image, and only the recorded upgrades (UPGRADE_FILES) are installed from this lock.
 SHARED_MODEL_LIBRARIES = ("numpy", "pandas", "scipy", "scikit-learn", "statsmodels", "xgboost", "skops")  # A model saved by one release must load in the other.
 SHARED_PAIR = ("training", "model_api")
 IMAGE_FILES = {  # Group to the build-context files its Dockerfile copies (Git-ignored: generated from the lock before each image build).
@@ -54,6 +57,9 @@ IMAGE_FILES = {  # Group to the build-context files its Dockerfile copies (Git-i
 PIN_FILES = {
     "orchestration": "services/orchestration/constraints-3.13.txt"
 }  # Group to its generated list of name==version pins (no hashes), which the in-image check mounts.
+UPGRADE_FILES = {
+    "orchestration": "services/orchestration/upgrades.txt"
+}  # Group to the hashed pins of the packages that its Dockerfile installs over the base image's own (airflow.upgrades of the platform file).
 PLATFORM_FILE = "config/orchestration/platform.json"
 IMAGE_ONLY = (set(IMAGE_FILES) | set(PIN_FILES)) - {"dvc"}  # The other groups are installed on the host; DVC is in the training image and on the host.
 PLATFORMS = {  # Platform to the target name of uv: the supported hosts, and Windows (supported through WSL 2 only) as the proof that the lock holds no limit.
@@ -83,7 +89,7 @@ def verify_uv(root: Path = ROOT) -> str:
     if not (root / UV).is_file():
         raise LockError(f"config/quality_tools.json:1: uv {pinned} is not installed at {root / UV}. Run scripts/quality/install_tools.py --tool uv.")
     version = run_command(UV, ["--version"], cwd=root, timeout=30)
-    if version.returncode or not re.search(rf"(?<![\d.]){re.escape(pinned)}(?![\d.])", version.stdout + version.stderr):
+    if version.returncode or not re.search(rf"(?<![\d.]){re.escape(pinned)}(?![\w.+-])", version.stdout + version.stderr):
         raise LockError(f"config/quality_tools.json:1: uv must be version {pinned}, found {(version.stdout + version.stderr).strip()[:80]!r}.")
     return str(root / UV)
 
@@ -151,20 +157,37 @@ def pin_text(group: str, root: Path = ROOT) -> str:
     return "".join(f"{name}=={next(iter(found))}\n" for name, found in sorted(pinned.items()) if name not in release)
 
 
+def upgrade_text(group: str, root: Path = ROOT) -> str:
+    """The hashed pins of the recorded upgrades. The group must pin each recorded package at the recorded version."""
+    recorded = json.loads((root / PLATFORM_FILE).read_text(encoding="utf-8"))["airflow"]["upgrades"]
+    exported = export(group, root)
+    pinned, text = versions(exported), dict(blocks(exported))
+    for name, version in sorted(recorded.items()):
+        if pinned.get(name) != {version}:
+            found = ", ".join(sorted(pinned.get(name, ()))) or "no version"
+            raise LockError(f"{PLATFORM_FILE}:1: airflow.upgrades records {name} {version}, but group {group} of uv.lock pins {found}")
+    return "".join(text[name] for name in sorted(recorded))
+
+
+def pin_files(root: Path = ROOT) -> dict[str, str]:
+    """Repository path to expected text of the pin lists and the upgrade files."""
+    expected = {path: pin_text(group, root) for group, path in PIN_FILES.items()}
+    return expected | {path: upgrade_text(group, root) for group, path in UPGRADE_FILES.items()}
+
+
 def image_files(root: Path = ROOT) -> dict[str, str]:
-    """Repository path to expected text of every generated file: the image requirement files and the pin lists."""
+    """Repository path to expected text of every generated file: the image requirement files, the pin lists and the upgrade files."""
     expected = {}
     for group, files in IMAGE_FILES.items():
         exported = export_files(group, root)
         expected.update({path: exported[name] for name, path in files.items()})
-    expected.update({path: pin_text(group, root) for group, path in PIN_FILES.items()})
-    return expected
+    return expected | pin_files(root)
 
 
-def write_images(root: Path = ROOT) -> list[str]:
-    """Write every image requirement file; a file whose bytes already match is left untouched. Return the paths written."""
+def write_expected(expected: dict[str, str], root: Path) -> list[str]:
+    """Write each file; a file whose bytes already match is left untouched. Return the paths written."""
     written = []
-    for path, text in image_files(root).items():
+    for path, text in expected.items():
         target = root / path
         if not target.exists() or target.read_text(encoding="utf-8") != text:
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -173,15 +196,14 @@ def write_images(root: Path = ROOT) -> list[str]:
     return written
 
 
+def write_images(root: Path = ROOT) -> list[str]:
+    """Write every image requirement file, pin list and upgrade file. Return the paths written."""
+    return write_expected(image_files(root), root)
+
+
 def write_pins(root: Path = ROOT) -> list[str]:
-    """Write only the pin lists (the offline orchestration checks need them); a file whose bytes already match is left untouched."""
-    written = []
-    for group, path in PIN_FILES.items():
-        text, target = pin_text(group, root), root / path
-        if not target.exists() or target.read_text(encoding="utf-8") != text:
-            target.write_text(text, encoding="utf-8")
-            written.append(path)
-    return written
+    """Write only the pin lists and the upgrade files, which the offline orchestration checks need. Return the paths written."""
+    return write_expected(pin_files(root), root)
 
 
 def image_problems(root: Path = ROOT) -> list[str]:

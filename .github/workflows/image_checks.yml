@@ -159,7 +159,9 @@ jobs:
           printf '%s' "$token" | docker login dhi.io --username "$DHI_USERNAME" --password-stdin > /dev/null
 
       - name: Build the thin Airflow image
-        run: docker build --tag hai-airflow:3.4.1-python3.13 --build-context hai=services/hai services/orchestration
+        run: |
+          .venv/bin/python -m scripts.quality.lock_env images
+          docker build --tag hai-airflow:3.4.1-python3.13 --build-context hai=services/hai services/orchestration
 
       - name: Run the image checks with a disposable test launcher
         run: .venv/bin/python -m scripts.orchestration.offline_checks --only image --test-launcher

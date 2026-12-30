@@ -52,18 +52,18 @@ def pin(name: str) -> dict[str, Any]:
 def program(name: str) -> str:
     """Return the path of a pinned tool after checking that it runs at exactly the pinned version.
 
-    A release binary that ``scripts/quality/install_tools.py`` verified into ``.tools/bin`` wins (the hosted runner has only that one); the pinned
-    Homebrew or virtual-environment executable is the local fallback.
+    For a tool with releases in the manifest, the binary that ``scripts/quality/install_tools.py`` verified into ``.tools/bin`` wins (the hosted runner has
+    only that one). Every other tool, and a tool without that binary, runs from its pinned Homebrew or virtual-environment executable.
     """
     entry = pin(name)
     released = ROOT / ".tools/bin" / name
-    path = released if released.is_file() else Path(entry["executable"])
+    path = released if "releases" in entry and released.is_file() else Path(entry["executable"])
     path = path if path.is_absolute() else ROOT / path
     if not path.is_file():
         install = f"brew install {entry['formula']}" if entry["installer"] == "homebrew" else f".venv/bin/python -m {entry['installer'][:-3].replace('/', '.')}"
         raise ValueError(f"config/quality_tools.json:1: {name} {entry['version']} is not installed at {path}. Ask the owner to run `{install}`.")
     version = run_command(str(path), ["--version"], cwd=ROOT, timeout=30)
-    if version.returncode or not re.search(rf"(?<![\d.]){re.escape(entry['version'])}(?![\d.])", version.stdout + version.stderr):
+    if version.returncode or not re.search(rf"(?<![\d.]){re.escape(entry['version'])}(?![\w.+-])", version.stdout + version.stderr):
         raise ValueError(f"config/quality_tools.json:1: {name} must be version {entry['version']}, found {(version.stdout + version.stderr).strip()[:80]!r}.")
     return str(path)
 

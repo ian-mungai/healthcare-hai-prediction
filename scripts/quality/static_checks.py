@@ -4,12 +4,10 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import importlib.metadata
 import json
 import logging
 import os
 import re
-import sys
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,6 +15,7 @@ from typing import Any
 
 from scripts.process import TimeoutExpired, run_command
 from scripts.quality.lint_sources import native
+from scripts.quality.lint_tools import pin, program
 
 ROOT = Path(__file__).resolve().parents[2]
 LOGGER = logging.getLogger(__name__)
@@ -107,6 +106,8 @@ def scan(directory: Path, output: Path) -> bool:
             trivy_receipt = ROOT / ".tools/receipts/trivy.json"
             report["trivy_version"] = json.loads(trivy_receipt.read_text(encoding="utf-8"))["version"] if trivy_receipt.is_file() else None
             trivy = native("trivy")
+            checkov = program("checkov")  # Fails unless the pinned version is installed.
+            report["checkov_version"] = pin("checkov")["version"]
             commands = {
                 # Embedded checks only: no check-bundle download, version notice or telemetry, so results are reproducible offline.
                 "trivy": [
@@ -126,9 +127,7 @@ def scan(directory: Path, output: Path) -> bool:
                 ],
                 "tflint": [str(ROOT / ".tools/bin/tflint"), f"--chdir={source}", f"--config={scratch / 'tflint.hcl'}", "--format=json"],
                 "checkov": [
-                    sys.executable,
-                    "-m",
-                    "checkov.main",
+                    checkov,
                     "--directory",
                     str(source),
                     "--framework",
@@ -199,7 +198,6 @@ def scan(directory: Path, output: Path) -> bool:
         report.update(status="blocked", error_type=type(error).__name__)
     finally:
         report["finished_at_utc"] = datetime.now(UTC).isoformat()
-        report["checkov_version"] = importlib.metadata.version("checkov")
         report["implementation_sha256"] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
         report["limits"] = (
             "Static source analysis only. The scan reads no state or tfvars and makes no cloud calls. trivy uses its embedded checks offline. "

@@ -56,3 +56,4 @@ terraform docs/terraform_state_migration.md -- the first owner step detaches aws
 terraform scripts/infrastructure/run_e2e.py -- the first owner step detaches aws_s3_bucket.logs from the Terraform state, so the file must name it until the old logging bucket is detached and deleted -- expires 2027-01-31
 terraform tests/test_data_key_cutover.py -- the first owner step detaches aws_s3_bucket.logs from the Terraform state, so the file must name it until the old logging bucket is detached and deleted -- expires 2027-01-31
 terraform tests/test_data_key_review.py -- the first owner step detaches aws_s3_bucket.logs from the Terraform state, so the file must name it until the old logging bucket is detached and deleted -- expires 2027-01-31
+config pyproject.toml -- python-discovery is a package of the official Airflow image that the orchestration group pins, unrelated to the removed pin of the host group -- expires 2027-03-31

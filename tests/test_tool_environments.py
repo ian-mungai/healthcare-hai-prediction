@@ -46,6 +46,7 @@ from scripts.quality import (
     install_lint_tools,
     install_sqlfluff,
     lint_sources,
+    lint_tools,
     lock_env,
     model_metadata,
     python_version,
@@ -1932,3 +1933,33 @@ def test_standalone_sigterm_after_switch_leaves_journal_and_resolves(tmp_path: P
 
     builder(case.builder, f"{PROJECT}.6", case.log)
     check(case.run().startswith("installed"), f"{choice}: next install after resolution must succeed")
+
+
+@pytest.mark.parametrize(
+    ("place", "reported", "refusal"),
+    [
+        (".tools/checkov/bin/checkov", "{pinned}", ""),
+        (".tools/checkov/bin/checkov", "0.0.1", "checkov must be version {pinned}, found '0.0.1'"),
+        (".tools/checkov/bin/checkov", "{pinned}rc1", "checkov must be version {pinned}, found '{pinned}rc1'"),
+        (".tools/bin/checkov", "{pinned}", "checkov {pinned} is not installed at {root}/.tools/checkov/bin/checkov"),
+    ],
+)
+def test_checkov_runs_only_from_its_own_environment_at_exactly_the_pinned_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, place: str, reported: str, refusal: str
+) -> None:
+    """The Terraform static checks start the program that ``lint_tools.program`` gives, so another copy or another version must stop them."""
+    (tmp_path / "config").mkdir()
+    shutil.copy(ROOT / "config/quality_tools.json", tmp_path / "config")
+    pinned = lint_tools.pin("checkov")["version"]
+    executable = tmp_path / place
+    executable.parent.mkdir(parents=True)
+    executable.write_text(f"#!/bin/sh\necho {reported.format(pinned=pinned)}\n", encoding="utf-8")
+    executable.chmod(0o755)
+    monkeypatch.setattr(lint_tools, "ROOT", tmp_path)
+    if not refusal:
+        check(lint_tools.program("checkov") == str(executable), "the pinned program of its own environment must be used")
+        return
+    with pytest.raises(ValueError) as refused:
+        lint_tools.program("checkov")
+    expected = refusal.format(pinned=pinned, root=tmp_path)
+    check(expected in str(refused.value), f"expected {expected!r}: {refused.value}")

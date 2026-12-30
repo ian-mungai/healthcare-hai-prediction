@@ -264,7 +264,7 @@ if ((${#missing[@]})); then
 fi
 
 # Every checkout checks, a linked worktree included: its .venv and .tools lead to the owner's, whose journals stop it here, before it writes anything.
-helper --check-journals .venv .tools/sqlfluff .tools/dvc .tools/import-linter .tools/check-jsonschema || exit 1
+helper --check-journals .venv .tools/sqlfluff .tools/dvc .tools/import-linter .tools/check-jsonschema .tools/checkov || exit 1
 
 run_token="$(helper --run-token)" || exit 1
 export HAI_INSTALL_RUN_TOKEN="$run_token"
@@ -284,7 +284,7 @@ leave() {
       fi
     fi
     if [[ "$worktree" != true && -n "${run_token:-}" ]]; then
-      helper --rollback .tools/check-jsonschema .tools/import-linter .tools/dvc .tools/sqlfluff .venv --token "$run_token" || true
+      helper --rollback .tools/checkov .tools/check-jsonschema .tools/import-linter .tools/dvc .tools/sqlfluff .venv --token "$run_token" || true
     fi
     if [[ "$building" == true && -n "$folder" && -e "$repo_root/$folder" ]]; then
       helper --discard "$repo_root/$folder" --token "$run_token" || true
@@ -489,7 +489,7 @@ if [[ "$worktree" == true ]]; then
     exit 1
   }
 else
-  helper --confirm .tools/check-jsonschema .tools/import-linter .tools/dvc .tools/sqlfluff .venv --token "$run_token"
+  helper --confirm .tools/checkov .tools/check-jsonschema .tools/import-linter .tools/dvc .tools/sqlfluff .venv --token "$run_token"
   printf 'install: listing the environment folders (nothing is removed)\n'
   helper --report
 fi

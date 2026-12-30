@@ -1182,7 +1182,7 @@ def test_stale_journal_blocks_install_at_start_without_rollback_or_build(tmp_pat
         check("--resolve-journal .venv keep-current|keep-old" in output, f"output must print resolve command: {output}")
 
 
-@pytest.mark.parametrize("name", ["sqlfluff", "dvc", "import-linter", "check-jsonschema"])
+@pytest.mark.parametrize("name", ["sqlfluff", "dvc", "import-linter", "check-jsonschema", "checkov"])
 def test_a_stale_journal_beside_a_tool_link_blocks_install_before_any_step(tmp_path: Path, name: str) -> None:
     """install.sh checks every tool link it may switch, not only .venv, before its first step."""
     checkout = Checkout(tmp_path)

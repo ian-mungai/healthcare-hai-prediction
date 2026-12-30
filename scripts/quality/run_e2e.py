@@ -783,7 +783,7 @@ def main() -> None:
         "reproduce": [".venv/bin/python", "-m", "scripts.quality.run_e2e", "--output-directory", "<new_directory>"],
         "prerequisites": "Install pinned requirements and project-local quality tools before running.",
         "runtime": {"python": platform.python_version(), "platform": sys.platform},
-        "dependencies": {name: importlib.metadata.version(name) for name in ("pre-commit", "checkov", "ruff", "mypy")},
+        "dependencies": {name: importlib.metadata.version(name) for name in ("pre-commit", "ruff", "mypy")},
     }
     try:
         with tempfile.TemporaryDirectory(prefix="quality_e2e_") as temporary:

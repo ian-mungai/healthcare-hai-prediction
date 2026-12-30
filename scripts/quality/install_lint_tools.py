@@ -1,12 +1,14 @@
-"""Install the hash-pinned Python lint tools (import-linter, check-jsonschema) for their pre-commit hooks.
+"""Install the hash-pinned Python tools that have their own environment (import-linter, check-jsonschema, Checkov) for the checks that run them.
 
 Run from the repository root:
 
-    .venv/bin/python -m scripts.quality.install_lint_tools [--tool import-linter] [--tool check-jsonschema]
+    .venv/bin/python -m scripts.quality.install_lint_tools [--tool import-linter] [--tool check-jsonschema] [--tool checkov]
 
 ``config/quality_tools.json`` names each tool, its version and its dependency group; the group of ``uv.lock`` pins every package with hashes
-(``scripts/quality/lock_env.py`` exports it). Each tool gets its own virtual environment in ``.tools/<tool>``, so neither can disturb ``.venv``. pip
-verifies every hash and installs wheels only. All selected environments are built first by the configured builder at ``.tools/<tool>-<key>``
+(``scripts/quality/lock_env.py`` exports it). Each tool gets its own virtual environment in ``.tools/<tool>``, so none can disturb ``.venv``. pip
+verifies every hash, installs wheels only and installs exactly the packages of the lock (``--no-deps``): the lock is the complete resolution, and
+``[[tool.uv.dependency-metadata]]`` of pyproject.toml moves two version limits that pip would otherwise read from the packages of Checkov.
+All selected environments are built first by the configured builder at ``.tools/<tool>-<key>``
 (``python_version.build_environment``), and every public link ``.tools/<tool>`` is published last as a batch through journaled switches; a failure at any
 step rolls back any links switched in this run and removes only the newly built folders. A rerun with the same lock changes nothing.
 """
@@ -29,7 +31,7 @@ from scripts.quality import lock_env, python_version
 
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = ROOT / "config/quality_tools.json"
-TOOLS = ("import-linter", "check-jsonschema")
+TOOLS = ("import-linter", "check-jsonschema", "checkov")
 
 
 def pinned(name: str) -> dict[str, str]:
@@ -75,7 +77,7 @@ def prepare(name: str, token: str) -> tuple[str, tuple[Path, Path, os.stat_resul
 
         def into(folder: Path) -> None:
             """Install the export into the environment being built at ``folder`` and save it there."""
-            pip = [str(folder / "bin/python"), "-m", "pip", "install", "--quiet", "--require-hashes", "--only-binary=:all:", "-r", str(source)]
+            pip = [str(folder / "bin/python"), "-m", "pip", "install", "--quiet", "--no-deps", "--require-hashes", "--only-binary=:all:", "-r", str(source)]
             result = run_command(pip[0], pip[1:], timeout=900)
             if result.returncode:
                 raise SystemExit(f"pip install failed for {name} {entry['version']}. Nothing usable was installed:\n{result.stderr[-2000:]}")

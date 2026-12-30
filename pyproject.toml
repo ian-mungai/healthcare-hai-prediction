@@ -6,13 +6,12 @@ requires-python = "==3.13.*"
 dependencies = []
 
 [dependency-groups]
-# The host environment (.venv): the pre-commit hooks, the quality tools and the host scripts. No pin here is a transitive one except the Linux filelock, distlib, markdown and python-discovery; the lock fixes the rest.
+# The host environment (.venv): the pre-commit hooks, the quality tools and the host scripts. No pin here is a transitive one except virtualenv and the Linux filelock and distlib; the lock fixes the rest.
 host = [
   "boto3==1.35.49",
   "boto3-stubs==1.35.49",
   "botocore==1.35.99",
   "botocore-stubs==1.35.99",
-  "checkov==3.3.19",
   "defusedxml==0.7.1",
   "deptry==0.25.1",
   # Held on Linux at the versions the host had before the Airflow 3.4.0 constraints: the resolver otherwise gives the host the newer versions that the image pins.
@@ -23,14 +22,12 @@ host = [
   "filelock==4.3.3; sys_platform == 'linux'",
   "jinja2==3.1.6",
   "jsonschema[format]==4.26.0",
-  "markdown==3.10.3; sys_platform == 'linux'",
   "markdown-it-py==4.2.0",
   "mypy==2.3.1",
   "numpy==2.5.3",
   "pre-commit==4.6.2",
   "pytest==9.1.1",
   "pytest-cov==7.1.0",
-  "python-discovery==1.6.0; sys_platform == 'linux'",
   "python-dotenv==1.2.3",
   "pyyaml==6.0.3",
   "referencing==0.37.0",
@@ -39,6 +36,8 @@ host = [
   "types-defusedxml==0.7.0.20260504",
   "types-jsonschema==4.26.0.20260518",
   "types-s3transfer==0.19.2",
+  # A package of pre-commit, held at a release with every fix of the virtualenv advisories.
+  "virtualenv==21.19.0",
   "vulture==2.16",
   "yamllint==1.38.0",
 ]
@@ -74,13 +73,15 @@ dvc = [
   "botocore==1.43.117",
   "click==8.5.0",
   "click-repl==0.4.1",
+  # dvc-data 3.18.5 needs diskcache 5.6.4, which changes only the release metadata of 5.6.3 and hides its open advisory from the scanner.
+  "diskcache==5.6.3",
   "dpath==2.2.0",
+  "dvc-data==3.18.4",
   "entrypoints==0.4.2",
   "filelock==4.3.3",
   "fsspec==2026.9.0",
   "kombu==5.6.2",
   "multidict==7.2.1",
-  "orjson==3.13.0",
   "platformdirs==4.14.0",
   "pydantic==2.14.1",
   "pydantic-core==2.50.1",
@@ -88,6 +89,7 @@ dvc = [
   "pygtrie==2.6.2",
   "python-dotenv==1.2.4",
   "s3fs==2026.9.0",
+  "sqltrie==0.13.0",
   "tabulate==0.10.0",
   "tomlkit==0.15.2",
   "wrapt==2.5.1",
@@ -127,6 +129,12 @@ import_linter = [
   "import-linter==2.15",
   # Held at the version the former per-image lock fixed (Nov 3 2026). Delete a line to take the newest release at the next lock.
   "click==8.5.0",
+]
+
+# Checkov in its own environment (.tools/checkov), because it needs packaging below 24. It is installed without its dependencies' own version limits: [[tool.uv.dependency-metadata]] below moves two of them.
+checkov = [
+  "checkov==3.3.19",
+  "cloudsplaining==0.7.0",
 ]
 
 # check-jsonschema in its own environment (.tools/check-jsonschema).
@@ -170,7 +178,7 @@ drift = [
   "mypy-extensions==1.1.0; sys_platform == 'linux'",
   "numpy==2.5.4; sys_platform == 'linux'",
   "protobuf==7.36.2; sys_platform == 'linux'",
-  "pyarrow==26.0.0; sys_platform == 'linux'",
+  "pyarrow==26.0.1; sys_platform == 'linux'",
   "python-dateutil==3.0.0; sys_platform == 'linux'",
   "python-dotenv==1.2.4; sys_platform == 'linux'",
   "tenacity==9.2.1; sys_platform == 'linux'",
@@ -206,7 +214,7 @@ feature_store = [
   "numpy==2.5.4; sys_platform == 'linux'",
   "opentelemetry-api==1.45.2; sys_platform == 'linux'",
   "protobuf==7.36.2; sys_platform == 'linux'",
-  "pyarrow==26.0.0; sys_platform == 'linux'",
+  "pyarrow==26.0.1; sys_platform == 'linux'",
   "pydantic==2.14.1; sys_platform == 'linux'",
   "pydantic-core==2.50.1; sys_platform == 'linux'",
   "pyjwt==2.15.1; sys_platform == 'linux'",
@@ -260,7 +268,7 @@ mlflow = [
   "numpy==2.5.4; sys_platform == 'linux'",
   "pandas==3.1.0; sys_platform == 'linux'",
   "protobuf==7.36.2; sys_platform == 'linux'",
-  "pyarrow==25.0.1; sys_platform == 'linux'",
+  "pyarrow==26.0.1; sys_platform == 'linux'",
   "python-dotenv==1.2.4; sys_platform == 'linux'",
   "python-multipart==0.0.33; sys_platform == 'linux'",
   "s3transfer==0.19.3; sys_platform == 'linux'",
@@ -303,7 +311,7 @@ model_api = [
   "multidict==7.2.1; sys_platform == 'linux'",
   "mypy-extensions==1.1.0; sys_platform == 'linux'",
   "protobuf==7.36.2; sys_platform == 'linux'",
-  "pyarrow==26.0.0; sys_platform == 'linux'",
+  "pyarrow==26.0.1; sys_platform == 'linux'",
   "pyjwt==2.15.1; sys_platform == 'linux'",
   "pyroaring==1.2.0; sys_platform == 'linux'",
   "python-dotenv==1.2.4; sys_platform == 'linux'",
@@ -315,7 +323,7 @@ model_api = [
   "watchfiles==1.3.0; sys_platform == 'linux'",
 ]
 
-# Orchestration image: the official Airflow image installs nothing. These are its release packages and every pin of the Airflow 3.4.1 constraints file for Python 3.13, which the in-image check compares with the installed distributions.
+# Orchestration image: the release packages and the pins of the Airflow 3.4.1 constraints file for Python 3.13, which the in-image check compares with the installed distributions. These pins differ from that file, because its versions have known vulnerabilities: apache-beam, nbconvert (which then needs no bleach), pinecone and trino (which then need no orjson), pyarrow and zeep. The base image holds only pyarrow of them, so services/orchestration/Dockerfile installs that one (config/orchestration/platform.json, airflow.upgrades).
 orchestration = [
   "apache-airflow==3.4.1; sys_platform == 'linux'",
   "apache-airflow-core==3.4.1; sys_platform == 'linux'",
@@ -462,7 +470,7 @@ orchestration = [
   "apache-airflow-providers-yandex==5.0.0; sys_platform == 'linux'",
   "apache-airflow-providers-ydb==2.6.1; sys_platform == 'linux'",
   "apache-airflow-providers-zendesk==4.12.1; sys_platform == 'linux'",
-  "apache-beam==2.78.0; sys_platform == 'linux'",
+  "apache-beam==2.79.0; sys_platform == 'linux'",
   "apispec==6.10.1; sys_platform == 'linux'",
   "apprise==2.4.0; sys_platform == 'linux'",
   "APScheduler==3.11.3; sys_platform == 'linux'",
@@ -516,7 +524,6 @@ orchestration = [
   "billiard==4.3.2; sys_platform == 'linux'",
   "bitarray==3.12.5; sys_platform == 'linux'",
   "black==26.12.0; sys_platform == 'linux'",
-  "bleach==6.4.0; sys_platform == 'linux'",
   "blinker==1.9.0; sys_platform == 'linux'",
   "boto3==1.43.117; sys_platform == 'linux'",
   "botocore==1.43.117; sys_platform == 'linux'",
@@ -784,7 +791,7 @@ orchestration = [
   "narwhals==2.30.0; sys_platform == 'linux'",
   "natsort==8.4.0; sys_platform == 'linux'",
   "nbclient==0.11.0; sys_platform == 'linux'",
-  "nbconvert==7.17.2; sys_platform == 'linux'",
+  "nbconvert==7.18.0; sys_platform == 'linux'",
   "nbformat==5.11.1; sys_platform == 'linux'",
   "neo4j==6.4.1; sys_platform == 'linux'",
   "nest-asyncio2==1.7.4; sys_platform == 'linux'",
@@ -815,7 +822,6 @@ orchestration = [
   "opsgenie-sdk==2.1.5; sys_platform == 'linux'",
   "oracledb==26.2.0; sys_platform == 'linux'",
   "ordered-set==4.1.0; sys_platform == 'linux'",
-  "orjson==3.13.0; sys_platform == 'linux'",
   "outcome==1.3.0.post0; sys_platform == 'linux'",
   "packaging==26.4; sys_platform == 'linux'",
   "pagerduty==7.2.0; sys_platform == 'linux'",
@@ -832,7 +838,7 @@ orchestration = [
   "pexpect==4.9.0; sys_platform == 'linux'",
   "pgvector==0.5.1; sys_platform == 'linux'",
   "pillow==13.0.0; sys_platform == 'linux'",
-  "pinecone==10.3.0; sys_platform == 'linux'",
+  "pinecone==11.1.0; sys_platform == 'linux'",
   "pinotdb==9.2.2; sys_platform == 'linux'",
   "platformdirs==4.14.9; sys_platform == 'linux'",
   "pluggy==1.7.0; sys_platform == 'linux'",
@@ -854,7 +860,7 @@ orchestration = [
   "pure_eval==0.2.4; sys_platform == 'linux'",
   "pure-sasl==0.6.2; sys_platform == 'linux'",
   "py-spy==0.4.4; sys_platform == 'linux'",
-  "pyarrow==25.0.1; sys_platform == 'linux'",
+  "pyarrow==26.0.1; sys_platform == 'linux'",
   "pyasn1==0.6.5; sys_platform == 'linux'",
   "pyasn1_modules==0.4.2; sys_platform == 'linux'",
   "PyAthena==4.4.0; sys_platform == 'linux'",
@@ -987,7 +993,7 @@ orchestration = [
   "tornado==6.6.2; sys_platform == 'linux'",
   "tqdm==4.70.1; sys_platform == 'linux'",
   "traitlets==5.16.1; sys_platform == 'linux'",
-  "trino==0.340.0; sys_platform == 'linux'",
+  "trino==0.341.0; sys_platform == 'linux'",
   "truststore==0.10.5; sys_platform == 'linux'",
   "typer==0.29.3; sys_platform == 'linux'",
   "types-certifi==2021.10.8.3; sys_platform == 'linux'",
@@ -1026,7 +1032,7 @@ orchestration = [
   "yarl==1.25.1; sys_platform == 'linux'",
   "ydb==3.38.1; sys_platform == 'linux'",
   "ydb-dbapi==0.1.24; sys_platform == 'linux'",
-  "zeep==4.3.3; sys_platform == 'linux'",
+  "zeep==5.0.0; sys_platform == 'linux'",
   "zenpy==2.0.57; sys_platform == 'linux'",
   "zipp==4.1.2; sys_platform == 'linux'",
   "zope.event==6.2; sys_platform == 'linux'",
@@ -1061,7 +1067,7 @@ streamlit = [
   "numpy==2.5.4; sys_platform == 'linux'",
   "pandas==3.1.0; sys_platform == 'linux'",
   "protobuf==7.36.2; sys_platform == 'linux'",
-  "pyarrow==26.0.0; sys_platform == 'linux'",
+  "pyarrow==26.0.1; sys_platform == 'linux'",
   "python-dateutil==3.0.0; sys_platform == 'linux'",
   "python-multipart==0.0.32; sys_platform == 'linux'",
 ]
@@ -1074,7 +1080,7 @@ training = [
   "numpy==2.5.3; sys_platform == 'linux'",
   "scipy==1.18.1; sys_platform == 'linux'",
   "pandas==2.3.3; sys_platform == 'linux'",
-  "pyarrow==25.0.1; sys_platform == 'linux'",
+  "pyarrow==26.0.1; sys_platform == 'linux'",
   "scikit-learn==1.9.1; sys_platform == 'linux'",
   "statsmodels==0.15.0; sys_platform == 'linux'",
   "xgboost==3.4.1; sys_platform == 'linux'",
@@ -1109,7 +1115,7 @@ required-version = "==0.13.7"
 default-groups = []
 # Every group is a separate environment (an image or a tool), so no two install together and each resolves on its own.
 conflicts = [
-  [{ group = "host" }, { group = "review" }, { group = "dvc" }, { group = "sqlfluff" }, { group = "import_linter" }, { group = "check_jsonschema" }, { group = "analytics" }, { group = "drift" }, { group = "feature_store" }, { group = "spark" }, { group = "mlflow" }, { group = "model_api" }, { group = "orchestration" }, { group = "quality" }, { group = "streamlit" }, { group = "training" }],
+  [{ group = "host" }, { group = "review" }, { group = "dvc" }, { group = "sqlfluff" }, { group = "import_linter" }, { group = "check_jsonschema" }, { group = "checkov" }, { group = "analytics" }, { group = "drift" }, { group = "feature_store" }, { group = "spark" }, { group = "mlflow" }, { group = "model_api" }, { group = "orchestration" }, { group = "quality" }, { group = "streamlit" }, { group = "training" }],
 ]
 
 [tool.ruff]
@@ -1134,3 +1140,15 @@ explicit_package_bases = true
 
 [tool.coverage.run]
 omit = ["*/scripts/infrastructure/run_e2e.py"]
+
+# Checkov 3.3.19 with two limits moved, for this version only: its own metadata pins asteval 1.0.6, and cloudsplaining 0.7.0 pins policy-sentry below 0.14, which needs orjson. Both have known vulnerabilities.
+# asteval is 1.0.10 and policy-sentry is 0.17.0 here; every other requirement is a copy of the package's own metadata, without its extras. For another version uv reads the package's own metadata.
+[[tool.uv.dependency-metadata]]
+name = "checkov"
+version = "3.3.19"
+requires-dist = ["bc-jsonpath-ng==1.6.1", "pycep-parser==0.5.1", "tabulate<0.10.0,>=0.9.0", "colorama<0.5.0,>=0.4.3", "termcolor<2.4.0,>=1.1.0", "junit-xml<2.0,>=1.9", "dpath==2.1.3", "pyyaml<7.0.0,>=6.0.0", "boto3==1.35.49", "gitpython<4.0.0,>=3.1.30", "jmespath<2.0.0,>=1.0.0", "tqdm<5.0.0,>=4.65.0", "packaging<24.0,>=23.0", "cloudsplaining<0.8.0,>=0.7.0", "networkx<2.7", "dockerfile-parse<3.0.0,>=2.0.0", "docker<8.0.0,>=6.0.1", "configargparse<2.0.0,>=1.5.3", "argcomplete<4.0.0,>=3.0.0", "typing-extensions<5.0.0,>=4.5.0", "importlib-metadata<8.0.0,>=6.0.0", "cachetools<6.0.0,>=5.2.0", "cyclonedx-python-lib<8.0.0,>=6.0.0", "packageurl-python<0.14.0,>=0.11.1", "click<9.0.0,>=8.1.0", "aiohttp<3.15.0,>=3.8.0", "aiodns<4.0.0,>=3.0.0", "aiomultiprocess<0.10.0,>=0.9.0", "schema<=0.7.5", "jsonschema<5.0.0,>=4.17.0", "prettytable<4.0.0,>=3.6.0", "charset-normalizer<4.0.0,>=3.1.0", "pyston-autoload==2.3.5; python_version < \"3.11\" and (sys_platform == \"linux\" or sys_platform == \"darwin\") and platform_machine == \"x86_64\" and implementation_name == \"cpython\"", "pyston==2.3.5; python_version < \"3.11\" and (sys_platform == \"linux\" or sys_platform == \"darwin\") and platform_machine == \"x86_64\" and implementation_name == \"cpython\"", "requests<3.0.0,>=2.28.0", "yarl<2.0.0,>=1.9.1", "spdx-tools<0.9.0,>=0.8.0", "license-expression<31.0.0,>=30.1.0", "rustworkx<1.0.0,>=0.13.0", "pydantic<3.0.0,>=2.0.0", "asteval==1.0.10", "bc-detect-secrets==1.5.50", "urllib3>=1.26.20", "bc-python-hcl2==0.4.3", "platformdirs<5.0.0,>=4.0.0", "ecdsa<1.0.0,>=0.19.0"]
+
+[[tool.uv.dependency-metadata]]
+name = "cloudsplaining"
+version = "0.7.0"
+requires-dist = ["boto3", "botocore", "cached-property", "click", "click-option-group", "jinja2", "markdown", "policy-sentry==0.17.0", "pyyaml", "schema"]

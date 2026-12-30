@@ -453,6 +453,12 @@ jobs:
 
       - *save_env_cache
 
+      # The parts whose Terraform stacks and quality E2E go through scripts/quality/static_checks.py, which runs Checkov from its own environment.
+      - name: Install Checkov for the Terraform static checks
+        if: ${{ contains(fromJSON('["core_sql_terraform", "core_terraform_services", "core_configuration"]'), matrix.part) }}
+        shell: bash
+        run: .venv/bin/python -m scripts.quality.install_lint_tools --tool checkov
+
       # The Redis cases start a real redis-server and the hosted runner image has none. The exact version of the Ubuntu 24.04 archive (noble and noble-updates,
       # packages.ubuntu.com, published 2026-10-06) is installed with its redis-tools of the same version, and the step fails when that version is no longer in the
       # archive: then look up the new version, record it here and in .github/scripts/workflow_input_cases.sh. Local CI uses the machine's own redis-server.

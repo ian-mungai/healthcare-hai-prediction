@@ -6,14 +6,14 @@ checks make no Docker call: the image checks are launcher requests (``image``, `
 
 1. The Compose file pins PostgreSQL by digest and the Airflow image by the ``hai-`` tag of ``services/orchestration/Dockerfile``, publishes only
    loopback ports and mounts no socket, AWS folder or lakehouse secret; the Dockerfile, read instruction by instruction as Docker reads it, builds its three
-   stages on the recorded digests (the hardened dhi.io Go builder twice, then the official Airflow image), installs nothing and adds only the two binary copies
-   and the two labels; the constraints file has its recorded SHA-256. Each check also refuses a mutated input.
+   stages on the recorded digests (the hardened dhi.io Go builder twice, then the official Airflow image), adds only the two binary copies,
+   the hash-checked upgrade of the recorded packages and the two labels; the constraints file has its recorded SHA-256. Each check also refuses a mutated input.
 2. The interface-only import check: DAG files import only Airflow, the standard library (never ``subprocess``) and the mounted ``orchestration`` modules;
    the interface only the standard library.
 3. The ``transform_dag`` graph validator on plain graphs: the required graph passes and each mutation fails.
 4. The Docker-call check over every orchestration source file.
 5. With the built image, through the launcher: the image's labels, user and added layers (every history entry newer than the pinned base image's own is one of
-   the two binary copies or a label); every DAG file imports in
+   the two binary copies, a layer of the package upgrade or a label); every DAG file imports in
    the image with no error or cycle; the graph validator on real Airflow DAG objects; the task ID inventory ``config/quality/airflow_task_ids.json`` equals
    the tasks of those DAG objects (``--write-task-ids`` writes it from them); every installed distribution equals the constraints file.
    The same image run executes every DAG that launches a host job with Airflow's own test runner and the real Amazon provider operator against the
@@ -75,6 +75,13 @@ NEVER_IN_DAGS = {"subprocess", "docker", "scripts"}
 PACKAGE_MANAGERS = re.compile(r"\b(pip|pip3|uv|apt|apt-get|apk|npm|conda|poetry|curl|wget)\b")
 # The programs the Dockerfile copies into the image: the deadline entrypoint and the helper every task starts its step program through.
 IMAGE_COPIES = ("/opt/hai/deadline_run", "/opt/hai/subreaper_exec")
+# The two steps of the Dockerfile's final stage that install the packages of config/orchestration/platform.json (airflow.upgrades) over the base image's own.
+UPGRADE_STEPS = (
+    "COPY upgrades.txt /opt/hai/upgrades.txt",
+    "RUN python -m pip install --no-cache-dir --no-deps --require-hashes --only-binary=:all: -r /opt/hai/upgrades.txt && python -m pip check",
+)
+# How the image history shows a RUN step: the shell that the base image sets (its SHELL), then the command.
+IMAGE_SHELL = "RUN /bin/bash -o pipefail -o errexit -o nounset -o nolog -c "
 A1_FILES = (
     "scripts/orchestration/ledger.py",
     "scripts/orchestration/offline_checks.py",
@@ -145,9 +152,10 @@ def copied_to(words: list[str], flags: set[str]) -> str:
 
 
 def dockerfile_problems(text: str, platform: dict[str, Any]) -> list[str]:
-    """The thin image is the pinned base plus the two programs and the two labels, each once and nothing else; no package is installed. Every stage builds on a
-    reviewed base by digest: two stages on the hardened dhi.io Go image and the final stage on the official Airflow image. A syntax directive would replace
-    Docker's parser and an escape directive is not needed, so this file may have neither, as the shared reader finds them; that reader refuses a heredoc."""
+    """The thin image is the pinned base plus the two programs, the two steps of the package upgrade and the two labels, each once and nothing else.
+    Every stage builds on a reviewed base by digest: two stages on the hardened dhi.io Go image and the final stage on the official Airflow image. A syntax
+    directive would replace Docker's parser and an escape directive is not needed, so this file may have neither, as the shared reader finds
+    them; that reader refuses a heredoc."""
     airflow = platform["airflow"]
     try:
         if dockerfile_reader.parser_directives(text).keys() & {"syntax", "escape"}:
@@ -167,10 +175,12 @@ def dockerfile_problems(text: str, platform: dict[str, Any]) -> list[str]:
                 problems.append(f"the {stage} stage is {found}, not the pinned {wanted}")
     final = instructions[froms[-1] + 1 :] if froms else []
     reviewed_labels = {f'{name}="{value}"' for name, value in airflow["labels"].items()}
-    copied, labels = [], set()
+    copied, labels, upgraded = [], set(), []
     for words in final:
         line = " ".join(words)
-        if words[0] == "RUN" or PACKAGE_MANAGERS.search(line):
+        if line in UPGRADE_STEPS and line not in upgraded:
+            upgraded.append(line)
+        elif words[0] == "RUN" or PACKAGE_MANAGERS.search(line):
             problems.append(f"the final stage runs or names an installer: {line[:80]}")
         elif words[0] == "COPY":
             path = copied_to(words, {"--from=deadline", "--chmod=0755"})
@@ -187,11 +197,13 @@ def dockerfile_problems(text: str, platform: dict[str, Any]) -> list[str]:
                 else:
                     problems.append(f"the final stage has a label that is not reviewed or is set twice: {word[:80]}")
         else:
-            problems.append(f"the final stage has a {words[0]} line; only COPY and LABEL are allowed")
+            problems.append(f"the final stage has a {words[0]} line; only COPY, LABEL and the reviewed upgrade RUN are allowed")
     for name, value in airflow["labels"].items():
         if f'{name}="{value}"' not in labels:
             problems.append(f"the final stage lacks the label {name}={value}")
     problems += [f"the final stage does not copy /{Path(path).name} from the deadline stage to {path}" for path in IMAGE_COPIES if path not in copied]
+    if tuple(upgraded) != UPGRADE_STEPS:
+        problems.append("the final stage does not upgrade the packages with the two reviewed steps, each once and in order")
     return problems
 
 
@@ -384,6 +396,28 @@ def dockerfile_cases(dockerfile: str, platform: dict[str, Any]) -> dict[str, boo
     for how, empty in (("no assignment", "LABEL"), ("only spaces", "label   "), ("only a tab", "LABEL\t")):
         cases[f"Dockerfile with a LABEL line with {how} refused"] = with_labels(f"{labels}\n{empty}") == ["the final stage has a LABEL line that sets no label"]
     cases["Dockerfile with the two labels on two LABEL lines the other way round accepted"] = with_labels(f"LABEL {implementation}\nLABEL {entrypoint}") == []
+    copy_step, run_step = UPGRADE_STEPS
+    no_upgrade = "the final stage does not upgrade the packages with the two reviewed steps, each once and in order"
+    pip = "python -m pip install"
+
+    def installer(line: str) -> str:
+        return f"the final stage runs or names an installer: {line[:80]}"
+
+    for how, replaced, by, expected in (
+        ("without the upgrade step", run_step, "", [no_upgrade]),
+        ("without the copy of the upgrade file", copy_step, "", [no_upgrade]),
+        ("with the upgrade step made twice", run_step, f"{run_step}\n{run_step}", [installer(run_step)]),
+        ("with the upgrade step before its file", f"{copy_step}\n{run_step}", f"{run_step}\n{copy_step}", [no_upgrade]),
+        ("with an upgrade step that checks no hash", " --require-hashes", "", [installer(run_step.replace(" --require-hashes", "")), no_upgrade]),
+        ("with an upgrade step that names one more package", pip, f"{pip} requests", [installer(run_step.replace(pip, f"{pip} requests")), no_upgrade]),
+        (
+            "with another file as the upgrade file",
+            copy_step,
+            "COPY other.txt /opt/hai/upgrades.txt",
+            ["the final stage has a copy that is not reviewed: COPY other.txt /opt/hai/upgrades.txt", no_upgrade],
+        ),
+    ):
+        cases[f"Dockerfile {how} refused"] = replaced in dockerfile and dockerfile_problems(dockerfile.replace(replaced, by), platform) == expected
     split = dockerfile + "RU\\\nN p\\\nip install requests\n"
     cases["Dockerfile with a pip install split by line continuations refused"] = dockerfile_problems(split, platform) == [
         "the final stage runs or names an installer: RUN pip install requests"
@@ -397,16 +431,23 @@ def image_history_cases(platform: dict[str, Any]) -> dict[str, bool]:
     labels = "LABEL hai.deadline_entrypoint=1 hai.deadline_implementation=go"
     deadline = "COPY --chmod=0755 /deadline_run /opt/hai/deadline_run # buildkit"
     subreaper = "COPY --chmod=0755 /subreaper_exec /opt/hai/subreaper_exec # buildkit"
+    file_layer = "COPY upgrades.txt /opt/hai/upgrades.txt # buildkit"
+    upgrade = (
+        "RUN /bin/bash -o pipefail -o errexit -o nounset -o nolog -c python -m pip install --no-cache-dir --no-deps --require-hashes --only-binary=:all: "
+        "-r /opt/hai/upgrades.txt && python -m pip check # buildkit"
+    )
+    upgraded = (upgrade, file_layer)
     own = ["CMD []", 'ENTRYPOINT ["/entrypoint"]', "LABEL org.example.base=1", "ENV BUILD_ID="]
     base = [*own, "RUN /bin/sh -c apt-get install -y libpq5 # buildkit", "add root layout"]
     intel = [*own[:2], "LABEL org.example.base=2", *base[3:]]
     recorded = {name: [hashlib.sha256(entry.encode()).hexdigest() for entry in entries[: len(own)]] for name, entries in (("arm64", base), ("amd64", intel))}
     platform = {**platform, "airflow": {**platform["airflow"], "base_history_sha256": recorded}}
 
-    def problems(*added: str, below: list[str] = base, architecture: str = "arm64") -> list[str]:
+    def problems(*added: str, below: list[str] = base, architecture: str = "arm64", with_upgrade: bool = True) -> list[str]:
         config = {"Labels": dict(platform["airflow"]["labels"]), "User": platform["airflow"]["user"]}
         inspect = {"Architecture": architecture, "Config": config}
-        return image_problems({"inspect": inspect, "history": [{"CreatedBy": entry} for entry in (*added, *below)]}, platform)
+        layers = (*added, *upgraded, *below) if with_upgrade else (*added, *below)
+        return image_problems({"inspect": inspect, "history": [{"CreatedBy": entry} for entry in layers]}, platform)
 
     def unreviewed(entry: str) -> str:
         return f"an added layer is not a reviewed copy or label: {entry[:80]}"
@@ -417,6 +458,8 @@ def image_history_cases(platform: dict[str, Any]) -> dict[str, bool]:
     away = "COPY --chmod=0755 /opt/hai/subreaper_exec /tmp/subreaper_exec # buildkit"
     other = "COPY --chmod=0755 /deadline_run /opt/hai/subreaper_exec # buildkit"
     no_subreaper = "the image history has no copy to /opt/hai/subreaper_exec"
+    unchecked = upgrade.replace(" --require-hashes", "")
+    no_layer = "the image history has no layer of the reviewed step"
     foreign = "LABEL hai.deadline_entrypoint=1 hai.deadline_implementation=go other=1"
     no_base = ["the image history does not hold the pinned base image's own history entries"]
     return {
@@ -431,6 +474,14 @@ def image_history_cases(platform: dict[str, Any]) -> dict[str, bool]:
         "image history with a copy of another file to the destination refused": problems(labels, other, deadline) == [unreviewed(other), no_subreaper],
         "image history with a copy made twice refused": problems(labels, subreaper, subreaper, deadline) == [unreviewed(subreaper)],
         "image history with an unreviewed label refused": problems(foreign, subreaper, deadline)[:1] == [unreviewed(foreign)],
+        "image history without the upgrade layers refused": problems(labels, subreaper, deadline, with_upgrade=False)
+        == [f"{no_layer} {step}" for step in UPGRADE_STEPS],
+        "image history with the upgrade made twice refused": problems(labels, subreaper, deadline, upgrade)
+        == [f"an added layer runs an installer: {upgrade[:80]}"],
+        "image history with the upgrade before its file refused": problems(labels, subreaper, deadline, file_layer, upgrade, with_upgrade=False)
+        == ["the image history has the steps of the package upgrade in another order"],
+        "image history with an upgrade that checks no hash refused": problems(labels, subreaper, deadline, unchecked, file_layer, with_upgrade=False)
+        == [f"an added layer runs an installer: {unchecked[:80]}", f"{no_layer} {UPGRADE_STEPS[1]}"],
         "image history with an installer between the added layers refused": problems(labels, subreaper, installer, deadline) == [installs],
         "image history with an installer on top refused": problems(installer, labels, subreaper, deadline) == [installs],
         "image history with an installer below the oldest expected copy refused": problems(labels, subreaper, deadline, installer) == [installs],
@@ -799,8 +850,9 @@ def in_image(platform: dict[str, Any], test_registry: str | None) -> dict[str, A
 
 def image_problems(description: dict[str, Any], platform: dict[str, Any]) -> list[str]:
     """The built image carries the labels and runs as the official image's user, and only reviewed history entries stand on top of the pinned base image's own:
-    the copy of each program to its place and the layers that set the labels, in any order. History is newest first and an added entry is always newer than
-    every entry of the base, so the added entries are those above the oldest place where the base's newest entries stand."""
+    the copy of each program to its place, the two steps of the package upgrade and the layers that set the labels, in any order. History is newest first
+    and an added entry is always newer than every entry of the base, so the added entries are those
+    above the oldest place where the base's newest entries stand."""
     airflow = platform["airflow"]
     config = description["inspect"].get("Config") or {}
     problems = []
@@ -821,11 +873,15 @@ def image_problems(description: dict[str, Any], platform: dict[str, Any]) -> lis
     reviewed_labels = {f"{name}={value}" for name, value in airflow["labels"].items()}
     copied: set[str] = set()
     labelled: set[str] = set()
+    upgraded: list[str] = []
     for entry in history[: starts[-1]]:
         words = dockerfile_reader.split_words(entry.removesuffix("# buildkit")) or [""]
         path = copied_to([word for word in words if word != "--chmod=0755"], set())
         labels = set(words[1:]) if words[0] == "LABEL" else set()
-        if path and path not in copied:
+        step = next((step for step in UPGRADE_STEPS if entry == f"{step.replace('RUN ', IMAGE_SHELL, 1)} # buildkit"), "")
+        if step and step not in upgraded:
+            upgraded.append(step)
+        elif path and path not in copied:
             copied.add(path)
         elif labels and labels <= reviewed_labels:
             labelled |= labels
@@ -835,6 +891,10 @@ def image_problems(description: dict[str, Any], platform: dict[str, Any]) -> lis
             problems.append(f"an added layer is not a reviewed copy or label: {entry[:80]}")
     problems += [f"the image history has no copy to {path}" for path in IMAGE_COPIES if path not in copied]
     problems += [f"the image history has no label layer with {label}" for label in sorted(reviewed_labels - labelled)]
+    missing = [step for step in UPGRADE_STEPS if step not in upgraded]
+    problems += [f"the image history has no layer of the reviewed step {step}" for step in missing]
+    if not missing and tuple(reversed(upgraded)) != UPGRADE_STEPS:
+        problems.append("the image history has the steps of the package upgrade in another order")
     return problems
 
 
@@ -848,7 +908,7 @@ def collect(platform: dict[str, Any], sections: set[str], test_registry: str | N
         compose = compose_problems((ROOT / platform["compose"]["file"]).read_text(), platform)
         results["compose pins images, loopback ports and no forbidden mount"] = {"ok": not compose, "problems": compose}
         docker = dockerfile_problems((ROOT / platform["airflow"]["dockerfile"]).read_text(), platform)
-        results["Dockerfile builds the pinned base plus the entrypoint and the labels, nothing installed"] = {"ok": not docker, "problems": docker}
+        results["Dockerfile builds the pinned base plus the programs, the package upgrade and the labels"] = {"ok": not docker, "problems": docker}
         constraints = constraints_problems((ROOT / platform["airflow"]["constraints"]["path"]).read_bytes(), platform)
         results["constraints pin list of the orchestration lock group is the recorded one"] = {"ok": not constraints, "problems": constraints}
         dag_files = sorted((ROOT / "dags").glob("*.py"))

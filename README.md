@@ -82,7 +82,7 @@ The builder:
 
 The folders:
 
-- `.venv` is a link to `.venvs/py313-<KEY>`. `<KEY>` is a hash of the builder's path, the version that the builder reports and the exported host lock. `.tools/<TOOL>` is a link to `.tools/<TOOL>-<KEY>` in the same way for SQLFluff, DVC, import-linter and check-jsonschema.
+- `.venv` is a link to `.venvs/py313-<KEY>`. `<KEY>` is a hash of the builder's path, the version that the builder reports and the exported host lock. `.tools/<TOOL>` is a link to `.tools/<TOOL>-<KEY>` in the same way for SQLFluff, DVC, import-linter, check-jsonschema and Checkov.
 - An environment that has the current inputs and passes its checks stays as it is. A rerun on an installed checkout changes nothing and never overwrites `.env`.
 - The script builds any other environment in a new folder, checks it and then replaces the link in one rename. It never builds into an existing folder and never replaces or empties one. When a name is taken, it adds `-r2` or `-r3`.
 - After a failure or an interrupt, the script puts every link back. It removes only a folder that the same run created and that no link names. It keeps that folder too when it cannot read every link.
@@ -107,7 +107,7 @@ The Python version:
 
 The saved lock copies:
 
-- The installer of SQLFluff, DVC, import-linter or check-jsonschema saves a copy of the tool's group of `uv.lock` in `.tools/<TOOL>`, where `<TOOL>` is the tool name. DVC saves two copies.
+- The installer of SQLFluff, DVC, import-linter, check-jsonschema or Checkov saves a copy of the tool's group of `uv.lock` in `.tools/<TOOL>`, where `<TOOL>` is the tool name. DVC saves two copies.
 - The hook compares each saved copy with a fresh export of that group of `uv.lock`. It does not inspect the installed packages.
 - The hook fails when a saved copy differs, is missing or cannot be read. It also fails when the lock cannot be read or when an export does not finish within its timeout of 120 seconds.
 - Its message names the command to rerun, for example `.venv/bin/python -m scripts.quality.install_dvc`.

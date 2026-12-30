@@ -32,7 +32,7 @@
       "generated_from": "the orchestration group of uv.lock (python -m scripts.quality.lock_env images); Git ignores the file",
       "url": "https://raw.githubusercontent.com/apache/airflow/constraints-3.4.1/constraints-3.13.txt",
       "upstream_sha256": "1f8227f6b2c920cec3d35f70e7506b5f0c8650b062dcebe7c46b2804cd126fbb",
-      "sha256": "4ba067ebc5118701ba322561eeaa3879c89fed719af3c0c0d0e81b8aab0b6aea"
+      "sha256": "1021cd7d6fa7b4b68a4e90fa9d1ccc5fbab1a7cc34217c7bbcfe46ad42c80402"
     },
     "user": "50000",
     "release_packages": {
@@ -40,6 +40,10 @@
       "apache-airflow-core": "3.4.1",
       "apache-airflow-task-sdk": "1.4.1"
     },
+    "upgrades": {
+      "pyarrow": "26.0.1"
+    },
+    "upgrades_source": "The packages of the base image that services/orchestration/Dockerfile replaces, at the version that the orchestration group of uv.lock pins. pyarrow 25.0.1 of the Airflow 3.4.1 constraints has the advisory GHSA-9v8h-qqgm-4m35. Remove an entry when the constraints of the Airflow release name a fixed version.",
     "release_packages_source": "The only installed distributions the constraints file does not list; read once from the pinned base image digest (its content is fixed by the digest) and pinned here apart from the constraints file. Any other installed distribution must be in the constraints file."
   },
   "metadata_database": {

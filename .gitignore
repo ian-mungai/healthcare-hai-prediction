@@ -28,6 +28,7 @@ htmlcov/
 /services/lakehouse/spark/requirements.txt
 /services/training/dvc_*requirements.txt
 /services/orchestration/constraints-3.13.txt
+/services/orchestration/upgrades.txt
 
 # Agent and workspace files. Also in the global Git ignore; repeated here so fresh clones and CI stay safe.
 .agent_handoff/

@@ -294,8 +294,9 @@ echo "$*" >>"$STUB_DIR/git_calls"
 if [ "$*" = "ls-files -v -z" ]; then echo $$ >"$STUB_DIR/child.pid"; sleep "$(cat "$STUB_DIR/git_seconds")"; fi
 exec {shutil.which("git")} "$@"
 """
-# The ignored file that the orchestration checks write from uv.lock while they run.
+# The ignored files that the orchestration checks write from uv.lock while they run.
 PIN_FILE = lock_env.PIN_FILES["orchestration"]
+UPGRADE_FILE = lock_env.UPGRADE_FILES["orchestration"]
 # The synthetic check groups of the queue cases: each is one item that runs queue_item.py under its own name.
 QUEUE_GROUPS = tuple(f"queue_{letter}" for letter in "abcdefgh")
 # A worker that ends 0.25 s before the limit of LIMIT_SECONDS.
@@ -550,7 +551,7 @@ class Sandbox:
         for module in ("scripts/command_flags.py", "scripts/quality/case_shards.py", "scripts/quality/lock_env.py"):
             shutil.copy2(ROOT / module, self.root / module)
         shutil.copy2(ROOT / "config/quality/env_names.json", self.root / "config/quality/env_names.json")
-        (self.root / ".gitignore").write_text(f"/data/\n__pycache__/\n/.env\n/{PIN_FILE}\n", encoding="utf-8")
+        (self.root / ".gitignore").write_text(f"/data/\n__pycache__/\n/.env\n/{PIN_FILE}\n/{UPGRADE_FILE}\n", encoding="utf-8")
         (self.root / "data").mkdir()
         self.stub = self.stub.rename(self.root / "data/stub")
         self.runs = self.runs.rename(self.root / "data/out")
@@ -1533,6 +1534,7 @@ def resume_keeps_what_passed(base: Path) -> dict[str, Any]:
         pins = sandbox.root / PIN_FILE
         pins.parent.mkdir(parents=True)
         pins.write_text("package==1.0\n", encoding="utf-8")
+        (sandbox.root / UPGRADE_FILE).write_text("package==1.0\n", encoding="utf-8")
         second = sandbox.recorded_run("second", groups, resume="first", **probe)
         third = sandbox.recorded_run("third", groups, resume="second", CI_CORE_BUDGET="5", **probe)
         kept, failed = sandbox.record("first", "queue_a"), sandbox.record("first", "queue_b")

@@ -31,6 +31,7 @@ ROOT = Path(__file__).resolve().parents[2]
 EXPECTED_GROUPS = {
     "analytics",
     "check_jsonschema",
+    "checkov",
     "drift",
     "dvc",
     "feature_store",
@@ -66,7 +67,7 @@ def report_case(name: str, check: Callable[[], Problems]) -> dict[str, Any]:
 
 
 def declared_groups() -> Problems:
-    """pyproject.toml declares exactly the sixteen image and tool groups."""
+    """pyproject.toml declares exactly the seventeen image and tool groups."""
     found = set(lock_env.groups())
     return [] if found == EXPECTED_GROUPS else [f"groups differ: missing {sorted(EXPECTED_GROUPS - found)}, unexpected {sorted(found - EXPECTED_GROUPS)}"]
 
@@ -249,7 +250,7 @@ def image_files_written() -> Problems:
     with tempfile.TemporaryDirectory(prefix="lock_e2e_") as folder:
         root = scratch_copy(Path(folder))
         before = lock_env.image_problems(root)
-        if len(before) != sum(len(files) for files in lock_env.IMAGE_FILES.values()) + len(lock_env.PIN_FILES):
+        if len(before) != sum(len(files) for files in lock_env.IMAGE_FILES.values()) + len(lock_env.PIN_FILES) + len(lock_env.UPGRADE_FILES):
             problems.append(f"an empty tree must report every image file as missing: {len(before)} problems")
         written = lock_env.write_images(root)
         if len(written) != len(before) or lock_env.image_problems(root) or lock_env.write_images(root):
@@ -261,11 +262,36 @@ def image_files_written() -> Problems:
         pins = (root / lock_env.PIN_FILES["orchestration"]).read_text(encoding="utf-8").splitlines()
         if not pins or any(not re.fullmatch(r"[a-z0-9][a-z0-9-]*==\S+", line) for line in pins) or any(name.startswith("apache-airflow==") for name in pins):
             problems.append("the Airflow pin list must hold canonical name==version lines and no release package")
+        upgrades = (root / lock_env.UPGRADE_FILES["orchestration"]).read_text(encoding="utf-8")
+        recorded = json.loads((root / lock_env.PLATFORM_FILE).read_text(encoding="utf-8"))["airflow"]["upgrades"]
+        exported = dict(lock_env.blocks(lock_env.export("orchestration")))
+        if not recorded or upgrades != "".join(exported[name] for name in sorted(recorded)) or upgrades.count("--hash=sha256:") < len(recorded):
+            problems.append("the Airflow upgrade file must hold exactly the recorded packages, as the orchestration group pins them with hashes")
         stale = root / "services/mlflow/requirements.txt"
         stale.write_text(stale.read_text(encoding="utf-8").replace("--hash=sha256:", "--hash=sha256:0", 1), encoding="utf-8")
         found = lock_env.image_problems(root)
         if len(found) != 1 or "services/mlflow/requirements.txt:1: differs from the lock" not in found[0]:
             problems.append(f"a stale image file was not reported once: {found}")
+    return problems
+
+
+def upgrade_records_checked() -> Problems:
+    """A recorded Airflow upgrade that the orchestration group does not pin, or pins at another version, writes no file and names the package."""
+    problems: Problems = []
+    with tempfile.TemporaryDirectory(prefix="lock_e2e_") as folder:
+        root = scratch_copy(Path(folder))
+        record = root / lock_env.PLATFORM_FILE
+        platform = json.loads(record.read_text(encoding="utf-8"))
+        for label, package, version in (("another version", "pyarrow", "1.0.0"), ("a package outside the group", "not-in-the-group", "1.0.0")):
+            record.write_text(json.dumps({**platform, "airflow": {**platform["airflow"], "upgrades": {package: version}}}), encoding="utf-8")
+            try:
+                lock_env.write_pins(root)
+                problems.append(f"{label}: the upgrade file was written")
+            except lock_env.LockError as error:
+                if f"{package} {version}" not in str(error) or not str(error).startswith(f"{lock_env.PLATFORM_FILE}:1: "):
+                    problems.append(f"{label}: refused with another message: {error}")
+            if (root / lock_env.UPGRADE_FILES["orchestration"]).exists():
+                problems.append(f"{label}: a refused record left an upgrade file")
     return problems
 
 
@@ -599,6 +625,7 @@ CASES: tuple[tuple[str, Callable[[], Problems]], ...] = (
     ("a lock limited to some platforms is reported", platform_limit_is_reported),
     ("a package without the wheel of one platform is reported", platform_wheel_gap_is_reported),
     ("image requirement files", image_files_written),
+    ("Airflow upgrade records", upgrade_records_checked),
     ("acquisition formats are enforced in the locked host environment", acquisition_formats_enforced),
     ("hash-checked install", hashed_install),
     ("the hosted environment script builds fresh and installs from the cached wheels", hosted_environment_script),
