@@ -31,14 +31,15 @@ override_resource {
 }
 
 variables {
-  aws_profile         = "example_project_dev"
-  environment         = "dev"
-  admin_profile       = "example_admin"
-  aws_region          = "eu-west-1"
-  expected_account_id = "111111111111"
-  data_bucket_name    = "example-project-ci-bucket"
-  project_name        = "example_project"
-  owner_ip_cidrs      = []
+  aws_profile                = "example_project_dev"
+  environment                = "dev"
+  admin_profile              = "example_admin"
+  aws_region                 = "eu-west-1"
+  expected_account_id        = "111111111111"
+  github_oidc_subject_prefix = "repo:example-owner@111/example-repository@222"
+  data_bucket_name           = "example-project-ci-bucket"
+  project_name               = "example_project"
+  owner_ip_cidrs             = []
 }
 
 # Prometheus history in S3: a shipper role that only creates and lists blocks under prometheus/blocks/, and a restore role that only reads and lists them. Every

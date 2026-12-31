@@ -72,6 +72,7 @@ STACK_VARIABLES = {
     "project_name": "example_project",
     "environment": "dev",
     "data_bucket_name": "example-data-bucket",
+    "github_oidc_subject_prefix": "repo:example-owner@111/example-repository@222",
 }
 # The environment whose derived values the registry writes.
 REGISTRY_ENVIRONMENT = "dev"

@@ -42,10 +42,15 @@ The install script builds every environment with one Python 3.13 interpreter, th
    | `PROJECT_NAME` | The project name |
    | `ENVIRONMENT` | The environment name (`dev`) |
    | `S3_BUCKET` | The project data bucket |
+   | `GITHUB_REPOSITORY` | Your own GitHub repository as `<owner>/<name>`, the only one whose workflows may sign in to AWS. Needed from the first IAM render on (step 3) |
    | `BRONZE_RAW_WITHOUT_HISTORY` | `true` for a new project, whose bucket starts empty: the bronze load then reads every source from the fresh download. Set it once and keep it. `false` or empty for a bucket that holds files from before the ingestion records |
    | `ALERT_EMAIL` | Optional. One address for the cost alerts. Empty creates no subscription. For a mail about each failed run too, set the default of `run_alert_email` in `infra/alerts/variables.tf` to `true` |
    | `DHI_USERNAME` | Optional until an image build. The Docker ID that signs in to `dhi.io` for the hardened base images. No password, but it names a person, so keep it out of public text. The bootstrap step `scripts.infrastructure.external_secrets` asks for it |
    | `DHI_TOKEN_SECRET_NAME`, `BLS_SECRET_NAME`, `CENSUS_SECRET_NAME`, `HUD_SECRET_NAME`, `JEV_SECRET_NAME` | Optional. The Secrets Manager names of the five shared secrets: the Docker read token and the application programming interface (API) keys of the Bureau of Labor Statistics (BLS), the Census Bureau, the U.S. Department of Housing and Urban Development (HUD) and Jev. Empty keeps the committed default name. Names only, never a value |
+
+   For the workflows to work, your copy of this project needs a GitHub repository of its own that is the `origin` remote of the checkout. The renders that name the GitHub sign-in roles ask GitHub for the subject prefix of that repository, which holds the IDs of the owner and the repository. Install the GitHub command line program `gh` and sign in with `gh auth login` first. The renders stop when `GITHUB_REPOSITORY` is missing or names another repository than `origin`. They also stop when GitHub gives no usable answer. When a later plan changes the ID in the trust of these roles, another repository may have taken over the name: find out why before you apply it.
+
+   GitHub sends the IDs only when the immutable subject setting of the repository is on. A repository created after July 15, 2026 has it on. For an older one, turn it on in the repository's Actions OpenID Connect (OIDC) settings.
 
 3. Store no secret in `.env` or in any other file on the host. Project secrets live in AWS Systems Manager Parameter Store. The five shared secrets (the Docker read token `dhi_token` and the BLS, Census, HUD and Jev API keys) live in AWS Secrets Manager. Create each shared secret by hand, because several projects share them and no project's teardown may delete one. Then set up their names in this order:
 
@@ -55,7 +60,7 @@ The install script builds every environment with one Python 3.13 interpreter, th
 
       In a new, empty AWS account, do the [first storage of a new account](docs/terraform_state_migration.md#first-storage-of-a-new-account) and then the [order of a new account](docs/terraform_state_migration.md#order-of-a-new-account), which takes the place of the owner order. Go on with step 3 once the key exists. The wrapper refuses to apply a plan with the write denies before the key exists.
 
-   3. Render the Terraform inputs: `.venv/bin/python -m scripts.infrastructure.render_project_config --stack both`. The command refuses while the storage state holds no key.
+   3. Render the Terraform inputs: `.venv/bin/python -m scripts.infrastructure.render_project_config --stack both`. The command refuses while the storage state holds no key or `GITHUB_REPOSITORY` is not set.
 
    4. Apply the project user's policies with the administrator profile (an owner step).
    5. Apply the IAM stack (an owner step): the first time with the administrator profile, as step 2 of the data key cutover says, later with the project profile. After steps 4 and 5, the project user may read all five secrets. The image push role and the CI image role may each read only the Docker read token (`dhi_token`).

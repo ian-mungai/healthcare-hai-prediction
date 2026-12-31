@@ -22,6 +22,7 @@ import pytest
 
 from scripts import data_key
 from scripts.infrastructure import access_logging
+from scripts.infrastructure.github_stand_in import ANSWER, ORIGIN, REPOSITORY, write_gh
 from scripts.infrastructure.policy_form import parse_policy
 from scripts.infrastructure.state_migration_s3_stand_in import StateBucket, logging_plan_changes
 from scripts.infrastructure.state_protection import deployment_digest
@@ -35,6 +36,7 @@ KEY = f"arn:aws:kms:us-west-2:{ACCOUNT}:key/0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d
 OTHER_KEY = f"arn:aws:kms:us-west-2:{ACCOUNT}:key/1a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
 ENVIRONMENT = (
     f"AWS_ACCOUNT_ID={ACCOUNT}\nAWS_PROFILE=example_project_dev\nAWS_REGION=us-west-2\nENVIRONMENT=dev\nPROJECT_NAME=example_project\nS3_BUCKET={BUCKET}\n"
+    f"GITHUB_REPOSITORY={REPOSITORY}\n"
 )
 LOGGING, POLICY, LIFECYCLE = "aws_s3_bucket_logging.data[0]", "aws_s3_bucket_policy.tls", "aws_s3_bucket_lifecycle_configuration.data"
 MOVE = {LOGGING: ["update"], POLICY: ["update"], LIFECYCLE: ["update"]}
@@ -125,12 +127,22 @@ def prepared(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         f"#!{sys.executable}\nimport sys\nfrom pathlib import Path\nsys.stdout.write(Path(sys.argv[-1]).read_text(encoding='utf-8'))\n", encoding="utf-8"
     )
     stand_in.chmod(0o700)
+    write_gh(tools)
+    origin_remote(tmp_path, ORIGIN)
     administrator(tmp_path)
     approved_state(tmp_path)
     for name in [name for name in os.environ if name.startswith(("TF_CLI_ARGS", "TF_VAR_"))]:
         monkeypatch.delenv(name)
     monkeypatch.setenv("PATH", f"{tools}:/usr/bin:/bin")
     return tmp_path
+
+
+def origin_remote(root: Path, address: str) -> None:
+    """The smallest Git checkout, with ``address`` as its origin remote."""
+    for folder in ("objects", "refs"):
+        (root / ".git" / folder).mkdir(parents=True, exist_ok=True)
+    (root / ".git/HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    (root / ".git/config").write_text(f'[core]\n\trepositoryformatversion = 0\n[remote "origin"]\n\turl = {address}\n', encoding="utf-8")
 
 
 def identity(root: Path, user: str = "example_project_dev", account: str = ACCOUNT) -> None:
@@ -737,6 +749,7 @@ KEY_INPUTS = {
     "terraform_state_admin_principals": [READER],
 }
 DEFAULTS: dict[str, Any] = {
+    "github_oidc_subject_prefix": None,
     "data_key_writes_required": True,
     "data_key_roles_named": True,
     "key_admin_profile": None,
@@ -2230,6 +2243,12 @@ def test_the_committed_role_table_admits_the_first_key_plan(checkout: Path, caps
     check(code == 0, f"the administrator's key plan passes with the committed role table: exit {code}: {output}")
 
 
+def key_plan_without_the_prefix() -> dict[str, Any]:
+    plan = admin_key_plan()
+    del plan["variables"]["github_oidc_subject_prefix"], plan["configuration"]["root_module"]["variables"]["github_oidc_subject_prefix"]
+    return plan
+
+
 FIRST_KEY_PLAN_REFUSALS: dict[str, tuple[Callable[[Path], object], Callable[[], dict[str, Any]], tuple[str, ...], str]] = {
     "the-project-user-creates-the-key": (lambda root: administrator(root, USER_ARN), admin_key_plan, ("--admin-profile", ADMIN), "named administrator"),
     "another-administrator": (
@@ -2270,6 +2289,7 @@ FIRST_KEY_PLAN_REFUSALS: dict[str, tuple[Callable[[Path], object], Callable[[], 
         CLOSED_FORM,
     ),
     "a-plan-signed-by-another-profile": (lambda root: None, lambda: admin_key_plan(key_admin_profile="other_admin"), ("--admin-profile", ADMIN), "Saved plan"),
+    "a-plan-from-before-the-github-input": (lambda root: None, key_plan_without_the_prefix, ("--admin-profile", ADMIN), "Saved plan"),
 }
 
 
@@ -2389,8 +2409,9 @@ def terraform_with_states(
 
 
 # The inputs of the project profile's targeted plan of the key policy (data key cutover step 3.1): the write denies off, the roles named, no administrator
-# profile, and the approved state administrator.
-POLICY_INPUTS = {**KEY_INPUTS, "data_key_roles_named": True, "key_admin_profile": None}
+# profile, the approved state administrator and the subject prefix that GitHub gives for the repository of .env.
+GITHUB_SUBJECT = {"github_oidc_subject_prefix": ANSWER["sub_claim_prefix"]}
+POLICY_INPUTS = {**KEY_INPUTS, "data_key_roles_named": True, "key_admin_profile": None, **GITHUB_SUBJECT}
 
 
 def key_policy_update(before: str = FIRST_POLICY, after: str = NEWEST_POLICY, **changed: Any) -> dict[str, Any]:
@@ -2800,6 +2821,18 @@ def test_the_key_policy_apply_applies_only_the_reviewed_file(checkout: Path, cap
     check(code == 2 and applied(checkout) == [], f"the apply runs every check of the review again, the stage included: exit {code}: {output}")
 
 
+def test_an_id_that_changed_after_the_review_stops_the_key_policy_apply(checkout: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    recorded(checkout, "key")
+    terraform_with_states(checkout, FIRST_POLICY, KEY_ROLES)
+    path = saved(checkout, key_policy_update())
+    code, output = cutover(checkout, ["check-key-policy-plan", path], capsys)
+    check(code == 0, f"the review passes: exit {code}: {output}")
+    gh = checkout / "tools/gh"
+    gh.write_text(gh.read_text(encoding="utf-8").replace(str(ANSWER["sub_claim_prefix"]), OTHER_SUBJECT), encoding="utf-8")
+    code, output = cutover(checkout, ["apply-key-policy", path], capsys)
+    check(code == 2 and "Saved plan inputs differ" in output and applied(checkout) == [], f"the reviewed plan is not applied: exit {code}: {output}")
+
+
 @pytest.mark.parametrize("reader", [None, READER], ids=["no-option", "logging-option"])
 def test_the_storage_apply_updates_no_key_policy(checkout: Path, capsys: pytest.CaptureFixture[str], reader: str | None) -> None:
     recorded(checkout, "key")
@@ -2827,7 +2860,46 @@ def another_identity(root: Path) -> None:
     identity(root, user="someone_else")
 
 
+def key_policy_update_for(prefix: str | None, default: str | None = None) -> dict[str, Any]:
+    """The key policy update of a plan that holds ``prefix``, in a checkout whose committed default is ``default``."""
+    plan = key_policy_update()
+    plan["variables"]["github_oidc_subject_prefix"] = {"value": prefix}
+    plan["configuration"]["root_module"]["variables"]["github_oidc_subject_prefix"] = {"default": default}
+    return plan
+
+
+def key_policy_update_without_the_prefix() -> dict[str, Any]:
+    plan = key_policy_update()
+    del plan["variables"]["github_oidc_subject_prefix"], plan["configuration"]["root_module"]["variables"]["github_oidc_subject_prefix"]
+    return plan
+
+
+def without_the_repository(root: Path) -> None:
+    (root / ".env").write_text(ENVIRONMENT.replace(f"GITHUB_REPOSITORY={REPOSITORY}\n", ""), encoding="utf-8")
+
+
+def silent_github(root: Path) -> None:
+    (root / "tools/gh").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+
+
+OWN_SUBJECT = str(GITHUB_SUBJECT["github_oidc_subject_prefix"])
+OTHER_SUBJECT = "repo:example-owner@111/example-repository@999"
 KEY_POLICY_ENTRY_REFUSALS: dict[str, tuple[Callable[[Path], object], Callable[[], dict[str, Any]], str]] = {
+    "a-plan-that-declares-no-github-repository": (lambda root: None, key_policy_update_without_the_prefix, "Saved plan inputs differ"),
+    "a-plan-without-a-github-repository": (lambda root: None, lambda: key_policy_update_for(None), "Saved plan inputs differ"),
+    "a-plan-of-another-github-repository": (lambda root: None, lambda: key_policy_update_for(OTHER_SUBJECT, OTHER_SUBJECT), "Saved plan inputs differ"),
+    "a-plan-of-a-committed-github-repository": (
+        lambda root: None,
+        lambda: key_policy_update_for(OWN_SUBJECT, OWN_SUBJECT),
+        "GITHUB_REPOSITORY",
+    ),
+    "no-github-repository-in-the-settings": (without_the_repository, lambda: key_policy_update_for(None), "Set GITHUB_REPOSITORY"),
+    "another-origin": (
+        lambda root: origin_remote(root, "https://github.com/other-owner/example-repository.git"),
+        lambda: key_policy_update_for(None),
+        "The origin remote",
+    ),
+    "no-answer-of-github": (silent_github, lambda: key_policy_update_for(None), "gh auth login"),
     "a-plan-of-the-administrator-profile": (lambda root: None, lambda: key_document(key_policy_update()["resource_changes"], {}, **KEY_INPUTS), "Saved plan"),
     "a-plan-with-the-write-denies-on": (
         lambda root: None,

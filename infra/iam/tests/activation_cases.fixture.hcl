@@ -153,6 +153,7 @@ variables {
   admin_profile       = "example_admin"
   aws_profile         = "example_project_dev"
   expected_account_id = "111111111111"
+  github_oidc_subject_prefix = "repo:example-owner@111/example-repository@222"
   project_name        = "example_project"
   environment         = "dev"
   data_bucket_name    = "example-data-bucket"

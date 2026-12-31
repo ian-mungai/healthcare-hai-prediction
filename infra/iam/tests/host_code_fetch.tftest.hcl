@@ -31,14 +31,15 @@ override_resource {
 }
 
 variables {
-  aws_profile         = "example_project_dev"
-  environment         = "dev"
-  admin_profile       = "example_admin"
-  aws_region          = "eu-west-1"
-  expected_account_id = "111111111111"
-  data_bucket_name    = "example-project-ci-bucket"
-  project_name        = "example_project"
-  owner_ip_cidrs      = []
+  aws_profile                = "example_project_dev"
+  environment                = "dev"
+  admin_profile              = "example_admin"
+  aws_region                 = "eu-west-1"
+  expected_account_id        = "111111111111"
+  github_oidc_subject_prefix = "repo:example-owner@111/example-repository@222"
+  data_bucket_name           = "example-project-ci-bucket"
+  project_name               = "example_project"
+  owner_ip_cidrs             = []
 }
 
 # The code one-shot on the container host: one task role that reads the reviewed code archive of a run and nothing else. Every case reads the plan only.

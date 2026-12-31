@@ -1935,6 +1935,8 @@
     "scripts/infrastructure/data_key_cutover.py",
     "scripts/infrastructure/data_key_policy.py",
     "scripts/infrastructure/ecs_answers.py",
+    "scripts/infrastructure/github_code_staging_bootstrap.py",
+    "scripts/infrastructure/github_stand_in.py",
     "scripts/infrastructure/host_launch_settle.py",
     "scripts/infrastructure/host_session.py",
     "scripts/infrastructure/policy_form.py",

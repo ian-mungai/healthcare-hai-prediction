@@ -12,6 +12,7 @@ import tempfile
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from dotenv import dotenv_values
 
@@ -114,9 +115,18 @@ SECRET_NAME = re.compile(rf"[A-Za-z0-9/_+=.@-]{{1,{SECRET_NAME_MAX}}}")
 DOCKER_ID = re.compile(r"[a-z0-9]{4,30}")
 # true for a set whose bucket starts empty: bronze then reads every collection from the fresh download under raw/, and its roles may read it there.
 NEW_BUCKET_KEY = "BRONZE_RAW_WITHOUT_HISTORY"
-# .env keys that may be left out; the alerts root reads ALERT_EMAIL, the IAM stack the secret names, the image build the Docker ID and the IAM and jobs
-# stacks the new bucket setting.
-OPTIONAL_ENV_KEYS = frozenset({"ALERT_EMAIL", DOCKER_ID_KEY, NEW_BUCKET_KEY, *SECRET_NAME_SETTINGS})
+# The one GitHub repository that the delivery roles trust, as <owner>/<name>. GitHub gives the subject prefix that it sends for the repository, with the IDs of
+# the owner and the repository: the same rule as the validation of the variable github_oidc_subject_prefix in infra/iam/github_oidc_variables.tf.
+GITHUB_REPOSITORY_KEY = "GITHUB_REPOSITORY"
+GITHUB_REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+GITHUB_SUBJECT = re.compile(r"repo:([A-Za-z0-9_.-]+)@[0-9]+/([A-Za-z0-9_.-]+)@[0-9]+")
+GITHUB_SSH_ORIGIN = re.compile(r"(?:ssh://git@github\.com/|git@github\.com:)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?", re.IGNORECASE)
+GITHUB_SUBJECT_INPUT = "github_oidc_subject_prefix"
+# The IAM stack input that held the repository while it was a committed default. Only a plan that was saved then declares it.
+COMMITTED_REPOSITORY_INPUT = "github_repository"
+# .env keys that may be left out; the alerts root reads ALERT_EMAIL, the IAM stack the secret names, a render of the GitHub roles the repository, the
+# image build the Docker ID and the IAM and jobs stacks the new bucket setting.
+OPTIONAL_ENV_KEYS = frozenset({"ALERT_EMAIL", DOCKER_ID_KEY, GITHUB_REPOSITORY_KEY, NEW_BUCKET_KEY, *SECRET_NAME_SETTINGS})
 # The one rule of every owner principal (--state-admin, --access-logging, their records, and the terraform_state_admin_principals and
 # access_logging_reader_principals validations in infra/variables.tf): role/NAME or user/NAME, where NAME is one or more path parts with none empty, so
 # role/, role//, user//x and role/x/ name no one; no wildcard, no full ARN, no account ID.
@@ -283,6 +293,100 @@ def load_raw_without_history(path: Path) -> bool:
     return raw_without_history(dict(dotenv_values(path, interpolate=False)))
 
 
+def github_subject_input(path: Path, root: Path) -> dict[str, str]:
+    """The input of the one GitHub repository that the delivery roles trust, for the IAM stack and for the storage plans that name those roles. The dotenv file
+    names the repository, the ``origin`` remote of the checkout ``root`` must be the same one, and only then GitHub is asked for the subject prefix."""
+    repository = dotenv_values(path, interpolate=False).get(GITHUB_REPOSITORY_KEY)
+    if repository is None or not GITHUB_REPOSITORY.fullmatch(repository):
+        raise ConfigurationError(
+            f"Set {GITHUB_REPOSITORY_KEY}=<owner>/<name> in .env to your own GitHub repository, the one that the origin remote of this checkout names. "
+            "No Terraform action was run."
+        )
+    origin = github_origin(origin_url(root) or "")
+    if origin is None or origin.lower() != repository.lower():
+        raise ConfigurationError(
+            f"The origin remote of this checkout is not the github.com repository that {GITHUB_REPOSITORY_KEY} in .env names. The GitHub sign-in roles would "
+            "trust another repository than yours. Correct the setting, or point origin at your own repository with git remote set-url origin. "
+            "No Terraform action was run."
+        )
+    return {GITHUB_SUBJECT_INPUT: github_subject(repository)}
+
+
+def github_origin(address: str) -> str | None:
+    """The path of ``address`` below github.com without its ``.git`` ending, or ``None`` for another host. The caller compares it whole with <owner>/<name>."""
+    if ssh := GITHUB_SSH_ORIGIN.fullmatch(address):
+        return ssh.group(1)
+    if not (address.isascii() and address.isprintable()) or set(" ?#\\") & set(address):
+        return None
+    try:
+        parts = urlsplit(address)
+    except ValueError:
+        return None
+    # The first at sign ends the credentials, so a second one leaves another host than github.com.
+    host = parts.netloc.partition("@")[2] if "@" in parts.netloc else parts.netloc
+    repository = parts.path.removeprefix("/").removesuffix(".git")
+    return repository if parts.scheme == "https" and host.lower() == "github.com" else None
+
+
+def github_subject(repository: str) -> str:
+    """The subject prefix that GitHub sends for the workflows of ``repository``, from one read with the owner's signed-in ``gh``. Every answer that the trust of
+    the roles would not match is refused."""
+    from scripts.infrastructure.github_code_staging_bootstrap import external
+
+    end = "No Terraform action was run."
+    path = f"repos/{repository}/actions/oidc/customization/sub"
+    try:
+        code, text = external("gh", ["api", "--hostname", "github.com", path])
+    except TimeoutExpired:
+        raise ConfigurationError(f"GitHub did not answer in time. Check the network connection and run the same command again. {end}") from None
+    if code == 127:
+        raise ConfigurationError(f"The GitHub command line program gh is not installed. Install it, sign in with gh auth login and run again. {end}")
+    if code:
+        raise ConfigurationError(
+            f"gh could not read the repository that {GITHUB_REPOSITORY_KEY} in .env names. Sign in with gh auth login, as an account that may read the "
+            f"settings of the repository, and check the name. {end}"
+        )
+    try:
+        answer = json.loads(text, object_pairs_hook=unique_pairs)
+    except ValueError:
+        answer = None
+    unknown = (
+        "The answer of GitHub holds no subject prefix in the form repo:<owner>@<owner id>/<name>@<repository id>. Update gh and run again. When it stays "
+        f"so, compare the answer of gh api repos/<owner>/<name>/actions/oidc/customization/sub with the GitHub documentation of that call. {end}"
+    )
+    if not isinstance(answer, dict):
+        raise ConfigurationError(unknown)
+    form = "gh api -X PUT repos/<owner>/<name>/actions/oidc/customization/sub -F use_default=true -F use_immutable_subject=true"
+    if answer.get("use_immutable_subject") is not True:
+        raise ConfigurationError(
+            "The repository does not send its IDs when a workflow signs in (use_immutable_subject is not true), so every sign-in would fail. Turn the "
+            f"immutable subject on in the Actions OIDC settings of the repository, or run {form}  Then run again. {end}"
+        )
+    if answer.get("use_default") is not True:
+        raise ConfigurationError(
+            "The repository sends a changed subject when a workflow signs in (use_default is not true), so every sign-in would fail. Go back to the default "
+            f"subject in the Actions OIDC settings of the repository, or run {form}  Then run again. {end}"
+        )
+    prefix = answer.get("sub_claim_prefix")
+    if not isinstance(prefix, str) or (named := GITHUB_SUBJECT.fullmatch(prefix)) is None:
+        raise ConfigurationError(unknown)
+    if "/".join(named.groups()).lower() != repository.lower():
+        raise ConfigurationError(
+            f"GitHub answered for another repository than {GITHUB_REPOSITORY_KEY} in .env names, as it does after a rename or a transfer. Set the present "
+            f"owner and name in .env and in the origin remote. {end}"
+        )
+    return prefix
+
+
+def origin_url(root: Path) -> str | None:
+    """The address of the ``origin`` remote of the checkout ``root``, or ``None`` when it has none."""
+    try:
+        result = run_command("git", ["-C", str(root), "remote", "get-url", "origin"], timeout=30)
+    except (OSError, TimeoutExpired):
+        raise ConfigurationError("The origin remote of this checkout could not be read with git. No Terraform action was run.") from None
+    return None if result.returncode else result.stdout.strip()
+
+
 def load_configuration(path: Path, admin_profile: str | None = None) -> tuple[dict[str, str], dict[str, str]]:
     """Read literal dotenv values without shell expansion and validate them."""
     if not path.is_file():
@@ -386,6 +490,10 @@ def load_preparation(bucket: str, path: Path = PREPARATION_PATH, tables: Path = 
         )
     locations = {"bronze": f"s3://{bucket}/lakehouse/bronze/", "bronze_dictionary": f"s3://{bucket}/lakehouse/bronze_dictionary/"}
     return {**document, "bronze_live_locations": locations if document["bronze_live_locations"] else {}}
+
+
+# A well-formed subject prefix that names no real deployment, for an evaluation of the IAM stack whose result never depends on the repository.
+STAND_IN_GITHUB_SUBJECT = "repo:example-owner@111/example-repository@222"
 
 
 def stand_in_data_key(settings: Mapping[str, str]) -> str:
@@ -686,12 +794,16 @@ def verify_plan_variables(
     actual = {name: item.get("value") for name, item in plan.get("variables", {}).items()}
     if {name: value for name, value in actual.items() if name in expected} != expected:
         raise ConfigurationError("Saved plan inputs differ from .env or the selected profile; create and review a fresh plan.")
+    declared = plan.get("configuration", {}).get("root_module", {}).get("variables", {})
+    if COMMITTED_REPOSITORY_INPUT in actual.keys() | declared.keys() or declared.get(GITHUB_SUBJECT_INPUT, {}).get("default") is not None:
+        raise ConfigurationError(
+            f"Saved plan takes the trusted GitHub repository from a committed default and not from {GITHUB_REPOSITORY_KEY}; create and review a fresh plan."
+        )
     wanted = preparation or {}
     if actual.get("data_key_services", []) != wanted.get("data_key_services", []):
         raise ConfigurationError("Saved plan data_key_services differ from the reviewed IAM preparation. Create and review a fresh plan.")
     if {name: value for name, value in actual.items() if name in wanted} != wanted:
         raise ConfigurationError("Saved plan IAM preparation inputs differ from config/aws/iam_preparation.json; create and review a fresh plan.")
-    declared = plan.get("configuration", {}).get("root_module", {}).get("variables", {})
     for name in sorted(actual.keys() - expected.keys() - wanted.keys()):
         if "default" not in declared.get(name, {}) or actual[name] != declared[name]["default"]:
             raise ConfigurationError(f"Saved plan input {name} is not its committed default; create and review a fresh plan.")
@@ -865,6 +977,12 @@ def main() -> None:
             # The project profile signs the first storage apply: a null in the inputs overrides whatever default the variable has.
             storage_inputs |= {"data_key_enabled": False, "data_key_writes_required": False, "key_admin_profile": None}
             refuse_unless_nothing(REPO_ROOT, storage)
+        # The key policy of the storage stack names the GitHub roles that the IAM stack creates, from the step after the key. Its plans hold the same input.
+        names_roles = storage_inputs.get("data_key_enabled", True) and storage_inputs.get("data_key_roles_named", True)
+        if arguments.stack in ("iam", "both") or (arguments.stack == "storage" and names_roles):
+            repository = github_subject_input(arguments.env_file, REPO_ROOT)
+            iam |= repository
+            storage_inputs |= repository
         selected = {"storage": (REPO_ROOT / "infra", storage_inputs), "iam": (REPO_ROOT / "infra" / "iam", iam)}
         if arguments.before_data_key and arguments.stack == "storage":
             storage_before_data_key(storage, selected["storage"][0])

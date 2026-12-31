@@ -15,13 +15,14 @@ mock_provider "aws" {
 }
 
 variables {
-  aws_region          = "us-west-2"
-  admin_profile       = "example_admin"
-  aws_profile         = "example_project_dev"
-  expected_account_id = "111111111111"
-  project_name        = "example_project"
-  environment         = "dev"
-  data_bucket_name    = "example-data-bucket"
+  aws_region                 = "us-west-2"
+  admin_profile              = "example_admin"
+  aws_profile                = "example_project_dev"
+  expected_account_id        = "111111111111"
+  github_oidc_subject_prefix = "repo:example-owner@111/example-repository@222"
+  project_name               = "example_project"
+  environment                = "dev"
+  data_bucket_name           = "example-data-bucket"
 
   # The five boundaries of the default inputs, whole. A run that changes an input names the statements it changes, whole, in boundary_changes.
   want_boundaries = {

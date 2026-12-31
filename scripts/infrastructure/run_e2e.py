@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from scripts.infrastructure import systemd_model
+from scripts.infrastructure.github_stand_in import ANSWER, ORIGIN, REPOSITORY, write_gh
 from scripts.infrastructure.stack_settings import INFRA, project_parameter_values
 from scripts.infrastructure.state_migration_s3_stand_in import STATE_RULES, StateBucket, key_plan, logging_plan_changes, logs_policy, state_policy
 from scripts.infrastructure.state_protection import deployment_digest
@@ -79,6 +80,7 @@ SOURCE_PATHS = (
     "scripts/data_key.py",
     "scripts/sdk_logs.py",
     "scripts/infrastructure/render_project_config.py",
+    "scripts/infrastructure/github_code_staging_bootstrap.py",
     "scripts/infrastructure/aws_answers.py",
     "scripts/infrastructure/state_protection.py",
     "scripts/infrastructure/access_logging.py",
@@ -112,6 +114,7 @@ PREPARATION_VARIABLE_FILES = (
     "job_writer_variables.tf",
     "training_variables.tf",
     "athena_mirror_variables.tf",
+    "github_oidc_variables.tf",
 )
 # The resource types the platform stack may declare, and the ones the IAM stack must keep. The project profile applies both.
 PLATFORM_RESOURCE_TYPES = {
@@ -826,6 +829,7 @@ FIXTURE = {
     "ENVIRONMENT": "dev",
     "PROJECT_NAME": "example_project",
     "S3_BUCKET": "example-project-e2e-bucket",
+    "GITHUB_REPOSITORY": REPOSITORY,
 }
 
 
@@ -966,6 +970,7 @@ class Evidence:
             "data_bucket_name": "example-project-e2e-bucket",
             "aws_profile": f"{project}_dev",
             "environment": "dev",
+            "github_oidc_subject_prefix": ANSWER["sub_claim_prefix"],
         }
         expected = (common, common)
         hashes = {}
@@ -1038,6 +1043,9 @@ def copied_workspace(temporary: Path, name: str, sources: dict[str, bytes], valu
         (workspace / relative).parent.mkdir(parents=True, exist_ok=True)
         (workspace / relative).write_bytes(content)
     write_environment(workspace, values)
+    for arguments in (["init", "-q", "--template="], ["remote", "add", "origin", ORIGIN]):
+        if run_command("git", ["-C", str(workspace), *arguments], timeout=60).returncode:
+            raise CheckFailed("The disposable workspace could not become a Git checkout with an origin")
     return workspace
 
 
@@ -1425,7 +1433,7 @@ def run_preparation_plan_cases(evidence: Evidence, sources: dict[str, bytes], re
     saved_override = plan("prep_plan_override", workspace, stack, terraform, default_document(), "-var=bronze_writer_prepared=true")
     step, result = check("prep_plan_command_line_override", workspace, saved_override)
     evidence.check(step, "command_line_override_refused", refused(result))
-    lean, lean_stack, lean_terraform = stack_for("prep_plan_lean", ("variables.tf",))
+    lean, lean_stack, lean_terraform = stack_for("prep_plan_lean", ("variables.tf", "github_oidc_variables.tf"))
     saved_lean = plan("prep_plan_lean_plan", lean, lean_stack, lean_terraform, default_document())
     step, result = check("prep_plan_without_variables", lean, saved_lean)
     evidence.check(step, "plan_without_the_inputs_refused", refused(result))
@@ -1463,7 +1471,7 @@ def check_saved_plans(evidence: Evidence, sources: dict[str, bytes], renderer: l
     step, result = evidence.run("render_for_saved_plan", shell_renderer, workspace)
     evidence.check(step, "render_succeeded", result.returncode == 0 and not result.stderr)
     stack = workspace / "infra" / "iam"
-    copy_variable_files(evidence, stack, (*PREPARATION_VARIABLE_FILES, "github_oidc_variables.tf"))
+    copy_variable_files(evidence, stack, PREPARATION_VARIABLE_FILES)
     terraform_environment = {"CHECKPOINT_DISABLE": "1", "TF_IN_AUTOMATION": "1"}
     terraform = ["terraform", f"-chdir={stack}"]
     plan_arguments = ["plan", "-input=false", "-lock=false", f"-var=admin_profile={ADMIN}", "-var=example_extra_input=example_value"]
@@ -1540,7 +1548,7 @@ def check_committed_default_plans(evidence: Evidence, workspace: Path, renderer:
     start, end = default_value.span(1)
     tools = workspace / "oidc_tools"
     tools.mkdir()
-    for tool in ("terraform", "dirname"):
+    for tool in ("terraform", "dirname", "git", "gh"):
         (tools / tool).symlink_to(Path(evidence.environment["PATH"]) / tool)
     identity_called = workspace / "oidc_identity_called"
     identity_arguments = ["sts", "get-caller-identity", "--profile", PROFILE, "--region", FIXTURE["AWS_REGION"], "--output", "json", "--no-cli-pager"]
@@ -1707,6 +1715,8 @@ def run_platform_cases(evidence: Evidence, sources: dict[str, bytes]) -> None:
     (stand_in / "terraform").write_text(f"#!{sys.executable}\n" + PLATFORM_TERRAFORM, encoding="utf-8")
     (stand_in / "terraform").chmod(0o700)
     (stand_in / "dirname").symlink_to("/usr/bin/dirname")
+    (stand_in / "git").symlink_to(shutil.which("git") or "/usr/bin/git")
+    write_gh(stand_in)
     required_plan = platform_plan(expected)
     required_plan["configuration"]["root_module"]["variables"]["example_required"] = {}
     required_plan["variables"]["example_required"] = {"value": DISCLOSURE_SENTINEL}
@@ -1757,9 +1767,8 @@ def run_platform_cases(evidence: Evidence, sources: dict[str, bytes]) -> None:
         workspace,
         {"PATH": str(stand_in)},
     )
-    evidence.check(
-        step, "iam_inputs_rendered", iam_path.is_file() and json.loads(iam_path.read_bytes()) == {**expected, "data_bucket_name": FIXTURE["S3_BUCKET"]}
-    )
+    wanted = {**expected, "data_bucket_name": FIXTURE["S3_BUCKET"], "github_oidc_subject_prefix": ANSWER["sub_claim_prefix"]}
+    evidence.check(step, "iam_inputs_rendered", iam_path.is_file() and json.loads(iam_path.read_bytes()) == wanted)
     calls = json.loads((stand_in / "validate_calls.json").read_bytes())
     evidence.check(
         step, "one_iam_validate_call", result.returncode == 0 and calls == [*before_calls, [f"-chdir={(workspace / 'infra/iam').resolve()}", "validate"]]
@@ -1844,6 +1853,7 @@ def run_services_cases(evidence: Evidence, sources: dict[str, bytes], bash: str,
         (tools / name).chmod(0o700)
     (tools / "dirname").symlink_to("/usr/bin/dirname")
     (tools / "git").symlink_to(shutil.which("git") or "/usr/bin/git")
+    write_gh(tools)
     credentials, config = workspace / "aws_credentials", workspace / "aws_config"
     credentials.write_text(f"[{PROFILE}]\naws_access_key_id=AKIAPROJECTSTANDIN\naws_secret_access_key=stand-in\n", encoding="utf-8")
     config.write_text(f"[profile {PROFILE}]\nregion={FIXTURE['AWS_REGION']}\n", encoding="utf-8")
@@ -2231,12 +2241,15 @@ def run_storage_retention_cases(evidence: Evidence, sources: dict[str, bytes]) -
         "environment": "dev",
         "expected_account_id": FIXTURE["AWS_ACCOUNT_ID"],
         "project_name": FIXTURE["PROJECT_NAME"],
+        "github_oidc_subject_prefix": ANSWER["sub_claim_prefix"],
     }
     stand_in = evidence.temporary / "storage_tools"
     stand_in.mkdir(exist_ok=True)
     (stand_in / "terraform").write_text(f"#!{sys.executable}\n" + PLATFORM_TERRAFORM, encoding="utf-8")
     (stand_in / "terraform").chmod(0o700)
     (stand_in / "dirname").symlink_to("/usr/bin/dirname")
+    (stand_in / "git").symlink_to(shutil.which("git") or "/usr/bin/git")
+    write_gh(stand_in)
     flag = "mlflow_retention_enabled"
     plans = {"default": platform_plan(expected, {flag: False}), "enabled": platform_plan(expected, {flag: False}, variables={flag: {"value": True}})}
     cases = {
@@ -2406,6 +2419,7 @@ def run_data_key_enforcement_cases(evidence: Evidence, sources: dict[str, bytes]
         "environment": "dev",
         "expected_account_id": FIXTURE["AWS_ACCOUNT_ID"],
         "project_name": FIXTURE["PROJECT_NAME"],
+        "github_oidc_subject_prefix": ANSWER["sub_claim_prefix"],
     }
     wrapper = ["/bin/bash", "scripts/infrastructure/terraform.sh"]
     bucket_name, account = FIXTURE["S3_BUCKET"], FIXTURE["AWS_ACCOUNT_ID"]
@@ -2449,9 +2463,10 @@ def run_data_key_enforcement_cases(evidence: Evidence, sources: dict[str, bytes]
         (tools / "terraform").write_text(f"#!{sys.executable}\n" + LOGGING_TERRAFORM, encoding="utf-8")
         (tools / "terraform").chmod(0o700)
         with storage_environment(evidence, workspace, tools) as (_, environment, _failing):
-            for command in ("dirname", "mkdir"):
+            for command in ("dirname", "mkdir", "git"):
                 if not (tools / command).is_symlink():
                     (tools / command).symlink_to(shutil.which(command, path="/usr/bin:/bin") or "")
+            write_gh(tools)
             step, result = evidence.run(f"data_key_enforcing_apply_{name}", [*wrapper, "apply", str(saved)], workspace, environment)
         calls = (tools / "calls.log").read_text(encoding="utf-8").splitlines() if (tools / "calls.log").is_file() else []
         applied = any(call.split()[1] == "apply" for call in calls)
@@ -2486,8 +2501,9 @@ def run_data_key_apply_cases(evidence: Evidence, sources: dict[str, bytes]) -> N
     tools.mkdir()
     (tools / "terraform").write_text(f"#!{sys.executable}\n" + LOGGING_TERRAFORM, encoding="utf-8")
     (tools / "terraform").chmod(0o700)
-    for command in ("dirname", "mkdir"):
+    for command in ("dirname", "mkdir", "git"):
         (tools / command).symlink_to(shutil.which(command, path="/usr/bin:/bin") or "")
+    write_gh(tools)
     account = FIXTURE["AWS_ACCOUNT_ID"]
     callers = {
         PROFILE: {"Account": account, "Arn": f"arn:aws:iam::{account}:user/{PROFILE}"},
@@ -2543,8 +2559,8 @@ def run_data_key_apply_cases(evidence: Evidence, sources: dict[str, bytes]) -> N
     policy = json.dumps(first, indent=2)
 
     def planned(changes: list[dict[str, Any]], output_changes: dict[str, Any], complete: bool = False, denies_off: bool = True) -> str:
-        values = {**DENIES_OFF, **key_inputs} if denies_off else {}
-        defaults = {"data_key_writes_required": True, "data_key_roles_named": True, "key_admin_profile": None}
+        values = {**DENIES_OFF, **key_inputs} if denies_off else {"github_oidc_subject_prefix": ANSWER["sub_claim_prefix"]}
+        defaults = {"data_key_writes_required": True, "data_key_roles_named": True, "key_admin_profile": None, "github_oidc_subject_prefix": None}
         plan = platform_plan(expected, defaults, variables={name: {"value": value} for name, value in values.items()})
         return json.dumps({**plan, "complete": complete, "resource_changes": changes, "output_changes": output_changes})
 
@@ -3005,8 +3021,9 @@ def run_access_logging_sheet_cases(
             (tools / "queue").mkdir(parents=True)
             (tools / "terraform").write_text(f"#!{sys.executable}\n" + LOGGING_TERRAFORM, encoding="utf-8")
             (tools / "terraform").chmod(0o700)
-            for command in ("dirname", "mkdir"):
+            for command in ("dirname", "mkdir", "git"):
                 (tools / command).symlink_to(shutil.which(command, path="/usr/bin:/bin") or "")
+            write_gh(tools)
             (tools / "bash").symlink_to("/bin/bash")
             for index, text in enumerate(plans):
                 (tools / "queue" / f"{index}.json").write_text(text, encoding="utf-8")
@@ -3217,6 +3234,8 @@ def storage_environment(evidence: Evidence, workspace: Path, stand_in: Path) -> 
     (failing / "terraform").chmod(0o700)
     if not (failing / "dirname").is_symlink():
         (failing / "dirname").symlink_to("/usr/bin/dirname")
+        (failing / "git").symlink_to(shutil.which("git") or "/usr/bin/git")
+        write_gh(failing)
     credentials, config = workspace / "aws_credentials", workspace / "aws_config"
     credentials.write_text(f"[{PROFILE}]\naws_access_key_id=AKIAPROJECTSTANDIN\naws_secret_access_key=stand-in\n", encoding="utf-8")
     config.write_text(f"[profile {PROFILE}]\nregion={FIXTURE['AWS_REGION']}\n", encoding="utf-8")
@@ -4926,6 +4945,8 @@ def run_suite(evidence: Evidence) -> None:
     if not dirname or not bash:
         raise CheckFailed("This check requires the real bash and dirname utilities")
     (tools / "dirname").symlink_to(dirname)
+    (tools / "git").symlink_to(shutil.which("git") or "/usr/bin/git")
+    write_gh(tools)
     terraform = shutil.which("terraform")
     if not terraform:
         raise CheckFailed("This check requires the real terraform command")

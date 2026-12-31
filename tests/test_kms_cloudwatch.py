@@ -171,6 +171,7 @@ def prepare_iam_stack(work: Path, extra_vars: Mapping[str, Any] | None = None) -
         "owner_ip_cidrs": ["192.0.2.10/32"],
         "host_ingress_ports": [8443],
         "data_bucket_kms_key_arn": KEY,
+        "github_oidc_subject_prefix": "repo:example-owner@111/example-repository@222",
         **(extra_vars or {}),
     }
     (stack / "inputs.auto.tfvars.json").write_text(json.dumps(values, indent=2, sort_keys=True) + "\n", encoding="utf-8")

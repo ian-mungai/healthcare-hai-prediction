@@ -5,36 +5,14 @@ variable "github_oidc_enabled" {
   nullable    = false
 }
 
-variable "github_repository" {
-  description = "The one GitHub repository, owner/name, whose workflows may assume the delivery roles. A pattern is refused."
-  type        = string
-  default     = "ian-mungai/healthcare-hai-prediction"
-  nullable    = false
-
-  validation {
-    condition     = can(regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", var.github_repository))
-    error_message = "Use exactly owner/name with letters, digits, dots, underscores and hyphens and no pattern characters."
-  }
-}
-
 variable "github_oidc_subject_prefix" {
-  description = "The subject prefix GitHub sends for this repository since its immutable subject setting is on: repo:<owner>@<owner id>/<name>@<repository id>. Every role trusts <prefix>:environment:<name>. Read it from the repository's sub_claim_prefix. The name form repo:<owner>/<name> never matches an immutable-subject token."
+  description = "The one GitHub repository whose workflows may assume the delivery roles, as the subject prefix GitHub sends for it when its immutable subject setting is on: repo:<owner>@<owner id>/<name>@<repository id>. Every role trusts <prefix>:environment:<name>. The name form repo:<owner>/<name> never matches an immutable-subject token. No default: each deployment names its own repository in .env (GITHUB_REPOSITORY) and the render asks GitHub for its prefix, so a checkout never trusts the repository of another person."
   type        = string
-  default     = "repo:ian-mungai@29179213/healthcare-hai-prediction@1376048206"
   nullable    = false
 
   validation {
     condition     = can(regex("^repo:[A-Za-z0-9_.-]+@[0-9]+/[A-Za-z0-9_.-]+@[0-9]+$", var.github_oidc_subject_prefix))
     error_message = "Use the ID form repo:<owner>@<owner id>/<name>@<repository id>, with digits for both ids and no pattern characters or trailing claim."
-  }
-
-  validation {
-    condition = (
-      !can(regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", var.github_repository)) ||
-      !can(regex("^repo:([A-Za-z0-9_.-]+)@[0-9]+/([A-Za-z0-9_.-]+)@[0-9]+$", var.github_oidc_subject_prefix)) ||
-      join("/", regex("^repo:([A-Za-z0-9_.-]+)@[0-9]+/([A-Za-z0-9_.-]+)@[0-9]+$", var.github_oidc_subject_prefix)) == var.github_repository
-    )
-    error_message = "The owner and repository names in github_oidc_subject_prefix must be exactly those of github_repository. Change both together."
   }
 }
 

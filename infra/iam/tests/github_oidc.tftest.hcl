@@ -52,13 +52,14 @@ override_resource {
 }
 
 variables {
-  aws_region          = "us-west-2"
-  admin_profile       = "example_admin"
-  aws_profile         = "example_project_dev"
-  expected_account_id = "111111111111"
-  project_name        = "example_project"
-  environment         = "dev"
-  data_bucket_name    = "example-data-bucket"
+  aws_region                 = "us-west-2"
+  admin_profile              = "example_admin"
+  aws_profile                = "example_project_dev"
+  expected_account_id        = "111111111111"
+  github_oidc_subject_prefix = "repo:ian-mungai@29179213/healthcare-hai-prediction@1376048206"
+  project_name               = "example_project"
+  environment                = "dev"
+  data_bucket_name           = "example-data-bucket"
   want_image_push = {
     Version = "2012-10-17"
     Statement = [
@@ -1142,27 +1143,6 @@ run "delivery_roles_are_off_when_the_flag_is_off" {
   }
 }
 
-run "repository_must_be_one_exact_owner_and_name" {
-  command = plan
-
-  variables {
-    github_oidc_enabled = true
-    github_repository   = "ian-mungai/*"
-  }
-
-  expect_failures = [var.github_repository]
-}
-
-run "repository_without_a_slash_is_refused" {
-  command = plan
-
-  variables {
-    github_repository = "healthcare-hai-prediction"
-  }
-
-  expect_failures = [var.github_repository]
-}
-
 run "enabled_provider_and_five_separate_roles" {
   command = plan
 
@@ -1288,7 +1268,6 @@ run "the_ci_image_role_trust_follows_the_repository" {
   command = plan
 
   variables {
-    github_repository          = "example-owner/example-repository"
     github_oidc_subject_prefix = "repo:example-owner@111/example-repository@222"
   }
 
@@ -1499,12 +1478,11 @@ run "the_trusted_subjects_are_exactly_the_immutable_id_form" {
   }
 }
 
-run "a_custom_subject_prefix_replaces_the_default_in_every_role" {
+run "another_subject_prefix_reaches_every_role" {
   command = plan
 
   variables {
     github_oidc_plan_role_enabled = true
-    github_repository             = "example-owner/example-repository"
     github_oidc_subject_prefix    = "repo:example-owner@111/example-repository@222"
   }
 
@@ -1514,13 +1492,18 @@ run "a_custom_subject_prefix_replaces_the_default_in_every_role" {
   }
 
   assert {
+    condition     = output.github_oidc_contract.repository == "example-owner/example-repository"
+    error_message = "The contract names the repository of the prefix, without the two IDs."
+  }
+
+  assert {
     condition = alltrue([
       for key, role in aws_iam_role.github :
       jsondecode(role.assume_role_policy) == jsondecode(replace(replace(jsonencode(var.want_trusts[key]),
         "repo:ian-mungai@29179213/healthcare-hai-prediction@1376048206:", "repo:example-owner@111/example-repository@222:"),
       "ian-mungai/healthcare-hai-prediction/.github/workflows/", "example-owner/example-repository/.github/workflows/"))
     ])
-    error_message = "The subject prefix variable must reach every trusted subject: each trust is the default whole, with the custom prefix in its subjects and the custom repository in its workflow reference."
+    error_message = "The subject prefix variable must reach every trusted subject: each trust is var.want_trusts[key] whole, with the other prefix in its subjects and the other repository in its workflow reference."
   }
 }
 
@@ -1552,46 +1535,6 @@ run "the_subject_prefix_refuses_a_missing_repository_id" {
   }
 
   expect_failures = [var.github_oidc_subject_prefix]
-}
-
-run "the_subject_prefix_must_name_the_configured_owner" {
-  command = plan
-
-  variables {
-    github_oidc_subject_prefix = "repo:other-owner@29179213/healthcare-hai-prediction@1376048206"
-  }
-
-  expect_failures = [var.github_oidc_subject_prefix]
-}
-
-run "the_subject_prefix_must_name_the_configured_repository" {
-  command = plan
-
-  variables {
-    github_oidc_subject_prefix = "repo:ian-mungai@29179213/other-repository@1376048206"
-  }
-
-  expect_failures = [var.github_oidc_subject_prefix]
-}
-
-run "changing_the_repository_alone_fails_against_the_default_prefix" {
-  command = plan
-
-  variables {
-    github_repository = "ian-mungai/another-repository"
-  }
-
-  expect_failures = [var.github_oidc_subject_prefix]
-}
-
-run "an_invalid_repository_fails_only_its_own_check" {
-  command = plan
-
-  variables {
-    github_repository = "ian-mungai/*"
-  }
-
-  expect_failures = [var.github_repository]
 }
 
 run "the_subject_prefix_refuses_a_trailing_claim" {

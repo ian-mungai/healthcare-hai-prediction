@@ -82,16 +82,17 @@ override_resource {
 }
 
 variables {
-  aws_profile             = "example_project_dev"
-  environment             = "dev"
-  admin_profile           = "example_admin"
-  aws_region              = "eu-west-1"
-  expected_account_id     = "111111111111"
-  data_bucket_name        = "example-project-ci-bucket"
-  project_name            = "example_project"
-  owner_ip_cidrs          = ["192.0.2.10/32"]
-  host_ingress_ports      = [8443]
-  data_bucket_kms_key_arn = "arn:aws:kms:eu-west-1:111111111111:key/00000000-0000-0000-0000-000000000000"
+  aws_profile                = "example_project_dev"
+  environment                = "dev"
+  admin_profile              = "example_admin"
+  aws_region                 = "eu-west-1"
+  expected_account_id        = "111111111111"
+  github_oidc_subject_prefix = "repo:example-owner@111/example-repository@222"
+  data_bucket_name           = "example-project-ci-bucket"
+  project_name               = "example_project"
+  owner_ip_cidrs             = ["192.0.2.10/32"]
+  host_ingress_ports         = [8443]
+  data_bucket_kms_key_arn    = "arn:aws:kms:eu-west-1:111111111111:key/00000000-0000-0000-0000-000000000000"
 }
 
 # Failure modes pinned before the change:

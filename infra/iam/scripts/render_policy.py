@@ -39,6 +39,7 @@ from scripts.infrastructure.render_project_config import (
     PUBLISHER_SECRET_VARIABLES,
     REPO_ROOT,
     SECRET_NAME_SETTINGS,
+    STAND_IN_GITHUB_SUBJECT,
     ConfigurationError,
     derive_environment_inputs,
     load_configuration,
@@ -121,7 +122,8 @@ def terraform_names(variables: Path = VARIABLES_FILE, overrides: Mapping[str, st
 def stack_inputs(values: Mapping[str, str], preparation: Path = PREPARATION_PATH, overrides: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """The inputs of the IAM stack that the committed preparation and ``.env`` build, with the identity inputs and the ``overrides`` on top.
 
-    The data key input is a stand-in key of the project account and region: the names that the stack evaluates for the boundaries never depend on the key.
+    The data key input is a stand-in key of the project account and region, and the GitHub repository input is a stand-in too: the names that the stack
+    evaluates for the boundaries depend on neither.
     """
     identity = {
         "aws_region": values["AWS_REGION"],
@@ -137,6 +139,7 @@ def stack_inputs(values: Mapping[str, str], preparation: Path = PREPARATION_PATH
         "data_bucket_name": values["DATA_BUCKET_NAME"],
         "aws_profile": f"{identity['project_name']}_{identity['environment']}",
         "admin_profile": "boundary_render_administrator",
+        "github_oidc_subject_prefix": STAND_IN_GITHUB_SUBJECT,
         **(overrides or {}),
     }
 

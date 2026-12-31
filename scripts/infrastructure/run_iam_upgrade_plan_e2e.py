@@ -91,6 +91,7 @@ VARIABLES = {
     "expected_account_id": "111111111111",
     "data_bucket_name": "example-data-bucket",
     "project_name": "example_project",
+    "github_oidc_subject_prefix": "repo:example-owner@111/example-repository@222",
     "owner_ip_cidrs": [],
     "source_raw_root_enabled": True,
     "bronze_writer_prepared": True,

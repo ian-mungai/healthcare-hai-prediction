@@ -143,6 +143,22 @@ variable "data_key_roles_named" {
   type        = bool
   default     = true
   nullable    = false
+
+  validation {
+    condition     = !(var.data_key_enabled && var.data_key_roles_named) || var.github_oidc_subject_prefix != null
+    error_message = "The key policy names the GitHub sign-in roles: set GITHUB_REPOSITORY in .env and plan through scripts/infrastructure/terraform.sh, which renders github_oidc_subject_prefix."
+  }
+}
+
+variable "github_oidc_subject_prefix" {
+  description = "The one GitHub repository whose workflows may assume the delivery roles that the key policy names, as repo:<owner>@<owner id>/<name>@<repository id>: the same input as in the IAM stack. It binds a saved plan to that repository and changes no resource. Null, its default, only while the key policy names no role."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.github_oidc_subject_prefix == null || can(regex("^repo:[A-Za-z0-9_.-]+@[0-9]+/[A-Za-z0-9_.-]+@[0-9]+$", var.github_oidc_subject_prefix))
+    error_message = "Use the ID form repo:<owner>@<owner id>/<name>@<repository id>, with digits for both ids and no pattern characters or trailing claim."
+  }
 }
 
 variable "key_admin_profile" {

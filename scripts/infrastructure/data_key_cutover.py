@@ -69,7 +69,8 @@ pending access logging migration stays out of it and each guard admits only its 
 newest, the deployment and the identity of the project profile, the saved plan's variables (the write denies off, the roles named, no administrator profile
 and the approved principals), no Terraform argument from the environment, and the whole plan: an in-place update of the recorded key (its ARN and key ID)
 that changes only its key policy from the key policy that this checkout renders for the recorded stage to the one that it renders for the newest stage, each
-whole, and an IAM state that holds the roles that it names. The review prints the key policy and records the SHA-256 of the file
+whole, and an IAM state that holds the roles that it names. The plan holds the subject prefix that GitHub gives for the repository of ``.env``, asked again by
+both commands. The review prints the key policy and records the SHA-256 of the file
 (``plans/state_migration/data_key_policy_plan.json``); the apply applies only those bytes. Exit code 0 is done, 2 is a refusal (the reason is on stderr), 1 is a
 failed apply.
 """
@@ -97,7 +98,9 @@ from scripts.infrastructure.aws_answers import body_bytes, mapping, member, refu
 from scripts.infrastructure.policy_form import PolicyFormError, PolicyStatement, parse_policy
 from scripts.infrastructure.render_project_config import (
     CREDENTIAL_VARIABLES,
+    GITHUB_SUBJECT_INPUT,
     ConfigurationError,
+    github_subject_input,
     load_configuration,
     principal_inputs,
     storage_before_data_key,
@@ -821,11 +824,12 @@ def key_policy_update_problems(plan: dict[str, Any], key_arn: str, before: tuple
 def require_key_policy_plan(root: Path, copy: Path) -> str:
     """Every check of the targeted plan of the key policy update (data key cutover step 3.1), for the review and again for the apply, whoever calls them: no
     Terraform argument from the environment, a stage from key on and before the newest, the deployment of ``.env`` and the identity of the project profile,
-    the inputs of the saved plan (the write denies off, the roles named, no administrator profile, the approved state administrator and logging reader and
-    every other input at the default that the saved plan declares) and the whole of its changes: only the key policy of the recorded key, with statements that
-    name exactly the roles of the committed role table, which the IAM state holds (``iam_role_sets``, KMS refuses a policy that names a role that does not
-    exist): the key policy before and after are the ones that this checkout renders for both stages, whole. The administrator is none of the
-    committed project roles, whatever the plan or the IAM state names. Returns the key policy of the plan that passed."""
+    the inputs of the saved plan (the write denies off, the roles named, no administrator profile, the approved state administrator and logging reader, the
+    subject prefix that GitHub gives for the repository of ``.env`` and every other input at the default that the saved plan declares) and the whole of its
+    changes: only the key policy of the recorded key, with statements that name exactly the roles of the committed role table, which the IAM state holds
+    (``iam_role_sets``, KMS refuses a policy that names a role that does not exist): the key policy before and after are the ones that this checkout renders
+    for both stages, whole. The administrator is none of the committed project roles, whatever the plan or the IAM state names. Returns the key policy of the
+    plan that passed."""
     from scripts.infrastructure import access_logging
 
     refuse_terraform_environment()
@@ -843,7 +847,8 @@ def require_key_policy_plan(root: Path, copy: Path) -> str:
         approved = principal_inputs(administrator, access_logging.resolve(root, None, pending=True))
         plan = saved_plan(root, copy)
         verify_plan_resources(plan)
-        inputs = {**storage, REQUIREMENT: False, ROLES_NAMED_INPUT: True, KEY_ADMIN_INPUT: None, **approved}
+        subject = github_subject_input(root / ".env", root)
+        inputs = {**storage, REQUIREMENT: False, ROLES_NAMED_INPUT: True, KEY_ADMIN_INPUT: None, **approved, **subject}
         verify_plan_variables(plan, inputs, targeted=True)
     except ConfigurationError as error:
         raise Refused(str(error)) from None
@@ -1083,7 +1088,7 @@ def require_key_plan(root: Path, copy: Path, admin_profile: str) -> str:
         approved = principal_inputs(administrator, access_logging.resolve(root, None, pending=True))
         plan = saved_plan(root, copy)
         verify_plan_resources(plan)
-        inputs = {**storage, REQUIREMENT: False, ROLES_NAMED_INPUT: False, KEY_ADMIN_INPUT: admin_profile, **approved}
+        inputs = {**storage, REQUIREMENT: False, ROLES_NAMED_INPUT: False, KEY_ADMIN_INPUT: admin_profile, GITHUB_SUBJECT_INPUT: None, **approved}
         verify_plan_variables(plan, inputs, targeted=True)
     except ConfigurationError as error:
         raise Refused(str(error)) from None

@@ -44,13 +44,14 @@ override_resource {
 }
 
 variables {
-  aws_region          = "us-west-2"
-  admin_profile       = "example_admin"
-  aws_profile         = "example_project_dev"
-  expected_account_id = "111111111111"
-  project_name        = "example_project"
-  environment         = "dev"
-  data_bucket_name    = "example-data-bucket"
+  aws_region                 = "us-west-2"
+  admin_profile              = "example_admin"
+  aws_profile                = "example_project_dev"
+  expected_account_id        = "111111111111"
+  github_oidc_subject_prefix = "repo:example-owner@111/example-repository@222"
+  project_name               = "example_project"
+  environment                = "dev"
+  data_bucket_name           = "example-data-bucket"
   want_job_publisher = {
     Version = "2012-10-17"
     Statement = [

@@ -12,6 +12,7 @@ import pytest
 
 from scripts.infrastructure import data_key_cutover, render_jobs_config
 from scripts.infrastructure import render_project_config as renderer
+from scripts.infrastructure.github_stand_in import ORIGIN, REPOSITORY, write_gh
 from scripts.infrastructure.render_project_config import (
     SECRET_NAME_SETTINGS,
     ConfigurationError,
@@ -28,6 +29,9 @@ DEFAULT_PREPARATION = Path(__file__).parent / "fixtures" / "iam_preparation_defa
 # The live IAM apply inputs, keys and shapes only: the account, region, bucket and project are placeholders. They hold the bronze and bronze_stage launch
 # families and the six prepared flags of the live roles, and the publisher secret ARNs in their wildcard form.
 LIVE_INPUTS = Path(__file__).parent / "fixtures" / "iam_live_inputs_sanitized.json"
+
+# The IAM input that a render adds: the subject prefix that GitHub gives for the repository of .env.
+GITHUB_SUBJECT = {"github_oidc_subject_prefix": renderer.STAND_IN_GITHUB_SUBJECT}
 
 TEST_PROJECT_NAME = "example_project"
 TEST_ENVIRONMENT = "dev"
@@ -46,7 +50,10 @@ def environment(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "ENVIRONMENT": TEST_ENVIRONMENT,
         "PROJECT_NAME": TEST_PROJECT_NAME,
         "S3_BUCKET": "example-project-ci-bucket",
+        "GITHUB_REPOSITORY": REPOSITORY,
     }
+    monkeypatch.setattr(renderer, "origin_url", lambda _root: ORIGIN)
+    monkeypatch.setattr(renderer, "github_subject", lambda _repository: GITHUB_SUBJECT["github_oidc_subject_prefix"])
     monkeypatch.setattr(data_key_cutover, "load_deployment", lambda _root: None)
     monkeypatch.setattr(data_key_cutover, "load", lambda _root, _target: data_key_cutover.Record(data_key_cutover.SERVICES_NAMED, storage_key(settings)))
     return settings
@@ -71,7 +78,7 @@ def test_configuration_has_one_source_and_no_credentials(environment: dict[str, 
         storage["project_name"] == iam["project_name"] == environment["PROJECT_NAME"],
         'storage["project_name"] == iam["project_name"] == environment["PROJECT_NAME"]',
     )
-    check(storage == iam, "storage == iam")
+    check(storage == iam, "the IAM inputs are the storage inputs; the render of the IAM stack adds the GitHub repository that the delivery roles trust")
     check(storage["aws_profile"] == environment["AWS_PROFILE"], 'storage["aws_profile"] == environment["AWS_PROFILE"]')
     check(storage["environment"] == iam["environment"] == TEST_ENVIRONMENT, 'storage["environment"] == iam["environment"] == TEST_ENVIRONMENT')
     check(
@@ -672,7 +679,7 @@ def test_cli_checks_selected_saved_plan(environment: dict[str, Any], tmp_path: P
     path = tmp_path / ".env"
     path.write_text("\n".join(f"{key}={value}" for key, value in environment.items()), encoding="utf-8")
     storage, iam = build_configuration(environment, "example_admin")
-    values = storage if stack == "storage" else iam
+    values = {**(storage if stack == "storage" else iam), **GITHUB_SUBJECT}
     # The IAM stack also carries the four committed preparation inputs.
     committed = renderer.load_preparation
     preparation = committed(storage["data_bucket_name"], DEFAULT_PREPARATION) if stack == "iam" else {}
@@ -1036,7 +1043,7 @@ def test_cli_saved_plan_check_uses_the_derived_iam_inputs(
     _, iam = build_configuration(environment, "example_admin")
     # The saved plan holds the inputs the reviewed render must write, built here without the command line.
     reviewed = renderer.derive_environment_inputs(renderer.load_preparation(environment["S3_BUCKET"]), iam, data_key=lambda _iam: storage_key(environment))
-    variables = {key: {"value": value} for key, value in {**iam, **reviewed}.items()}
+    variables = {key: {"value": value} for key, value in {**iam, **GITHUB_SUBJECT, **reviewed}.items()}
     if change:
         variables[change] = {"value": "arn:aws:sns:eu-west-1:" + "2" * 12 + ":example_project_alerts_dev"}
     plan = {"complete": True, "variables": variables}
@@ -1058,7 +1065,7 @@ def test_the_github_oidc_provider_is_changed_only_by_the_administrator(
     render_iam_cli(environment, tmp_path, monkeypatch)
     _, iam = build_configuration(environment, "example_admin" if administrator else None)
     reviewed = renderer.derive_environment_inputs(renderer.load_preparation(environment["S3_BUCKET"]), iam, data_key=lambda _iam: storage_key(environment))
-    variables = {key: {"value": value} for key, value in {**iam, **reviewed}.items()}
+    variables = {key: {"value": value} for key, value in {**iam, **GITHUB_SUBJECT, **reviewed}.items()}
     changes = [
         {"address": "aws_iam_openid_connect_provider.github[0]", "type": "aws_iam_openid_connect_provider", "change": {"actions": actions}},
         {"address": "aws_iam_role.job[0]", "type": "aws_iam_role", "change": {"actions": ["update"]}},
@@ -1099,7 +1106,7 @@ def test_a_forward_document_is_changed_only_by_the_administrator(
     render_iam_cli(environment, tmp_path, monkeypatch)
     _, iam = build_configuration(environment, "example_admin" if administrator else None)
     reviewed = renderer.derive_environment_inputs(renderer.load_preparation(environment["S3_BUCKET"]), iam, data_key=lambda _iam: storage_key(environment))
-    variables = {key: {"value": value} for key, value in {**iam, **reviewed}.items()}
+    variables = {key: {"value": value} for key, value in {**iam, **GITHUB_SUBJECT, **reviewed}.items()}
     plan = {"complete": True, "variables": variables, "resource_changes": [{"address": address, "type": "aws_ssm_document", "change": {"actions": actions}}]}
     argv = ["renderer", "--stack", "iam", *(["--admin-profile", "example_admin"] if administrator else []), "--check-plan", str(tmp_path / "reviewed.tfplan")]
     monkeypatch.setattr(sys, "argv", argv)
@@ -1129,12 +1136,14 @@ def test_wrapper_applies_a_forward_document_change_only_as_the_administrator(
     preparation = root / "config" / "aws" / "iam_preparation.json"
     preparation.write_text(json.dumps({**json.loads(preparation.read_text(encoding="utf-8")), "data_key_services": []}), encoding="utf-8")
     (root / ".env").write_text("\n".join(f"{key}={value}" for key, value in environment.items()), encoding="utf-8")
+    for arguments in (["init", "--quiet"], ["remote", "add", "origin", ORIGIN]):
+        check(run_command("git", ["-C", str(root), *arguments], timeout=60).returncode == 0, f"git {arguments[0]} prepares the checkout")
     _, iam = build_configuration(environment, "example_admin" if administrator else None)
     loaded = renderer.load_preparation(environment["S3_BUCKET"], preparation)
     reviewed = renderer.derive_environment_inputs(loaded, iam, data_key=lambda _iam: storage_key(environment))
     plan = {
         "complete": True,
-        "variables": {key: {"value": value} for key, value in {**iam, **reviewed}.items()},
+        "variables": {key: {"value": value} for key, value in {**iam, **GITHUB_SUBJECT, **reviewed}.items()},
         "resource_changes": [{"address": FORWARD_DOCUMENTS[0], "type": "aws_ssm_document", "change": {"actions": actions}}],
     }
     (tmp_path / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
@@ -1156,6 +1165,7 @@ esac
     for name, body in programs.items():
         (tools / name).write_text(body, encoding="utf-8")
         (tools / name).chmod(0o700)
+    write_gh(tools)
     profile = ["--admin-profile", "example_admin"] if administrator else []
     result = run_command(
         "/bin/bash",

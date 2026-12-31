@@ -18,6 +18,7 @@
 locals {
   github_issuer       = "token.actions.githubusercontent.com"
   github_subject_base = var.github_oidc_subject_prefix
+  github_repository   = replace(trimprefix(var.github_oidc_subject_prefix, "repo:"), "/@[0-9]+/", "")
   # Every delivery role carries a permissions boundary that the administrator creates at bootstrap from infra/iam/boundary/. The boundary policies must
   # exist before the owner applies this file with the flag on. The delivery boundary holds exactly the grants of the image push and plan roles. The deploy
   # role has a boundary of its own: registering the serving families and passing the serving roles do not fit beside the push and plan
@@ -107,7 +108,7 @@ locals {
   github_roles = var.github_oidc_enabled ? {
     ci_image = {
       subjects          = ["${local.github_subject_base}:environment:ci-image-checks"]
-      job_workflow_refs = ["${var.github_repository}/.github/workflows/image_checks.yml@refs/heads/*"]
+      job_workflow_refs = ["${local.github_repository}/.github/workflows/image_checks.yml@refs/heads/*"]
       description       = "GitHub Actions CI image checks: reads the Docker read token for the Airflow image build of image_checks.yml, from the ci-image-checks environment."
     }
     image_push = {
@@ -501,7 +502,7 @@ output "github_oidc_contract" {
   description = "What the GitHub delivery roles are, for the workflow settings. Names only."
   value = {
     enabled     = var.github_oidc_enabled
-    repository  = var.github_repository
+    repository  = local.github_repository
     roles       = { for key, role in aws_iam_role.github : key => role.name }
     subjects    = { for key, role in local.github_active_roles : key => role.subjects }
     state_stack = local.github_state_stacks

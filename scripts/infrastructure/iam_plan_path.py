@@ -44,6 +44,7 @@ PROFILE = f"{P}_{E}"
 USER = f"arn:aws:iam::{A}:user/{PROFILE}"
 PLAN_ROLE = f"arn:aws:iam::{A}:role/{P}_gh_terraform_plan_{E}"
 VARIABLES = {"aws_region": R, "aws_profile": PROFILE, "expected_account_id": A, "project_name": P, "environment": E, "data_bucket_name": B}
+VARIABLES["github_oidc_subject_prefix"] = "repo:example-owner@111/example-repository@222"
 STORAGE_VARIABLES = {**VARIABLES, "terraform_state_enabled": True, "terraform_state_admin_principals": ["role/example_admin"]}
 PLAN_SECONDS = 240.0
 CHANGES_PRESENT = 2

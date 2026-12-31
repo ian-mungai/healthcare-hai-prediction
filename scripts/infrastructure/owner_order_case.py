@@ -51,6 +51,7 @@ from botocore.loaders import Loader
 from botocore.model import ServiceModel
 
 from scripts.infrastructure.data_key_cutover import normal
+from scripts.infrastructure.github_stand_in import ANSWER, ORIGIN, REPOSITORY, write_gh
 from scripts.infrastructure.policy_form import PolicyFormError, parse_policy
 from scripts.infrastructure.run_e2e import SERVICES_FOUNDATION
 from scripts.infrastructure.stack_settings import JOB_IMAGES, stack_variables
@@ -85,8 +86,10 @@ IAM_OPTIONS = ("--iam", "--admin-profile", ADMIN_PROFILE)
 # them so: the IAM stack is rendered once, with the key that the administrator created.
 SCENE_IAM_INPUTS = (
     "import sys\nfrom pathlib import Path\n"
-    "from scripts.infrastructure.render_project_config import derive_environment_inputs, load_configuration, load_preparation, write_or_check\n"
+    "from scripts.infrastructure.render_project_config import derive_environment_inputs, github_subject_input, load_configuration\n"
+    "from scripts.infrastructure.render_project_config import load_preparation, write_or_check\n"
     "storage, iam = load_configuration(Path('.env'), sys.argv[1])\n"
+    "iam |= github_subject_input(Path('.env'), Path('.'))\n"
     "write_or_check(Path('infra/iam/deployment.auto.tfvars.json'), {k: v for k, v in iam.items() if k != 'admin_profile'})\n"
     "preparation = derive_environment_inputs(load_preparation(storage['data_bucket_name']), iam, lambda _: None)\n"
     "write_or_check(Path('infra/iam/preparation.auto.tfvars.json'), preparation)\n"
@@ -192,7 +195,8 @@ class OwnerCheckout:
         preparation = root / "config/aws/iam_preparation.json"
         preparation.write_text(json.dumps({**json.loads(preparation.read_text(encoding="utf-8")), "data_key_services": []}, indent=2) + "\n", encoding="utf-8")
         (root / ".env").write_text(
-            f"AWS_REGION=us-west-2\nAWS_PROFILE={PROJECT_PROFILE}\nAWS_ACCOUNT_ID={ACCOUNT}\nPROJECT_NAME={PROJECT}\nS3_BUCKET={BUCKET}\nENVIRONMENT=dev\n",
+            f"AWS_REGION=us-west-2\nAWS_PROFILE={PROJECT_PROFILE}\nAWS_ACCOUNT_ID={ACCOUNT}\nPROJECT_NAME={PROJECT}\nS3_BUCKET={BUCKET}\nENVIRONMENT=dev\n"
+            f"GITHUB_REPOSITORY={REPOSITORY}\n",
             encoding="utf-8",
         )
         home, tools, python = root / "home", root / "tools", root / ".venv/bin/python"
@@ -223,7 +227,9 @@ class OwnerCheckout:
         ):
             path.write_text(text, encoding="utf-8")
             path.chmod(0o755)
+        write_gh(tools)
         self.run("git", "init", "-q")
+        self.run("git", "config", "remote.origin.url", ORIGIN)
 
     def environment(self) -> dict[str, str]:
         services = ("S3", "S3_CONTROL", "STS", "SSM", "EC2", "IAM")
@@ -296,6 +302,7 @@ class OwnerCheckout:
             "data_key_writes_required": False,
             "access_logging_enabled": True,
             "access_logging_reader_principals": [READER],
+            "github_oidc_subject_prefix": ANSWER["sub_claim_prefix"],
         }
         tfvars, saved = folder / "scene.auto.tfvars.json", self.root / "scene.tfplan"
         tfvars.write_text(json.dumps(inputs), encoding="utf-8")

@@ -27,6 +27,7 @@ from typing import Any, NamedTuple
 
 from scripts.infrastructure import data_key_cutover
 from scripts.infrastructure.data_key_policy import GOLDEN_FILES
+from scripts.infrastructure.github_stand_in import ANSWER, ORIGIN, REPOSITORY, write_gh
 from scripts.infrastructure.run_e2e import SERVICES_FOUNDATION
 from scripts.infrastructure.state_migration_s3_stand_in import StateBucket
 from scripts.infrastructure.state_protection import deployment_digest
@@ -43,6 +44,7 @@ SOURCES = (
     "scripts/infrastructure/__init__.py",
     "scripts/infrastructure/terraform.sh",
     "scripts/infrastructure/render_project_config.py",
+    "scripts/infrastructure/github_code_staging_bootstrap.py",
     "scripts/infrastructure/aws_answers.py",
     "scripts/infrastructure/state_protection.py",
     "scripts/infrastructure/access_logging.py",
@@ -500,10 +502,14 @@ class Workspace:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source, target)
         add_repository_files(self.root)
+        origin = ["-C", str(self.root), "remote", "add", "origin", ORIGIN]
+        if run_command("git", origin, timeout=60).returncode:
+            raise RuntimeError("the synthetic workspace took no origin")
         self.environment_file = self.root / "synthetic_environment.txt"
         self.environment_file.write_text(
             "AWS_REGION=us-west-2\nAWS_PROFILE=example_project_dev\nAWS_ACCOUNT_ID=111111111111\n"
             "PROJECT_NAME=example_project\nENVIRONMENT=dev\nS3_BUCKET=example-project-data-dev\n"
+            f"GITHUB_REPOSITORY={REPOSITORY}\n"
         )
         self.tools = self.root / "tools"
         self.tools.mkdir()
@@ -515,6 +521,7 @@ class Workspace:
         )
         (self.tools / "aws").chmod(0o700)
         (self.tools / "git").symlink_to(shutil.which("git") or "/usr/bin/git")
+        write_gh(self.tools)
         (self.tools / "dirname").symlink_to("/usr/bin/dirname")
         (self.tools / "bash").symlink_to("/bin/bash")
         (self.root / "aws_credentials").write_text("[example_project_dev]\naws_access_key_id=AKIAPROJECTSTANDIN\naws_secret_access_key=stand-in\n")
@@ -687,6 +694,7 @@ def plan_cases(workspace: Workspace, row: Row, siblings: list[Row]) -> dict[str,
             "environment": "dev",
             "expected_account_id": ACCOUNT,
             "project_name": "example_project",
+            "github_oidc_subject_prefix": ANSWER["sub_claim_prefix"],
         }
         rendered = {**deployment, **rendered}
         extra = {"admin_profile": ADMIN}
@@ -1055,6 +1063,7 @@ def procedure_cases(workspace: Workspace) -> dict[str, bool]:
                     "environment": "dev",
                     "expected_account_id": ACCOUNT,
                     "project_name": "example_project",
+                    "github_oidc_subject_prefix": ANSWER["sub_claim_prefix"],
                     **rendered,
                 }
                 # The project profile plans and applies the IAM stack: its saved plan names no administrator.

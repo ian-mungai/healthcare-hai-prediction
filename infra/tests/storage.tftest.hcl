@@ -23,6 +23,8 @@ variables {
   expected_account_id = "111111111111"
   data_bucket_name    = "example-project-ci-bucket"
   project_name        = "example_project"
+
+  github_oidc_subject_prefix = "repo:example-owner@111/example-repository@222"
 }
 
 run "private_versioned_storage" {
@@ -1747,4 +1749,39 @@ run "only_an_administrator_profile_other_than_the_project_profile_creates_the_ke
   }
 
   expect_failures = [var.key_admin_profile]
+}
+
+run "a_key_policy_that_names_the_roles_needs_the_github_repository" {
+  command = plan
+
+  variables {
+    github_oidc_subject_prefix = null
+  }
+
+  expect_failures = [var.data_key_roles_named]
+}
+
+run "the_first_key_policy_needs_no_github_repository" {
+  command = plan
+
+  variables {
+    data_key_roles_named       = false
+    data_key_writes_required   = false
+    github_oidc_subject_prefix = null
+  }
+
+  assert {
+    condition     = jsondecode(aws_kms_key.data[0].policy) == jsondecode(file("tests/data_key_policy_key.golden.json")).no_administrator
+    error_message = "The first key policy names no GitHub role, so it plans without the repository."
+  }
+}
+
+run "a_pattern_is_no_github_repository" {
+  command = plan
+
+  variables {
+    github_oidc_subject_prefix = "repo:example-owner@111/*"
+  }
+
+  expect_failures = [var.github_oidc_subject_prefix]
 }
