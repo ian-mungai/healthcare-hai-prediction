@@ -39,7 +39,6 @@ from orchestration.ecs_adapter import CapacityUnavailable, EcsAdapter, EcsSettin
 from scripts.features import feast_aws
 from scripts.infrastructure import (
     access_logging,
-    airflow_migration_rehearsal,
     aws_answers,
     data_key_cutover,
     external_secrets,
@@ -204,13 +203,6 @@ def catalog_bootstrap(client: Answers) -> None:
         exit_error(lambda: module.main([], environment, client))
 
 
-def fetched_backup(client: Answers) -> None:
-    fetcher = SimpleNamespace(RUN=mock.Mock(), PREFIX="pg_backups", FETCH_SECONDS=5, Refused=ValueError)
-    fetcher.read_set = lambda found, *_args: found.get_object()["Body"].read()
-    with mock.patch.object(airflow_migration_rehearsal, "load_fetcher", lambda: fetcher), mock.patch.object(Path, "iterdir", lambda _self: iter(())):
-        exit_error(lambda: airflow_migration_rehearsal.run(RUN, "example-bucket", ROOT, client))
-
-
 def uploaded(client: Answers) -> None:
     PG_UPLOAD.put_once(client, "example-bucket", "example", Path(__file__), "0" * 64)
 
@@ -338,7 +330,6 @@ SITES: dict[str, Site] = {
         with_client(data_key_cutover, "kms_client", lambda: data_key_cutover.live_key_policy(TARGET, SYNTHETIC_DATA_KEY)),
         ({}, {"KeyMetadata": MARKER}),
     ),
-    "airflow_migration_rehearsal": Site(Ended, fetched_backup, NO_BODY),
     "external_secrets.probe": Site(Ended, probed),
     "openmetadata_chain.source_run": Site(
         openmetadata_chain.ChainError, lambda c: openmetadata_chain.source_run(c, "example-bucket", "gold", RUN, "silver", "example"), NO_BODY

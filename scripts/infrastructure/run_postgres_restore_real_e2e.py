@@ -4,11 +4,11 @@ This is a heavy run for the lead, outside a sandbox that refuses Unix sockets. I
 ``pg_isready``, ``psql``, ``pg_dump``, ``pg_restore`` and ``pgbench`` on PATH (``PG_BIN`` names a folder that holds them first). It starts no container and
 calls no Docker.
 
-The runner changes only a disposable server that it starts itself (``server`` of ``run_airflow_migration_rehearsal_e2e``): a new cluster in a private
-temporary folder, with the superuser and database ``polaris``, listening on a Unix socket in that folder only. Every command of the run gets an allowed list
-of connection settings and nothing else: the socket folder, its port, the superuser and the database (``connection``). Every libpq setting of the caller's
-shell (``PGHOSTADDR``, ``PGSERVICE``, ``PGSERVICEFILE``, ``PGOPTIONS`` and the others) is dropped, so none can send a command to another server. The data
-folder of that cluster is the marker of the run: the runner made the folder. What each session checks:
+The runner changes only a disposable server that it starts itself (``server``): a new cluster in a private temporary folder, with the superuser and
+database ``polaris``, listening on a Unix socket in that folder only. Every command of the run gets an allowed list of connection settings and nothing
+else: the socket folder, its port, the superuser and the database (``connection``). Every libpq setting of the caller's shell (``PGHOSTADDR``,
+``PGSERVICE``, ``PGSERVICEFILE``, ``PGOPTIONS`` and the others) is dropped, so none can send a command to another server. The data folder of that
+cluster is the marker of the run: the runner made the folder. What each session checks:
 
 - ``server`` asks for the data folder in one session before the first change and creates the database ``polaris`` in a session that checks it first.
 - Every ``psql`` session of the runner checks its server in that session before its statement and runs nothing else when another server answers. A session of
@@ -42,21 +42,25 @@ psql variable.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
+import shutil
+import signal
 import sys
 import tempfile
+import time
 import uuid
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import NamedTuple
 
-from scripts.infrastructure.case_cleanup import exit_code, refused, work_folder
+from scripts.infrastructure.case_cleanup import cleaned_up, exit_code, launched, refused, work_folder
 from scripts.infrastructure.postgres_backup_fakes import BUCKET, StandInS3, upload
-from scripts.infrastructure.run_airflow_migration_rehearsal_e2e import GUARD, GUARD_END, server
 from scripts.infrastructure.run_postgres_backup_e2e import SCRIPTS, load
-from scripts.process import run_command
+from scripts.process import run_command, start
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "data" / "e2e" / "postgres_restore_real"
@@ -66,6 +70,7 @@ OWNERS = {"polaris": None, "airflow": "airflow", "mlflow": "mlflow", "mlflow_aut
 TABLE = f"restore_proof_{uuid.uuid4().hex[:8]}"
 IDENTIFIER = re.compile(r"[a-z][a-z0-9_]*")
 ROWS = 50
+START_SECONDS = 30
 SEED = (
     'CREATE TABLE public.:"tbl" (id int PRIMARY KEY, label text NOT NULL, amount numeric(10, 2), note text, seen_at timestamptz);\n'
     "INSERT INTO public.:\"tbl\" SELECT g, current_database() || '-' || g, g * 1.25, CASE WHEN g % 7 = 0 THEN NULL ELSE 'ünï-' || g || E'\\ttab' END, "
@@ -110,6 +115,12 @@ OWED = re.compile(r"postgres_databases: setup complete, catalog recovery owed (n
 LIBPQ_SETTING = re.compile(r"PG[A-Za-z]")
 
 
+# Opens and closes a psql session that changes the disposable server: the statement runs only when the server that answers keeps its data in the folder
+# that the psql variable disposable_data names, checked in that same session.
+GUARD = "SELECT current_setting('data_directory') = :'disposable_data' AS on_the_disposable_server \\gset\n\\if :on_the_disposable_server\n"
+GUARD_END = (
+    "\n\\else\nDO $$BEGIN RAISE EXCEPTION 'the server that answered is not the disposable server of this run; the statement did not run'; END$$;\n\\endif\n"
+)
 # As GUARD, for a session of any account: the server that answers must be the cluster that the psql variable disposable_cluster names.
 CLUSTER_GUARD = "SELECT system_identifier = :'disposable_cluster' AS on_the_disposable_server FROM pg_control_system() \\gset\n\\if :on_the_disposable_server\n"
 
@@ -157,6 +168,39 @@ def require_the_disposable_server(server_of_run: Disposable) -> str:
     if not identifier.isdigit():
         raise Refused("the disposable server did not answer the check")
     return identifier
+
+
+@contextlib.contextmanager
+def server(folder: Path) -> Iterator[None]:
+    """A new PostgreSQL cluster in ``folder``, on a Unix socket in ``folder`` only, with the superuser and database ``polaris`` of the services stack. Every
+    libpq setting of the caller leaves the environment first, so that no command can reach a server that the caller's shell names."""
+    own = Disposable(socket=folder, data=folder / "data")
+    for name in [name for name in os.environ if LIBPQ_SETTING.match(name)]:
+        del os.environ[name]
+    os.environ.update({**connection(own), "LC_ALL": "C"})
+    created = run_command("initdb", ["-D", str(own.data), "-A", "trust", "-U", SUPERUSER, "-E", "UTF8", "--no-sync"], timeout=120)
+    if created.returncode != 0:
+        raise SystemExit(f"initdb failed: {created.stderr.strip()[:300]}")
+    program = shutil.which("postgres")
+    if program is None:
+        raise SystemExit("postgres is not on PATH; set PG_BIN")
+    quiet = ["-c", "listen_addresses=", "-c", "log_min_messages=panic", "-c", "log_min_error_statement=panic", "-c", "fsync=off"]
+    with cleaned_up() as at_end:
+        command = [program, "-D", str(own.data), "-k", str(folder), *quiet]
+        process = launched(at_end, "the disposable server", lambda: start(command, cwd=folder, env=None, new_session=True), START_SECONDS, signal.SIGINT)
+        deadline = time.monotonic() + START_SECONDS
+        while run_command("pg_isready", ["-d", "postgres"], timeout=15).returncode != 0:
+            if process.poll() is not None or time.monotonic() > deadline:
+                raise SystemExit(f"the disposable server did not accept a connection within {START_SECONDS} seconds")
+            time.sleep(0.2)
+        asked = run_command("psql", ["-X", "-q", "-v", "ON_ERROR_STOP=1", "-At", "-d", "postgres", "-c", "SHOW data_directory"], timeout=60)
+        reached = asked.stdout.strip()
+        if asked.returncode != 0:
+            raise SystemExit(f"the disposable server did not name its data folder: {asked.stderr.strip()[:300]}")
+        if reached != str(own.data):
+            raise SystemExit(f"the server that answered is not the disposable server: its data folder is {reached}, not {own.data}; nothing was changed")
+        psql(own, "postgres", "CREATE DATABASE polaris;")
+        yield
 
 
 def databases_script(server_of_run: Disposable, environment: dict[str, str]) -> tuple[int, str]:

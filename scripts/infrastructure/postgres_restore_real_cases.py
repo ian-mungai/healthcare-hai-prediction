@@ -287,13 +287,25 @@ def another_server_answers() -> Checks:
     }
 
 
+# Every variable of the section "Environment Variables" of the libpq chapter in the PostgreSQL 15.20 documentation.
+DOCUMENTED_LIBPQ_VARIABLES = (
+    "PGAPPNAME PGCHANNELBINDING PGCLIENTENCODING PGCONNECT_TIMEOUT PGDATABASE PGDATESTYLE PGGEQO PGGSSENCMODE PGGSSLIB PGHOST PGHOSTADDR "
+    "PGKRBSRVNAME PGLOCALEDIR PGOPTIONS PGPASSFILE PGPASSWORD PGPORT PGREQUIREPEER PGREQUIRESSL PGSERVICE PGSERVICEFILE PGSSLCERT "
+    "PGSSLCOMPRESSION PGSSLCRL PGSSLCRLDIR PGSSLKEY PGSSLMAXPROTOCOLVERSION PGSSLMINPROTOCOLVERSION PGSSLMODE PGSSLROOTCERT PGSSLSNI PGSYSCONFDIR "
+    "PGTARGETSESSIONATTRS PGTZ PGUSER"
+)
+
+
 def every_command_is_bound() -> Checks:
     """A statement sent through the proof's ``psql`` with the data folder of another server does not run on the disposable server, and neither do the
-    reviewed scripts. Connection settings that enter the environment after the start reach no command of the proof."""
-    from scripts.infrastructure import run_airflow_migration_rehearsal_e2e as rehearsal
+    reviewed scripts. Of every documented libpq variable of the caller only the four settings of the server are left once it runs, with its own values, and a
+    ``PG_`` setting of the project stays. Connection settings that enter the environment after the start reach no command of the proof."""
     from scripts.infrastructure import run_postgres_restore_real_e2e as restore
 
-    with work_folder("hai_rc_bound_") as work, caller_folders() as kept, mock.patch.dict(os.environ), rehearsal.server(work):
+    caller = {**dict.fromkeys(DOCUMENTED_LIBPQ_VARIABLES.split(), "of_the_caller"), "PG_DATABASES": "of_the_caller"}
+    with work_folder("hai_rc_bound_") as work, caller_folders() as kept, mock.patch.dict(os.environ, caller), restore.server(work):
+        left = {name: value for name, value in os.environ.items() if re.match(r"PG[A-Za-z]", name)}
+        project = os.environ.get("PG_DATABASES")
         own = restore.Disposable(socket=work, data=work / "data")
         other = restore.Disposable(socket=work, data=Path("/of/another/server/data"))
         refusals = {}
@@ -324,6 +336,9 @@ def every_command_is_bound() -> Checks:
         "the statement did not run and the setup script made no role": made == "0" and roles == "0",
         "the dump script wrote nothing": dumped == [],
         "the same path reaches the disposable server, with settings of another server set after the start": answered == str(work / "data"),
+        "only the four settings of the server are left of the caller's": left
+        == {"PGHOST": str(work), "PGPORT": "5432", "PGUSER": "polaris", "PGDATABASE": "polaris"},
+        "a PG_ setting of the project stays": project == "of_the_caller",
         "the caller's restore and backup folder keeps its files": untouched,
     }
 
@@ -334,7 +349,6 @@ def every_session_checks_its_own_server() -> Checks:
     the database creation of ``server``, a session of the limited account and the session of the administrator that holds a lock while it runs the setup
     script. A last run switches no session: the setup passes on the disposable server and no command reaches the second server for want of a socket folder,
     whether or not a server listens on the default socket of the machine."""
-    from scripts.infrastructure import run_airflow_migration_rehearsal_e2e as rehearsal
     from scripts.infrastructure import run_postgres_restore_real_e2e as restore
 
     real = shutil.which("psql")
@@ -342,7 +356,7 @@ def every_session_checks_its_own_server() -> Checks:
         raise AssertionError("psql is not on PATH; set PG_BIN")
 
     def setup(work: Path) -> dict[str, object]:
-        with rehearsal.server(work):
+        with restore.server(work):
             own = restore.Disposable(socket=work, data=work / "data")
             (work / "restore").mkdir()
             code, output = restore.databases_script(own, {**SETUP, "RESTORE_DIR": str(work / "restore")})
@@ -350,18 +364,18 @@ def every_session_checks_its_own_server() -> Checks:
         return {"code": code, "output": output, "roles": roles}
 
     def server_only(work: Path) -> dict[str, object]:
-        with rehearsal.server(work):
+        with restore.server(work):
             return {"code": 0, "output": "the server started and made its database"}
 
     def as_the_limited_account(work: Path) -> dict[str, object]:
-        with rehearsal.server(work):
+        with restore.server(work):
             own = restore.Disposable(socket=work, data=work / "data")
             restore.psql(own, "postgres", LIMITED_ACCOUNT)
             passed, said = restore.service_session(own, "polaris", "CREATE TABLE limited_mark (id int);")
         return {"code": 0 if passed else 1, "output": said}
 
     def under_a_lock(work: Path) -> dict[str, object]:
-        with rehearsal.server(work):
+        with restore.server(work):
             code, output = restore.databases_script_under_a_lock(restore.Disposable(socket=work, data=work / "data"), {**SETUP, "RESTORE_DIR": ""})
         return {"code": code, "output": output}
 

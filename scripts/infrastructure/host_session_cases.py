@@ -338,19 +338,6 @@ def service_never_stable() -> dict[str, bool]:
     }
 
 
-def the_airflow_migration_rollout_keeps_a_failed_start_on() -> dict[str, bool]:
-    runbook = (REPO_ROOT / "docs" / "airflow_metadata_migration.md").read_text(encoding="utf-8")
-    rollout = runbook.split("## Rollout order", 1)[1].split("## Rollback order", 1)[0]
-    command = re.search(r"-m scripts\.infrastructure\.host_session (start[^`\n]*)", rollout)
-    options = session_module().build_parser().parse_args(command[1].split() if command else ["start"])
-    host, session, _ = build({"never_stable"})
-    message = failure(lambda: session.start(keep_on=options.keep_on))
-    return {
-        "the rollout names its start command": command is not None,
-        "a failed start of the rollout leaves the host on": message is not None and host.desired == 1,
-    }
-
-
 def circuit_breaker() -> dict[str, bool]:
     host, session, _ = build()
     host.prepared = False
@@ -1716,7 +1703,6 @@ def load_names_reads_the_jobs_outputs_for_start_only() -> dict[str, bool]:
 
 CASES: dict[str, Callable[[], dict[str, bool]]] = {
     "happy_start": happy_start,
-    "the_airflow_migration_rollout_keeps_a_failed_start_on": the_airflow_migration_rollout_keeps_a_failed_start_on,
     "registration_timeout": registration_timeout,
     "provider_membership_lag": provider_membership_lag,
     "provider_membership_never": provider_membership_never,
