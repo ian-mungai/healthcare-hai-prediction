@@ -12,6 +12,7 @@ This document is for a person who builds their own copy of the project in an AWS
 
 - [What you need](#what-you-need)
 - [How to read the steps](#how-to-read-the-steps)
+- [An account that you use already](#an-account-that-you-use-already)
 - [Part 1: your computer](#part-1-your-computer)
 - [Part 2: the AWS account](#part-2-the-aws-account)
 - [Part 3: the state, the key and the roles](#part-3-the-state-the-key-and-the-roles)
@@ -23,7 +24,7 @@ This document is for a person who builds their own copy of the project in an AWS
 ## What you need
 
 1. A computer with the prerequisites of the [README](../README.md#install). Terraform must be a 1.16 release from 1.16.1 on. Package managers can hold a newer one, which the project refuses. HashiCorp keeps every release at [releases.hashicorp.com](https://releases.hashicorp.com/terraform/).
-2. An AWS account and its 12-digit ID. A new account and one that you use already both work, with two exceptions: an account that holds a copy of this project and an account that has a GitHub sign-in provider (`token.actions.githubusercontent.com`).
+2. An AWS account and its 12-digit ID. A new account and one that you use already both work. When yours holds a set of this project or a GitHub sign-in provider, read [An account that you use already](#an-account-that-you-use-already) first.
 3. A GitHub account and your own copy of this repository. Your copy is the `origin` remote of your checkout.
 4. A Docker ID with a read-only access token for the hardened base images of `dhi.io`.
 5. API keys of the Bureau of Labor Statistics (BLS), the Census Bureau and the U.S. Department of Housing and Urban Development (HUD). They are free. A Jev key is optional.
@@ -38,6 +39,26 @@ Each step names who runs it:
 - **Project:** a command with the project profile of `.env`. The commands read it from there.
 
 Run every command from the root of your checkout. `<PLAN>` is an absolute path for a saved plan outside the repository. Read each plan before you apply it. When you see something else than the step says, stop there and read [When a step stops](#when-a-step-stops).
+
+## An account that you use already
+
+Skip this section for a new account.
+
+One account and Region can hold more than one set of this project. Each set has its own checkout, `.env`, bucket and GitHub repository. Neither set reads or changes a part of the other.
+
+1. **You:** in part 1, give this set its own values for `PROJECT_NAME`, `S3_BUCKET`, `AWS_PROFILE` and the five secret names of `.env`. The [README](../README.md#install) says which project names fit together. Leave `GLUE_SHORT_NAMES` at `false`.
+2. **Administrator:** look for a GitHub sign-in provider:
+
+   ```sh
+   aws iam list-open-id-connect-providers --profile <ADMIN>
+   ```
+
+   When the list holds a name that ends in `oidc-provider/token.actions.githubusercontent.com`, write that name in `.env` as `GITHUB_OIDC_PROVIDER_ARN`. The provider must accept the audience `sts.amazonaws.com`. Otherwise leave the setting empty, so this set makes the provider. If you miss this step, the plan of the roles is refused before anything changes and names the setting.
+3. **Administrator:** check the quotas of the Region. Each set makes one virtual private cloud (VPC), one internet gateway and one Elastic IP address. The usual limit of each is 5. Each host needs 4 vCPUs, so two hosts that run at the same time need 8.
+
+The network of every set uses the address range `10.40.0.0/16`. Do not connect the networks of two sets.
+
+The set that made the GitHub sign-in provider keeps it for all sets of the account. When that provider is gone, the workflows of the other sets cannot sign in.
 
 ## Part 1: your computer
 
