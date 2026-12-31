@@ -139,24 +139,22 @@ def state(created: bool) -> str:
 
 def ensure_grafana(store: secret_store.SecretStore) -> bool:
     _, created = store.ensure(secret_store.GRAFANA_ADMIN_PASSWORD, secret_store.new_password)
-    say(f"{secret_store.GRAFANA_ADMIN_PASSWORD}: {state(created)}")
+    say(f"{store.named(secret_store.GRAFANA_ADMIN_PASSWORD)}: {state(created)}")
     return True
 
 
-def hash_entries(text: str) -> dict[str, str]:
-    """The entries of stored hashes, refused when they are not a key ring; the message names the parameter only."""
+def hash_entries(name: str, text: str) -> dict[str, str]:
+    """The entries of the hashes stored under ``name``, refused when they are not a key ring; the message names the parameter only."""
     try:
         entries: dict[str, str] = json.loads(text)
         keys.KeyRing.from_hashes(entries)
     except (ValueError, TypeError, AttributeError, keys.KeyRingInvalid):
-        name = secret_store.MODEL_API_KEY_HASHES
         raise ServingSecretsError(f"{name}: is not a JSON object of key identifiers to SHA-256 hashes; left unchanged") from None
     return entries
 
 
-def check_entry(entries: Mapping[str, str], key_id: str, key_name: str, key: str) -> None:
-    """Refuse hashes whose entry for the caller is missing or is not the SHA-256 of its key; the message names the parameters only."""
-    name = secret_store.MODEL_API_KEY_HASHES
+def check_entry(name: str, entries: Mapping[str, str], key_id: str, key_name: str, key: str) -> None:
+    """Refuse hashes stored under ``name`` whose entry for the caller is missing or is not the SHA-256 of its key; the message names the parameters only."""
     if key_id not in entries:
         raise ServingSecretsError(f"{name}: has no {key_id} entry for {key_name}; left unchanged")
     if entries[key_id] != keys.hash_key(key):
@@ -168,29 +166,30 @@ def ensure_api_keys(store: secret_store.SecretStore) -> bool:
 
     Everything that exists is checked before anything is created, so a refusal leaves the store as it was. The replay key is stored before its entry, so a run
     that ends in between is finished by the next one with the same key."""
-    page_name, replay_name, hashes_name = secret_store.STREAMLIT_MODEL_API_KEY, secret_store.CANARY_REPLAY_MODEL_API_KEY, secret_store.MODEL_API_KEY_HASHES
+    wanted = (secret_store.STREAMLIT_MODEL_API_KEY, secret_store.CANARY_REPLAY_MODEL_API_KEY, secret_store.MODEL_API_KEY_HASHES)
+    page_name, replay_name, hashes_name = (store.named(name) for name in wanted)
     text, hashes_state = store.find(hashes_name), state(False)
     if text is not None:
-        entries = hash_entries(text)
+        entries = hash_entries(hashes_name, text)
         for key_id, key_name in ((PAGE_KEY_ID, page_name), (REPLAY_KEY_ID, replay_name)):
             key = store.find(key_name)
             if key is None and (key_id in entries or key_id == PAGE_KEY_ID):
                 raise ServingSecretsError(f"{hashes_name}: exists and {key_name} does not, so no new key can match its {key_id} entry; left unchanged")
             if key is not None and (key_id in entries or key_id == PAGE_KEY_ID):
-                check_entry(entries, key_id, key_name, key)
+                check_entry(hashes_name, entries, key_id, key_name, key)
     page_key, page_created = store.ensure(page_name, new_api_key)
     replay_key, replay_created = store.ensure(replay_name, new_api_key)
     if text is None:
         made = {PAGE_KEY_ID: keys.hash_key(page_key), REPLAY_KEY_ID: keys.hash_key(replay_key)}
         text, created = store.ensure(hashes_name, lambda: json.dumps(made))
         hashes_state = state(created)
-    entries = hash_entries(text)
-    check_entry(entries, PAGE_KEY_ID, page_name, page_key)
+    entries = hash_entries(hashes_name, text)
+    check_entry(hashes_name, entries, PAGE_KEY_ID, page_name, page_key)
     if REPLAY_KEY_ID not in entries:
         store.put(hashes_name, json.dumps({**entries, REPLAY_KEY_ID: keys.hash_key(replay_key)}))
         hashes_state = f"{REPLAY_KEY_ID} added"
     else:
-        check_entry(entries, REPLAY_KEY_ID, replay_name, replay_key)
+        check_entry(hashes_name, entries, REPLAY_KEY_ID, replay_name, replay_key)
     say(f"{page_name}: {state(page_created)}")
     say(f"{replay_name}: {state(replay_created)}")
     say(f"{hashes_name}: {hashes_state}")
@@ -201,8 +200,8 @@ def ensure_mlflow_login(store: secret_store.SecretStore) -> tuple[str, str]:
     """Create the model API's MLflow user name and credential parameters and return both values."""
     user, user_created = store.ensure(secret_store.MODEL_API_MLFLOW_USER, lambda: MLFLOW_USER_VALUE)
     credential, credential_created = store.ensure(secret_store.MODEL_API_MLFLOW_CREDENTIAL, secret_store.new_password)
-    say(f"{secret_store.MODEL_API_MLFLOW_USER}: {state(user_created)}")
-    say(f"{secret_store.MODEL_API_MLFLOW_CREDENTIAL}: {state(credential_created)}")
+    say(f"{store.named(secret_store.MODEL_API_MLFLOW_USER)}: {state(user_created)}")
+    say(f"{store.named(secret_store.MODEL_API_MLFLOW_CREDENTIAL)}: {state(credential_created)}")
     return user, credential
 
 

@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SOURCES = (
     "scripts/__init__.py",
     "scripts/process.py",
+    "scripts/project_names.py",
     "scripts/infrastructure/__init__.py",
     "scripts/infrastructure/terraform.sh",
     "scripts/infrastructure/render_project_config.py",

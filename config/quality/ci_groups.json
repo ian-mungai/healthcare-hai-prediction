@@ -4,6 +4,7 @@
     "^scripts/run_ci\\.sh$",
     "^scripts/command_flags\\.py$",
     "^scripts/process\\.py$",
+    "^scripts/project_names\\.py$",
     "^scripts/quality/timing\\.sh$",
     "^scripts/quality/ci_groups\\.py$",
     "^config/quality/ci_groups\\.json$",
@@ -39,8 +40,8 @@
       "^dbt/(models|seeds|tests)/(gold|features)/",
       "^dbt/(macros|seeds)/gold_",
       "^dbt/seeds/census_county_change_events\\.csv$",
-      "^scripts/(data_key|pseudonym_core|s3_listing|sdk_logs)\\.py$",
-      "^scripts/lakehouse/gold_publish(_record)?\\.py$"
+      "^scripts/(data_key|phase_failure|pseudonym_core|s3_listing|sdk_logs)\\.py$",
+      "^scripts/lakehouse/(gold_publish(_record)?|task_capacity)\\.py$"
     ]
   },
   "groups": {

@@ -10,8 +10,9 @@ never return a value, as the service does not, and ``DescribeParameters`` answer
 that it names; one that names none stores the AWS managed key, also over a parameter that was on another key, as the service does. ``GetParameter`` takes a
 parameter ARN in place of the name, as the service does (the ephemeral ``aws_ssm_parameter`` resource of the provider reads by ARN).
 
-The services apply lock (``secret_store.APPLY_LOCK``) is a plain String parameter that every secret write takes and gives back. It is kept in ``apply_lock``,
-apart from ``values``, and its requests are kept in ``lock_requests``, apart from the other records, so a case about secrets counts secret calls only.
+The services apply lock is a plain String parameter that every secret write takes and gives back. ``lock_name`` is its name, which holds the project name;
+the default is the lock of the committed project. The lock is kept in ``apply_lock``, apart from ``values``, and its requests are kept in ``lock_requests``,
+apart from the other records, so a case about secrets counts secret calls only.
 
 The same server answers the read-only calls of the secret metadata apply: ``DescribeAutoScalingGroups`` of Auto Scaling, ``DescribeClusters`` of ECS and
 ``GetCallerIdentity`` of STS (the provider asks for the account).
@@ -125,7 +126,7 @@ class StandInHandler(BaseHTTPRequestHandler):
             return
         request = json.loads(body or b"{}")
         name = str(request.get("Name") or request.get("SecretId") or request.get("ResourceId") or "")
-        if name == secret_store.APPLY_LOCK and action in LOCK_ACTIONS:
+        if name == stand_in.lock_name and action in LOCK_ACTIONS:
             self.apply_lock(stand_in, LOCK_ACTIONS[action], request)
             return
         stand_in.raw_requests.append((action, name))
@@ -221,9 +222,7 @@ class StandInHandler(BaseHTTPRequestHandler):
             elif stand_in.apply_lock is None:
                 self.refuse("ParameterNotFound", "missing")
             elif action == "ReadLock":
-                self.reply(
-                    200, {"Parameter": {"Name": secret_store.APPLY_LOCK, "Type": "String", "Value": stand_in.apply_lock, "Version": 1, "DataType": "text"}}
-                )
+                self.reply(200, {"Parameter": {"Name": stand_in.lock_name, "Type": "String", "Value": stand_in.apply_lock, "Version": 1, "DataType": "text"}})
             else:
                 stand_in.apply_lock = None
                 self.reply(200, {})
@@ -412,6 +411,7 @@ class StandIn:
         self.throttled: set[str] = set()
         self.throttle_status = 400
         self.before: dict[str, Callable[[], None]] = {}
+        self.lock_name = secret_store.APPLY_LOCK
         self.apply_lock: str | None = None
         self.lock_requests: list[str] = []
         self.lock_tokens: list[str] = []

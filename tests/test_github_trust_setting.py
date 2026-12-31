@@ -19,6 +19,7 @@ import pytest
 
 from scripts.infrastructure import github_code_staging_bootstrap, render_project_config
 from scripts.infrastructure.github_stand_in import ANSWER, ORIGIN, REPOSITORY, subject_read
+from scripts.infrastructure.render_project_config import with_project_names
 from scripts.process import CompletedProcess, run_command
 from tests.support import check
 
@@ -179,6 +180,9 @@ esac
         self.reads.unlink(missing_ok=True)
         shutil.rmtree(self.root / "infra", ignore_errors=True)
         (self.root / "infra/iam").mkdir(parents=True)
+        # The renderer moves the parameter names that the IAM variables default to.
+        for source in (ROOT / "infra/iam").glob("*.tf"):
+            shutil.copy(source, self.root / "infra/iam" / source.name)
         self.calls.unlink(missing_ok=True)
         lines = [f"{name}={value}" for name, value in SETTINGS.items()] + ([] if setting is None else [f"{SETTING}={setting}"])
         (self.root / ".env").write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -204,7 +208,7 @@ esac
         return self.reads.read_text(encoding="utf-8").splitlines() if self.reads.exists() else []
 
     def written(self) -> list[str]:
-        return sorted(path.relative_to(self.root).as_posix() for path in (self.root / "infra").rglob("*") if path.is_file())
+        return sorted(path.relative_to(self.root).as_posix() for path in (self.root / "infra").rglob("*") if path.is_file() and path.suffix != ".tf")
 
     def inputs(self, *names: str) -> dict[str, Any]:
         return {name: value for path in names for name, value in json.loads((self.root / path).read_text(encoding="utf-8")).items()}
@@ -352,7 +356,7 @@ def test_the_present_deployment_renders_its_present_trust(checkout: Checkout) ->
         "expected_account_id": ACCOUNT,
         "project_name": SETTINGS["PROJECT_NAME"],
     }
-    check(checkout.iam_inputs() == {**common, VARIABLE: prefix}, "the IAM inputs are the settings and the present prefix")
+    check(checkout.iam_inputs() == {**with_project_names(common), VARIABLE: prefix}, "the IAM inputs are the settings, their names and the present prefix")
     check(checkout.inputs(STORAGE_INPUTS) == {**common, VARIABLE: prefix}, "the storage inputs are the settings and the present prefix")
 
 

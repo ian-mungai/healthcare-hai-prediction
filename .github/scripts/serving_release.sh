@@ -38,7 +38,7 @@ execution_role="$(jq -r '.execution_role' "$config")"
 role_arn() { printf 'arn:aws:iam::%s:role/%s_%s_%s' "$account" "$project" "$1" "$environment"; }
 registry="$account.dkr.ecr.$region.amazonaws.com"
 repository_name="${project}_${repository}_${environment}"
-parameter_prefix="arn:aws:ssm:$region:$account:parameter"
+parameter_prefix="arn:aws:ssm:$region:$account:parameter/$project/"
 allowed_parameters="$(jq -c --arg service "$service" --arg prefix "$parameter_prefix" '[.services[$service].parameters[] | $prefix + .]' "$config")"
 
 # The definition comes from the file named last, or from standard input when none is named.

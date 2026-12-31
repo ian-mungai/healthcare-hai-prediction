@@ -35,6 +35,7 @@
     "\"$python_bin\" -m scripts.infrastructure.run_platform_groups_e2e --output-directory \"$e2e_output/platform_groups\"",
     "\"$python_bin\" -m scripts.infrastructure.run_policy_e2e --output-directory \"$policy_output\" --script-defects \"${POLICY_SCRIPT_DEFECTS:-all}\" --script-workers 2 --role-boundaries \"${POLICY_ROLE_BOUNDARIES:-all}\" --boundary-workers 2",
     "\"$python_bin\" -m scripts.infrastructure.run_postgres_backup_e2e",
+    "\"$python_bin\" -m scripts.infrastructure.run_project_name_e2e --output-directory \"$quality_output/project_name\"",
     "\"$python_bin\" -m scripts.infrastructure.run_push_images_e2e",
     "\"$python_bin\" -m scripts.infrastructure.run_secret_metadata_e2e --out \"$e2e_output/secret_metadata\" --plugin-dir \"$TF_PLUGIN_CACHE_DIR\"",
     "\"$python_bin\" -m scripts.infrastructure.run_secret_store_e2e",

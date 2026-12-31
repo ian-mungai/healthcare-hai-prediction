@@ -145,7 +145,8 @@ class StandInHost:
     seconds, ``no_code_record`` makes the identity task refuse as a host with no run ID record does, ``no_identity_log`` and ``bad_identity_line`` make its
     log empty or malformed and ``identity_late_line`` puts its line on the second page of its log.
     A reload launch prints its result line (``online_reload`` prints one JSON line) in the jobs log group: ``loaded`` for its set,
-    ``reload_skipped:<set>`` makes it print ``skipped`` with a held run and a reason and exit 0, ``reload_no_log`` makes its log empty,
+    ``reload_skipped:<set>`` makes it print ``skipped`` with a held run and a reason and exit 0, ``reload_tables_absent:<set>`` makes it print ``skipped``
+    because no features table exists yet, ``reload_no_log`` makes its log empty,
     ``reload_incomplete:<set>`` makes its line lack the fields of its outcome, ``reload_forged_after:<set>`` appends a bare ``loaded`` line and
     ``reload_second_result:<set>`` appends a second complete ``loaded`` line.
     A log request (``get-log-events``) answers the output of a stopped task one page at a time, as CloudWatch does: the token ``f/<n>`` starts at page n,
@@ -637,7 +638,7 @@ class StandInHost:
         if code == 0:
             self.pending_output = PAGE_BREAK.join("\n".join(json.dumps(line, sort_keys=True) for line in page) for page in self.reload_pages(model))
             self.pending_endless = f"reload_endless_pages:{model}" in self.faults
-        if code == 0 and f"reload_skipped:{model}" not in self.faults:
+        if code == 0 and not {f"reload_skipped:{model}", f"reload_tables_absent:{model}"} & self.faults:
             fetch = launch.get("fetch", {})
             self.online[model] = (fetch.get("CODE_RUN_ID", ""), fetch.get("CODE_SHA256", ""))
         return code
@@ -649,9 +650,11 @@ class StandInHost:
         if "reload_no_log" in self.faults:
             return []
         reason = f"run {HELD_RUN} is held and not released, and run {OLDER_RUN} is on another schema than set {model} has now; nothing was loaded"
-        skipped = {"feature_set": model, "outcome": "skipped", "reason": reason, "skipped_held": [HELD_RUN]}
+        skipped: dict[str, Any] = {"feature_set": model, "outcome": "skipped", "reason": reason, "skipped_held": [HELD_RUN]}
         loaded = {"feature_set": model, "outcome": "loaded", "run_id": OLDER_RUN, "base_run": BASE_RUN, "load_id": LOAD_ID, "skipped_held": []}
         genuine = skipped if f"reload_skipped:{model}" in self.faults else loaded
+        if f"reload_tables_absent:{model}" in self.faults:
+            genuine = skipped | {"reason": "the features tables do not exist yet", "skipped_held": [], "tables_absent": True}
         lines = [{"feature_set": model, "outcome": genuine["outcome"]} if f"reload_incomplete:{model}" in self.faults else genuine]
         if f"reload_forged_after:{model}" in self.faults:
             lines.append({"feature_set": model, "outcome": "loaded"})

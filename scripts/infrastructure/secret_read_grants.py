@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from scripts import project_names
 from scripts.infrastructure import secret_store
 from scripts.infrastructure.create_project_secrets import BROUGHT, LISTED, PSEUDONYM
 from scripts.infrastructure.policy_evaluator import as_list, glob_match
@@ -48,6 +49,7 @@ def read_problems(plan: Mapping[str, Any], stack: Mapping[str, str]) -> list[str
     """Each secret that a planned policy text, on a resource of any type, lets someone read and the list does not hold, and each IAM policy whose reads the
     plan does not name."""
     known, keys = readable(stack), f"arn:aws:ssm:{stack['aws_region']}:{stack['expected_account_id']}:parameter"
+    projects = (project_names.DEFAULT_PROJECT, stack["project_name"])
     problems: list[str] = []
     for change in plan.get("resource_changes", []):
         if change.get("mode") != "managed" or "create" not in change["change"]["actions"]:
@@ -64,7 +66,11 @@ def read_problems(plan: Mapping[str, Any], stack: Mapping[str, str]) -> list[str
             if negated := [element for element in NEGATED if element in statement]:
                 unlisted.append(f"what {' and '.join(negated)} leaves open")
             else:
-                unlisted += [name for name in as_list(statement["Resource"]) if name not in known and not is_key_version(name.removeprefix(keys))]
+                unlisted += [
+                    name
+                    for name in as_list(statement["Resource"])
+                    if name not in known and not any(is_key_version(name.removeprefix(keys), project) for project in projects)
+                ]
         if unlisted:
             problems.append(
                 f"{address} reads {', '.join(unlisted)}, which create_project_secrets does not list: add each secret there with the command that makes it, or "

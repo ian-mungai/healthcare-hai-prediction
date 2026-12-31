@@ -73,7 +73,7 @@
         "Effect": "Allow",
         "Principal": {
           "AWS": [
-            "arn:aws:iam::111111111111:role/healthcare_hai_prediction_lakehouse_reader",
+            "arn:aws:iam::111111111111:role/example_project_lakehouse_reader",
             "arn:aws:iam::111111111111:role/example_project_control_plane_task_dev",
             "arn:aws:iam::111111111111:role/example_project_evidently_ui_task_dev",
             "arn:aws:iam::111111111111:role/example_project_host_code_fetch_task_dev",
@@ -96,7 +96,7 @@
         "Effect": "Allow",
         "Principal": {
           "AWS": [
-            "arn:aws:iam::111111111111:role/healthcare_hai_prediction_lakehouse_writer",
+            "arn:aws:iam::111111111111:role/example_project_lakehouse_writer",
             "arn:aws:iam::111111111111:role/example_project_airflow_launch_task_dev",
             "arn:aws:iam::111111111111:role/example_project_athena_reader_dev",
             "arn:aws:iam::111111111111:role/example_project_host_catalog_setup_task_dev",
@@ -478,7 +478,7 @@
         "Effect": "Allow",
         "Principal": {
           "AWS": [
-            "arn:aws:iam::111111111111:role/healthcare_hai_prediction_lakehouse_reader",
+            "arn:aws:iam::111111111111:role/example_project_lakehouse_reader",
             "arn:aws:iam::111111111111:role/example_project_control_plane_task_dev",
             "arn:aws:iam::111111111111:role/example_project_evidently_ui_task_dev",
             "arn:aws:iam::111111111111:role/example_project_host_code_fetch_task_dev",
@@ -501,7 +501,7 @@
         "Effect": "Allow",
         "Principal": {
           "AWS": [
-            "arn:aws:iam::111111111111:role/healthcare_hai_prediction_lakehouse_writer",
+            "arn:aws:iam::111111111111:role/example_project_lakehouse_writer",
             "arn:aws:iam::111111111111:role/example_project_airflow_launch_task_dev",
             "arn:aws:iam::111111111111:role/example_project_athena_reader_dev",
             "arn:aws:iam::111111111111:role/example_project_host_catalog_setup_task_dev",
@@ -886,7 +886,7 @@
         "Effect": "Allow",
         "Principal": {
           "AWS": [
-            "arn:aws:iam::111111111111:role/healthcare_hai_prediction_lakehouse_reader",
+            "arn:aws:iam::111111111111:role/example_project_lakehouse_reader",
             "arn:aws:iam::111111111111:role/example_project_control_plane_task_dev",
             "arn:aws:iam::111111111111:role/example_project_evidently_ui_task_dev",
             "arn:aws:iam::111111111111:role/example_project_host_code_fetch_task_dev",
@@ -909,7 +909,7 @@
         "Effect": "Allow",
         "Principal": {
           "AWS": [
-            "arn:aws:iam::111111111111:role/healthcare_hai_prediction_lakehouse_writer",
+            "arn:aws:iam::111111111111:role/example_project_lakehouse_writer",
             "arn:aws:iam::111111111111:role/example_project_airflow_launch_task_dev",
             "arn:aws:iam::111111111111:role/example_project_athena_reader_dev",
             "arn:aws:iam::111111111111:role/example_project_host_catalog_setup_task_dev",

@@ -686,8 +686,8 @@ def test_an_image_that_copies_a_writer_also_copies_the_shared_helper() -> None:
     "digest,stage",
     [
         ("eb83bd1ad275b66d01fc28f51d702df2a21a9a56caa0af8ef70b1ed8cf2bb0a7", "key"),
-        ("702e2de7fccab2722793ba4ff8e1ae11198d53a17213cbe52a4ea39ad567eb5f", "roles_named"),
-        ("6ee0a500b29d62097ddf3a36d008cf8e91894c16f18adcb6843495e5f133f230", "services_named"),
+        ("9b76d6029d8cef05ef5c0bea876910388e1caf572a2cb8cd68ac4c1436fa4e99", "roles_named"),
+        ("ba65f008cc8746803ef9b5f5e7c88974e88bde3d50afd1ddd1890609880ec0a1", "services_named"),
     ],
 )
 def test_service_prefix(digest: str, stage: str) -> None:

@@ -35,6 +35,7 @@ from scripts.infrastructure import render_project_config, secret_store
 from scripts.infrastructure.mlflow_auth_stand_in import MlflowAuthStandIn
 from scripts.infrastructure.secret_metadata_structure import reviewed_structure
 from scripts.infrastructure.secret_store_stand_in import ACCOUNT, MANAGED_KEY, StandIn, StandInHandler
+from scripts.project_names import DEFAULT_PROJECT
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SECRET_RESOURCE = re.compile(r'^\s*(resource|data|ephemeral)\s+"(aws_secretsmanager_[a-z_]*|aws_ssm_parameter[a-z_]*)"', re.MULTILINE)
@@ -291,8 +292,10 @@ def secrets_are_written_with_the_data_key(root: Path) -> dict[str, bool]:
         paths: dict[str, Callable[[], object]] = {
             "a create": lambda: store.ensure(NAME, lambda: sentinel),
             "an overwrite": lambda: store.put(NAME, sentinel + "-two"),
-            "the vault of the Polaris pairs": lambda: PairVault(store.parameters).put(secret_store.PREFIX + "aws_polaris_gold_client_id", sentinel),
-            "the MLflow reader setup": lambda: mlflow_reader_setup.stored_reader_login(store.parameters, reader),
+            "the vault of the Polaris pairs": lambda: PairVault(store.parameters, project=store.project).put(
+                secret_store.PREFIX + "aws_polaris_gold_client_id", sentinel
+            ),
+            "the MLflow reader setup": lambda: mlflow_reader_setup.stored_reader_login(store.parameters, reader, store.project),
             "the OpenMetadata bootstrap": lambda: openmetadata_persistent_bootstrap.write_parameter(store.parameters, token, sentinel),
         }
         for label, call in paths.items():
@@ -1254,7 +1257,7 @@ def external_secrets(root: Path) -> dict[str, bool]:
         shutil.copy(root / "infra" / "iam" / "variables.tf", folder / "infra" / "iam" / "variables.tf")
         if rendered is not None:
             (folder / "infra" / "deployment.auto.tfvars.json").write_text(
-                json.dumps({"aws_profile": "example_dev", "aws_region": "us-west-2"}), encoding="utf-8"
+                json.dumps({"aws_profile": "example_dev", "aws_region": "us-west-2", "project_name": DEFAULT_PROJECT}), encoding="utf-8"
             )
             (folder / "infra" / "iam" / "deployment.auto.tfvars.json").write_text(json.dumps(rendered), encoding="utf-8")
         return folder
@@ -1774,7 +1777,7 @@ def secret_writes_stay_out_of_debug_logs(root: Path) -> dict[str, bool]:
                 store.parameters, secret_store.PREFIX + "openmetadata_bot_lineage", token, {"DATA_KEY_ARN": DATA_KEY}
             )
         )
-        reader_text = logged(lambda: mlflow_reader_setup.stored_reader_login(store.parameters, secret_store.PREFIX + "mlflow_reader_password"))
+        reader_text = logged(lambda: mlflow_reader_setup.stored_reader_login(store.parameters, secret_store.PREFIX + "mlflow_reader_password", store.project))
         reader_value = stand_in.values.get(secret_store.PREFIX + "mlflow_reader_password", "")
         token_read_text = logged(lambda: openmetadata_persistent_bootstrap.read_parameter(store.parameters, secret_store.PREFIX + "openmetadata_bot_lineage"))
     with StandIn(shared={}) as stand_in:

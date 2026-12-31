@@ -21,13 +21,15 @@ NAME = secret_store.POLARIS_DB_PASSWORD
 
 def run(root: Path, endpoint: str | None = None) -> int:
     """Create the parameter when it is missing and say which. Return 0, or 1 with an error that names the secret. ``endpoint`` is for tests."""
+    name = NAME.removeprefix(secret_store.PREFIX)
     try:
         store = secret_store.open_store(root, endpoint)
-        _, created = store.ensure(NAME, secret_store.new_password)
+        name = store.named(NAME)
+        _, created = store.ensure(name, secret_store.new_password)
     except secret_store.SecretStoreError as error:
-        sys.stderr.write(f"{NAME}: {error}\n")
+        sys.stderr.write(f"{name}: {error}\n")
         return 1
-    sys.stdout.write(f"{NAME}: {'created' if created else 'already exists, left unchanged'}\n")
+    sys.stdout.write(f"{name}: {'created' if created else 'already exists, left unchanged'}\n")
     return 0
 
 

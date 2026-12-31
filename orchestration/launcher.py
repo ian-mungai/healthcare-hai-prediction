@@ -298,9 +298,10 @@ class Config:
         )
 
     def session_settings(self) -> dict[str, str]:
-        """The project AWS profile, region and account for role sessions: a test registry's own values, else the rendered Terraform variables."""
+        """The project name, its AWS profile, region and account for role sessions: a test registry's own values, else the rendered Terraform variables."""
         if self.registry.kind == "test":
-            return {"aws_profile": self.aws_profile, "aws_region": self.aws_region, "expected_account_id": self.aws_account_id}
+            stand_in = {"aws_profile": self.aws_profile, "aws_region": self.aws_region, "expected_account_id": self.aws_account_id}
+            return {**stand_in, "project_name": pipeline_session.DEFAULT_PROJECT}
         try:
             return pipeline_session.deployment_settings(self.catalog_checkout or self.root)
         except pipeline_session.SessionError as error:

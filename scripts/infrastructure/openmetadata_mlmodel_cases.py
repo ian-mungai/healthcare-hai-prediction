@@ -20,7 +20,8 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
-from scripts.infrastructure.secret_store import APPLY_LOCK
+from scripts.infrastructure.secret_store import APPLY_LOCK, MLFLOW_ADMIN_PASSWORD, PREFIX
+from scripts.project_names import DEFAULT_PROJECT, SETTINGS_FILE
 
 OM_HOST = "http://10.0.1.20:8585/api"
 MLFLOW_URI = "http://10.0.1.20:5100"
@@ -645,8 +646,8 @@ def the_host_ingest_runs_the_mlflow_source_and_then_the_edges() -> None:
 
 
 ADMIN = ("admin", "Synthetic-Admin-2!")
-ADMIN_PARAMETER = "/example/mlflow_admin_password"
-READER_PARAMETER = "/example/mlflow_metadata_reader_login"
+ADMIN_PARAMETER = MLFLOW_ADMIN_PASSWORD
+READER_PARAMETER = PREFIX + "mlflow_metadata_reader_password"
 LOOPBACK = "http://127.0.0.1:5100"
 SYNTHETIC_ROLE_BASE = 100  # the role ID of ``__user_<id>__`` is this plus the user ID, so a user ID is never a synthetic role ID
 
@@ -874,11 +875,14 @@ def setup() -> Any:
 
 
 def run_setup(registry: Callable[..., tuple[int, Any]], ssm: FakeParameters, **changes: str | None) -> tuple[int, str, str]:
-    env = {"MLFLOW_TRACKING_URI": LOOPBACK, "READER_PARAMETER": READER_PARAMETER, "ADMIN_PARAMETER": ADMIN_PARAMETER}
+    env = {"MLFLOW_TRACKING_URI": LOOPBACK}
     for name, value in changes.items():
         env.pop(name, None) if value is None else env.update({name: value})
-    with base().quiet() as (out, err):
-        code = setup().main([], env=env, http=registry, ssm=ssm)
+    with base().quiet() as (out, err), tempfile.TemporaryDirectory() as folder:
+        settings = Path(folder) / SETTINGS_FILE
+        settings.parent.mkdir()
+        settings.write_text(json.dumps({"project_name": DEFAULT_PROJECT}), encoding="utf-8")
+        code = setup().main([], env=env, http=registry, ssm=ssm, root=Path(folder))
     return code, out.getvalue(), err.getvalue()
 
 

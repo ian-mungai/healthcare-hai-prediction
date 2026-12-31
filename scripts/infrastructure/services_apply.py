@@ -75,7 +75,7 @@ Run every command from the repository root in one shell.
     KEY_READER='from scripts.infrastructure import render_project_config as c'
     DATA_KEY_ARN="$("$PY" -c "$KEY_READER; print(c.storage_data_key_arn(c.load_configuration(c.REPO_ROOT / '.env')[0], c.REPO_ROOT / 'infra'))")"
     DIGEST="$("$PY" -m infra.iam.scripts.manage_policies plan --admin-profile "$ADMIN_PROFILE" --data-key-arn "$DATA_KEY_ARN" | sed -n 's/^Plan digest: //p')"
-    export CONFIRM_IAM_POLICIES=apply-healthcare-hai-prediction-policies
+    export CONFIRM_IAM_POLICIES='apply-<project-name>-policies'
     "$PY" -m infra.iam.scripts.manage_policies apply --admin-profile "$ADMIN_PROFILE" --data-key-arn "$DATA_KEY_ARN" --digest "$DIGEST"
     bash "$TF" --iam plan -out=host_job_cap.tfplan
     bash "$TF" --iam apply host_job_cap.tfplan

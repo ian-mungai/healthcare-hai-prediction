@@ -16,7 +16,11 @@ hashes of the older run's records must be SHA-256 values, and an unresolved prom
 - ``loaded``: the run's table was loaded online (the store was empty or held another load);
 - ``already_loaded``: the set's marker is ready for this run, schema and publication, so nothing is loaded again (``SetLoader.recover``);
 - ``skipped``: no committed run of the set has load evidence, so there is nothing that was ever online (a set that was never loaded, such as a fresh stack), or
-  a held newer run sits over loaded runs on an older schema, so nothing may be loaded.
+  a held newer run sits over loaded runs on an older schema, so nothing may be loaded, or the catalog itself says that the runs table does not exist yet
+  (``tables_absent``, a new account before its first features run).
+
+A runs table that is missing although the set has a Production model is lost and refused by name (``without_runs_table``). The hold, release and load records
+cannot show that: they are stored by run ID, only the runs table names the runs, and the task role may list the exact keys of a run but not the runs.
 
 Every other case is refused by name and loads nothing: a hold of another set or run, a release record or a load record that is not that run's, a set whose
 schema changed since the evidence was written and that has no held newer run, a Production model of the set on another schema, an unresolved promotion
@@ -173,6 +177,17 @@ def reload_checked(
     return {"outcome": SKIPPED, "feature_set": model, "reason": f"no load evidence in any committed run of set {model}", "skipped_held": skipped}
 
 
+def without_runs_table(model: str, absent: reads.RunsTableAbsent, production: Callable[[], Mapping[str, str | None]]) -> dict[str, Any]:
+    """The skip of a set whose runs table does not exist yet. A Production model of the set was trained on a published run, so the table was there before."""
+    promoted = sorted(production())
+    if promoted:
+        raise ReadError(
+            f"{absent}, and set {model} has Production models ({', '.join(promoted)}), so a run was published and its table is lost; nothing was loaded"
+        )
+    reason = "the features tables do not exist yet: the catalog has their namespace and no table of runs, so no features run has published"
+    return {"outcome": SKIPPED, "feature_set": model, "reason": reason, "skipped_held": [], "tables_absent": True}
+
+
 def reload_set(
     model: str,
     *,
@@ -208,7 +223,17 @@ def reload_set(
         if aws
         else functools.partial(feast_job.catalog_session, settings, live)
     )
-    with session() as catalog:
+    models = production if production is not None else feast_sets.production_reader(settings, model)
+    with contextlib.ExitStack() as opened:
+        checked = False
+        try:
+            catalog = opened.enter_context(session())
+            checked = aws  # the AWS session has read the table of runs, so a missing table from here on went away
+            committed = runs(model) if runs is not None else committed_runs(catalog, reads.NAMESPACES[mode], model, document)
+        except reads.RunsTableAbsent as absent:
+            if checked:
+                raise
+            return without_runs_table(model, absent, models)
         # The load reuses the open catalog: the AWS session takes the reader pair out of the environment, so a second session could not open.
         profile_file = feast_aws.AWS_SETTINGS_FILE if aws else feast_job.SETTINGS_FILE
         set_loader = feast_sets.online_loader(
@@ -220,8 +245,8 @@ def reload_set(
             schema=(document, sha),
             holds=holds if holds is not None else feast_sets.hold_store(settings, live),
             loader=loader if loader is not None else set_loader,
-            runs=runs if runs is not None else (lambda name: committed_runs(catalog, reads.NAMESPACES[mode], name, document)),
-            production=production if production is not None else feast_sets.production_reader(settings, model),
+            runs=lambda _: committed,
+            production=models,
         )
 
 

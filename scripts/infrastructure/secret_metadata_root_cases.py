@@ -36,6 +36,7 @@ from xml.sax.saxutils import escape
 
 from botocore.config import Config
 
+from scripts import project_names
 from scripts.infrastructure import secret_metadata_apply as wrapper
 from scripts.infrastructure import secret_metadata_proof as proof
 from scripts.infrastructure import secret_store
@@ -281,7 +282,7 @@ def run_apply(
     digest: str,
     *,
     root: wrapper.Root | None = None,
-    confirmation: str = wrapper.CONFIRM_VALUE,
+    confirmation: str = wrapper.confirm_word(PROJECT),
     report: Callable[[str], None] | None = None,
     **options: Any,
 ) -> int:
@@ -322,7 +323,7 @@ def case_root_policy(work: Path) -> dict[str, bool]:
     def allowed(name: str, action: str) -> bool:
         request = policy_cases.request(
             "ssm:" + action,
-            run_policy_e2e.parameter_arn(name),
+            run_policy_e2e.parameter_arn(project_names.for_project(name, policy_cases.P)),
             region=None,
             tags=policy_cases.SECRET_METADATA_TAGS if action == "AddTagsToResource" else None,
             extra={"ssm:Overwrite": "true"} if action == "PutParameter" else None,
@@ -818,14 +819,14 @@ def case_live_proof_script(work: Path) -> dict[str, bool]:
     environment = {key: value for key, value in os.environ.items() if key not in ("AWS_PROFILE", "TF_LOG", "TF_LOG_PATH")}
     results: dict[str, bool] = {}
     for label, run_id in (("a full run", "a1b2c3d4"), ("a refused rewrite", "b2c3d4e5")):
-        name = proof.proof_name(run_id)
+        name = proof.proof_name(run_id, PROJECT)
         with StandIn() as stand_in:
             if label == "a refused rewrite":
                 stand_in.denied = {"OverwriteParameter"}
             out = work / f"proof_{run_id}"
             out.mkdir(parents=True)
             checks = proof.run_proof(
-                proof.Connection(region="us-west-2", endpoint=stand_in.endpoint), out, run_id, ACCOUNT, environment, report=lambda line: None
+                proof.Connection(region="us-west-2", project=PROJECT, endpoint=stand_in.endpoint), out, run_id, ACCOUNT, environment, report=lambda line: None
             )
             changes = {change for change, changed in stand_in.changed() if changed == name}
             results.update({f"{label}: {check}": ok for check, ok in checks.items() if label == "a full run" or check.startswith(("cleanup", "no file"))})
@@ -836,12 +837,12 @@ def case_live_proof_script(work: Path) -> dict[str, bool]:
             if label == "a refused rewrite":
                 results[f"{label}: the direct apply is reported as failed"] = checks["the direct apply finishes"] is False
                 results[f"{label}: an empty state is not called verified"] = checks["the state check passes"] is False
-    foreign = proof.proof_name("c3d4e5f6")
+    foreign = proof.proof_name("c3d4e5f6", PROJECT)
     with StandIn(values={foreign: "SENTINEL-of-somebody-else"}) as stand_in:
         out = work / "proof_c3d4e5f6"
         out.mkdir(parents=True)
         checks = proof.run_proof(
-            proof.Connection(region="us-west-2", endpoint=stand_in.endpoint), out, "c3d4e5f6", ACCOUNT, environment, report=lambda line: None
+            proof.Connection(region="us-west-2", project=PROJECT, endpoint=stand_in.endpoint), out, "c3d4e5f6", ACCOUNT, environment, report=lambda line: None
         )
         results["a foreign value: the run is refused"] = checks.get("the proof ran to the end") is False
         results["a foreign value: the parameter is left as it was"] = stand_in.values.get(foreign) == "SENTINEL-of-somebody-else"
@@ -982,13 +983,13 @@ from scripts.infrastructure import secret_metadata_apply as w
 from scripts.infrastructure import secret_metadata_root_cases as c
 root = w.Root(Path(sys.argv[1]), dict(os.environ), deployment=c.DEPLOYMENT)
 code, text = w.plan(root)
-sys.exit(w.apply(root, w.digest_of(text), w.CONFIRM_VALUE, reads=None, report=lambda line: print(line, flush=True)))
+sys.exit(w.apply(root, w.digest_of(text), w.confirm_word(c.PROJECT), reads=None, report=lambda line: print(line, flush=True)))
 """
 PROOF_CHILD = """
 import os, sys
 from pathlib import Path
 from scripts.infrastructure import secret_metadata_proof as p
-connection = p.Connection(region="us-west-2", endpoint=sys.argv[1])
+connection = p.Connection(region="us-west-2", project="healthcare_hai_prediction", endpoint=sys.argv[1])
 p.run_proof(connection, Path(sys.argv[2]), sys.argv[3], "111122223333", dict(os.environ), report=lambda line: print(line, flush=True))
 """
 
@@ -1182,13 +1183,13 @@ def case_the_proof_survives_a_lost_create_response(work: Path) -> dict[str, bool
     cannot start leaves no folder."""
     environment = {key: value for key, value in os.environ.items() if key not in ("AWS_PROFILE", "TF_LOG", "TF_LOG_PATH")}
     results: dict[str, bool] = {}
-    name = proof.proof_name("d4e5f607")
+    name = proof.proof_name("d4e5f607", PROJECT)
     with StandIn() as stand_in:
         stand_in.lose_replies = {"CreateParameter"}
         out = work / "lost_reply"
         out.mkdir(parents=True)
         checks = proof.run_proof(
-            proof.Connection(region="us-west-2", endpoint=stand_in.endpoint), out, "d4e5f607", ACCOUNT, environment, report=lambda line: None
+            proof.Connection(region="us-west-2", project=PROJECT, endpoint=stand_in.endpoint), out, "d4e5f607", ACCOUNT, environment, report=lambda line: None
         )
         results["the lost reply: the throwaway parameter is gone"] = name not in stand_in.values
         results["the lost reply: the cleanup checks pass"] = all(ok for check, ok in checks.items() if check.startswith("cleanup"))
@@ -1196,7 +1197,12 @@ def case_the_proof_survives_a_lost_create_response(work: Path) -> dict[str, bool
     out.mkdir(parents=True)
     try:
         checks = proof.run_proof(
-            proof.Connection(region="us-west-2", profile="no_such_profile_for_the_proof"), out, "e5f60718", ACCOUNT, environment, report=lambda line: None
+            proof.Connection(region="us-west-2", project=PROJECT, profile="no_such_profile_for_the_proof"),
+            out,
+            "e5f60718",
+            ACCOUNT,
+            environment,
+            report=lambda line: None,
         )
         raised = False
     except Exception:
@@ -1216,7 +1222,13 @@ def case_the_proof_keeps_its_budget_and_reads_all_output(work: Path) -> dict[str
         out.mkdir(parents=True)
         started = time.monotonic()
         checks = proof.run_proof(
-            proof.Connection(region="us-west-2", endpoint=stand_in.endpoint), out, "f6071829", ACCOUNT, environment, report=lambda line: None, seconds=60
+            proof.Connection(region="us-west-2", project=PROJECT, endpoint=stand_in.endpoint),
+            out,
+            "f6071829",
+            ACCOUNT,
+            environment,
+            report=lambda line: None,
+            seconds=60,
         )
         elapsed = time.monotonic() - started
         stand_in.released.set()
@@ -1233,7 +1245,7 @@ def case_the_proof_keeps_its_budget_and_reads_all_output(work: Path) -> dict[str
         out = work / "echo"
         out.mkdir(parents=True)
         checks = proof.run_proof(
-            proof.Connection(region="us-west-2", endpoint=stand_in.endpoint), out, "07182930", ACCOUNT, environment, report=lambda line: None
+            proof.Connection(region="us-west-2", project=PROJECT, endpoint=stand_in.endpoint), out, "07182930", ACCOUNT, environment, report=lambda line: None
         )
         results["a value in the text of the apply is found"] = checks.get("no file or text holds the sentinel") is False
         results["the cleanup still completes after it"] = all(ok for check, ok in checks.items() if check.startswith("cleanup"))
@@ -1349,7 +1361,7 @@ def case_publishing_ignores_a_leftover_temporary_file(work: Path) -> dict[str, b
 def case_the_proof_survives_sigterm_outside_the_apply(work: Path) -> dict[str, bool]:
     """SIGTERM while the proof waits on Parameter Store, long before the apply: its bounded cleanup still deletes the throwaway parameter and its folder."""
     run_id = "a7b8c9d0"
-    name = proof.proof_name(run_id)
+    name = proof.proof_name(run_id, PROJECT)
     results: dict[str, bool] = {}
     with StandIn() as stand_in, cleaned_up() as at_end:
         stand_in.stalled = {"GetParameter"}
@@ -1387,7 +1399,13 @@ def case_the_proof_deadline_is_absolute(work: Path) -> dict[str, bool]:
         out.mkdir(parents=True)
         started = time.monotonic()
         checks = proof.run_proof(
-            proof.Connection(region="us-west-2", endpoint=stand_in.endpoint), out, "b8c9d0e1", ACCOUNT, environment, report=lambda line: None, seconds=30
+            proof.Connection(region="us-west-2", project=PROJECT, endpoint=stand_in.endpoint),
+            out,
+            "b8c9d0e1",
+            ACCOUNT,
+            environment,
+            report=lambda line: None,
+            seconds=30,
         )
         elapsed = time.monotonic() - started
         stand_in.released.set()
@@ -1403,14 +1421,20 @@ def case_an_uncertain_proof_create_is_reported_with_its_run_id(work: Path) -> di
     and the late parameter is there afterwards to prove why."""
     environment = {key: value for key, value in os.environ.items() if key not in ("AWS_PROFILE", "TF_LOG", "TF_LOG_PATH")}
     run_id = "c9d0e1f2"
-    name = proof.proof_name(run_id)
+    name = proof.proof_name(run_id, PROJECT)
     report: list[str] = []
     with StandIn() as stand_in:
         stand_in.late_commits = {"CreateParameter": 12.0}
         out = work / "uncertain"
         out.mkdir(parents=True)
         checks = proof.run_proof(
-            proof.Connection(region="us-west-2", endpoint=stand_in.endpoint), out, run_id, ACCOUNT, environment, report=report.append, seconds=8
+            proof.Connection(region="us-west-2", project=PROJECT, endpoint=stand_in.endpoint),
+            out,
+            run_id,
+            ACCOUNT,
+            environment,
+            report=report.append,
+            seconds=8,
         )
         deadline = time.monotonic() + 20
         while name not in stand_in.values and time.monotonic() < deadline:
@@ -1443,7 +1467,7 @@ def case_the_proof_enforces_its_deadline_across_construction(work: Path) -> dict
         out.mkdir(parents=True)
         started = time.monotonic()
         checks = proof.run_proof(
-            proof.Connection(region="us-west-2", endpoint=stand_in.endpoint),
+            proof.Connection(region="us-west-2", project=PROJECT, endpoint=stand_in.endpoint),
             out,
             "d0e1f203",
             ACCOUNT,
@@ -1599,7 +1623,7 @@ def case_an_interrupted_proof_create_reports_its_name_and_run_id(work: Path) -> 
     """SIGTERM while the throwaway create has no answer: the create is tracked from dispatch to acknowledgement, so the report names the exact proof name and
     run ID even though the read-back found nothing yet; the create lands afterwards."""
     run_id = "e1f20314"
-    name = proof.proof_name(run_id)
+    name = proof.proof_name(run_id, PROJECT)
     results: dict[str, bool] = {}
     with StandIn() as stand_in, cleaned_up() as at_end:
         stand_in.stalled = {"CreateParameter"}
@@ -1640,7 +1664,13 @@ def case_the_proof_bounds_setup_requests_and_removal_by_its_deadline(work: Path)
         out.mkdir(parents=True)
         started = time.monotonic()
         checks = proof.run_proof(
-            proof.Connection(region="us-west-2", endpoint=stand_in.endpoint), out, "f2031425", ACCOUNT, environment, report=lambda line: None, seconds=3.5
+            proof.Connection(region="us-west-2", project=PROJECT, endpoint=stand_in.endpoint),
+            out,
+            "f2031425",
+            ACCOUNT,
+            environment,
+            report=lambda line: None,
+            seconds=3.5,
         )
         elapsed = time.monotonic() - started
         time.sleep(4)
@@ -1655,10 +1685,10 @@ def case_the_proof_bounds_setup_requests_and_removal_by_its_deadline(work: Path)
             time.sleep(2.3)
             return proof.ssm_client(connection, seconds)
 
-        api = proof.Api(proof.Connection(region="us-west-2", endpoint=stand_in.endpoint), budget, build_slowly)
+        api = proof.Api(proof.Connection(region="us-west-2", project=PROJECT, endpoint=stand_in.endpoint), budget, build_slowly)
         started = time.monotonic()
         with contextlib.suppress(wrapper.MetadataApplyError):
-            api("get_parameter", Name=proof.proof_name("a3041526"))
+            api("get_parameter", Name=proof.proof_name("a3041526", PROJECT))
         results["a client build plus the request wait stay inside the time that the call was given (2.4 s)"] = time.monotonic() - started <= 2.4 + 0.25
         stand_in.released.set()
     real_rmtree = shutil.rmtree
@@ -1673,7 +1703,13 @@ def case_the_proof_bounds_setup_requests_and_removal_by_its_deadline(work: Path)
         out.mkdir(parents=True)
         started = time.monotonic()
         proof.run_proof(
-            proof.Connection(region="us-west-2", endpoint=stand_in.endpoint), out, "b4051627", ACCOUNT, environment, report=lambda line: None, seconds=6
+            proof.Connection(region="us-west-2", project=PROJECT, endpoint=stand_in.endpoint),
+            out,
+            "b4051627",
+            ACCOUNT,
+            environment,
+            report=lambda line: None,
+            seconds=6,
         )
         results["a slow folder removal stays inside the deadline"] = time.monotonic() - started <= 6 + 0.5
         stand_in.released.set()
@@ -1703,7 +1739,13 @@ def case_the_proof_survives_a_malformed_reply(work: Path) -> dict[str, bool]:
         out.mkdir(parents=True)
         try:
             checks = proof.run_proof(
-                proof.Connection(region="us-west-2", endpoint=stand_in.endpoint), out, "c5061728", ACCOUNT, environment, report=lambda line: None, seconds=20
+                proof.Connection(region="us-west-2", project=PROJECT, endpoint=stand_in.endpoint),
+                out,
+                "c5061728",
+                ACCOUNT,
+                environment,
+                report=lambda line: None,
+                seconds=20,
             )
             raised = False
         except Exception:
@@ -1742,8 +1784,8 @@ def case_the_proof_survives_a_malformed_reply(work: Path) -> dict[str, bool]:
         return client
 
     with StandIn() as stand_in:
-        api = proof.Api(proof.Connection(region="us-west-2", endpoint=stand_in.endpoint), proof.Budget(30), unparsable_create)
-        name = proof.proof_name("c5061729")
+        api = proof.Api(proof.Connection(region="us-west-2", project=PROJECT, endpoint=stand_in.endpoint), proof.Budget(30), unparsable_create)
+        name = proof.proof_name("c5061729", PROJECT)
         try:
             proof.create_throwaway(api, name, proof.proof_value("c5061729"))
             outcome = "settled"
@@ -1751,7 +1793,7 @@ def case_the_proof_survives_a_malformed_reply(work: Path) -> dict[str, bool]:
             outcome = type(error).__name__
         results["a create whose answer cannot be parsed is settled by the read back"] = outcome == "settled" and name in stand_in.values
     try:
-        proof.proof_name("a1b2c3d4\n")
+        proof.proof_name("a1b2c3d4\n", PROJECT)
         accepted = True
     except wrapper.MetadataApplyError:
         accepted = False
@@ -1848,14 +1890,20 @@ def case_the_proof_names_an_unconfirmed_parameter(work: Path) -> dict[str, bool]
     results: dict[str, bool] = {}
 
     def run(label: str, run_id: str, prepare: Callable[[StandIn], None], patch: Any = None) -> tuple[dict[str, bool], str, str]:
-        name = proof.proof_name(run_id)
+        name = proof.proof_name(run_id, PROJECT)
         report: list[str] = []
         with StandIn() as stand_in, patch or contextlib.nullcontext():
             prepare(stand_in)
             out = work / f"unconfirmed_{label}"
             out.mkdir(parents=True)
             checks = proof.run_proof(
-                proof.Connection(region="us-west-2", endpoint=stand_in.endpoint), out, run_id, ACCOUNT, environment, report=report.append, seconds=40
+                proof.Connection(region="us-west-2", project=PROJECT, endpoint=stand_in.endpoint),
+                out,
+                run_id,
+                ACCOUNT,
+                environment,
+                report=report.append,
+                seconds=40,
             )
         return checks, "\n".join(report), name
 
@@ -1887,7 +1935,9 @@ def case_the_proof_names_an_unconfirmed_parameter(work: Path) -> dict[str, bool]
     with StandIn() as stand_in:
         out = work / "unconfirmed_clean"
         out.mkdir(parents=True)
-        checks = proof.run_proof(proof.Connection(region="us-west-2", endpoint=stand_in.endpoint), out, "d1d2d3d4", ACCOUNT, environment, report=report.append)
+        checks = proof.run_proof(
+            proof.Connection(region="us-west-2", project=PROJECT, endpoint=stand_in.endpoint), out, "d1d2d3d4", ACCOUNT, environment, report=report.append
+        )
     results["a confirmed deletion: no such report"] = checks.get("cleanup: the throwaway parameter is gone") is True and "--run-id" not in "\n".join(report)
     return results
 
@@ -1903,7 +1953,7 @@ def interrupted(path, *arguments, **options):
         time.sleep(5)
     return real(path, *arguments, **options)
 Path.write_text = interrupted
-connection = p.Connection(region="us-west-2", endpoint=sys.argv[1])
+connection = p.Connection(region="us-west-2", project="healthcare_hai_prediction", endpoint=sys.argv[1])
 p.run_proof(connection, Path(sys.argv[2]), sys.argv[3], "111122223333", dict(os.environ), report=lambda line: print(line, flush=True))
 """
 
@@ -1930,7 +1980,13 @@ def case_the_proof_folder_cleanup_is_armed_at_once(work: Path) -> dict[str, bool
         (kept / "someone_elses.txt").write_text("keep\n")
         with mock.patch.object(Path, "write_text", mock.Mock(side_effect=PermissionError("no marker"))):
             proof.run_proof(
-                proof.Connection(region="us-west-2", endpoint=stand_in.endpoint), foreign, "f1f2f3f4", ACCOUNT, {}, report=lambda line: None, seconds=10
+                proof.Connection(region="us-west-2", project=PROJECT, endpoint=stand_in.endpoint),
+                foreign,
+                "f1f2f3f4",
+                ACCOUNT,
+                {},
+                report=lambda line: None,
+                seconds=10,
             )
         results["a folder that was there before the run without a marker is kept"] = (kept / "someone_elses.txt").is_file()
     return results
@@ -2011,7 +2067,7 @@ def run_command_apply(
         mock.patch.object(wrapper, "render_inputs", lambda env_file, managed_key: (item.root, dict(settings or item.deployment))),
         mock.patch.object(wrapper, "aws_client", altered),
         mock.patch.object(wrapper, "run_command", recording),
-        mock.patch.dict(os.environ, {wrapper.CONFIRM_VARIABLE: wrapper.CONFIRM_VALUE}),
+        mock.patch.dict(os.environ, {wrapper.CONFIRM_VARIABLE: wrapper.confirm_word(PROJECT)}),
         contextlib.redirect_stdout(stdout or printed),
         contextlib.redirect_stderr(printed),
     ):
@@ -2276,7 +2332,12 @@ def case_the_proof_takes_only_a_folder_that_it_created(work: Path) -> dict[str, 
     with StandIn() as stand_in:
         with mock.patch.object(Path, "mkdir", racing):
             checks = proof.run_proof(
-                proof.Connection(region="us-west-2", endpoint=stand_in.endpoint), raced.parent, "a6b7c8d1", ACCOUNT, environment, report=lambda line: None
+                proof.Connection(region="us-west-2", project=PROJECT, endpoint=stand_in.endpoint),
+                raced.parent,
+                "a6b7c8d1",
+                ACCOUNT,
+                environment,
+                report=lambda line: None,
             )
         untouched("a folder another writer made just before", raced, stand_in, checks)
     existing = work / "proof_existing" / "proof_a6b7c8d2"
@@ -2284,7 +2345,12 @@ def case_the_proof_takes_only_a_folder_that_it_created(work: Path) -> dict[str, 
     (existing / "keep.txt").write_text("another writer's file\n")
     with StandIn() as stand_in:
         checks = proof.run_proof(
-            proof.Connection(region="us-west-2", endpoint=stand_in.endpoint), existing.parent, "a6b7c8d2", ACCOUNT, environment, report=lambda line: None
+            proof.Connection(region="us-west-2", project=PROJECT, endpoint=stand_in.endpoint),
+            existing.parent,
+            "a6b7c8d2",
+            ACCOUNT,
+            environment,
+            report=lambda line: None,
         )
         untouched("an existing folder without the marker", existing, stand_in, checks)
     signalled = work / "proof_mkdir_signal" / "proof_a6b7c8d3"
@@ -2304,7 +2370,7 @@ def case_the_proof_takes_only_a_folder_that_it_created(work: Path) -> dict[str, 
         with StandIn() as stand_in, mock.patch.object(Path, "mkdir", interrupted):
             try:
                 proof.run_proof(
-                    proof.Connection(region="us-west-2", endpoint=stand_in.endpoint),
+                    proof.Connection(region="us-west-2", project=PROJECT, endpoint=stand_in.endpoint),
                     signalled.parent,
                     "a6b7c8d3",
                     ACCOUNT,
@@ -2323,7 +2389,12 @@ def case_the_proof_takes_only_a_folder_that_it_created(work: Path) -> dict[str, 
     (marked / proof.MARKER).write_text("the folder of an earlier run\n")
     with StandIn() as stand_in:
         checks = proof.run_proof(
-            proof.Connection(region="us-west-2", endpoint=stand_in.endpoint), marked.parent, "a6b7c8d4", ACCOUNT, environment, report=lambda line: None
+            proof.Connection(region="us-west-2", project=PROJECT, endpoint=stand_in.endpoint),
+            marked.parent,
+            "a6b7c8d4",
+            ACCOUNT,
+            environment,
+            report=lambda line: None,
         )
         results["a marked folder of an earlier run: the proof runs in it"] = checks.get("the direct apply finishes") is True
         results["a marked folder of an earlier run: the folder is deleted"] = not marked.exists()
@@ -2336,14 +2407,16 @@ def case_a_value_the_proof_does_not_own_is_left_to_the_ownership_checked_rerun(w
     environment = {key: value for key, value in os.environ.items() if key not in ("AWS_PROFILE", "TF_LOG", "TF_LOG_PATH")}
     results: dict[str, bool] = {}
     for label, run_id, foreign in (("a foreign value", "b6c7d8e9", True), ("a refused delete", "b6c7d8ea", False)):
-        name = proof.proof_name(run_id)
+        name = proof.proof_name(run_id, PROJECT)
         report: list[str] = []
         with StandIn(values={name: "SENTINEL-of-somebody-else"} if foreign else None) as stand_in:
             if not foreign:
                 stand_in.denied = {"DeleteParameter", "OverwriteParameter"}
             out = work / f"proof_report_{run_id}"
             out.mkdir(parents=True)
-            proof.run_proof(proof.Connection(region="us-west-2", endpoint=stand_in.endpoint), out, run_id, ACCOUNT, environment, report=report.append)
+            proof.run_proof(
+                proof.Connection(region="us-west-2", project=PROJECT, endpoint=stand_in.endpoint), out, run_id, ACCOUNT, environment, report=report.append
+            )
             if foreign:
                 results[f"{label}: it is left as it was"] = stand_in.values.get(name) == "SENTINEL-of-somebody-else"
                 results[f"{label}: no delete was sent"] = not [action for action, _ in stand_in.raw_requests if action == "DeleteParameter"]
@@ -3215,7 +3288,7 @@ class PlayedApply:
                 mock.patch.object(wrapper, "aws_client", lambda settings, service: client),
                 mock.patch.object(wrapper, "run_command", run),
                 mock.patch.object(os, "open", opening),
-                mock.patch.dict(os.environ, {wrapper.CONFIRM_VARIABLE: wrapper.CONFIRM_VALUE}),
+                mock.patch.dict(os.environ, {wrapper.CONFIRM_VARIABLE: wrapper.confirm_word(PROJECT)}),
                 contextlib.redirect_stdout(text),
                 contextlib.redirect_stderr(text),
             ):
@@ -3350,10 +3423,10 @@ runpy.run_module("scripts.infrastructure.run_secret_metadata_e2e", run_name="__m
 PROOF_THAT_ENDS_EARLY = """
 import sys, time
 from scripts.infrastructure import secret_metadata_proof as p
-client = p.ssm_client(p.Connection(region="us-west-2", endpoint=sys.argv[1]))
-client.put_parameter(Name=p.proof_name(sys.argv[3]), Value=p.proof_value(sys.argv[3]), Type="SecureString")
+client = p.ssm_client(p.Connection(region="us-west-2", project="healthcare_hai_prediction", endpoint=sys.argv[1]))
+client.put_parameter(Name=p.proof_name(sys.argv[3], "healthcare_hai_prediction"), Value=p.proof_value(sys.argv[3]), Type="SecureString")
 time.sleep(0.5)
-client.delete_parameter(Name=p.proof_name(sys.argv[3]))
+client.delete_parameter(Name=p.proof_name(sys.argv[3], "healthcare_hai_prediction"))
 """
 
 
@@ -3472,7 +3545,7 @@ def case_an_exit_never_passes_for_a_result(work: Path) -> dict[str, bool]:
     from scripts.infrastructure import secret_store_cases
 
     results: dict[str, bool] = {}
-    storage = {"aws_region": "us-west-2", "expected_account_id": ACCOUNT}
+    storage = {"aws_region": "us-west-2", "expected_account_id": ACCOUNT, "project_name": PROJECT}
     zero = raising(SystemExit(0))
 
     def status(command: Callable[[], int]) -> tuple[int, str]:
@@ -3499,11 +3572,11 @@ def case_an_exit_never_passes_for_a_result(work: Path) -> dict[str, bool]:
                 **patches,
             }.items():
                 stack.enter_context(mock.patch.object(proof, name, value))
-            stack.enter_context(mock.patch.dict(os.environ, {proof.CONFIRM_VARIABLE: proof.CONFIRM_VALUE}))
+            stack.enter_context(mock.patch.dict(os.environ, {proof.CONFIRM_VARIABLE: proof.confirm_word(PROJECT)}))
             arguments = ["--profile", "none", "--out", str(work / f"exit_{run_id}"), "--run-id", run_id]
             code, text = status(partial(proof.main, arguments))
-            left = proof.proof_name(run_id) in stand_in.values
-            created = ("PutParameter", proof.proof_name(run_id)) in stand_in.requests()
+            left = proof.proof_name(run_id, PROJECT) in stand_in.values
+            created = ("PutParameter", proof.proof_name(run_id, PROJECT)) in stand_in.requests()
         results[f"SystemExit(0) in {label}: the create had run and the command exits 1"] = created and code == 1
         results[f"SystemExit(0) in {label}: a parameter that is left is reported"] = left == ("NOT CONFIRMED DELETED" in text)
 

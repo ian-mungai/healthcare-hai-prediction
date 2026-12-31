@@ -51,6 +51,6 @@ variable "pseudonym_key_prefix" {
 
   validation {
     condition     = can(regex("^/[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]*)*$", var.pseudonym_key_prefix))
-    error_message = "Use a parameter path prefix that starts with a slash and names at least one component, such as /healthcare_hai_prediction/pseudonym_key_. An empty prefix, a slash alone or a prefix without its leading slash would let a boundary allow every parameter of the account or none."
+    error_message = "Use a parameter path prefix that starts with a slash and names at least one component, such as /example_project/pseudonym_key_. An empty prefix, a slash alone or a prefix without its leading slash would let a boundary allow every parameter of the account or none."
   }
 }

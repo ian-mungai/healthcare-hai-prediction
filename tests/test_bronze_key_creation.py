@@ -21,7 +21,8 @@ from botocore.exceptions import ClientError
 
 from scripts import data_key, pseudonym_core
 from scripts.acquisition import cms_owners_contract
-from scripts.lakehouse import bronze, person_fields
+from scripts.lakehouse import bronze, person_fields, task_capacity
+from scripts.project_names import DEFAULT_PROJECT
 from tests.ssm_in_process import Hold, InProcessSsm, real_client
 from tests.support import SYNTHETIC_DATA_KEY, check
 from tests.test_bronze_person_fields import OWNER_ROWS, load
@@ -35,7 +36,8 @@ PLAIN_TABLE = "cms_hai_hospital"
 
 @pytest.fixture(autouse=True)
 def keyed(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The job definition gives the task the ARN of the data key."""
+    """The job definition gives the task the ARN of the data key. The project is the one of the rendered settings, which a clean checkout lacks."""
+    monkeypatch.setattr(task_capacity, "rendered_project", lambda _root: DEFAULT_PROJECT)
     monkeypatch.setenv(data_key.VARIABLE, SYNTHETIC_DATA_KEY)
 
 
@@ -91,7 +93,7 @@ class FakeSsm:
 def test_a_missing_key_version_is_created_once_and_is_the_text_the_loader_reads(caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture[str]) -> None:
     fake = FakeSsm()
     with caplog.at_level(logging.DEBUG):
-        created = person_fields.ensure_key(fake)
+        created = person_fields.ensure_key(fake, DEFAULT_PROJECT)
     value = fake.values[NAME]
     check(created is True and fake.created == [NAME], f"the missing version must be created once: {fake.created}")
     check(
@@ -109,7 +111,7 @@ def test_a_missing_key_version_is_created_once_and_is_the_text_the_loader_reads(
 def test_a_present_key_version_is_used_unchanged_and_sends_no_write() -> None:
     kept = base64.urlsafe_b64encode(b"k" * 32).decode()
     fake = FakeSsm({NAME: kept})
-    check(person_fields.ensure_key(fake) is False, "a present version is not created again")
+    check(person_fields.ensure_key(fake, DEFAULT_PROJECT) is False, "a present version is not created again")
     check(fake.put_calls() == 0 and fake.values[NAME] == kept, f"a present version must send no PutParameter and stay as it is: {fake.puts}")
 
 
@@ -117,7 +119,7 @@ def test_a_present_key_version_is_used_unchanged_and_sends_no_write() -> None:
 def test_a_present_value_that_is_not_a_key_stops_the_start_before_any_write(value: str) -> None:
     fake = FakeSsm({NAME: value})
     with pytest.raises(person_fields.PersonFieldError) as raised:
-        person_fields.ensure_key(fake)
+        person_fields.ensure_key(fake, DEFAULT_PROJECT)
     message = str(raised.value)
     check(NAME in message and (value not in message or value == ""), f"the refusal must name the secret and never show the value: {message}")
     check(fake.put_calls() == 0 and fake.values[NAME] == value, f"a present value is never written, empty or not: {fake.puts}")
@@ -131,18 +133,20 @@ def test_a_create_without_the_data_key_is_refused_and_a_present_version_needs_no
         monkeypatch.setenv(data_key.VARIABLE, value)
     fake = FakeSsm()
     with pytest.raises(person_fields.PersonFieldError) as raised:
-        person_fields.ensure_key(fake)
+        person_fields.ensure_key(fake, DEFAULT_PROJECT)
     check(NAME in str(raised.value) and data_key.VARIABLE in str(raised.value), f"the refusal must name the secret and the setting: {raised.value}")
     check(fake.put_calls() == 0 and fake.values == {}, f"no key may be created off the data key: {fake.puts}")
     present = FakeSsm({NAME: base64.urlsafe_b64encode(b"k" * 32).decode()})
-    check(person_fields.ensure_key(present) is False, "a present version is read whatever key it is on")
+    check(person_fields.ensure_key(present, DEFAULT_PROJECT) is False, "a present version is read whatever key it is on")
 
 
 def test_a_rerun_after_the_create_sends_no_second_write() -> None:
     fake = FakeSsm()
-    person_fields.ensure_key(fake)
+    person_fields.ensure_key(fake, DEFAULT_PROJECT)
     first = fake.values[NAME]
-    check(person_fields.ensure_key(fake) is False and fake.put_calls() == 1 and fake.values[NAME] == first, "a second start must change nothing")
+    check(
+        person_fields.ensure_key(fake, DEFAULT_PROJECT) is False and fake.put_calls() == 1 and fake.values[NAME] == first, "a second start must change nothing"
+    )
 
 
 def test_two_concurrent_starts_end_with_one_key_that_both_use() -> None:
@@ -152,7 +156,7 @@ def test_two_concurrent_starts_end_with_one_key_that_both_use() -> None:
 
     def start() -> None:
         try:
-            outcomes.append(person_fields.ensure_key(fake))
+            outcomes.append(person_fields.ensure_key(fake, DEFAULT_PROJECT))
         except BaseException as error:
             failures.append(error)
 
@@ -168,7 +172,7 @@ def test_two_concurrent_starts_end_with_one_key_that_both_use() -> None:
     )
     winner = fake.values[NAME]
     check(
-        pseudonym_core.load_key(VERSION, pseudonym_core.parameter_store_reader(fake)) == pseudonym_core.load_key(VERSION, lambda _v: winner),
+        pseudonym_core.load_key(VERSION, pseudonym_core.parameter_store_reader(fake, DEFAULT_PROJECT)) == pseudonym_core.load_key(VERSION, lambda _v: winner),
         "both starts use the winner's key",
     )
 
@@ -176,7 +180,7 @@ def test_two_concurrent_starts_end_with_one_key_that_both_use() -> None:
 def test_a_denied_create_stops_the_start_naming_the_secret_and_never_the_value(caplog: pytest.LogCaptureFixture) -> None:
     fake = FakeSsm(denied="AccessDeniedException")
     with caplog.at_level(logging.DEBUG), pytest.raises(person_fields.PersonFieldError) as raised:
-        person_fields.ensure_key(fake)
+        person_fields.ensure_key(fake, DEFAULT_PROJECT)
     message = str(raised.value)
     check(NAME in message and "AccessDeniedException" in message, f"the refusal must name the secret and the error code: {message}")
     check(fake.values == {} and fake.put_calls() == 1, "a denied create stores nothing and is not retried")
@@ -190,7 +194,7 @@ def test_a_key_that_the_winner_never_makes_readable_ends_at_the_deadline() -> No
             raise ClientError({"Error": {"Code": "ParameterAlreadyExists", "Message": "synthetic"}}, "PutParameter")
 
     with pytest.raises(person_fields.PersonFieldError) as raised:
-        person_fields.ensure_key(Collision(), wait=0.5)
+        person_fields.ensure_key(Collision(), DEFAULT_PROJECT, wait=0.5)
     check(NAME in str(raised.value), "the deadline error must name the secret")
 
 
@@ -276,7 +280,7 @@ def test_the_key_creation_leaves_no_key_in_the_sdk_debug_log(caplog: pytest.LogC
     fresh_process_state(monkeypatch)
     answers = InProcessSsm()
     with caplog.at_level(logging.DEBUG):
-        created = person_fields.ensure_key(real_client(answers))
+        created = person_fields.ensure_key(real_client(answers), DEFAULT_PROJECT)
     key = answers.values[NAME]
     seen = caplog.text + repr([record.__dict__ for record in caplog.records])
     check(
@@ -299,7 +303,7 @@ def test_a_denied_create_through_the_real_client_names_the_secret_and_logs_no_ke
     fresh_process_state(monkeypatch)
     answers = InProcessSsm(denied="AccessDeniedException")
     with caplog.at_level(logging.DEBUG), pytest.raises(person_fields.PersonFieldError) as raised:
-        person_fields.ensure_key(real_client(answers))
+        person_fields.ensure_key(real_client(answers), DEFAULT_PROJECT)
     check(NAME in str(raised.value) and "AccessDeniedException" in str(raised.value), f"the real error code must reach the message: {raised.value}")
     check('"Value"' not in caplog.text and "Value" not in str(raised.value), "no request body may reach a log or a message")
 
@@ -317,7 +321,7 @@ def test_a_read_that_overruns_the_deadline_is_not_accepted() -> None:
     held = fake.hold_read(2)  # read 1 finds the key missing, the create succeeds, read 2 is held
     try:
         with pytest.raises(person_fields.PersonFieldError) as raised:
-            person_fields.ensure_key(fake, wait=1.0)
+            person_fields.ensure_key(fake, DEFAULT_PROJECT, wait=1.0)
         arrived, released, fired = held.arrived.is_set(), held.release.is_set(), held.watchdog_fired
     finally:
         held.release.set()
@@ -333,7 +337,7 @@ def test_no_read_starts_after_the_deadline() -> None:
     held = fake.hold_read(1)
     try:
         with pytest.raises(person_fields.PersonFieldError) as raised:
-            person_fields.ensure_key(fake, wait=1.0)
+            person_fields.ensure_key(fake, DEFAULT_PROJECT, wait=1.0)
         arrived, released, fired = held.arrived.is_set(), held.release.is_set(), held.watchdog_fired
     finally:
         held.release.set()
@@ -347,5 +351,5 @@ def test_the_key_is_created_with_the_project_tag(monkeypatch: pytest.MonkeyPatch
     """Project fact 2: every resource carries Project = the project. The create sends exactly that tag (the real SDK serializes it)."""
     fresh_process_state(monkeypatch)
     answers = InProcessSsm()
-    person_fields.ensure_key(real_client(answers))
+    person_fields.ensure_key(real_client(answers), DEFAULT_PROJECT)
     check(answers.tags[NAME] == [{"Key": "Project", "Value": "healthcare_hai_prediction"}], f"the create must carry the Project tag: {answers.tags}")

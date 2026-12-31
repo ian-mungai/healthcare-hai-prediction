@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import os
 import re
 import threading
 import time
@@ -40,6 +41,8 @@ from scripts.features import feast_job, feast_materialize
 from scripts.features import online_protocol as online
 from scripts.features import publication_reads as reads
 from scripts.features.publication_reads import ReadError
+from scripts.lakehouse.task_capacity import running_project
+from scripts.project_names import ProjectNameError, for_project
 from scripts.sdk_logs import quiet_sdk_logs
 
 PROFILES = ("local", "aws")
@@ -116,10 +119,13 @@ def settings_file_for(profile: str) -> Path:
 
 
 def redis_secret_name() -> str:
-    """The secret-store name of the Redis password (the constant of the secret-store module)."""
+    """The secret-store name of the Redis password of the project that this job runs for."""
     from scripts.infrastructure import secret_store
 
-    return str(secret_store.REDIS_PASSWORD)
+    try:
+        return for_project(secret_store.REDIS_PASSWORD, running_project(os.environ))
+    except ProjectNameError as error:
+        raise ReadError(f"the Redis password cannot be named: {error}") from None
 
 
 def check_endpoint(value: str) -> str:

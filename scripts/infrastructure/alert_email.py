@@ -24,6 +24,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, NoReturn
 
+from scripts import project_names
 from scripts.command_flags import Once
 from scripts.infrastructure.render_platform_config import NO_STATE_TEXT, made_up_empty_state
 from scripts.infrastructure.render_project_config import ConfigurationError, load_alert_email, load_configuration, storage_data_key_arn
@@ -43,17 +44,16 @@ APPLIED_LINE = re.compile(r"^Applied \d+ step\(s\)\.$", re.MULTILINE)
 # The steps of the SNS policy in a contained plan: its creation (with denies only when an update follows), its narrowed version and its final version.
 VERSION = r"v[1-9][0-9]*(?:\.[A-Za-z0-9-]*)?"
 DELETES = rf"(?: \(deletes versions? {VERSION}(?:, {VERSION})*\))?"
-POLICY_STEP = re.compile(
-    r"^(?:CREATE POLICY {1,12}healthcare_hai_prediction_sns_policy(?: \(denies only\))?"
-    rf"|NARROW POLICY {{1,12}}healthcare_hai_prediction_sns_policy \((?:denies only|shared allows and every deny)\){DELETES}"
-    rf"|UPDATE POLICY {{1,12}}healthcare_hai_prediction_sns_policy{DELETES})$"
+# The steps that a scoped plan of the SNS policy may hold, with the project name in place of {project}. It may attach the policy to the platform group and
+# detach its redundant direct attachment from the project user. It prints the full plan, so every other policy of the project may appear, only unchanged.
+POLICY_STEP = (
+    r"(?:CREATE POLICY {{1,12}}{project}_sns_policy(?: \(denies only\))?"
+    r"|NARROW POLICY {{1,12}}{project}_sns_policy \((?:denies only|shared allows and every deny)\){deletes}"
+    r"|UPDATE POLICY {{1,12}}{project}_sns_policy{deletes})"
 )
-# A scoped plan of the SNS policy may also attach it to the platform group.
-ATTACH_STEP = re.compile(r"^ATTACH POLICY {1,12}healthcare_hai_prediction_sns_policy -> (?P<group>\S+)$")
-# A scoped plan of the SNS policy may also detach its redundant direct attachment from the project user.
-DETACH_STEP = re.compile(r"^DETACH USER {1,12}healthcare_hai_prediction_sns_policy -> (\S+)$")
-# A scoped plan prints the full plan: every other policy of the project may appear only unchanged.
-KEEP_STEP = re.compile(r"^KEEP POLICY {1,12}healthcare_hai_prediction_[a-z0-9]+_policy$")
+ATTACH_STEP = r"ATTACH POLICY {{1,12}}{project}_sns_policy -> (\S+)"
+DETACH_STEP = r"DETACH USER {{1,12}}{project}_sns_policy -> (\S+)"
+KEEP_STEP = r"KEEP POLICY {{1,12}}{project}_[a-z0-9]+_policy"
 STEP_WORDS = re.compile(r"^(CREATE|NARROW|KEEP|UPDATE|RETIRE|ATTACH|DETACH|ADD) [A-Z]+ ")
 SUBSCRIPTION_ID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 FORMAT_VERSION = re.compile(r"1\.\d+")
@@ -156,6 +156,7 @@ def run(subject: Subject, program: str, args: list[str], *, env: dict[str, str] 
 class Settings:
     """What ``.env`` says, validated: the project profile and region, the topic ARNs that Terraform must report, and the address."""
 
+    project: str
     profile: str
     user: str
     platform_group: str
@@ -176,6 +177,7 @@ def settings() -> Settings:
         raise Stop(Subject.ENVIRONMENT, Status.UNEXPECTED) from None
     prefix = f"arn:aws:sns:{storage['aws_region']}:{storage['expected_account_id']}:{storage['project_name']}"
     return Settings(
+        project=storage["project_name"],
         profile=storage["aws_profile"],
         user=f"{storage['project_name']}_{storage['environment']}",
         platform_group=f"{storage['project_name']}_platform_{storage['environment']}",
@@ -363,12 +365,13 @@ def reviewed_policy_step(line: str, config: Settings) -> bool:
     """A step that a contained plan of the SNS policy holds: the creation, narrowed or final version of the SNS policy, its attachment to the platform
     group, the detach of its direct attachment from the project user, or a policy of the project kept unchanged. A group creation or a join gives every
     platform policy, so the policy tool refuses a scoped plan that holds one, and so does this check."""
-    attach = ATTACH_STEP.fullmatch(line)
-    detach = DETACH_STEP.fullmatch(line)
+    policy, attach, detach, keep = (
+        re.fullmatch(step.format(project=re.escape(config.project), deletes=DELETES), line) for step in (POLICY_STEP, ATTACH_STEP, DETACH_STEP, KEEP_STEP)
+    )
     return (
-        POLICY_STEP.fullmatch(line) is not None
-        or KEEP_STEP.fullmatch(line) is not None
-        or (attach is not None and attach.group("group") == config.platform_group)
+        policy is not None
+        or keep is not None
+        or (attach is not None and attach.group(1) == config.platform_group)
         or (detach is not None and detach.group(1) == config.user)
     )
 
@@ -403,7 +406,7 @@ def command_policy_apply(arguments: argparse.Namespace) -> int:
     saved = DIGEST_FILE.read_text(encoding="utf-8")
     if not re.fullmatch(r"[0-9a-f]{64}\n?", saved):
         raise Stop(Subject.DIGEST, Status.UNEXPECTED)
-    environment = {"CONFIRM_IAM_POLICIES": "apply-healthcare-hai-prediction-policies"}
+    environment = {"CONFIRM_IAM_POLICIES": project_names.confirmation(config.project, "policies")}
     output = policy_command(config, ["apply", "--admin-profile", profile, "--digest", saved.strip()], env=environment)
     if len(APPLIED_LINE.findall(output)) != 1:
         raise Stop(Subject.POLICY, Status.UNEXPECTED)

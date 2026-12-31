@@ -91,7 +91,7 @@ WRITTEN = {
         1: Step(),
         2: Step(
             ".venv/bin/python -m infra.iam.scripts.manage_policies plan --admin-profile <admin> --before-data-key",
-            "CONFIRM_IAM_POLICIES=apply-healthcare-hai-prediction-policies .venv/bin/python -m infra.iam.scripts.manage_policies apply "
+            "CONFIRM_IAM_POLICIES=apply-<project-name>-policies .venv/bin/python -m infra.iam.scripts.manage_policies apply "
             "--admin-profile <admin> --before-data-key --digest <digest>",
         ),
         3: Step("if [ -e infra/backend.tf ]; then mv infra/backend.tf infra/backend.tf.aside; fi", "terraform -chdir=infra init"),
@@ -238,6 +238,7 @@ def filled(owner: OwnerCheckout, command: str) -> str:
     """A command of the guide with the values of the scratch checkout in its marked places."""
     held, plan = settings(owner), str(owner.root / "plans/order.tfplan")
     values = {"<bucket>": held["S3_BUCKET"], "<account>": held["AWS_ACCOUNT_ID"], "<region>": held["AWS_REGION"], "<admin>": ADMIN_PROFILE, "role/NAME": READER}
+    values["<project-name>"] = held["PROJECT_NAME"].replace("_", "-")
     for mark, value in (values | dict.fromkeys(("<absolute path of the saved plan>", "<the saved plan>"), plan)).items():
         command = command.replace(mark, value)
     return command

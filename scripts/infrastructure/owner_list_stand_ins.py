@@ -249,16 +249,16 @@ def python_module(arguments: list[str], state: dict[str, Any]) -> int:
         if rest[0] == "plan":
             sys.stdout.write(
                 f"NOTE the project user holds grants outside this plan on arn:aws:iam::{ACCOUNT}:user/example_project\n"
-                "UPDATE POLICY    healthcare_hai_prediction_sns_policy\n"
+                "UPDATE POLICY    example_project_sns_policy\n"
                 + "".join(f"{line}\n" for line in state.get("policy_steps", []))
                 + f"Summary: 1 change(s), 0 unchanged.\nPlan digest: {digest}\n"
             )
             return 0
-        if os.environ.get("CONFIRM_IAM_POLICIES") != "apply-healthcare-hai-prediction-policies" or option(rest, "--digest") != digest:
+        if os.environ.get("CONFIRM_IAM_POLICIES") != "apply-example-project-policies" or option(rest, "--digest") != digest:
             return fail("the confirmation or the reviewed digest does not match", 2)
         state["policy_applied"] = True
         save(state)
-        sys.stdout.write(f"APPLIED   UPDATE POLICY    healthcare_hai_prediction_sns_policy: version of {TOPIC_PREFIX}_alerts_dev\nApplied 1 step(s).\n")
+        sys.stdout.write(f"APPLIED   UPDATE POLICY    example_project_sns_policy: version of {TOPIC_PREFIX}_alerts_dev\nApplied 1 step(s).\n")
         return 0
     if module == "scripts.infrastructure.render_platform_config":
         return 0

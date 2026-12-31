@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 
 from dotenv import dotenv_values
 
+from scripts import project_names
 from scripts.process import TimeoutExpired, run_command
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -162,10 +163,9 @@ def build_configuration(environment: dict[str, str | None], admin_profile: str |
         "AWS_ACCOUNT_ID": r"[0-9]{12}",
         "AWS_REGION": r"[a-z]{2}-[a-z]+-[1-9]",
         "ENVIRONMENT": r"dev|prod",
-        "PROJECT_NAME": r"[a-z][a-z0-9_]{2,79}",
         "S3_BUCKET": r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]",
     }
-    if environment.keys() - (rules.keys() | {"AWS_PROFILE"} | OPTIONAL_ENV_KEYS):
+    if environment.keys() - (rules.keys() | {"AWS_PROFILE", "PROJECT_NAME"} | OPTIONAL_ENV_KEYS):
         raise ConfigurationError("Unsupported .env settings; keep only the keys documented in .env.example.")
     alert_email_input(environment)
     docker_id_input(environment)
@@ -175,6 +175,14 @@ def build_configuration(environment: dict[str, str | None], admin_profile: str |
         value = environment.get(name)
         if not isinstance(value, str) or not re.fullmatch(pattern, value) or value.startswith("your-"):
             raise ConfigurationError(f"Set a valid {name} in .env.")
+    if not project_names.usable(environment.get("PROJECT_NAME")):
+        raise ConfigurationError(f"Set a valid PROJECT_NAME in .env: {project_names.RULE}.")
+    longest = project_names.longest_bucket(str(environment["PROJECT_NAME"]), str(environment["AWS_REGION"]), str(environment["ENVIRONMENT"]))
+    if len(str(environment["S3_BUCKET"])) > longest:
+        raise ConfigurationError(
+            f"PROJECT_NAME and S3_BUCKET in .env are too long together for the IAM policies: use an S3_BUCKET of at most {longest} characters or a shorter "
+            "PROJECT_NAME."
+        )
     profile = environment.get("AWS_PROFILE")
     # The project profile and its same-named IAM user are <project>_<environment>, for example example_project_dev.
     if not isinstance(profile, str) or profile != f"{environment['PROJECT_NAME']}_{environment['ENVIRONMENT']}" or len(profile) > 64:
@@ -314,10 +322,10 @@ def github_subject_input(path: Path, root: Path) -> dict[str, str]:
 
 def github_origin(address: str) -> str | None:
     """The path of ``address`` below github.com without its ``.git`` ending, or ``None`` for another host. The caller compares it whole with <owner>/<name>."""
-    if ssh := GITHUB_SSH_ORIGIN.fullmatch(address):
-        return ssh.group(1)
     if not (address.isascii() and address.isprintable()) or set(" ?#\\") & set(address):
         return None
+    if ssh := GITHUB_SSH_ORIGIN.fullmatch(address):
+        return ssh.group(1)
     try:
         parts = urlsplit(address)
     except ValueError:
@@ -785,6 +793,13 @@ def write_text_or_check(path: Path, content: str, check: bool = False) -> None:
             temporary.unlink(missing_ok=True)
 
 
+def with_project_names(iam: Mapping[str, Any]) -> dict[str, Any]:
+    """The inputs of the IAM stack with every parameter and role name that its variables default to, moved to the project of the settings."""
+    from scripts.infrastructure.stack_settings import INFRA, project_parameter_values
+
+    return {**iam, **project_parameter_values(INFRA / "iam", iam["project_name"])}
+
+
 def verify_plan_variables(
     plan: dict[str, Any], expected: Mapping[str, object], preparation: Mapping[str, object] | None = None, targeted: bool = False
 ) -> None:
@@ -977,13 +992,16 @@ def main() -> None:
             # The project profile signs the first storage apply: a null in the inputs overrides whatever default the variable has.
             storage_inputs |= {"data_key_enabled": False, "data_key_writes_required": False, "key_admin_profile": None}
             refuse_unless_nothing(REPO_ROOT, storage)
-        # The key policy of the storage stack names the GitHub roles that the IAM stack creates, from the step after the key. Its plans hold the same input.
+        # The key policy of the storage stack names the GitHub roles that the IAM stack creates, from the step after the key. Its plans hold the same input. The
+        # earlier storage plans hold a null, so a plan from before the input is told apart.
+        storage_inputs[GITHUB_SUBJECT_INPUT] = None
         names_roles = storage_inputs.get("data_key_enabled", True) and storage_inputs.get("data_key_roles_named", True)
         if arguments.stack in ("iam", "both") or (arguments.stack == "storage" and names_roles):
             repository = github_subject_input(arguments.env_file, REPO_ROOT)
             iam |= repository
             storage_inputs |= repository
         selected = {"storage": (REPO_ROOT / "infra", storage_inputs), "iam": (REPO_ROOT / "infra" / "iam", iam)}
+        selected["iam"] = (selected["iam"][0], with_project_names(iam))
         if arguments.before_data_key and arguments.stack == "storage":
             storage_before_data_key(storage, selected["storage"][0])
         preparation = load_preparation(storage["data_bucket_name"]) if arguments.stack in ("iam", "both") else None

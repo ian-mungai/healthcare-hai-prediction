@@ -17,7 +17,8 @@ import pytest
 from scripts import pseudonym_core
 from scripts.acquisition import cms_owners_contract
 from scripts.infrastructure import mlflow_reader_setup, secret_store
-from scripts.lakehouse import bronze, person_fields
+from scripts.lakehouse import bronze, person_fields, task_capacity
+from scripts.project_names import DEFAULT_PROJECT
 from tests.ssm_in_process import Hold, InProcessSsm, real_client
 from tests.support import SYNTHETIC_DATA_KEY, check
 from tests.test_bronze_person_fields import OWNER_ROWS
@@ -30,7 +31,8 @@ BUDGET = 1.0  # long enough for the requests before the held one; the watchdog o
 
 @pytest.fixture(autouse=True)
 def named_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A write of a secret names its key, so every test here has the setting."""
+    """A write of a secret names its key, so every test here has the setting, and the project of the rendered settings, which a clean checkout lacks."""
+    monkeypatch.setattr(task_capacity, "rendered_project", lambda _root: DEFAULT_PROJECT)
     monkeypatch.setenv("DATA_KEY_ARN", SYNTHETIC_DATA_KEY)
 
 
@@ -76,7 +78,7 @@ def test_a_throttled_key_create_is_not_retried_after_the_deadline(monkeypatch: p
     answers = InProcessSsm(throttle_puts=1)
     first = answers.hold("PutParameter", 1)
     client = production_client(answers, person_fields.pseudonymize.CLIENT_OPTIONS)
-    refuses_while_held(lambda: person_fields.ensure_key(client, wait=BUDGET), first, person_fields.PersonFieldError, KEY_NAME)
+    refuses_while_held(lambda: person_fields.ensure_key(client, DEFAULT_PROJECT, wait=BUDGET), first, person_fields.PersonFieldError, KEY_NAME)
     check(answers.actions.count("PutParameter") == 1, f"exactly one create may reach the service, the retry must be refused: {answers.actions}")
     check(answers.values == {}, f"no key may be stored: {answers.values}")
 
@@ -84,7 +86,7 @@ def test_a_throttled_key_create_is_not_retried_after_the_deadline(monkeypatch: p
 def test_a_throttled_secret_create_is_not_retried_after_the_deadline() -> None:
     answers = InProcessSsm(throttle_puts=1)
     first = answers.hold("PutParameter", 1)
-    store = secret_store.SecretStore(production_client(answers, secret_store.CLIENT_OPTIONS))
+    store = secret_store.SecretStore(production_client(answers, secret_store.CLIENT_OPTIONS), project=DEFAULT_PROJECT)
     refuses_while_held(lambda: store.ensure(SECRET, lambda: "synthetic-" + "x" * 40, wait=BUDGET), first, secret_store.SecretStoreError, SECRET)
     check(answers.actions.count("PutParameter") == 1, f"exactly one create may reach the service, the retry must be refused: {answers.actions}")
     check(answers.values == {}, f"no secret may be stored: {answers.values}")
@@ -95,7 +97,7 @@ def test_a_throttled_secret_create_is_not_retried_after_the_deadline() -> None:
 def test_the_secret_store_budget_starts_before_the_first_read_and_covers_the_create_and_the_readback(slow: tuple[str, int]) -> None:
     answers = InProcessSsm()
     held = answers.hold(*slow)
-    store = secret_store.SecretStore(production_client(answers, secret_store.CLIENT_OPTIONS))
+    store = secret_store.SecretStore(production_client(answers, secret_store.CLIENT_OPTIONS), project=DEFAULT_PROJECT)
     refuses_while_held(lambda: store.ensure(SECRET, lambda: "synthetic-" + "y" * 40, wait=BUDGET), held, secret_store.SecretStoreError, SECRET)
 
 
@@ -105,25 +107,25 @@ def test_the_key_budget_covers_the_first_read_the_create_and_the_readback(monkey
     answers = InProcessSsm()
     held = answers.hold(*slow)
     client = production_client(answers, person_fields.pseudonymize.CLIENT_OPTIONS)
-    refuses_while_held(lambda: person_fields.ensure_key(client, wait=BUDGET), held, person_fields.PersonFieldError, KEY_NAME)
+    refuses_while_held(lambda: person_fields.ensure_key(client, DEFAULT_PROJECT, wait=BUDGET), held, person_fields.PersonFieldError, KEY_NAME)
 
 
 def test_an_unblocked_create_inside_a_generous_budget_succeeds_and_tags_the_secret() -> None:
     """The control of the cases above: with no request held, the same call returns the new value, so a refusal above is the budget and nothing else."""
     answers = InProcessSsm()
-    store = secret_store.SecretStore(production_client(answers, secret_store.CLIENT_OPTIONS))
-    value, created = store.ensure(SECRET, lambda: "synthetic-" + "w" * 40, wait=30, tags=secret_store.PROJECT_TAGS)
+    store = secret_store.SecretStore(production_client(answers, secret_store.CLIENT_OPTIONS), project=DEFAULT_PROJECT)
+    value, created = store.ensure(SECRET, lambda: "synthetic-" + "w" * 40, wait=30, tags=store.tags)
     check(created is True and answers.values[SECRET] == value, "an unblocked create must succeed")
     check(answers.tags[SECRET] == [{"Key": "Project", "Value": "healthcare_hai_prediction"}], f"the create must carry the Project tag: {answers.tags}")
 
 
 def test_an_untagged_create_sends_no_tags_and_a_tagged_overwrite_is_refused() -> None:
     answers = InProcessSsm()
-    store = secret_store.SecretStore(production_client(answers, secret_store.CLIENT_OPTIONS))
+    store = secret_store.SecretStore(production_client(answers, secret_store.CLIENT_OPTIONS), project=DEFAULT_PROJECT)
     store.ensure(SECRET, lambda: "synthetic-" + "v" * 40)
     check(answers.tags[SECRET] is None, f"a create without tags must send none: {answers.tags}")
     with pytest.raises(secret_store.SecretStoreError):
-        store.send(SECRET, "synthetic-" + "u" * 40, overwrite=True, tags=secret_store.PROJECT_TAGS)
+        store.send(SECRET, "synthetic-" + "u" * 40, overwrite=True, tags=store.tags)
     check(answers.actions.count("PutParameter") == 1, "a tagged overwrite must be refused before any request (the service refuses tags with an overwrite)")
 
 
@@ -131,13 +133,13 @@ def test_a_present_record_without_a_value_is_rejected_before_the_key_create(monk
     fresh(monkeypatch)
     answers = InProcessSsm(values={KEY_NAME: GOOD_KEY}, no_value={KEY_NAME})
     with pytest.raises(person_fields.PersonFieldError) as raised:
-        person_fields.ensure_key(production_client(answers, person_fields.pseudonymize.CLIENT_OPTIONS))
+        person_fields.ensure_key(production_client(answers, person_fields.pseudonymize.CLIENT_OPTIONS), DEFAULT_PROJECT)
     check(KEY_NAME in str(raised.value) and "PutParameter" not in answers.actions, f"a present record is never written: {raised.value} {answers.actions}")
 
 
 def test_a_present_record_without_a_value_is_rejected_before_a_secret_create() -> None:
     answers = InProcessSsm(values={SECRET: "synthetic"}, no_value={SECRET})
-    store = secret_store.SecretStore(production_client(answers, secret_store.CLIENT_OPTIONS))
+    store = secret_store.SecretStore(production_client(answers, secret_store.CLIENT_OPTIONS), project=DEFAULT_PROJECT)
     with pytest.raises(secret_store.SecretStoreError) as raised:
         store.ensure(SECRET, lambda: "synthetic-" + "z" * 40)
     check(SECRET in str(raised.value) and "PutParameter" not in answers.actions, f"a present record is never written: {raised.value} {answers.actions}")
@@ -145,7 +147,7 @@ def test_a_present_record_without_a_value_is_rejected_before_a_secret_create() -
 
 def test_a_present_empty_secret_is_rejected_before_a_create() -> None:
     answers = InProcessSsm(values={SECRET: ""})
-    store = secret_store.SecretStore(production_client(answers, secret_store.CLIENT_OPTIONS))
+    store = secret_store.SecretStore(production_client(answers, secret_store.CLIENT_OPTIONS), project=DEFAULT_PROJECT)
     with pytest.raises(secret_store.SecretStoreError) as raised:
         store.ensure(SECRET, lambda: "synthetic-" + "z" * 40)
     check(SECRET in str(raised.value) and "PutParameter" not in answers.actions, f"an empty present value is not absence: {raised.value} {answers.actions}")
@@ -156,7 +158,7 @@ def test_the_reader_password_setup_never_writes_over_a_present_record(record: st
     name = secret_store.PREFIX + "mlflow_metadata_reader_password"
     answers = InProcessSsm(values={name: ""} if record == "empty" else {name: "synthetic"}, no_value={name} if record == "no_value" else set())
     with pytest.raises(mlflow_reader_setup.StepFailed) as raised:
-        mlflow_reader_setup.stored_reader_login(production_client(answers, secret_store.CLIENT_OPTIONS), name)
+        mlflow_reader_setup.stored_reader_login(production_client(answers, secret_store.CLIENT_OPTIONS), name, DEFAULT_PROJECT)
     check(name in str(raised.value) and "PutParameter" not in answers.actions, f"a present record is not absence: {raised.value} {answers.actions}")
 
 

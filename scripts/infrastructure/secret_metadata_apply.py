@@ -2,7 +2,7 @@
 
     .venv/bin/python -m scripts.infrastructure.secret_metadata_apply init
     .venv/bin/python -m scripts.infrastructure.secret_metadata_apply plan
-    CONFIRM_SECRET_METADATA=apply-healthcare-hai-prediction-secret-metadata \\
+    CONFIRM_SECRET_METADATA=apply-<PROJECT WITH HYPHENS>-secret-metadata \\
         .venv/bin/python -m scripts.infrastructure.secret_metadata_apply apply --digest <DIGEST>
     .venv/bin/python -m scripts.infrastructure.secret_metadata_apply verify
 
@@ -81,17 +81,17 @@ from typing import Any, overload
 
 from botocore.config import Config
 
-from scripts import data_key, pseudonym_core
+from scripts import data_key, project_names, pseudonym_core
 from scripts.infrastructure import data_key_cutover as cutover
 from scripts.infrastructure.data_key_policy import PARAMETERS_NAMED
 from scripts.infrastructure.render_platform_config import platform_values, project_environment
 from scripts.infrastructure.render_project_config import REPO_ROOT, ConfigurationError, load_configuration, verify_project_identity, write_or_check
 from scripts.infrastructure.secret_metadata_structure import loads_unique
+from scripts.infrastructure.stack_settings import project_parameter_values
 from scripts.process import TimeoutExpired, run_command
 
 ROOT_FOLDER = "infra/secrets"
 CONFIRM_VARIABLE = "CONFIRM_SECRET_METADATA"
-CONFIRM_VALUE = "apply-healthcare-hai-prediction-secret-metadata"
 INIT_SECONDS = 180
 PLAN_SECONDS = 300
 APPLY_SECONDS = 900
@@ -235,7 +235,8 @@ class Root:
     ``deployment`` holds the five verified settings (profile, region, account, project and environment) that the root's inputs were rendered from. When it is
     set, every command that evaluates the configuration gets them as ``-var`` options, which no tfvars file overrides, and is refused when any other source
     could set an input: another tfvars file in the folder, a rendered file that differs, or an AWS setting of another region, profile or endpoint. A root with
-    ``expected`` and no ``deployment`` gives the region, account, project and environment of its parameters as ``expected_record``.
+    ``expected`` and no ``deployment`` gives the region, account, project and environment of its parameters as ``expected_record``. ``names`` holds the
+    parameter names of a project whose names differ from the committed defaults; they travel with the settings.
     """
 
     directory: Path
@@ -243,6 +244,7 @@ class Root:
     expected: tuple[str, ...] | None = None
     expected_outputs: Mapping[str, Any] | None = None
     deployment: Mapping[str, str] | None = None
+    names: Mapping[str, str] = field(default_factory=dict)
     expected_names: Mapping[str, str] | None = None
     expected_record: Mapping[str, str] | None = None
     key: str = MANAGED_KEY
@@ -295,7 +297,8 @@ def bound_options(root: Root) -> list[str]:
         rendered = loads_unique((folder / RENDERED_INPUTS).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         rendered = None
-    if rendered != dict(settings):
+    inputs = {**settings, **root.names}
+    if rendered != inputs:
         raise MetadataApplyError(f"{RENDERED_INPUTS} does not hold the verified settings; render the inputs again")
     environment = root.environment
     for name, wanted in (("AWS_PROFILE", settings["aws_profile"]), ("AWS_REGION", settings["aws_region"]), ("AWS_DEFAULT_REGION", settings["aws_region"])):
@@ -305,7 +308,7 @@ def bound_options(root: Root) -> list[str]:
     if overrides:
         raise MetadataApplyError(f"unset {', '.join(overrides)}: an endpoint override would send the requests elsewhere")
     writes = [f"-var=writes={json.dumps(root.writes, sort_keys=True)}"] if root.writes else []
-    return [f"-var={key}={value}" for key, value in sorted(settings.items())] + writes
+    return [f"-var={key}={value}" for key, value in sorted(inputs.items())] + writes
 
 
 def terraform_environment(environment: Mapping[str, str], command: str, bound: bool = False) -> dict[str, str]:
@@ -994,6 +997,11 @@ def stage(source: Path, target: Path) -> Path:
     return staging
 
 
+def confirm_word(project: str) -> str:
+    """The word that ``apply`` needs for ``project``."""
+    return project_names.confirmation(project, "secret-metadata")
+
+
 def apply(
     root: Root,
     reviewed_digest: str,
@@ -1015,8 +1023,9 @@ def apply(
     past it.
     """
     check_environment(root.environment)
-    if confirmation != CONFIRM_VALUE:
-        raise MetadataApplyError(f"set {CONFIRM_VARIABLE}={CONFIRM_VALUE} to apply")
+    wanted = confirm_word((root.deployment or root.expected_record or {}).get("project_name", ""))
+    if confirmation != wanted:
+        raise MetadataApplyError(f"set {CONFIRM_VARIABLE}={wanted} to apply")
     recovery = None if reads is None else Recovery(reads, report, root.directory / STATE_FILE)
     say = report if recovery is None else recovery.say
 
@@ -1258,7 +1267,7 @@ def verify_keys(key: str, names: Collection[str], reads: DeploymentReads, report
     off = {name for name in names if keys.get(name) != key}
     if key != MANAGED_KEY:
         off |= {name for name, held in keys.items() if held != key}
-    staying = {name for name in off if is_key_version(name) and keys.get(name) == MANAGED_KEY}
+    staying = {name for name in off if is_key_version(name, reads.settings["project_name"]) and keys.get(name) == MANAGED_KEY}
     if staying:
         report(f"pseudonym key versions that stay on the AWS managed key: {', '.join(sorted(staying))}")
     if off - staying:
@@ -1271,9 +1280,9 @@ def verify_keys(key: str, names: Collection[str], reads: DeploymentReads, report
     return DONE
 
 
-def is_key_version(name: str) -> bool:
+def is_key_version(name: str, project: str) -> bool:
     """Whether the name is the one of a pseudonym key version: the prefix and a version number, and nothing else that starts with the prefix."""
-    prefix = pseudonym_core.PARAMETER_PREFIX
+    prefix = pseudonym_core.key_name("", project)
     return name.startswith(prefix) and pseudonym_core.KEY_VERSION.fullmatch(name.removeprefix(prefix)) is not None
 
 
@@ -1292,6 +1301,12 @@ def recorded_key(repo: Path) -> str:
     return held.data_key_arn if held is not None and reached else MANAGED_KEY
 
 
+def secrets_root(folder: Path, environment: Mapping[str, str], storage: Mapping[str, str], key: str = MANAGED_KEY) -> Root:
+    """The root of ``infra/secrets`` for the verified settings, with the parameter names of their project."""
+    names = project_parameter_values(REPO_ROOT / ROOT_FOLDER, storage["project_name"])
+    return Root(folder, environment, deployment=platform_values(dict(storage)), names=names, key=key)
+
+
 def render_inputs(env_file: Path, managed_key: bool, repo: Path = REPO_ROOT) -> tuple[Root, dict[str, str]]:
     """Verify the project identity, write the ignored inputs of the root from the env file and return the root with the project environment, the key of the
     cutover record (the AWS managed key when ``managed_key`` is set) and the verified settings that the deployment reads are made with too."""
@@ -1299,8 +1314,9 @@ def render_inputs(env_file: Path, managed_key: bool, repo: Path = REPO_ROOT) -> 
     verify_project_identity(storage)
     folder = repo / ROOT_FOLDER
     key = MANAGED_KEY if managed_key else recorded_key(repo)
-    write_or_check(folder / RENDERED_INPUTS, platform_values(storage), False)
-    return Root(folder, project_environment(storage), deployment=platform_values(storage), key=key), storage
+    root = secrets_root(folder, project_environment(storage), storage, key)
+    write_or_check(folder / RENDERED_INPUTS, {**(root.deployment or {}), **root.names}, False)
+    return root, storage
 
 
 @contextlib.contextmanager

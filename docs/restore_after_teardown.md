@@ -189,8 +189,12 @@ bash scripts/host.sh start --new-databases --keep-on
 ```
 
 - The option skips only this refusal. When a completed backup exists, `start` still restores it. A failed setup still fails.
-- The catalog is empty too, so the start can fail later, at the online store reload. `--keep-on` then leaves the host on for the next steps.
-- Next, run `bash scripts/host.sh bootstrap --again` and the `catalog-setup` steps. Then run `bash scripts/host.sh start --catalog-recovery`.
+- The catalog does not exist yet, so the online store cannot be reloaded. When the databases setup says that the database `polaris` is empty, `start` leaves out the reload and the OpenMetadata bootstrap. It ends in success, leaves the host on and prints `catalog_absent` with the next commands.
+- Run the printed commands in their order while the host is on: `bootstrap --again --keep-on`, `catalog-setup catalog`, one `catalog-setup principal` for each identity and `start --catalog-recovery`. The last one follows the last `catalog-setup` step at once. No start waits for a features run: until the first one has published, the reload loads nothing and `start` ends in success with the line `features_tables_absent`.
+- The reload accepts the missing table of runs only when the catalog answers that it does not exist and answers for its namespace. Every other error fails the start. A set that already has a Production model was published before. Its missing table is then lost and the start fails with that reason.
+- Every other failure of this start is a real one. `--keep-on` leaves the host on. Read the failure, run `bash scripts/host.sh stop` and then the same command again.
+- When the host stopped after the bootstrap and before the `catalog-setup` step for `features`, run the same command again. The database `polaris` then has data, so this start tries the reload. It fails there with the host on, because the reader or the namespace does not exist yet. Go on with the first command that is still open.
+- A `stop` before the bootstrap reports `final_backup_failed`, because the dump refuses a database with no table. The host goes off all the same and the databases stay on the data volume.
 
 ## Sign-in on the host
 

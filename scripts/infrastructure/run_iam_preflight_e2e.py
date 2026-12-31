@@ -705,10 +705,11 @@ def cases(root: Path, rows: int, silver: int) -> list[tuple[str, str, Callable[[
         },
     }
     # The key role table of a deployment whose lakehouse roles have other names than the defaults of the IAM stack. No role has a default name there.
-    other_lakehouse = {"reader_role": "example_lakehouse_reader", "writer_role": "example_lakehouse_writer"}
+    other_table = {"reader_role": "example_lakehouse_reader", "writer_role": "example_lakehouse_writer"}
+    other_lakehouse = {kind: f"{OFFLINE_VALUES['PROJECT_NAME']}_{name}" for kind, name in other_table.items()}
     default_lakehouse = [name for name in KEY_USES if "lakehouse" in name]
     lakehouse_rows = small_table("lakehouse", [("reader", "s3:GetObject"), ("writer", "s3:PutObject")], None, into="silver")
-    renamed_lakehouse = [*silver_scope, *lakehouse_rows, *checkout("lakehouse", {"lakehouse_role": other_lakehouse})]
+    renamed_lakehouse = [*silver_scope, *lakehouse_rows, *checkout("lakehouse", {"lakehouse_role": other_table})]
     renamed_policies: dict[str, Any] = {
         **dict.fromkeys(default_lakehouse),
         other_lakehouse["reader_role"]: [key_grant(KEY_ACTIONS["read"])],

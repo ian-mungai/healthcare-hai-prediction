@@ -56,9 +56,10 @@ from scripts.infrastructure import (
     state_migration,
     state_protection,
 )
-from scripts.lakehouse import aws_catalog_setup, catalog_restore, catalog_setup_state
+from scripts.lakehouse import aws_catalog_setup, catalog_restore, catalog_setup_state, task_capacity
 from scripts.orchestration import trigger_dag
 from scripts.process import CompletedProcess
+from scripts.project_names import DEFAULT_PROJECT
 from tests.support import SYNTHETIC_DATA_KEY, check
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -138,7 +139,7 @@ PG_UPLOAD = loaded("infra/services/scripts/pg_backup_upload.py")
 
 
 def store(client: Answers) -> secret_store.SecretStore:
-    return secret_store.SecretStore(client, lambda: client)
+    return secret_store.SecretStore(client, lambda: client, project=DEFAULT_PROJECT)
 
 
 def clients(client: Answers) -> Callable[[str, float], Any]:
@@ -272,7 +273,7 @@ SITES: dict[str, Site] = {
     "catalog_setup_state.replace": Site(catalog_setup_state.StateError, lambda c: records(c).replace("example", {}, "1"), ({}, {"ETag": [MARKER]}, MARKER)),
     "aws_catalog_setup.describe": Site(
         secret_store.SecretStoreError,
-        lambda c: aws_catalog_setup.PairVault(c).describe(sorted(aws_catalog_setup.writable_names())[0]),
+        lambda c: aws_catalog_setup.PairVault(c, project=DEFAULT_PROJECT).describe(sorted(aws_catalog_setup.writable_names())[0]),
         ({}, {"Parameter": MARKER}, {"Parameter": {"Type": [MARKER], "Version": 1, "DataType": "text"}}),
     ),
     "aws_catalog_setup.verify_identity": Site(aws_catalog_setup.SetupError, lambda c: host_services(c).verify_identity(soon()), ({}, {"Arn": [MARKER]})),
@@ -540,7 +541,7 @@ READERS: dict[str, Reader] = {
     "catalog_setup_state.read": Reader(catalog_setup_state.StateError, lambda c: records(c).read("example"), {"Body": Stream(b"{}"), "ETag": '"1"'}),
     "aws_catalog_setup.describe": Reader(
         secret_store.SecretStoreError,
-        lambda c: aws_catalog_setup.PairVault(c).describe(sorted(aws_catalog_setup.writable_names())[0]),
+        lambda c: aws_catalog_setup.PairVault(c, project=DEFAULT_PROJECT).describe(sorted(aws_catalog_setup.writable_names())[0]),
         {"Parameter": {"Type": "SecureString", "Version": 1, "DataType": "text"}},
     ),
     "aws_catalog_setup.verify_identity": Reader(
@@ -798,8 +799,12 @@ def text_of(site: Site | Reader, client: Answers) -> str:
 
 @pytest.fixture(autouse=True)
 def environment() -> Iterator[None]:
-    """No wait between two tries of a write, and the data key that every write names."""
-    with mock.patch.object(secret_store, "THROTTLE_WAIT_SECONDS", 0.0), mock.patch.dict("os.environ", {"DATA_KEY_ARN": SYNTHETIC_DATA_KEY}):
+    """No wait between two tries of a write, the data key that every write names and the project of the rendered settings, which a clean checkout lacks."""
+    with (
+        mock.patch.object(secret_store, "THROTTLE_WAIT_SECONDS", 0.0),
+        mock.patch.object(task_capacity, "rendered_project", lambda _root: DEFAULT_PROJECT),
+        mock.patch.dict("os.environ", {"DATA_KEY_ARN": SYNTHETIC_DATA_KEY}),
+    ):
         yield
 
 
@@ -904,7 +909,7 @@ def test_a_secret_write_with_an_unreadable_answer_keeps_the_apply_lock() -> None
 
     writer = Writer()
     with pytest.raises(secret_store.UnansweredWrite) as caught:
-        secret_store.SecretStore(writer).put(secret_store.REDIS_PASSWORD, "synthetic")
+        secret_store.SecretStore(writer, project=DEFAULT_PROJECT).put(secret_store.REDIS_PASSWORD, "synthetic")
     text = str(caught.value)
     check(MARKER not in text and f"--token '{writer.lock}'" in text and "ResponseParserError" in text, f"the error reads: {text}")
 

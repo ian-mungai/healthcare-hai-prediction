@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # Code checkout on the host: put the reviewed code of one run on the host as /data/repo, the checkout that Airflow and the OpenMetadata bootstrap mount.
 #
-# Nothing in this script has run against AWS. Each apply is the owner's: the script shows every plan and applies it only after you type apply. It is for an existing
-# installation: the code one-shot task definition (the family whose name ends in _code_fetch) is already registered, because host_session start --code-run refuses before
-# the host turns on when it is not. A fresh stack, where it is not registered yet, needs a first registration that this script does not cover.
+# Nothing in this script has run against AWS. Each apply is the owner's: the script shows every plan and applies it only after you type apply. Without an option it is for
+# an existing installation. With --first-start it puts the first code on the host of a new account, after the first services and jobs applies: the services apply registers the
+# code one-shot task definition (the family whose name ends in _code_fetch). It then asks nothing and leaves out the applies of steps 1 and 5:
+# a line after [ "$#" -eq 1 ] || is not for the first start, and a line after [ "$#" -eq 0 ] || is only for it.
 # Run it from any folder of the main checkout, in one shell: every step reads the variables that the settings step sets. It makes the one new folder under the ignored plans/
 # folder that holds every file it saves (RECORD_DIR), reads the project profile and the region from .env with the project's own dotenv parser, reads the data bucket name
 # from the storage stack and asks for the administrator profile. Read the printed values and stop if one is empty. A failed services apply keeps its apply lock: run
 # scripts/infrastructure/owner/code_checkout_resolve_apply_lock.sh after you checked the apply and the services.
 set -euo pipefail
+[ "$#:$*" = 0: ] || [ "$#:$*" = 1:--first-start ] || { echo "Usage: scripts/infrastructure/owner/code_checkout.sh [--first-start]. Nothing was run." >&2; exit 1; }
 trap 'echo "Stopped at line $LINENO. Read the output above, fix the cause and run the script again: every step changes nothing it already changed. A failed services apply keeps its lock: see code_checkout_resolve_apply_lock.sh." >&2' ERR
 cd "$(dirname "$0")/../../.."
 
@@ -23,9 +25,11 @@ RECORD_DIR="plans/code_checkout_$(date -u +%Y%m%dT%H%M%SZ)"
 mkdir -p "$RECORD_DIR"
 PROJECT_PROFILE="$(.venv/bin/python -m scripts.infrastructure.project_setting aws_profile)"
 REGION="$(.venv/bin/python -m scripts.infrastructure.project_setting aws_region)"
+PROJECT_NAME="$(.venv/bin/python -m scripts.infrastructure.project_setting project_name)"
 DATA_BUCKET="$(terraform -chdir=infra output -raw bucket_name)"
-printf 'Administrator profile: '
-read -r ADMIN_PROFILE
+ADMIN_PROFILE="not-needed"
+[ "$#" -eq 1 ] || printf 'Administrator profile: '
+[ "$#" -eq 1 ] || read -r ADMIN_PROFILE
 printf '%s %s %s %s %s\n' "$RECORD_DIR" "$PROJECT_PROFILE" "$REGION" "$DATA_BUCKET" "$ADMIN_PROFILE"
 
 # Step 1: the grant bootstrap (administrator profile), then infra/iam (project profile). The administrator only applies the project user's policies: they let the project profile
@@ -38,16 +42,17 @@ printf '%s %s %s %s %s\n' "$RECORD_DIR" "$PROJECT_PROFILE" "$REGION" "$DATA_BUCK
 # Every write to the bucket names the data key (the bucket policy denies one that does not), so the key ARN comes from the storage stack's output first.
 DATA_KEY_ARN="$(terraform -chdir=infra output -raw data_key_arn)"
 grep -Eq '^arn:aws:kms:[a-z0-9-]+:[0-9]{12}:key/[0-9a-f-]{36}$' <<< "$DATA_KEY_ARN" || { printf 'The storage stack names no data key (output data_key_arn): apply its key first.\n' >&2; exit 1; }
-.venv/bin/python -m infra.iam.scripts.manage_policies plan --admin-profile "$ADMIN_PROFILE" --data-key-arn "$DATA_KEY_ARN" | tee "$RECORD_DIR/policy_plan.txt"
-confirm "Apply exactly the policy plan above, with the Plan digest it printed?"
-PLAN_DIGEST="$(sed -n 's/^Plan digest: //p' "$RECORD_DIR/policy_plan.txt")"
-CONFIRM_IAM_POLICIES=apply-healthcare-hai-prediction-policies .venv/bin/python -m infra.iam.scripts.manage_policies apply --admin-profile "$ADMIN_PROFILE" --data-key-arn "$DATA_KEY_ARN" --digest "$PLAN_DIGEST"
-IAM_PLAN="$PWD/$RECORD_DIR/iam.tfplan"
-bash scripts/infrastructure/terraform.sh --iam plan -out "$IAM_PLAN"
-confirm "Apply exactly the IAM plan above?"
-bash scripts/infrastructure/terraform.sh --iam apply "$IAM_PLAN"
-terraform -chdir=infra/iam output -json host_code_fetch_role > "$RECORD_DIR/host_code_fetch_role.json"
-cat "$RECORD_DIR/host_code_fetch_role.json"
+[ "$#" -eq 1 ] || .venv/bin/python -m infra.iam.scripts.manage_policies plan --admin-profile "$ADMIN_PROFILE" --data-key-arn "$DATA_KEY_ARN" | tee "$RECORD_DIR/policy_plan.txt"
+[ "$#" -eq 1 ] || confirm "Apply exactly the policy plan above, with the Plan digest it printed?"
+[ "$#" -eq 1 ] || PLAN_DIGEST="$(sed -n 's/^Plan digest: //p' "$RECORD_DIR/policy_plan.txt")"
+[ "$#" -eq 1 ] || CONFIRM_IAM_POLICIES="apply-${PROJECT_NAME//_/-}-policies" .venv/bin/python -m infra.iam.scripts.manage_policies apply --admin-profile "$ADMIN_PROFILE" --data-key-arn "$DATA_KEY_ARN" --digest "$PLAN_DIGEST"
+[ "$#" -eq 1 ] || IAM_PLAN="$PWD/$RECORD_DIR/iam.tfplan"
+[ "$#" -eq 1 ] || bash scripts/infrastructure/terraform.sh --iam plan -out "$IAM_PLAN"
+[ "$#" -eq 1 ] || confirm "Apply exactly the IAM plan above?"
+[ "$#" -eq 1 ] || bash scripts/infrastructure/terraform.sh --iam apply "$IAM_PLAN"
+[ "$#" -eq 1 ] || terraform -chdir=infra/iam output -json host_code_fetch_role > "$RECORD_DIR/host_code_fetch_role.json"
+[ "$#" -eq 1 ] || cat "$RECORD_DIR/host_code_fetch_role.json"
+[ "$#" -eq 0 ] || .venv/bin/python -m scripts.infrastructure.host_session first-start-check
 
 # Step 2: images (project profile). The code one-shot runs the training image, which carries the fetch script of the training task. Its digest must be in the services image
 # digests. When it is not, the first command prints the build and push commands and stops the script: run them, record the digests as the plan says, then run this script again.
@@ -78,6 +83,8 @@ printf '%s %s\n' "$RUN_ID" "$CODE_SHA256"
 # checkout or whose checkout has no run ID record (a checkout that an older installer made needs one start with --code-run first). After the services are stable the start also
 # reloads the online store, one launch of the features task for each online model set (m1, m2 and m4), because the store keeps no snapshot. A failed reload stops the host like
 # any other failed step. The start refuses before the host turns on when the jobs stack has no features host task.
+# The first start accepts the empty databases, keeps the host on when it fails and ends the script: steps 5 and 6 are for an existing installation. Without a catalog it ends in success with no reload and prints the next commands.
+[ "$#" -eq 0 ] || exec .venv/bin/python -m scripts.infrastructure.host_session start --code-run "$RUN_ID" --code-sha256 "$CODE_SHA256" --new-databases --keep-on
 .venv/bin/python -m scripts.infrastructure.host_session start --code-run "$RUN_ID" --code-sha256 "$CODE_SHA256"
 
 # Step 5: infra/services (project profile), while the host runs. Write the reviewed file services_code.json in the record folder from the complete settings that the last services

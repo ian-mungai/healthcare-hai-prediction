@@ -86,7 +86,7 @@ def ensure_credentials(
         if status == 200 and stored[0] and stored[1] and pair_accepted(request, principal, stored[0], stored[1]):
             return "already present"
         for name in names:  # a write that the key setting refuses stops here, before Polaris issues a pair that would replace the working one
-            secret_store.key_arguments(name)
+            secret_store.key_arguments(vault.named(name))
         if status == 404:
             status, body = request("POST", MANAGEMENT, access, body={"principal": {"name": principal}, "credentialRotationRequired": False})
             check(status, f"creating the {principal} principal", (200, 201, 204))

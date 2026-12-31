@@ -1027,7 +1027,9 @@ def empty_databases_are_accepted_only_with_the_new_databases_option() -> dict[st
     closing = failure(partial(unread.start, new_databases=True)) or ""
     return {
         "without the option start refuses and names it": "databases are empty" in message and "start --new-databases" in message and refused.desired == 0,
-        "with the option start goes on to the reload": accepted is None and bool(host.reloads) and host.desired == 1,
+        "with the option start ends without a reload, which needs the catalog": accepted is None and host.reloads == [] and host.desired == 1,
+        "it names the commands that make the catalog, the reload last": [line.split(": ", 1)[1] for line in lines if line.startswith("next_command_")][::9]
+        == ["bash scripts/host.sh bootstrap --again --keep-on", "bash scripts/host.sh start --catalog-recovery"],
         "the report says that the databases are empty": any(line.startswith("new_databases") for line in lines),
         "with the option a failed setup still fails": "postgres setup failed" in setup and failed.desired == 0,
         "with the option a log without its closing line still fails": "closing line" in closing and cut.desired == 0,
@@ -1077,8 +1079,9 @@ def start_decides_from_what_the_databases_script_prints() -> dict[str, bool]:
         accepted, first, lines = after_setup(printed, restore)
         checks[f"{label}: start --new-databases succeeds and {'reports nothing empty' if proven else 'reports it'}"] = (
             failure(partial(first.start, new_databases=True)) is None
-            and bool(accepted.reloads)
+            and bool(accepted.reloads) is proven
             and any(line.startswith("new_databases") for line in lines) is not proven
+            and any(line.startswith("catalog_absent") for line in lines) is not proven
         )
         checks[f"{label}: a recovery runs only after a restore"] = len(accepted.catalog_launches) == int(bool(dumped))
     return checks
@@ -1103,6 +1106,31 @@ def the_starts_after_new_databases_need_no_option() -> dict[str, bool]:
             failure(plain.refresh),
             failure(plain.start),
         ] == [None] * 5 and len(host.catalog_launches) == 1
+    return checks
+
+
+def only_a_whole_line_of_the_catalog_database_shows_that_the_catalog_is_absent() -> dict[str, bool]:
+    """With ``--new-databases`` every log that does not say in a whole line that ``polaris`` is empty leads to the reload, whose failure fails the start."""
+    checks: dict[str, bool] = {}
+    for label, line in (
+        ("no line of any database", "SET"),
+        ("a state with no name here", "postgres_databases: database polaris is in a state that this checkout does not know"),
+        ("another database that is empty", EMPTY_LINE.replace("polaris", "airflow")),
+        ("another database that was created empty", "postgres_databases: database mlflow created empty, no completed dump"),
+        ("a database whose name begins with the same word", EMPTY_LINE.replace("polaris", "polaris_copy")),
+        ("the words inside a longer line", f"NOTICE: {EMPTY_LINE}"),
+        ("the words before more text", f"{EMPTY_LINE} no more"),
+        ("a catalog database that has data", DATA_LINE),
+    ):
+        host, session, lines = build(faults={"reload_fails:m1"}, setup_exits=SETUP_OK)
+        host.databases_lines = [line]
+        message = failure(partial(session.start, new_databases=True, keep_on=True)) or ""
+        checks[f"{label}: the reload is launched, its failure fails the start and no other way is named"] = (
+            "online store reload of set m1 failed" in message
+            and len(host.reloads) == 1
+            and host.desired == 1
+            and not any(item.startswith(("catalog_absent", "next_command")) for item in lines)
+        )
     return checks
 
 
@@ -2015,6 +2043,7 @@ CASES: dict[str, Callable[[], dict[str, bool]]] = {
     "restore_start_decides_from_what_the_databases_script_prints": start_decides_from_what_the_databases_script_prints,
     "restore_the_starts_after_new_databases_need_no_option": the_starts_after_new_databases_need_no_option,
     "restore_only_the_whole_line_of_the_catalog_database_shows_data": only_the_whole_line_of_the_catalog_database_shows_that_it_has_data,
+    "restore_only_a_whole_line_shows_an_absent_catalog": only_a_whole_line_of_the_catalog_database_shows_that_the_catalog_is_absent,
     "restore_refresh_reports_an_owed_recovery": refresh_reports_an_owed_recovery_and_leaves_it_to_the_next_start,
     "restore_the_options_of_start_from_the_command_line": the_options_reach_start_from_the_command_line,
     "restore_the_catalog_recovery_option_recovers_when_nothing_was_restored": the_catalog_recovery_option_recovers_when_nothing_was_restored,

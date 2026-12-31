@@ -6,19 +6,19 @@
       "task_role": "model_api_task",
       "image_repository": "model_api",
       "parameters": [
-        "/healthcare_hai_prediction/model_api_key_hashes",
-        "/healthcare_hai_prediction/aws_polaris_serving_client_id",
-        "/healthcare_hai_prediction/aws_polaris_serving_client_secret",
-        "/healthcare_hai_prediction/model_api_mlflow_user",
-        "/healthcare_hai_prediction/model_api_mlflow_credential",
-        "/healthcare_hai_prediction/model_api_redis_password"
+        "model_api_key_hashes",
+        "aws_polaris_serving_client_id",
+        "aws_polaris_serving_client_secret",
+        "model_api_mlflow_user",
+        "model_api_mlflow_credential",
+        "model_api_redis_password"
       ]
     },
     "streamlit": {
       "task_role": "streamlit_task",
       "image_repository": "streamlit",
       "parameters": [
-        "/healthcare_hai_prediction/streamlit_model_api_key"
+        "streamlit_model_api_key"
       ]
     }
   },

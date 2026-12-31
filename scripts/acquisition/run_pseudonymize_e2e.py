@@ -35,6 +35,7 @@ from scripts.acquisition.cli_tools import run_argv
 from scripts.acquisition.pseudonymize import PseudonymizationError
 from scripts.acquisition.s3_store import encoded_json, fingerprint, write_once
 from scripts.acquisition.source_registry import REPO_ROOT, canonical_hash
+from scripts.project_names import DEFAULT_PROJECT
 
 OWNER_HEADERS = [
     "ENROLLMENT ID",
@@ -420,7 +421,7 @@ def check_stability(run: Run) -> None:
     ensure(base == again, "pseudonyms depend on row order")
     stand_in = StandInParameters({module.PARAMETER_PREFIX + "v1": KEYS["v1"]})
     folder = run.case_dir("stable_parameter_store")
-    through = module.transform(run.original, folder / "derivative", OWNER_POLICY, "v1", module.parameter_store_reader(stand_in))
+    through = module.transform(run.original, folder / "derivative", OWNER_POLICY, "v1", module.parameter_store_reader(stand_in, DEFAULT_PROJECT))
     ensure(through == first and stand_in.calls == [(module.PARAMETER_PREFIX + "v1", True)], f"Parameter Store read differs: {stand_in.calls}")
 
 
@@ -526,17 +527,26 @@ def check_key_errors(run: Run) -> None:
         expect_error(code, partial(module.transform, run.original, folder / "derivative", OWNER_POLICY, version, reader_for(keys)))
         ensure(not (folder / "derivative").exists() and sorted(p.name for p in folder.iterdir()) == [], f"{name} left files behind")
     absent = StandInParameters({})
-    expect_error("key_missing", lambda: module.transform(run.original, run.case_dir("absent") / "d", OWNER_POLICY, "v1", module.parameter_store_reader(absent)))
+    expect_error(
+        "key_missing",
+        lambda: module.transform(run.original, run.case_dir("absent") / "d", OWNER_POLICY, "v1", module.parameter_store_reader(absent, DEFAULT_PROJECT)),
+    )
     denied = ClientError({"Error": {"Code": "AccessDeniedException", "Message": "denied"}}, "GetParameters")
     expect_error(
         "key_read_failed",
-        lambda: module.transform(run.original, run.case_dir("denied") / "d", OWNER_POLICY, "v1", module.parameter_store_reader(StandInParameters({}, denied))),
+        lambda: module.transform(
+            run.original, run.case_dir("denied") / "d", OWNER_POLICY, "v1", module.parameter_store_reader(StandInParameters({}, denied), DEFAULT_PROJECT)
+        ),
     )
     unreachable = EndpointConnectionError(endpoint_url="https://stand-in.invalid")
     expect_error(
         "key_read_failed",
         lambda: module.transform(
-            run.original, run.case_dir("unreachable") / "d", OWNER_POLICY, "v1", module.parameter_store_reader(StandInParameters({}, unreachable))
+            run.original,
+            run.case_dir("unreachable") / "d",
+            OWNER_POLICY,
+            "v1",
+            module.parameter_store_reader(StandInParameters({}, unreachable), DEFAULT_PROJECT),
         ),
     )
 
@@ -945,7 +955,7 @@ def check_sdk_logging(run: Run) -> None:
         ensure(any(KEYS["v1"] in line for line in records), "control: the SDK did not log the response body, so this case proves nothing")
         records.clear()
         folder = run.case_dir("sdk_logging")
-        contract = module.transform(run.original, folder / "derivative", OWNER_POLICY, "v1", module.parameter_store_reader(client))
+        contract = module.transform(run.original, folder / "derivative", OWNER_POLICY, "v1", module.parameter_store_reader(client, DEFAULT_PROJECT))
         ensure(not [line for line in records if KEYS["v1"] in line], "the SDK logged the decrypted key during the read")
         ensure(contract == run.make("sdk_logging_reference"), "the SDK read gave another result")
         ensure(logging.root.manager.disable == saved[2], "the read left the logging switch changed")
@@ -955,7 +965,9 @@ def check_sdk_logging(run: Run) -> None:
             and server.requests[-1][1]["Names"] == [module.PARAMETER_PREFIX + "v1"],
             "the request was not one decrypting read of the one key parameter",
         )
-        expect_error("key_missing", partial(module.transform, run.original, folder / "other", OWNER_POLICY, "v2", module.parameter_store_reader(client)))
+        expect_error(
+            "key_missing", partial(module.transform, run.original, folder / "other", OWNER_POLICY, "v2", module.parameter_store_reader(client, DEFAULT_PROJECT))
+        )
         ensure(not [line for line in records if KEYS["v1"] in line], "a log line holds the key after a missing read")
     finally:
         root_logger.removeHandler(handler)
@@ -979,11 +991,12 @@ def check_parameter_checks(run: Run) -> None:
     }.items():
         folder = run.case_dir("parameter_" + label)
         expect_error(
-            "key_parameter_invalid", partial(module.transform, run.original, folder / "d", OWNER_POLICY, "v1", module.parameter_store_reader(stand_in))
+            "key_parameter_invalid",
+            partial(module.transform, run.original, folder / "d", OWNER_POLICY, "v1", module.parameter_store_reader(stand_in, DEFAULT_PROJECT)),
         )
         ensure(sorted(p.name for p in folder.iterdir()) == [], f"{label} left files behind")
     good = StandInParameters({name: KEYS["v1"]})
-    ensure(module.parameter_store_reader(good)("v1") == KEYS["v1"], "a SecureString under the requested name was refused")
+    ensure(module.parameter_store_reader(good, DEFAULT_PROJECT)("v1") == KEYS["v1"], "a SecureString under the requested name was refused")
 
 
 def digest_of(directory: Path) -> str:

@@ -34,7 +34,7 @@ definition() { # service
   case "$1" in
     model_api)
       jq -n --arg role "$(role example_project_model_api_task_dev)" --arg execution "$(role example_project_serving_execution_dev)" --arg image "$registry/example_project_model_api_dev@$digest" \
-        --arg hashes "$(parameter /healthcare_hai_prediction/model_api_key_hashes)" --arg user "$(parameter /healthcare_hai_prediction/model_api_mlflow_user)" \
+        --arg hashes "$(parameter /example_project/model_api_key_hashes)" --arg user "$(parameter /example_project/model_api_mlflow_user)" \
         '{taskDefinitionArn: "arn:aws:ecs:us-west-2:x:task-definition/example_project_model_api_dev:3", revision: 3, status: "ACTIVE", registeredAt: "2026-11-01T00:00:00Z", registeredBy: "x",
           requiresAttributes: [{name: "x"}], compatibilities: ["EC2"], family: "example_project_model_api_dev", taskRoleArn: $role, executionRoleArn: $execution,
           networkMode: "host", requiresCompatibilities: ["EC2"], volumes: [],
@@ -44,7 +44,7 @@ definition() { # service
       ;;
     streamlit)
       jq -n --arg role "$(role example_project_streamlit_task_dev)" --arg execution "$(role example_project_serving_execution_dev)" --arg image "$registry/example_project_streamlit_dev@$digest" \
-        --arg key "$(parameter /healthcare_hai_prediction/streamlit_model_api_key)" \
+        --arg key "$(parameter /example_project/streamlit_model_api_key)" \
         '{taskDefinitionArn: "arn:aws:ecs:us-west-2:x:task-definition/example_project_streamlit_dev:2", revision: 2, status: "ACTIVE", family: "example_project_streamlit_dev",
           taskRoleArn: $role, executionRoleArn: $execution, networkMode: "host", requiresCompatibilities: ["EC2"], volumes: [],
           containerDefinitions: [{name: "streamlit", image: $image, memory: 512, secrets: [{name: "MODEL_API_KEY", valueFrom: $key}]}]}'
@@ -101,20 +101,20 @@ check "a definition without containers is refused" refusal model_api "$(vary mod
 check "a container without an image is refused" refusal model_api "$(vary model_api 'del(.containerDefinitions[0].image)')"
 
 # --- check: secrets --------------------------------------------------------------------------------------------------------------------------
-for name in /healthcare_hai_prediction/redis_password /healthcare_hai_prediction/postgres_password /healthcare_hai_prediction/polaris_root_secret \
-  /healthcare_hai_prediction/airflow_fernet_key /healthcare_hai_prediction/streamlit_model_api_key /healthcare_hai_prediction/model_api_key_hashes_extra \
-  /other_project/model_api_key_hashes /healthcare_hai_prediction/*; do
+for name in /example_project/redis_password /example_project/postgres_password /example_project/polaris_root_secret \
+  /example_project/airflow_fernet_key /example_project/streamlit_model_api_key /example_project/model_api_key_hashes_extra \
+  /other_project/model_api_key_hashes /example_project/*; do
   check "the parameter $name is refused for the model API" refusal model_api "$(vary model_api '.containerDefinitions[0].secrets += [{name: "X", valueFrom: env.V}]' "$(parameter "$name")")"
 done
-check "the Redis password of the model API's own read-only user passes" verdict model_api "$(vary model_api '.containerDefinitions[0].secrets += [{name: "REDIS_PASSWORD", valueFrom: env.V}]' "$(parameter /healthcare_hai_prediction/model_api_redis_password)")"
-check "the Redis password of the model API is refused for the dashboard" refusal streamlit "$(vary streamlit '.containerDefinitions[0].secrets += [{name: "X", valueFrom: env.V}]' "$(parameter /healthcare_hai_prediction/model_api_redis_password)")"
-check "a parameter of the model API is refused for the dashboard" refusal streamlit "$(vary streamlit '.containerDefinitions[0].secrets += [{name: "X", valueFrom: env.V}]' "$(parameter /healthcare_hai_prediction/model_api_key_hashes)")"
+check "the Redis password of the model API's own read-only user passes" verdict model_api "$(vary model_api '.containerDefinitions[0].secrets += [{name: "REDIS_PASSWORD", valueFrom: env.V}]' "$(parameter /example_project/model_api_redis_password)")"
+check "the Redis password of the model API is refused for the dashboard" refusal streamlit "$(vary streamlit '.containerDefinitions[0].secrets += [{name: "X", valueFrom: env.V}]' "$(parameter /example_project/model_api_redis_password)")"
+check "a parameter of the model API is refused for the dashboard" refusal streamlit "$(vary streamlit '.containerDefinitions[0].secrets += [{name: "X", valueFrom: env.V}]' "$(parameter /example_project/model_api_key_hashes)")"
 check "a parameter in another region is refused" refusal model_api "$(vary model_api '.containerDefinitions[0].secrets[0].valueFrom |= sub("us-west-2"; "us-east-1")')"
 check "a parameter in another account is refused" refusal model_api "$(vary model_api '.containerDefinitions[0].secrets[0].valueFrom |= sub("1111"; "2222")')"
 check "a Secrets Manager secret is refused" refusal model_api "$(vary model_api '.containerDefinitions[0].secrets += [{name: "X", valueFrom: env.V}]' "arn:aws:secretsmanager:us-west-2:$account:secret:census_api_key-AbCdEf")"
-check "a bare parameter name is refused" refusal model_api "$(vary model_api '.containerDefinitions[0].secrets += [{name: "X", valueFrom: "/healthcare_hai_prediction/model_api_key_hashes"}]')"
-check "a secret in a log option is refused" refusal model_api "$(vary model_api '.containerDefinitions[0].logConfiguration.secretOptions = [{name: "x", valueFrom: env.V}]' "$(parameter /healthcare_hai_prediction/redis_password)")"
-check "a secret of a sidecar container is refused" refusal model_api "$(vary model_api '.containerDefinitions += [{name: "sidecar", image: .containerDefinitions[0].image, secrets: [{name: "X", valueFrom: env.V}]}]' "$(parameter /healthcare_hai_prediction/redis_password)")"
+check "a bare parameter name is refused" refusal model_api "$(vary model_api '.containerDefinitions[0].secrets += [{name: "X", valueFrom: "/example_project/model_api_key_hashes"}]')"
+check "a secret in a log option is refused" refusal model_api "$(vary model_api '.containerDefinitions[0].logConfiguration.secretOptions = [{name: "x", valueFrom: env.V}]' "$(parameter /example_project/redis_password)")"
+check "a secret of a sidecar container is refused" refusal model_api "$(vary model_api '.containerDefinitions += [{name: "sidecar", image: .containerDefinitions[0].image, secrets: [{name: "X", valueFrom: env.V}]}]' "$(parameter /example_project/redis_password)")"
 check "registry credentials are refused" refusal model_api "$(vary model_api '.containerDefinitions[0].repositoryCredentials = {credentialsParameter: env.V}' "arn:aws:secretsmanager:us-west-2:$account:secret:x-AbCdEf")"
 check "environment files are refused" refusal model_api "$(vary model_api '.containerDefinitions[0].environmentFiles = [{value: "arn:aws:s3:::example-data-bucket/env.txt", type: "s3"}]')"
 
@@ -151,7 +151,7 @@ check "render refuses an image reference in place of a digest" render_refusal mo
 check "render refuses a tag" render_refusal model_api "latest"
 check "render refuses a service that is not served" render_refusal airflow "$digest"
 check "render refuses a definition whose container is not named for the service" test "$(printf '%s' "$(vary model_api '.containerDefinitions[0].name = "other"')" | bash "$script" render model_api "$digest" > /dev/null 2>&1 && echo 0 || echo $?)" = 1
-check "render keeps a foreign secret so that the check can refuse it" test "$(printf '%s' "$(vary model_api '.containerDefinitions[0].secrets += [{name: "X", valueFrom: env.V}]' "$(parameter /healthcare_hai_prediction/redis_password)")" | bash "$script" render model_api "$digest" 2> /dev/null | bash "$script" check model_api > /dev/null 2>&1 && echo 0 || echo $?)" = 1
+check "render keeps a foreign secret so that the check can refuse it" test "$(printf '%s' "$(vary model_api '.containerDefinitions[0].secrets += [{name: "X", valueFrom: env.V}]' "$(parameter /example_project/redis_password)")" | bash "$script" render model_api "$digest" 2> /dev/null | bash "$script" check model_api > /dev/null 2>&1 && echo 0 || echo $?)" = 1
 
 # --- a definition file in place of standard input -------------------------------------------------------------------------------------------------
 file_scratch="$(mktemp -d)"
@@ -169,14 +169,14 @@ check "render refuses a definition file that does not exist" file_refusal render
 
 # --- the configuration ------------------------------------------------------------------------------------------------------------------------
 check "the configuration names exactly the two serving services" test "$(jq -r '.services | keys | join(",")' "$config")" = "model_api,streamlit"
-check "the configuration names no control-plane parameter" test "$(jq -r '[.services[].parameters[]] | map(select(test("postgres|/redis_password$|airflow|polaris_root|mlflow_db|mlflow_admin|broker|grafana"))) | length' "$config")" = "0"
+check "the configuration names no control-plane parameter" test "$(jq -r '[.services[].parameters[]] | map(select(test("postgres|^redis_password$|airflow|polaris_root|mlflow_db|mlflow_admin|broker|grafana"))) | length' "$config")" = "0"
 variables=infra/iam/variables.tf
-default_of() { grep -A6 "^variable \"$1\"" "$variables" | grep -m1 'default' | sed 's/.*= *"\(.*\)"/\1/'; }
+default_of() { grep -A6 "^variable \"$1\"" "$variables" | grep -m1 'default' | sed 's#.*= *"/[^/]*/\(.*\)"#\1#'; }
 all_parameters_match_the_variables() {
   local name expected
   expected="$(for name in model_api_key_hashes_name aws_polaris_serving_client_id_name aws_polaris_serving_client_secret_name model_api_mlflow_user_name model_api_mlflow_credential_name model_api_redis_password_name streamlit_model_api_key_name; do default_of "$name"; done | sort | tr '\n' ',')"
   [[ -n "$expected" && "$expected" == "$(jq -r '[.services[].parameters[]] | sort | join(",")' "$config"),"  ]]
 }
-check "the configured parameters equal the defaults of the IAM stack variables" all_parameters_match_the_variables
+check "the configured parameters are the names of the IAM stack variables below the project folder" all_parameters_match_the_variables
 
 [[ $failures -eq 0 ]]

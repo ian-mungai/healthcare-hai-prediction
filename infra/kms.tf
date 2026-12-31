@@ -24,8 +24,8 @@ locals {
   # which infra/iam/tests/data_key.tftest.hcl compares with the golden role map). Each is a principal by its exact ARN, so KMS refuses the key policy while a
   # named role does not exist: the first key policy leaves them out (data_key_roles_named false, the stage key), and the key policy update names them after
   # the IAM apply (the stage parameters-named, docs/terraform_state_migration.md, data key cutover step 3.1). The project role table (infra/kms_key_roles.json) is
-  # the one list of their name suffixes, of the names of the lakehouse reader and writer and of the committed values of the IAM switches that create the
-  # delivery roles (delivery_switch, the IAM stack's defaults). No input renames or switches a role of the key policy.
+  # the one list of their name suffixes, of the suffixes of the lakehouse reader and writer, which take no environment, and of the committed values of the IAM
+  # switches that create the delivery roles (delivery_switch, the IAM stack's defaults). No input renames or switches a role of the key policy.
   data_key_roles           = jsondecode(file("${path.module}/kms_key_roles.json"))
   data_key_lakehouse       = local.data_key_roles.lakehouse_role
   data_key_reader_suffixes = local.data_key_roles.reader_role
@@ -35,11 +35,11 @@ locals {
     for suffix, switches in local.data_key_roles.delivery_writer_role : suffix => alltrue([for name in switches : local.data_key_roles.delivery_switch[name]])
   }
   data_key_reader_arns = concat(
-    ["arn:aws:iam::${var.expected_account_id}:role/${local.data_key_lakehouse.reader_role}"],
+    ["arn:aws:iam::${var.expected_account_id}:role/${var.project_name}_${local.data_key_lakehouse.reader_role}"],
     [for suffix in local.data_key_reader_suffixes : format(local.data_key_role, suffix)]
   )
   data_key_writer_arns = concat(
-    ["arn:aws:iam::${var.expected_account_id}:role/${local.data_key_lakehouse.writer_role}"],
+    ["arn:aws:iam::${var.expected_account_id}:role/${var.project_name}_${local.data_key_lakehouse.writer_role}"],
     [for suffix in local.data_key_writer_suffixes : format(local.data_key_role, suffix)],
     [for suffix, created in local.data_key_delivery_writers : format(local.data_key_role, suffix) if created]
   )
@@ -102,7 +102,7 @@ locals {
   data_key_identities = concat(
     [for name in var.terraform_state_admin_principals : "${split("/", name)[0]}/${reverse(split("/", name))[0]}"],
     ["user/${var.aws_profile}", "role/AWSServiceRoleForAutoScaling"],
-    [for name in values(local.data_key_lakehouse) : "role/${name}"],
+    [for name in values(local.data_key_lakehouse) : "role/${var.project_name}_${name}"],
     [for suffix in distinct(concat(local.data_key_reader_suffixes, local.data_key_writer_suffixes, keys(local.data_key_delivery_writers), flatten(values(local.data_key_service_suffixes)))) : "role/${var.project_name}_${suffix}_${var.environment}"]
   )
   data_key_identities_separate = length(local.data_key_identities) == length(distinct(local.data_key_identities))

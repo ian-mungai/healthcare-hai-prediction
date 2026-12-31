@@ -501,7 +501,7 @@ VIA_S3 = {"StringEquals": {"kms:ViaService": "s3.us-west-2.amazonaws.com"}}
 COMMITTED_READERS = [
     f"arn:aws:iam::{ACCOUNT}:role/{name}"
     for name in (
-        "healthcare_hai_prediction_lakehouse_reader",
+        "example_project_lakehouse_reader",
         "example_project_control_plane_task_dev",
         "example_project_evidently_ui_task_dev",
         "example_project_host_code_fetch_task_dev",
@@ -512,7 +512,7 @@ COMMITTED_READERS = [
 COMMITTED_WRITERS = [
     f"arn:aws:iam::{ACCOUNT}:role/{name}"
     for name in (
-        "healthcare_hai_prediction_lakehouse_writer",
+        "example_project_lakehouse_writer",
         "example_project_airflow_launch_task_dev",
         "example_project_athena_reader_dev",
         "example_project_host_catalog_setup_task_dev",
@@ -1018,7 +1018,7 @@ def test_the_guide_upgrades_a_moved_deployment_without_a_second_state_move() -> 
     policies = [shlex.split(command.partition("manage_policies ")[2]) for command in commands if "manage_policies" in command]
     parsed = [manage_policies.build_parser().parse_args(arguments) for arguments in policies]
     check([(given.action, bool(given.data_key_arn), bool(given.digest)) for given in parsed] == [("plan", True, False), ("apply", True, True)], f"{policies}")
-    confirmed = f"{manage_policies.CONFIRMATION_VARIABLE}={manage_policies.CONFIRMATION} "
+    confirmed = f"{manage_policies.CONFIRMATION_VARIABLE}={manage_policies.confirm_word('<project-name>')} "
     check([command.startswith(confirmed) for command in commands if "manage_policies" in command] == [False, True], "only the apply takes the confirmation")
     others = [command for command in commands if "manage_policies" not in command]
     wanted = ("render_policy --boundary", "--iam", "--iam", "plan -target=aws_kms_key.data", "review-key-policy", "apply-key-policy", "record parameters-named")
@@ -1057,7 +1057,7 @@ def test_the_guide_moves_the_secrets_and_takes_them_back_with_commands_that_the_
 
     text = (ROOT / "docs" / "terraform_state_migration.md").read_text(encoding="utf-8")
     section = text.split("\n### Parameter Store\n", 1)[1].split("\n### ", 1)[0]
-    confirmed = f"{secret_metadata_apply.CONFIRM_VARIABLE}={secret_metadata_apply.CONFIRM_VALUE} "
+    confirmed = f"{secret_metadata_apply.CONFIRM_VARIABLE}={secret_metadata_apply.confirm_word('<project-name>')} "
     module = ".venv/bin/python -m scripts.infrastructure.secret_metadata_apply "
     commands = [command for command in re.findall(r"`([^`]+)`", section) if module in command]
     given = [secret_metadata_apply.command_line().parse_args(shlex.split(command.partition(module)[2])) for command in commands]
@@ -1107,6 +1107,7 @@ FIRST_INPUTS = {
     "data_key_writes_required": False,
     "environment": "dev",
     "expected_account_id": ACCOUNT,
+    "github_oidc_subject_prefix": None,
     "key_admin_profile": None,
     "project_name": "example_project",
 }
@@ -2122,7 +2123,7 @@ FIRST_KEY_TABLE_REFUSALS: dict[str, tuple[Callable[[Path], object], Callable[[],
         )
         for name, principal in {
             "a-writer-role": "role/example_project_mlflow_task_dev",
-            "the-lakehouse-reader-under-a-path": "role/team/healthcare_hai_prediction_lakehouse_reader",
+            "the-lakehouse-reader-under-a-path": "role/team/example_project_lakehouse_reader",
             "a-delivery-role-whose-switch-is-off": "role/example_project_gh_terraform_plan_dev",
         }.items()
     },
@@ -2194,7 +2195,7 @@ ROLE_TABLE_DEFECTS: dict[str, Callable[[dict[str, Any]], object]] = {
     "no-lakehouse-roles": lambda table: {name: value for name, value in table.items() if name != "lakehouse_role"},
     "a-lakehouse-role-that-is-a-table-role": lambda table: {
         **table,
-        "lakehouse_role": {**table["lakehouse_role"], "reader_role": "example_project_mlflow_task_dev"},
+        "lakehouse_role": {**table["lakehouse_role"], "reader_role": "mlflow_task_dev"},
     },
     "the-lakehouse-reader-is-the-writer": lambda table: {
         **table,
@@ -2513,7 +2514,7 @@ def test_the_key_policy_update_refuses_an_administrator_that_is_a_project_role(c
 # Round 4: the project roles that the IAM state does not name (a delivery role whose switch is off, a lakehouse role) are project roles too.
 @pytest.mark.parametrize(
     "principal",
-    ["role/example_project_gh_terraform_plan_dev", "role/team/healthcare_hai_prediction_lakehouse_reader"],
+    ["role/example_project_gh_terraform_plan_dev", "role/team/example_project_lakehouse_reader"],
     ids=["delivery-role-off", "lakehouse-reader"],
 )
 def test_the_key_policy_update_refuses_an_administrator_that_is_a_project_role_outside_the_iam_state(
@@ -2950,7 +2951,7 @@ def test_the_key_policy_entry_point_follows_the_recorded_key(checkout: Path, cap
 # writer and the delivery switches included, infra/kms_key_roles.json), never from the saved plan or the IAM state that it checks (m1);
 # a key policy statement names principals of one kind only (m2); the checks of rounds 3 to 5 that were taken out are back where a case reaches them ---
 
-LAKEHOUSE_READER, LAKEHOUSE_WRITER = "healthcare_hai_prediction_lakehouse_reader", "healthcare_hai_prediction_lakehouse_writer"
+LAKEHOUSE_READER, LAKEHOUSE_WRITER = "example_project_lakehouse_reader", "example_project_lakehouse_writer"
 OTHER_LAKEHOUSE = {"lakehouse_reader_role_name": "example_other_reader", "lakehouse_writer_role_name": "example_other_writer"}
 OTHER_READER, OTHER_WRITER = (f"arn:aws:iam::{ACCOUNT}:role/{name}" for name in OTHER_LAKEHOUSE.values())
 COMMITTED_LAKEHOUSE = [f"arn:aws:iam::{ACCOUNT}:role/{name}" for name in (LAKEHOUSE_READER, LAKEHOUSE_WRITER)]

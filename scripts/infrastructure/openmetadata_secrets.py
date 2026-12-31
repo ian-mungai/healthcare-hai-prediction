@@ -35,7 +35,7 @@ def new_admin_password() -> str:
 def ensure_passwords(store: secret_store.SecretStore) -> dict[str, bool]:
     """Create each absent password and return, by parameter name, whether this call created it."""
     makers = {ADMIN_PASSWORD: new_admin_password, DB_PASSWORD: secret_store.new_password}
-    return {name: store.ensure(name, makers[name])[1] for name in NAMES}
+    return {store.named(name): store.ensure(name, makers[name])[1] for name in NAMES}
 
 
 def build_parser() -> argparse.ArgumentParser:

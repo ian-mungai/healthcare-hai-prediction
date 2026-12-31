@@ -28,6 +28,7 @@ import sys
 import time
 import urllib.parse
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
 from scripts.infrastructure import secret_store
@@ -44,10 +45,11 @@ from scripts.infrastructure.openmetadata_mlmodel_edges import (
     server_problem,
 )
 from scripts.infrastructure.openmetadata_raw_files import Http, http_request
+from scripts.project_names import ProjectNameError, for_project, rendered_project
 from scripts.sdk_logs import quiet_sdk_logs
 
-READER_PARAMETER = "/healthcare_hai_prediction/mlflow_metadata_reader_password"
-ADMIN_PARAMETER = "/healthcare_hai_prediction/mlflow_admin_password"
+READER_PARAMETER = secret_store.PREFIX + "mlflow_metadata_reader_password"
+REPO_ROOT = Path(__file__).resolve().parents[2]
 LOOPBACK_REGISTRY = re.compile(r"http://(?:127\.0\.0\.1|localhost):[0-9]{2,5}")
 ADMIN_USER = "admin"
 
@@ -71,10 +73,10 @@ def read_parameter(ssm: Any, name: str) -> str | None:
     return value
 
 
-def stored_reader_login(ssm: Any, name: str, writer: Any = None) -> tuple[str, bool]:
+def stored_reader_login(ssm: Any, name: str, project: str, writer: Any = None) -> tuple[str, bool]:
     """The reader's stored password and whether this call created it, under the services apply lock. A concurrent create is read back, never overwritten."""
     try:
-        return secret_store.SecretStore(ssm, writable=(name,), writer=writer).ensure(name, secret_store.new_password)
+        return secret_store.SecretStore(ssm, writable=(name,), writer=writer, project=project).ensure(name, secret_store.new_password)
     except secret_store.SecretStoreError as error:
         raise StepFailed(str(error)) from None
 
@@ -290,7 +292,7 @@ def ensure_reader(client: Client, registry: str, admin: Mapping[str, str], store
         raise StepFailed(f"the login of {READER} is not read-only after the setup: {problem}")
 
 
-def main(argv: list[str], env: Mapping[str, str] | None = None, http: Http = http_request, ssm: Any = None, writer: Any = None) -> int:
+def main(argv: list[str], env: Mapping[str, str] | None = None, http: Http = http_request, ssm: Any = None, writer: Any = None, root: Path = REPO_ROOT) -> int:
     environment = dict(os.environ if env is None else env)
     registry = environment.get("MLFLOW_TRACKING_URI", "")
     if argv or not LOOPBACK_REGISTRY.fullmatch(registry) or not 1 <= int(registry.rsplit(":", 1)[1]) <= 65535:
@@ -306,17 +308,19 @@ def main(argv: list[str], env: Mapping[str, str] | None = None, http: Http = htt
     client = Client(http, time.monotonic() + DEADLINE_SECONDS)
     changed: list[str] = []
     try:
-        administrator = read_parameter(ssm, environment.get("ADMIN_PARAMETER", ADMIN_PARAMETER))
+        project = rendered_project(root)
+        reader_parameter = for_project(READER_PARAMETER, project)
+        administrator = read_parameter(ssm, for_project(secret_store.MLFLOW_ADMIN_PASSWORD, project))
         if not administrator:
             raise StepFailed("the administrator password of the registry cannot be read from its parameter")
         admin = basic(ADMIN_USER, administrator)
         refuse_an_existing_reader_with_other_roles(client, registry, admin)
-        stored, created = stored_reader_login(ssm, environment.get("READER_PARAMETER", READER_PARAMETER), writer)
+        stored, created = stored_reader_login(ssm, reader_parameter, project, writer)
         if created:
-            changed.append(f"parameter {environment.get('READER_PARAMETER', READER_PARAMETER)} created")
+            changed.append(f"parameter {reader_parameter} created")
         ensure_reader(client, registry, admin, stored, changed)
     except (StepFailed, TypeError, ValueError, AttributeError, LookupError, RecursionError) as error:
-        cause = error if isinstance(error, StepFailed) else "a reply of the registry has a shape that the setup does not handle"
+        cause = error if isinstance(error, (StepFailed, ProjectNameError)) else "a reply of the registry has a shape that the setup does not handle"
         done = f". The setup stopped part way and had already changed: {'; '.join(changed)}" if changed else ""
         sys.stderr.write(f"mlflow_reader_setup: {cause}{done}\n")
         return 1

@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from scripts.infrastructure.policy_form import ACTION, SID, unique_keys
+from scripts.project_names import DEFAULT_PROJECT
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 POLICY_TABLE = Path("infra/kms_key_policy.json")
@@ -94,7 +95,7 @@ POLICY_TABLE_REFUSAL = (
 ROLE_TABLE_REFUSAL = (
     f"the project role table {ROLE_TABLE} cannot be read as exactly {sorted(ROLE_FIELDS)}: the role name suffixes of the reader_role and the writer_role, "
     "each suffix once, each delivery role with the switches that create it, the committed value of each of those switches (true or false) and the "
-    "lakehouse_role names of the reader_role and the writer_role, each a separate project role"
+    "lakehouse_role name suffixes of the reader_role and the writer_role, each a separate project role"
 )
 IDENTITY_REFUSAL = (
     "the administrator, the project user and the project roles are separate identities, and one identity is named twice (by kind and name, whatever the path)"
@@ -106,7 +107,7 @@ GOLDEN_ADMINISTRATORS = {
     "one_administrator": ("role/example_admin",),
     "two_administrators": ("role/example_admin", "user/ops/example_second_admin"),
 }
-GOLDEN_IAM = {"project": "healthcare_hai_prediction", "environment": "dev"}
+GOLDEN_IAM = {"project": DEFAULT_PROJECT, "environment": "dev"}
 GOLDEN_FILES = (
     "infra/tests/data_key_policy_key.golden.json",
     "infra/tests/data_key_policy_roles_named.golden.json",
@@ -229,7 +230,7 @@ def load(root: Path) -> Tables:
         or {name for names in needs.values() for name in names or ()} != set(switches)
         or not isinstance(lakehouse, dict)
         or set(lakehouse) != LAKEHOUSE_KINDS
-        or not all(isinstance(name, str) and IAM_NAME.fullmatch(name) for name in lakehouse.values())
+        or not all(isinstance(name, str) and SUFFIX.fullmatch(name) for name in lakehouse.values())
     ):
         raise PolicyRefused(ROLE_TABLE_REFUSAL)
     services = {}
@@ -242,22 +243,23 @@ def load(root: Path) -> Tables:
 
 
 def project_roles(tables: Tables, project: str, environment: str) -> ProjectRoles:
-    """The project roles for a deployment as ``infra/kms.tf`` names them: the lakehouse reader and writer of the role table and
-    ``PROJECT_SUFFIX_ENVIRONMENT`` for each suffix, the delivery roles in the order of their suffixes, each named while every switch that it needs is on.
-    Two project roles of one name are refused."""
+    """The project roles for a deployment as ``infra/kms.tf`` names them: ``PROJECT_SUFFIX`` for the lakehouse reader and writer of the role table and
+    ``PROJECT_SUFFIX_ENVIRONMENT`` for each other suffix, the delivery roles in the order of their suffixes, each named while every switch that it needs is
+    on. Two project roles of one name are refused."""
 
     def names(suffixes: Sequence[str]) -> tuple[str, ...]:
         return tuple(f"{project}_{suffix}_{environment}" for suffix in suffixes)
 
+    lakehouse = {kind: f"{project}_{suffix}" for kind, suffix in tables.lakehouse.items()}
     delivery = sorted(tables.delivery)
     active = [suffix for suffix in delivery if all(tables.switches[name] for name in tables.delivery[suffix])]
     named = {
-        "reader_role": (tables.lakehouse["reader_role"], *names(tables.readers)),
-        "writer_role": (tables.lakehouse["writer_role"], *names(tables.writers), *names(active)),
+        "reader_role": (lakehouse["reader_role"], *names(tables.readers)),
+        "writer_role": (lakehouse["writer_role"], *names(tables.writers), *names(active)),
     }
     named.update({kind: names(suffixes) for kind, suffixes in tables.services.items()})
     suffixes_all = dict.fromkeys([*tables.readers, *tables.writers, *delivery, *(suffix for group in tables.services.values() for suffix in group)])
-    every = (tables.lakehouse["reader_role"], tables.lakehouse["writer_role"], *names(tuple(suffixes_all)))
+    every = (lakehouse["reader_role"], lakehouse["writer_role"], *names(tuple(suffixes_all)))
     if len(set(every)) != len(every):
         raise PolicyRefused(ROLE_TABLE_REFUSAL)
     return ProjectRoles(named, every)

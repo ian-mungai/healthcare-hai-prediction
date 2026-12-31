@@ -21,6 +21,7 @@ from typing import Any
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
+from scripts.project_names import FOLDER, for_project
 from scripts.sdk_logs import quiet_sdk_logs
 
 CONTRACT_VERSION = 1
@@ -35,7 +36,7 @@ DATA_NAME = "data.csv"
 
 REPLACEMENT = "[REDACTED]"
 
-PARAMETER_PREFIX = "/healthcare_hai_prediction/pseudonym_key_"
+PARAMETER_PREFIX = f"{FOLDER}pseudonym_key_"
 
 KEY_BYTES = 32
 
@@ -231,8 +232,13 @@ def load_key(version: str, reader: KeyReader) -> bytes:
     return key
 
 
-def parameter_store_reader(client: Any) -> KeyReader:
-    """A reader over a Parameter Store client: one SecureString per key version, read with decryption at use and checked for type and name.
+def key_name(version: str, project: str) -> str:
+    """The parameter that holds a key version of ``project``."""
+    return for_project(PARAMETER_PREFIX + version, project)
+
+
+def parameter_store_reader(client: Any, project: str) -> KeyReader:
+    """A reader of the keys of ``project`` over a Parameter Store client: one SecureString per key version, decrypted at use, its type and name checked.
 
     The read is GetParameters for the one name, the only read call the bronze task role is granted. A name that does not exist comes back under
     InvalidParameters and reads as a missing key. Any other reply that names an invalid parameter, or does not hold exactly the requested parameter, is
@@ -241,7 +247,7 @@ def parameter_store_reader(client: Any) -> KeyReader:
     """
 
     def read(version: str) -> str | None:
-        name = PARAMETER_PREFIX + version
+        name = key_name(version, project)
         try:
             with quiet_sdk_logs():
                 reply = client.get_parameters(Names=[name], WithDecryption=True)

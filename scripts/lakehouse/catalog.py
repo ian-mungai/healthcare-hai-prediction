@@ -90,7 +90,7 @@ def vault() -> secret_store.SecretStore:
 def require_stored(store: secret_store.SecretStore, name: str, persisted: bool, what: str) -> None:
     """Refuse to generate a secret for state that was created with an earlier value: that value would no longer match."""
     if persisted and store.find(name) is None:
-        raise CatalogError(f"{what} already exists but secret {name} is missing; run the one-time secrets move first")
+        raise CatalogError(f"{what} already exists but secret {store.named(name)} is missing; run the one-time secrets move first")
 
 
 def credentials() -> dict[str, str]:

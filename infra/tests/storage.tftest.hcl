@@ -1647,7 +1647,7 @@ run "an_administrator_that_is_a_lakehouse_role_under_a_path_is_refused" {
 
   variables {
     terraform_state_enabled          = true
-    terraform_state_admin_principals = ["role/team/healthcare_hai_prediction_lakehouse_reader"]
+    terraform_state_admin_principals = ["role/team/example_project_lakehouse_reader"]
   }
 
   expect_failures = [aws_kms_key.data]
@@ -1687,10 +1687,10 @@ run "lakehouse_inputs_of_another_checkout_rename_no_role_of_the_key_policy" {
 
   assert {
     condition = [
-      for statement in jsondecode(aws_kms_key.data[0].policy).Statement : contains(flatten([statement.Principal.AWS]), "arn:aws:iam::111111111111:role/healthcare_hai_prediction_lakehouse_reader")
+      for statement in jsondecode(aws_kms_key.data[0].policy).Statement : contains(flatten([statement.Principal.AWS]), "arn:aws:iam::111111111111:role/example_project_lakehouse_reader")
       if statement.Sid == "ProjectRolesReadWithTheKey"
       ] == [true] && [
-      for statement in jsondecode(aws_kms_key.data[0].policy).Statement : contains(flatten([statement.Principal.AWS]), "arn:aws:iam::111111111111:role/healthcare_hai_prediction_lakehouse_writer")
+      for statement in jsondecode(aws_kms_key.data[0].policy).Statement : contains(flatten([statement.Principal.AWS]), "arn:aws:iam::111111111111:role/example_project_lakehouse_writer")
       if statement.Sid == "ProjectRolesWriteWithTheKey"
     ] == [true]
     error_message = "The reader and writer statements name the lakehouse reader and writer of the role table, whatever the inputs say."
@@ -1709,7 +1709,7 @@ run "the_committed_lakehouse_reader_is_refused_as_administrator_whatever_the_inp
     lakehouse_reader_role_name       = "example_other_reader"
     lakehouse_writer_role_name       = "example_other_writer"
     terraform_state_enabled          = true
-    terraform_state_admin_principals = ["role/team/healthcare_hai_prediction_lakehouse_reader"]
+    terraform_state_admin_principals = ["role/team/example_project_lakehouse_reader"]
   }
 
   expect_failures = [aws_kms_key.data]
@@ -1722,7 +1722,7 @@ run "the_committed_lakehouse_writer_is_refused_as_administrator_whatever_the_inp
     lakehouse_reader_role_name       = "example_other_reader"
     lakehouse_writer_role_name       = "example_other_writer"
     terraform_state_enabled          = true
-    terraform_state_admin_principals = ["role/team/healthcare_hai_prediction_lakehouse_writer"]
+    terraform_state_admin_principals = ["role/team/example_project_lakehouse_writer"]
   }
 
   expect_failures = [aws_kms_key.data]

@@ -259,7 +259,7 @@ PLANTS: dict[str, tuple[str, str]] = {
     "allows a second bootstrap": ("self.marker.exists() and not again", "False"),
     "bootstraps before services are stable": ("not self.services_stable(gate)", "False"),
     "never gives up on failed polls": ("failed >= FAILED_POLLS_ALLOWED", "failed >= 10**6"),
-    "does not verify the termination": ('not group.get("Instances")', "True"),
+    "does not verify the termination": ('not group["Instances"]', "True"),
     "ignores pending tasks": (' and service["pendingCount"] == 0', ""),
     "ignores the running count": ('return service["runningCount"] == service["desiredCount"] and ', "return "),
     "takes a service with a pending task for stopped": (
@@ -374,36 +374,77 @@ PLANTS: dict[str, tuple[str, str]] = {
     ),
     "prints the task ARN": ('self.step(key, f"exit codes {exits}")', 'self.step(key, f"exit codes {exits} {task}")'),
     "reloads the online store before the services are stable": (
-        "            self.deploy_services(new_databases)\n            self.catalog_recovery()\n            self.mlflow_user()\n"
-        "            self.reload_online_store(identity)",
-        "            self.reload_online_store(identity)\n            self.catalog_recovery()\n            self.mlflow_user()\n"
-        "            self.deploy_services(new_databases)",
+        "            self.deploy_services(new_databases)\n            self.catalog_recovery()\n",
+        "            self.reload_online_store(identity)\n            self.deploy_services(new_databases)\n            self.catalog_recovery()\n",
     ),
-    "never reloads the online store": ("            self.reload_online_store(identity)\n", ""),
+    "never reloads the online store": ("                self.reload_online_store(identity)\n", ""),
     "refreshes without a reload of the online store": (
         'the next start does")\n            self.mlflow_user()\n            self.reload_online_store(identity)\n',
         'the next start does")\n            self.mlflow_user()\n',
     ),
     "refreshes although the online store cannot be reloaded": ("        self.refuse_missing_reload()\n        group, active", "        group, active"),
+    "calls a first start ready without the code one-shot": (
+        '        if CODE_FETCH not in self.names.one_shot:\n            raise HostSessionError(f"nothing',
+        '        if False:\n            raise HostSessionError(f"nothing',
+    ),
+    "calls a first start ready without the features task": (
+        '        if self.names.reload is None:\n            raise HostSessionError(f"nothing',
+        '        if False:\n            raise HostSessionError(f"nothing',
+    ),
+    "calls a first start ready while the host starts": ('group["DesiredCapacity"] != 0 or group["Instances"]:', 'group["Instances"]:'),
+    "calls a first start ready while the host stops": ('group["DesiredCapacity"] != 0 or group["Instances"]:', 'group["DesiredCapacity"] != 0:'),
+    "takes a host group of another name": ('        if group["AutoScalingGroupName"] != self.names.group:', "        if False:"),
+    "reads the host group without its shape": (
+        'group = validated(validated(reply, "groups", refuse)["AutoScalingGroups"][0], "group", refuse)',
+        'group = {"AutoScalingGroupName": self.names.group, "DesiredCapacity": 0, "Instances": []} | reply["AutoScalingGroups"][0]',
+    ),
+    "does not say that an unusable answer changed nothing": (
+        'raise HostSessionError(f"nothing was changed: {error}; run the same command again") from None',
+        "raise",
+    ),
+    "takes any task definition as a text": (
+        "isinstance(family, str) and TASK_FAMILY.fullmatch(family) else None",
+        "TASK_FAMILY.fullmatch(str(family)) else None",
+    ),
+    "takes a task definition that ECS has no name for": (
+        "isinstance(family, str) and TASK_FAMILY.fullmatch(family) else None",
+        "isinstance(family, str) and family else None",
+    ),
+    "calls a set without features tables skipped for a reason": ('outcome.get("tables_absent") is True', "False"),
+    "calls every skipped set one without features tables": ('outcome.get("tables_absent") is True', "True"),
+    "does not say that the features tables are absent": ("        if absent:\n", "        if False:\n"),
+    "reloads although there is no catalog": ("            if self.catalog_absent:\n", "            if False:\n"),
+    "calls every new database a missing catalog": ("no_data and not CATALOG_ABSENT_LINES.isdisjoint(lines)", "no_data"),
+    "calls a catalog with data missing": (
+        "self.catalog_absent = no_data and not CATALOG_ABSENT_LINES.isdisjoint(lines)",
+        "self.catalog_absent = new_databases",
+    ),
+    "names no commands for a missing catalog": ("                self.name_catalog_commands()\n", "                pass\n"),
+    "names the catalog before the bootstrap": (
+        '    "bootstrap --again --keep-on",\n    "catalog-setup catalog",\n',
+        '    "catalog-setup catalog",\n    "bootstrap --again --keep-on",\n',
+    ),
+    "names no approval for the namespaces": ("' --namespace-approval APPROVAL_ID'", "''"),
+    "reads no jobs outputs for the check of a first start": ("open_session(places_code or first, ", "open_session(places_code, "),
     "reads no jobs outputs for a refresh": (
-        "open_session(places_code, ",
-        'open_session(arguments.command in {"start", "session"}, ',
+        "open_session(places_code or first, ",
+        'open_session(first or arguments.command in {"start", "session"}, ',
     ),
     "goes on with empty databases on a new disk": (
         "            if not new_databases:\n                raise HostSessionError(",
         "            if False:\n                raise HostSessionError(",
     ),
     "looks for a line that says that the catalog database is empty": (
-        "        if SETUP_DATA_LINES.isdisjoint(lines):\n",
-        '        if any(re.search("database polaris (is|created) empty", line) for line in lines):\n',
+        "        no_data = SETUP_DATA_LINES.isdisjoint(lines)\n",
+        '        no_data = any(re.search("database polaris (is|created) empty", line) for line in lines)\n',
     ),
     "takes the data of another database for the catalog's": (
-        "        if SETUP_DATA_LINES.isdisjoint(lines):\n",
-        '        if not any(re.search(r"database \\w+ has data, left as it is$|restored database \\w+", line) for line in lines):\n',
+        "        no_data = SETUP_DATA_LINES.isdisjoint(lines)\n",
+        '        no_data = not any(re.search(r"database \\w+ has data, left as it is$|restored database \\w+", line) for line in lines)\n',
     ),
     "takes a line that only contains the words of a data line": (
-        "        if SETUP_DATA_LINES.isdisjoint(lines):\n",
-        "        if not any(words in line for words in SETUP_DATA_LINES for line in lines):\n",
+        "        no_data = SETUP_DATA_LINES.isdisjoint(lines)\n",
+        "        no_data = not any(words in line for words in SETUP_DATA_LINES for line in lines)\n",
     ),
     "does not know the line of a restore in place": ('        "postgres_databases: restored database polaris in place",\n', ""),
     "does not know the line of a restore under a staged name": ('        "postgres_databases: restored database polaris",\n', ""),
@@ -832,6 +873,16 @@ RELOAD_PLANTS: dict[str, tuple[str, str]] = {
         "",
     ),
     "takes any text as the schema hash of a release record": ('if not SHA256.fullmatch(record["set_schema_sha256"]):', "if False:"),
+    "skips a lost runs table of a set with a Production model": (
+        "    promoted = sorted(production())\n    if promoted:\n",
+        "    if False:\n        promoted = []\n",
+    ),
+    "skips a lost runs table although the Production records name no schema": (
+        "sorted(production())",
+        "sorted(name for name, sha in production().items() if sha)",
+    ),
+    "takes every failed read of the runs table for an absent one": ("except reads.RunsTableAbsent as absent:", "except reads.ReadError as absent:"),
+    "fails on a runs table that does not exist yet": ("            return without_runs_table(model, absent, models)\n", "            raise\n"),
 }
 
 
@@ -849,7 +900,9 @@ def reload_caught(source: str) -> bool:
         cases = importlib.import_module("scripts.features.feast_cases")
         harness = importlib.import_module("scripts.features.feast_harness")
         selected = [name for name in cases.LOCAL_CASES if name.startswith("E34_")]
-        with contextlib.redirect_stderr(io.StringIO()):
+        # The rendered settings of the committed project, which a clean checkout does not hold: the start of the feature cases gives the same.
+        settings = mock.patch.object(cases.task_capacity, "rendered_project", return_value=cases.DEFAULT_PROJECT)
+        with settings, contextlib.redirect_stderr(io.StringIO()):
             report = harness.run_cases(cases.LOCAL_CASES, selected)
         return bool(report["verdict"] != "pass")
 

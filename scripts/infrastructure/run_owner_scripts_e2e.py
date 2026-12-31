@@ -5,7 +5,7 @@ its parser.
 
 The four linear scripts (``SCENES``) are straight lines of simple commands. For each of them the test fails in four cases:
 
-- a line fits none of the 14 forms in ``FORMS`` and is named by its number, strict mode is not first, or a function is not defined once and called. No scene
+- a line fits none of the 16 forms in ``FORMS`` and is named by its number, strict mode is not first, or a function is not defined once and called. No scene
   runs the script then;
 - a scene does not leave exactly what is written for it (``Scene``): its exit status, its complete printed text, its complete error text, the words of every
   call to an outside program (``TRANSCRIPTS``: the calls in their order, the two calls of a pipeline in either order) and every path of its folder that is
@@ -46,7 +46,15 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from scripts.command_flags import Once
-from scripts.infrastructure import alert_email_block_cases, data_volume_swap_cases, ecr_recreate_cases, owner_commands, services_code_inputs, state_reader_cases
+from scripts.infrastructure import (
+    alert_email_block_cases,
+    data_volume_swap_cases,
+    ecr_recreate_cases,
+    host_session_entry_cases,
+    owner_commands,
+    services_code_inputs,
+    state_reader_cases,
+)
 from scripts.infrastructure.run_activation_inputs_e2e import ADMIN, ROOT, Workspace
 from scripts.process import LaunchPool, TimeoutExpired, run_command
 
@@ -220,8 +228,14 @@ FORMS = {
             rf' \|\| \{{ (?:echo {OWN_WORD}"{QUOTED}"|printf {OWN_WORD}{FORMAT}) >&2; exit 1; \}}'
         ),
         "message under a test": rf'\[ {WORD} (?:-eq|-ne) {WORD} \] \|\| echo {OWN_WORD}"{QUOTED}" >&2',
+        "first start option": (r'\[ "\$#:\$\*" = 0: \] \|\| \[ "\$#:\$\*" = 1:--first-start \] \|\| ' rf'\{{ echo {OWN_WORD}"{QUOTED}" >&2; exit 1; \}}'),
+        "last command of the first start": rf'\[ "\$#" -eq 0 \] \|\| exec {PROGRAM}',
     }.items()
 }
+# The code checkout runs a line of these forms only with the option of the first start or only without it. A branch would hide the line that a stop names from
+# the bash of macOS.
+ONE_KIND = re.compile(r'^\[ "\$#" -eq [01] \] \|\| ')
+ONE_KIND_FORMS = ("value", "question", "command", "print", "confirmation")
 STOP_MESSAGE = re.compile(r"""(?:\{ (?:echo|printf)|\|\| echo|trap 'echo) (["'])(.+?)(?:\\n)?\1 >&2|(\$\{1:\?.+?\})""")
 
 
@@ -233,7 +247,8 @@ def statements(text: str) -> dict[int, str]:
 
 def form_of(line: str) -> str:
     """The name of the form that a line fits, or nothing."""
-    return next((name for name, form in FORMS.items() if form.fullmatch(line)), "")
+    step = ONE_KIND.sub("", line, count=1)
+    return next((name for name, form in FORMS.items() if form.fullmatch(step if name in ONE_KIND_FORMS else line)), "")
 
 
 def form_problems(text: str) -> list[str]:
@@ -252,7 +267,7 @@ def form_problems(text: str) -> list[str]:
             defined += [inside] * bool(inside)
         elif inside == "stopped" and form != "message under a test":
             problems.append(f"line {number} of the stop function is no message under a test")
-        elif not inside and (call := re.match(r"(?:trap ')?(confirm|stopped) ", line)):
+        elif not inside and (call := re.match(r"(?:trap ')?(confirm|stopped) ", ONE_KIND.sub("", line, count=1))):
             called.add(call[1])
     if inside or sorted(defined) != sorted(called):
         problems.append(f"each function is defined once, closed and called: defined {defined}, called {sorted(called)}")
@@ -313,7 +328,8 @@ class Stop(NamedTuple):
 class Scene(NamedTuple):
     """One run of a sheet and all that it leaves: what the owner types, the complete printed text, the complete text of every path that is new in the scene
     folder (a name that ends with / is a folder and has no text; no scene changes or removes a path), where it stops (none: it finishes with
-    status 0 and no error text), the entry of the written calls that gets another answer than the written one and the argument of the sheet."""
+    status 0 and no error text), the entry of the written calls that gets another answer than the written one, the stack that the sheet moves and the options
+    of the code checkout."""
 
     typed: str
     output: str
@@ -321,6 +337,7 @@ class Scene(NamedTuple):
     stop: Stop | None = None
     answer: tuple[int, str] = (0, "")
     stack: str = ""
+    options: tuple[str, ...] = ()
 
 
 def prints(text: str) -> str:
@@ -331,7 +348,7 @@ def prints(text: str) -> str:
 MODULE = ".venv/bin/python -m scripts.infrastructure"
 POLICIES = ".venv/bin/python -m infra.iam.scripts.manage_policies"
 WRAPPER_CALL = "bash scripts/infrastructure/terraform.sh"
-PROFILE, REGION, BUCKET = "example_project_dev", "us-west-2", "example-project-data-dev"
+PROJECT, PROFILE, REGION, BUCKET = "example_project", "example_project_dev", "us-west-2", "example-project-data-dev"
 IN_REGION = f"--profile {PROFILE} --region {REGION}"
 STAGED = f"s3://{BUCKET}/lakehouse/run_stage/{RUN_ID}/inputs"
 ENCRYPTED = f"{IN_REGION} --sse aws:kms --sse-kms-key-id {DATA_KEY}"
@@ -367,6 +384,7 @@ TRANSCRIPTS: dict[str, tuple[Entry, ...]] = {
         (f"mkdir -p {CODE_RECORD}", ""),
         (f"{MODULE}.project_setting aws_profile", f"echo {PROFILE}"),
         (f"{MODULE}.project_setting aws_region", f"echo {REGION}"),
+        (f"{MODULE}.project_setting project_name", f"echo {PROJECT}"),
         ("terraform -chdir=infra output -raw bucket_name", f"echo {BUCKET}"),
         ("terraform -chdir=infra output -raw data_key_arn", f"echo {DATA_KEY}"),
         ("grep -Eq '^arn:aws:kms:[a-z0-9-]+:[0-9]{12}:key/[0-9a-f-]{36}$'", ""),
@@ -374,7 +392,7 @@ TRANSCRIPTS: dict[str, tuple[Entry, ...]] = {
         (f"sed -n 's/^Plan digest: //p' {POLICY_FILE}", 'exec sed "$@"'),
         (
             f"{POLICIES} apply --admin-profile {ADMIN} --data-key-arn {DATA_KEY} --digest {DIGEST}",
-            '[ "${CONFIRM_IAM_POLICIES:-}" = apply-healthcare-hai-prediction-policies ]',
+            '[ "${CONFIRM_IAM_POLICIES:-}" = apply-example-project-policies ]',
         ),
         (f"{WRAPPER_CALL} --iam plan -out /work/{CODE_RECORD}/iam.tfplan", "true"),
         (f"{WRAPPER_CALL} --iam apply /work/{CODE_RECORD}/iam.tfplan", "true"),
@@ -429,6 +447,12 @@ TRANSCRIPTS: dict[str, tuple[Entry, ...]] = {
     ),
 }
 
+# The first start: the settings and the data key, its check, the images, the staging and the start, in the words that an existing installation runs.
+FIRST_START = "code_checkout_first_start"
+FIRST_CHECK = f"{MODULE}.host_session first-start-check"
+START_CALL = f"{MODULE}.host_session start --code-run {RUN_ID} --code-sha256 {CODE_DIGEST}"
+TRANSCRIPTS[FIRST_START] = (*TRANSCRIPTS[CODE][:9], (FIRST_CHECK, "true"), *TRANSCRIPTS[CODE][16:25], (f"{START_CALL} --new-databases --keep-on", "true"))
+
 CODE_ANSWERS = f"{ADMIN}\napply\napply\napply\n"
 PREFIX_ANSWERS = f"role/{ADMIN}\napply {PLAN_SHA[:12]}\n"
 CODE_STOP = (
@@ -449,6 +473,8 @@ CODE_POLICY = f"{CODE_SETTINGS}{POLICY_PLAN}Apply exactly the policy plan above,
 CODE_IAM = f"{CODE_POLICY}Apply exactly the IAM plan above? Type apply to continue: "
 CODE_ROLE = f"{CODE_IAM}{ROLE_TEXT}"
 CODE_SERVICES = f"{CODE_ROLE}{RUN_ID} {CODE_DIGEST}\n{SERVICES_TEXT}{SERVICES_SHA}\nApply exactly the services plan above? Type apply to continue: "
+FIRST_SETTINGS = f"{CODE_RECORD} {PROFILE} {REGION} {BUCKET} not-needed\n"
+FIRST_USAGE = "Usage: scripts/infrastructure/owner/code_checkout.sh [--first-start]. Nothing was run."
 CODE_FOLDERS = {"plans/": "", f"{CODE_RECORD}/": ""}
 POLICY_FILES = CODE_FOLDERS | {POLICY_FILE: POLICY_PLAN}
 IMAGE_FILES = POLICY_FILES | {ROLE_FILE: ROLE_TEXT, URLS_FILE: URLS_TEXT}
@@ -462,6 +488,11 @@ ASKED_FILES = PLANNED_FILES | {APPROVAL_FILE: APPROVAL}
 CHANGED_FILES = ASKED_FILES | {PLAN_FILE: f"{STATE_PLAN_BYTES.decode()}changed\n"}
 
 
+def first_start(output: str, files: dict[str, str], stop: Stop | None = None, answer: tuple[int, str] = (0, "")) -> Scene:
+    """A run with the option of the first start, in which the owner types nothing."""
+    return Scene("", output, files, stop, answer, options=("--first-start",))
+
+
 def plan_left(count: int) -> Scene:
     """The approved scene of the prefix sheet with one line more in the approval, as a plan prints it that leaves changes."""
     text = f"plan changes: {count}\n{APPROVAL}"
@@ -473,15 +504,30 @@ def plan_left(count: int) -> Scene:
 SCENES = {
     CODE: {
         "present": Scene(CODE_ANSWERS, f"{CODE_SERVICES}Code checkout done for run {RUN_ID}.\n", CODE_FILES),
-        "unrecorded": Scene(CODE_ANSWERS, CODE_ROLE, IMAGE_FILES, Stop(17, 1, CODE_STOP, 57), (17, "exit 1")),
-        "missing": Scene(CODE_ANSWERS, CODE_ROLE, IMAGE_FILES, Stop(18, 1, CODE_STOP, 58), (18, "exit 1")),
-        "failed": Scene(CODE_ANSWERS, CODE_ROLE, IMAGE_FILES, Stop(18, 2, CODE_STOP, 58), (18, "exit 2")),
-        "timeout": Scene(CODE_ANSWERS, CODE_ROLE, IMAGE_FILES, Stop(18, 2, CODE_STOP, 58), (18, "exit 2")),
-        "no data key": Scene(CODE_ANSWERS, CODE_SETTINGS, CODE_FOLDERS, Stop(8, 1, NO_KEY), (7, "true")),
-        "wrong word": Scene(f"{ADMIN}\nyes\n", CODE_POLICY, POLICY_FILES, Stop(9, 1, "Not applied.")),
-        "wrong word for the IAM plan": Scene(f"{ADMIN}\napply\nyes\n", CODE_IAM, POLICY_FILES, Stop(12, 1, "Not applied.")),
-        "wrong word for the services plan": Scene(f"{ADMIN}\napply\napply\nyes\n", CODE_SERVICES, CODE_FILES, Stop(29, 1, "Not applied.")),
-        "no time stamp": Scene(CODE_ANSWERS, CODE_ROLE, IMAGE_FILES, Stop(19, 1, CODE_STOP, 62), (19, f"[ ! -d plans ] && echo {STAMP}")),
+        "unrecorded": Scene(CODE_ANSWERS, CODE_ROLE, IMAGE_FILES, Stop(18, 1, CODE_STOP, 62), (18, "exit 1")),
+        "missing": Scene(CODE_ANSWERS, CODE_ROLE, IMAGE_FILES, Stop(19, 1, CODE_STOP, 63), (19, "exit 1")),
+        "failed": Scene(CODE_ANSWERS, CODE_ROLE, IMAGE_FILES, Stop(19, 2, CODE_STOP, 63), (19, "exit 2")),
+        "timeout": Scene(CODE_ANSWERS, CODE_ROLE, IMAGE_FILES, Stop(19, 2, CODE_STOP, 63), (19, "exit 2")),
+        "no data key": Scene(CODE_ANSWERS, CODE_SETTINGS, CODE_FOLDERS, Stop(9, 1, NO_KEY), (8, "true")),
+        "wrong word": Scene(f"{ADMIN}\nyes\n", CODE_POLICY, POLICY_FILES, Stop(10, 1, "Not applied.")),
+        "wrong word for the IAM plan": Scene(f"{ADMIN}\napply\nyes\n", CODE_IAM, POLICY_FILES, Stop(13, 1, "Not applied.")),
+        "wrong word for the services plan": Scene(f"{ADMIN}\napply\napply\nyes\n", CODE_SERVICES, CODE_FILES, Stop(30, 1, "Not applied.")),
+        "no time stamp": Scene(CODE_ANSWERS, CODE_ROLE, IMAGE_FILES, Stop(20, 1, CODE_STOP, 67), (20, f"[ ! -d plans ] && echo {STAMP}")),
+        "first start": first_start(f"{FIRST_SETTINGS}{RUN_ID} {CODE_DIGEST}\n", CODE_FOLDERS | {URLS_FILE: URLS_TEXT}),
+        "first start refused by its check": first_start(FIRST_SETTINGS, CODE_FOLDERS, Stop(10, 1, CODE_STOP, 55), (10, "exit 1")),
+        "first start without the image": first_start(FIRST_SETTINGS, CODE_FOLDERS | {URLS_FILE: URLS_TEXT}, Stop(12, 1, CODE_STOP, 62), (12, "exit 1")),
+        "first start without a data key": first_start(FIRST_SETTINGS, CODE_FOLDERS, Stop(9, 1, NO_KEY), (8, "true")),
+    }
+    | {
+        label: Scene("", "", {}, Stop(0, 1, FIRST_USAGE), options=options)
+        for label, options in {
+            "another option": ("--first-starts",),
+            "the option twice": ("--first-start", "--first-start"),
+            "the option twice in one word": ("--first-start --first-start",),
+            "a word after the option": ("--first-start", "services"),
+            "a word before the option": ("services", "--first-start"),
+            "an empty argument": ("",),
+        }.items()
     },
     RESOLVE: {
         "resolved": Scene(f"{RESOLVE_STATEMENT}\n{HELD_LOCK}\n", "What you checked: Token of the failed apply lock: ", {}),
@@ -513,8 +559,9 @@ def written_words(entry: Entry, root: Path | str = "/work") -> list[list[str]]:
 
 
 def scene_calls(name: str, scene: Scene) -> list[Entry]:
-    """The written calls of a sheet for the stack that the scene moves. They are written for the platform stack."""
-    return [(call.replace("--stack platform", f"--stack {scene.stack}") if scene.stack else call, answer) for call, answer in TRANSCRIPTS[name]]
+    """The written calls of a sheet for the stack that the scene moves, or those of the first start. The moves are written for the platform stack."""
+    entries = TRANSCRIPTS[FIRST_START if scene.options == ("--first-start",) else name]
+    return [(call.replace("--stack platform", f"--stack {scene.stack}") if scene.stack else call, answer) for call, answer in entries]
 
 
 def answer_table(root: Path, scene: Scene, written: Iterable[Entry]) -> str:
@@ -636,6 +683,7 @@ def scene_run(root: Path, sheet: Sheet, scene: Scene, written: Iterable[Entry]) 
         (root / name).symlink_to(root / "recorder")
     write_file(root / "scripts/infrastructure/owner" / sheet.name, sheet.text, 0o755)
     write_file(root / "typed", scene.typed)
+    write_file(root / "given", "".join(f"{word}\n" for word in ([scene.stack] if scene.stack else scene.options)))
     write_file(root / "answers", answer_table(root, scene, written))
     (root / "calls").mkdir()
     environment = {
@@ -644,9 +692,8 @@ def scene_run(root: Path, sheet: Sheet, scene: Scene, written: Iterable[Entry]) 
         "OWNER_ROOT": str(root),
         "OWNER_CALLS": str(root / "calls"),
         "OWNER_SHEET": f"scripts/infrastructure/owner/{sheet.name}",
-        "OWNER_STACK": scene.stack,
     }
-    command = 'umask 022; /bin/bash "$OWNER_SHEET" ${OWNER_STACK:+"$OWNER_STACK"} < typed'
+    command = 'umask 022; while IFS= read -r WORD; do set -- "$@" "$WORD"; done < given; /bin/bash "$OWNER_SHEET" "$@" < typed'
     before, lossless = folder_state(root), "surrogateescape"
     try:
         result = run_command(BASH, ["-c", command], cwd=root, env=environment, timeout=SCENE_SECONDS, own_session=True, errors=lossless, keep_newlines=True)
@@ -766,6 +813,11 @@ if [ 1 = 2 ]; then
 for X in a b; do cat y; done
 eval 'cat y'
 exec cat y
+[ "$#" -eq 2 ] || cat y
+[ "$#" -eq 1 ] || exec cat y
+[ "$#" -eq 1 ] || trap - ERR
+[ "$#" -eq 0 ] || exit 0
+if [ "$#" -eq 0 ]; then
 exit 0
 cp answers.txt ../proof
 /bin/cat y
@@ -862,7 +914,11 @@ DEFECTS: tuple[tuple[str, tuple[str, str, str], str], ...] = (
     ("a line that says the move is done", (STATE_PROJECT, STACK_LINE, 'echo "migration: done"\n'), f"restore failed{PRINTED}'migration: done\\n"),
     ("a question without the word to type", (CODE, "printf '%s Type apply to continue: '", "printf '%s '"), f"wrong word{LEFT}from line 3 the printed"),
     ("no services question", (CODE, 'confirm "Apply exactly the services plan above?"\n', ""), f"wrong word for the services plan{ERRORS}'' and not 'Not"),
-    ("no IAM question", (CODE, 'confirm "Apply exactly the IAM plan above?"\n', ""), f"wrong word for the IAM plan{LEFT}a call after the last entry: bash"),
+    (
+        "no IAM question",
+        (CODE, '[ "$#" -eq 1 ] || confirm "Apply exactly the IAM plan above?"\n', ""),
+        f"wrong word for the IAM plan{LEFT}a call after the last entry: bash",
+    ),
     (
         "a services file that gets other line ends after its digest",
         (CODE, "SERVICES_PLAN=", f"printf '{SERVICES_TEXT.replace('\n', '\r\\n')}' > \"$RECORD_DIR/services_code.json\"\nSERVICES_PLAN="),
@@ -871,9 +927,18 @@ DEFECTS: tuple[tuple[str, tuple[str, str, str], str], ...] = (
     ("a printed line with another line end", (STATE_PROJECT, STACK_LINE, STACK_LINE.replace("\\n", "\r\\n")), f"moved{PRINTED}'Stack: platform\\r\\n"),
     ("a stack that is not the named one", (STATE_PROJECT, 'migrate --stack "$STACK"', "migrate --stack platform"), "another stack: the run leaves what is"),
     ("the policy digest for the code", (CODE, 'CODE_SHA256="$(cat "$CODE_DIR/code.sha256")"', 'CODE_SHA256="$PLAN_DIGEST"'), f"present{LEFT}"),
-    ("a mistyped file name", (CODE, "repository_urls.json", "repository_url.json"), f"present{ERRORS}'Stopped at line 57."),
+    ("a mistyped file name", (CODE, "repository_urls.json", "repository_url.json"), f"present{ERRORS}'Stopped at line 62."),
     ("a variable that nothing sets", (CODE, 'RUN_ID="$RUN_STAMP-$(openssl rand -hex 4)"\n', ""), "RUN_ID: unbound variable"),
-    ("an unconfirmed policy apply", (CODE, "CONFIRM_IAM_POLICIES=apply-healthcare-hai-prediction-policies ", ""), f"present{ERRORS}'Stopped at line 44."),
+    ("an unconfirmed policy apply", (CODE, 'CONFIRM_IAM_POLICIES="apply-${PROJECT_NAME//_/-}-policies" ', ""), f"present{ERRORS}'Stopped at line 48."),
+    ("a first start without its check", (CODE, f'[ "$#" -eq 0 ] || {FIRST_CHECK}\n', ""), f"first start{LEFT}entry 10 is"),
+    ("a first start check for every run", (CODE, f'[ "$#" -eq 0 ] || {FIRST_CHECK}', FIRST_CHECK), f"present{ERRORS}'refused: .venv/bin/python"),
+    ("a first start that refuses empty databases", (CODE, " --new-databases --keep-on", " --keep-on"), f"first start{ERRORS}'refused: .venv/bin/python"),
+    ("a first start that goes on to step 5", (CODE, "|| exec .venv", "|| .venv"), f"first start{ERRORS}'refused: .venv/bin/python"),
+    (
+        "a first start with a step of the IAM stack",
+        (CODE, '[ "$#" -eq 1 ] || terraform -chdir=infra/iam', "terraform -chdir=infra/iam"),
+        f"first start{ERRORS}'refused: terraform",
+    ),
     ("a saved plan outside", after_root(f"{WRAPPER_CALL} --iam plan -out /tmp/code_proof"), f"refused: bash {UNWRITTEN}"),
     ("a tee outside", after_root("cat typed | tee ../proof"), f"refused: tee {UNWRITTEN}../proof"),
 )
@@ -1112,12 +1177,15 @@ def recovery_checks(code: str, resolve: str, runs: Runs, folder: Path) -> dict[s
 
 
 def dotenv_checks(folder: Path) -> dict[str, bool]:
-    """The real setting command prints, for each .env spelling, what its stand-in answers. It runs with the module and the argument of the two written calls
+    """The real setting command prints, for each .env spelling, what its stand-in answers. It runs with the module and the argument of the three written calls
     of the code checkout that read a setting, without a shell and without a text of the script."""
-    settings = {"aws_profile": PROFILE, "aws_region": REGION}
+    settings = {"aws_profile": PROFILE, "aws_region": REGION, "project_name": PROJECT}
     written = [entry for entry in TRANSCRIPTS[CODE] if ".project_setting " in entry[0]]
     stand_ins = [(f"{MODULE}.project_setting {key}", f"echo {value}") for key, value in settings.items()]
-    checks = {"the written calls of the code checkout that read a setting are the profile and the region, each with its answer": written == stand_ins}
+    checks = {
+        "the written calls of the code checkout that read a setting are the profile, the region and the project name, each with its answer": written
+        == stand_ins
+    }
     for number, (label, (region, profile)) in enumerate(DOTENV_VARIANTS.items()):
         work = folder / f"dotenv_{number}"
         work.mkdir(parents=True, exist_ok=True)
@@ -1179,11 +1247,10 @@ def command_checks(code_body: str, resolve_body: str, sheet_runs: dict[str, Runs
     }
     policy_apply, services_plan = code_body.find("manage_policies apply --admin-profile"), code_body.find("terraform.sh --services")
     checks["the code checkout applies the project user's policy with the policy manager under the administrator profile before the services apply"] = (
-        0 <= policy_apply < services_plan
-        and "CONFIRM_IAM_POLICIES=apply-healthcare-hai-prediction-policies" in code_body
-        and "host_code_fetch_task" in code_body
+        0 <= policy_apply < services_plan and 'CONFIRM_IAM_POLICIES="apply-${PROJECT_NAME//_/-}-policies"' in code_body and "host_code_fetch_task" in code_body
     )
-    iam_lines = [line.strip() for line in code_body.splitlines() if line.strip().startswith("bash scripts/infrastructure/terraform.sh --iam")]
+    steps = [ONE_KIND.sub("", line, count=1) for line in code_body.splitlines()]
+    iam_lines = [line for line in steps if line.startswith("bash scripts/infrastructure/terraform.sh --iam")]
     iam_plan, iam_apply = code_body.find("terraform.sh --iam"), code_body.rfind("terraform.sh --iam")
     checks["the code checkout applies the grant bootstrap under the administrator profile before the IAM plan and apply"] = (
         0 <= code_body.find("manage_policies plan --admin-profile") < code_body.find("manage_policies apply --admin-profile") < iam_plan <= iam_apply
@@ -1312,6 +1379,71 @@ def sequence_checks(runs: Runs) -> dict[str, bool]:
     checks[
         f"the finished run goes through the grant bootstrap, the IAM apply, the checks, the code stage, the host start and the services in order ({order})"
     ] = all(index >= 0 for index in order) and order == sorted(order)
+    return checks
+
+
+def first_start_checks(folder: Path, text: str) -> dict[str, bool]:
+    """The first start as a person repeats it: the real script and the real host session command, on the AWS stand-in of ``host_session_entry_cases``. One
+    new account stays from the first command to the last: its host, tasks, databases, backup folder and objects (``host_session_new_account_stand_in``)."""
+    checks: dict[str, bool] = {}
+    session = f"{MODULE}.host_session "
+    account = folder / "account"
+
+    def play(label: str, faults: tuple[str, ...] = (), stop_at: str = "") -> tuple[SheetRun, dict[str, Any]]:
+        work = folder / label.replace(" ", "_")
+        (work / "scene").mkdir(parents=True)
+        variables = host_session_entry_cases.entry_variables(work, faults=faults, host_on=False, first_start=True, folder=account)
+        exports = "".join(f"export {name}={shlex.quote(value)}\n" for name, value in (variables | {"PATH": os.environ["PATH"]}).items())
+        command = f"{exports}cd {shlex.quote(str(ROOT))} && exec {shlex.quote(sys.executable)} -m scripts.infrastructure.host_session"
+        written = [
+            (call, f"{command} {call.removeprefix(session)}" if call.startswith(session) else "exit 1" if stop_at and stop_at in call else answer)
+            for call, answer in TRANSCRIPTS[FIRST_START]
+        ]
+        run = scene_run((work / "scene").resolve(), Sheet(CODE, text, ()), first_start("", {}), written)
+        return run, host_session_entry_cases.end_state(work)
+
+    def stopped(dumps: list[int], words: str) -> bool:
+        """The named stop ends in success with the host off and no running task, the dump script ended as written and the stop says so."""
+        finished, state = host_session_entry_cases.entry("stop", host_on=False, first_start=True, folder=account)
+        off = host_session_entry_cases.host_is_off(state) and state.get("running") == []
+        return finished.returncode == 0 and off and state.get("dumps") == dumps and words in finished.stdout
+
+    def refused(run: SheetRun, state: dict[str, Any]) -> bool:
+        """The check found the host on: nothing was staged, nothing was changed and the next command is named."""
+        staged = any("code_archive" in call or call.startswith("aws ") for call in run.lines)
+        return (
+            run.code == 1
+            and not staged
+            and state.get("writes") == []
+            and host_session_entry_cases.host_is_on(state)
+            and b"run bash scripts/host.sh stop and then scripts/infrastructure/owner/code_checkout.sh --first-start again" in run.errors
+        )
+
+    def finished(run: SheetRun, state: dict[str, Any]) -> bool:
+        """The code and the services are in place, the host is on, no reload was tried and the way to the catalog is named."""
+        in_place = all(words in run.output for words in (b"code_verified", b"services_stable", b"catalog_absent", b"host.sh bootstrap --again"))
+        return run.code == 0 and run.errors == b"" and in_place and state.get("reloads") == 0 and host_session_entry_cases.host_is_on(state)
+
+    run, state = play("a stop after the staging", stop_at="cat /tmp/code_")
+    checks["a stop after the staging leaves the host off and starts nothing"] = (
+        run.code == 1
+        and sum(call.startswith("aws s3 cp") for call in run.lines) == 2
+        and state.get("writes") == []
+        and host_session_entry_cases.host_is_off(state)
+    )
+    run, state = play("a stop during the start", faults=("exit_code:host_prepare=1",))
+    checks["the same command then stages the code and requests the host, and a start that fails keeps the host on and fails the command"] = (
+        run.code == 1
+        and state.get("writes", [])[:1] == ["set-desired-capacity"]
+        and host_session_entry_cases.host_is_on(state)
+        and b"host_kept_on" in run.output
+    )
+    checks["the same command on the host that a failed start left on changes nothing and names the stop"] = refused(*play("again on a host that is on"))
+    checks["the named stop turns that host off without a dump, because no database runs"] = stopped([], "final_backup_skipped: ")
+    checks["the same command then finishes the first start and names the way to the catalog"] = finished(*play("again after the stop"))
+    checks["the same command after a finished start changes nothing and names the stop"] = refused(*play("again after the finish"))
+    checks["the stop ends in success although the dump script refuses the catalog database, which has no table"] = stopped([1], "final_backup_failed: ")
+    checks["the same command finishes again after a finished start and a stop"] = finished(*play("again after a finished start and a stop"))
     return checks
 
 
@@ -1538,6 +1670,7 @@ def script_results(folder: Path) -> dict[str, dict[str, bool]]:
     groups, planted = linear_sheets(folder / "sheets")
     return groups | {
         "structure": structure_checks(code) | step_mutant_checks(code),
+        "first_start": first_start_checks(folder / "first_start", code),
         "alert_email": alert_email_checks(),
         "alert_blocks": block_checks | alert_call_checks(block_calls, folder) | alert_email_block_cases.mutant_checks(),
         "mutants": planted | alert_mutant_checks(folder),

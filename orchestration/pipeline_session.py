@@ -23,12 +23,13 @@ from typing import Any
 from scripts.acquisition.s3_store import AwsCli, StorageError
 from scripts.infrastructure import secret_store
 from scripts.process import CompletedProcess, TimeoutExpired, run_command
+from scripts.project_names import DEFAULT_PROJECT, SETTINGS_FILE, for_project, rendered_project
 
 PREFIX = "session:"
 READER = "reader"
 WRITER = "writer"
 CLASS_ROLE = {"lakehouse_read": READER, "lakehouse_write": WRITER}
-ROLE_NAMES = {READER: "healthcare_hai_prediction_lakehouse_reader", WRITER: "healthcare_hai_prediction_lakehouse_writer"}
+ROLE_NAMES = {READER: f"{DEFAULT_PROJECT}_lakehouse_reader", WRITER: f"{DEFAULT_PROJECT}_lakehouse_writer"}
 ROLE_VARIABLES = {READER: "lakehouse_reader_role_name", WRITER: "lakehouse_writer_role_name"}
 SESSION_VARIABLE = "lakehouse_session_max_seconds"
 HISTORY_SETTING = "cli_history"
@@ -38,7 +39,7 @@ MARGIN_SECONDS = 300
 COVER_SECONDS = 120
 REQUEST_SECONDS = 30.0
 VARIABLES = "infra/iam/variables.tf"
-DEPLOYMENT = "infra/deployment.auto.tfvars.json"
+DEPLOYMENT = SETTINGS_FILE
 LOOPBACK = {"127.0.0.1", "localhost"}
 Runner = Callable[..., CompletedProcess[str]]
 
@@ -106,10 +107,11 @@ def terraform_defaults(root: Path) -> dict[str, str]:
 
 
 def deployment_settings(root: Path) -> dict[str, str]:
-    """The project profile, region and account from the rendered Terraform variables."""
+    """The project name, its profile, region and account from the rendered Terraform variables."""
     try:
         values = json.loads((root / DEPLOYMENT).read_text())
-        return {key: str(values[key]) for key in ("aws_profile", "aws_region", "expected_account_id")}
+        found = {key: str(values[key]) for key in ("aws_profile", "aws_region", "expected_account_id")}
+        return {**found, "project_name": rendered_project(root)}
     except (OSError, KeyError, ValueError):
         raise SessionError(f"{DEPLOYMENT} is missing or incomplete; render the configuration first") from None
 
@@ -233,9 +235,9 @@ def read_expiry(text: str) -> int:
     return int((moment if moment.tzinfo else moment.replace(tzinfo=UTC)).timestamp())
 
 
-def assume(client: AwsCli, account: str, role: str, seconds: int, session_name: str, limit: float = REQUEST_SECONDS) -> RoleSession:
-    """Ask STS for the role's session and check that the answer is complete."""
-    name = ROLE_NAMES[role]
+def assume(client: AwsCli, account: str, project: str, role: str, seconds: int, session_name: str, limit: float = REQUEST_SECONDS) -> RoleSession:
+    """Ask STS for the session of the role of ``project`` and check that the answer is complete."""
+    name = for_project(ROLE_NAMES[role], project)
     arguments = ["--role-arn", f"arn:aws:iam::{account}:role/{name}", "--role-session-name", session_name, "--duration-seconds", str(seconds)]
     try:
         answer = client.call("sts", "assume-role", arguments)
@@ -272,7 +274,7 @@ def fetch(
     """
     seconds = duration_seconds(deadline_utc, now())
     client = client_for(settings, endpoint, test_registry, limit)
-    session = assume(client, settings["expected_account_id"], role, seconds, session_name, limit)
+    session = assume(client, settings["expected_account_id"], settings["project_name"], role, seconds, session_name, limit)
     if not session.covers(deadline_utc):
         raise SessionError(f"the {role} role session ends before the job's deadline")
     return session

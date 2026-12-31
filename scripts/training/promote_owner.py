@@ -8,16 +8,18 @@ Resolve reads the production alias through the MLflow REST API with the Python s
 
 Reach MLflow from the owner's machine through the project Session Manager document of the MLflow web page, the only forward of port 5100 that the project
 profile may start. The host must be running (host_session start). The server allows the Host header localhost:5100. Keep the forward open in a second
-terminal while resolve runs. It finds the instance ID of the host, which the Auto Scaling group of the project lists, and forwards port 5100 (the commands are
-for the dev environment):
+terminal while resolve runs. The commands take the region and the names from .env, find the instance ID of the host, which the Auto Scaling group of the
+project lists, and forward port 5100:
 
-INSTANCE=$(aws autoscaling describe-auto-scaling-groups --profile "$AWS_PROFILE" --region us-west-2 \
-  --auto-scaling-group-names healthcare_hai_prediction_host_dev --query 'AutoScalingGroups[0].Instances[0].InstanceId' --output text)
-aws ssm start-session --profile "$AWS_PROFILE" --region us-west-2 --target "$INSTANCE" \
-  --document-name healthcare_hai_prediction_mlflow_forward_dev --parameters localPortNumber=5100
+SETTING=".venv/bin/python -m scripts.infrastructure.project_setting"
+AWS_REGION=$(eval "$SETTING aws_region") PROJECT=$(eval "$SETTING project_name") STAGE=$(eval "$SETTING environment")
+INSTANCE=$(aws autoscaling describe-auto-scaling-groups --profile "$AWS_PROFILE" --region "$AWS_REGION" \
+  --auto-scaling-group-names "${PROJECT}_host_${STAGE}" --query 'AutoScalingGroups[0].Instances[0].InstanceId' --output text)
+aws ssm start-session --profile "$AWS_PROFILE" --region "$AWS_REGION" --target "$INSTANCE" \
+  --document-name "${PROJECT}_mlflow_forward_${STAGE}" --parameters localPortNumber=5100
 
 Then set MLFLOW_TRACKING_URI=http://localhost:5100, MLFLOW_TRACKING_USERNAME=admin and MLFLOW_TRACKING_PASSWORD in the shell of the owner command. The password
-is the value of the SecureString parameter /healthcare_hai_prediction/mlflow_admin_password. The project profile in AWS_PROFILE may read it
+is the value of the SecureString parameter mlflow_admin_password in the folder of the project (/<project>/). The project profile in AWS_PROFILE may read it
 (ssm:GetParameter in the project SSM policy), so read it with that profile into the variable and never print it or write it to a file. Show reads only the
 data bucket and needs none of this. If the forward drops, open it again and run resolve again.
 

@@ -44,6 +44,7 @@ from scripts.infrastructure.policy_script_defects import passed as script_defect
 from scripts.infrastructure.policy_workspace import temporary_workspace
 from scripts.infrastructure.terraform_eval import TerraformError, console_json, console_values, copy_stack, initialize, initialized_iam_stack, variable_values
 from scripts.process import run_command
+from scripts.project_names import DEFAULT_PROJECT, for_project
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -51,23 +52,25 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 @functools.cache
 def evaluated_names(values: tuple[tuple[str, str], ...]) -> dict[str, Any]:
     """The boundary names that Terraform evaluates for these values in an initialized copy of the IAM stack, once for each set of values."""
-    return dict(boundary_names(dict(values), initialized_iam_stack(), overrides=project_folder_names(dict(values)["PROJECT_NAME"])))
+    return dict(boundary_names(dict(values), initialized_iam_stack()))
 
 
-def project_folder_names(project: str) -> dict[str, str]:
-    """The two password names that the validations tie to the project folder, for ``project``."""
-    return {
-        "drift_mlflow_admin_password_name": f"/{project}/mlflow_admin_password",
-        "openmetadata_admin_password_name": f"/{project}/openmetadata_admin_password",
-    }
+def moved(value: Any, project: str) -> Any:
+    """An evaluated value with each name of the committed project moved to ``project``, the keys and items of a map or a list included."""
+    if isinstance(value, dict):
+        return {for_project(key, project): moved(item, project) for key, item in value.items()}
+    if isinstance(value, list):
+        return [moved(item, project) for item in value]
+    return for_project(value, project) if isinstance(value, str) else value
 
 
 @functools.cache
-def stack_values(stack: Path) -> dict[str, Any]:
+def stack_values(stack: Path, project: str = policy_cases.P) -> dict[str, Any]:
     """What the E2E takes from the Terraform configuration, evaluated by Terraform in an initialized copy of the IAM stack folder ``stack``.
 
     These are the lakehouse role prefixes, the bronze namespaces, the keys of the delivery roles, the supported environments and the value of every
-    input variable. No script reads Terraform source: a name that is written with an escape, a comment or an expression is the value that Terraform evaluates.
+    input variable, with the names of ``project`` as the settings give them. No script reads Terraform source: a name that is written with an escape, a comment
+    or an expression is the value that Terraform evaluates.
     """
     found = console_values(
         stack,
@@ -82,7 +85,7 @@ def stack_values(stack: Path) -> dict[str, Any]:
         },
         role_boundary_checks.STACK_VARIABLES,
     )
-    return {**found, "variables": variable_values(stack, role_boundary_checks.STACK_VARIABLES)}
+    return dict(moved({**found, "variables": variable_values(stack, role_boundary_checks.STACK_VARIABLES)}, project))
 
 
 # The inputs that name a parameter or a secret outside the managed names. The project user's policies do not grant the drift MLflow admin password or the
@@ -99,25 +102,22 @@ SINGLE_NAME_VARIABLES = (
 )
 
 
-def project_names(stack: Path | None = None) -> dict[str, Any]:
+def project_names(stack: Path | None = None, project: str = policy_cases.P) -> dict[str, Any]:
     """The names that the project user's policy templates take, by placeholder, from the input variables as Terraform evaluates them in ``stack``.
 
     ``SHARED_SECRET_NAME`` is the five shared secrets (four API keys and the Docker read token), ``READ_PARAMETER_NAME`` and
     ``MANAGED_PARAMETER_NAME`` the project parameters that the user may read and put, and each other placeholder is one input variable in upper case. A name
     input that this list and ``NOT_THE_PROJECT_USERS`` do not place is a managed name, so ``check_names`` compares it with the approved list.
     """
-    variables = stack_values(stack or initialized_iam_stack())["variables"]
+    variables, folder = stack_values(stack or initialized_iam_stack(), project)["variables"], f"/{project}/"
     strings = {name: value for name, value in variables.items() if isinstance(value, str)}
     named = {
-        name: value
-        for name, value in strings.items()
-        if name in SINGLE_NAME_VARIABLES or (value.startswith(secret_store.PREFIX) and name not in NOT_THE_PROJECT_USERS)
+        name: value for name, value in strings.items() if name in SINGLE_NAME_VARIABLES or (value.startswith(folder) and name not in NOT_THE_PROJECT_USERS)
     }
     managed = sorted(
         value
         for name, value in named.items()
-        if value.startswith(secret_store.PREFIX)
-        and name not in (*secret_store.READ_ONLY_VARIABLES, *secret_store.AWS_POLARIS_VARIABLES, *SINGLE_NAME_VARIABLES)
+        if value.startswith(folder) and name not in (*secret_store.READ_ONLY_VARIABLES, *secret_store.AWS_POLARIS_VARIABLES, *SINGLE_NAME_VARIABLES)
     )
     return {
         "SHARED_SECRET_NAME": sorted(strings[name] for name in secret_store.SHARED_VARIABLES),
@@ -126,7 +126,7 @@ def project_names(stack: Path | None = None) -> dict[str, Any]:
         "MANAGED_PARAMETER_NAME": managed,
         **{name.upper(): value for name, value in named.items()},
         # The folder that the one parameter grant covers (the project folder of every managed name) and the names with explicit denies.
-        "PARAMETER_FOLDER_NAME": secret_store.PREFIX.removesuffix("/"),
+        "PARAMETER_FOLDER_NAME": folder.removesuffix("/"),
         "PSEUDONYM_KEY_PREFIX": strings[secret_store.PSEUDONYM_PREFIX_VARIABLE],
         "OPENMETADATA_BOT_LINEAGE_TOKEN_NAME": variables[secret_store.BOT_TOKEN_VARIABLE]["lineage"],
         "OPENMETADATA_BOT_INGESTION_TOKEN_NAME": variables[secret_store.BOT_TOKEN_VARIABLE]["ingestion"],
@@ -136,7 +136,7 @@ def project_names(stack: Path | None = None) -> dict[str, Any]:
 def render_template(text: str, values: dict[str, str], names: dict[str, Any] | None = None, *, check_size: bool = True) -> dict[str, Any]:
     """``render_policy.render_template`` with the names that Terraform evaluates: the boundary names for a boundary template, else the project names."""
     if names is None:
-        names = evaluated_names(tuple(sorted(values.items()))) if "${BOUNDARY_" in text else project_names()
+        names = evaluated_names(tuple(sorted(values.items()))) if "${BOUNDARY_" in text else project_names(project=values["PROJECT_NAME"])
     return render_with_names(text, values, names, check_size=check_size)
 
 
@@ -157,6 +157,7 @@ DELIVERY_BOUNDARY_FILE = "healthcare_hai_prediction_delivery_boundary_policy.jso
 DEPLOY_BOUNDARY_FILE = "healthcare_hai_prediction_deploy_boundary_policy.json"
 CODE_STAGING_BOUNDARY_FILE = "healthcare_hai_prediction_code_staging_boundary_policy.json"
 ECS_POLICY_FILE = "healthcare_hai_prediction_ecs_policy.json"
+SSM_POLICY_FILE = "healthcare_hai_prediction_ssm_policy.json"
 S3_POLICY = "healthcare_hai_prediction_s3_policy"
 BRONZE_TABLES = REPO_ROOT / "config" / "lakehouse" / "bronze_tables.json"
 PERSON_POLICIES = REPO_ROOT / "config" / "lakehouse" / "person_policies.json"
@@ -748,8 +749,8 @@ def check_names(documents: dict[str, dict[str, Any]], names: dict[str, Any] | No
 
     The parameter read set is the 17 project parameters and the write set the 16 managed ones, the same lists as ``read_parameter_names`` and
     ``managed_parameter_names`` in ``infra/iam/main.tf`` (its tests pin those). The sts policy grants the two lakehouse roles and the task execution
-    policy injects eleven of the managed parameters, each from its own variable, checked here with ``PROJECT_NAME`` set to a value that no variable
-    default contains. The approved lists are written out in ``policy_cases``, not read from a file.
+    policy injects eleven of the managed parameters, each from its own variable, checked here with a ``PROJECT_NAME`` that no variable default
+    contains. The approved lists are written out in ``policy_cases``, not read from a file.
     """
     names = names or project_names()
     documents = with_task_execution(documents, names)
@@ -838,7 +839,7 @@ def check_name_source(directory: Path = POLICY_DIRECTORY, owner_directory: Path 
 def check_roles(directory: Path = ROLE_DIRECTORY, policies: Path = POLICY_DIRECTORY, names: dict[str, Any] | None = None) -> list[str]:
     """The sts policy grants the two roles that the role-name variables create; the roles hold no S3 action the s3 policy lacks.
 
-    The sts policy is rendered with ``PROJECT_NAME`` set to a value that the role-name defaults do not contain, so a role name built from it fails.
+    The names are those of the project of the cases, which no committed default holds, so a template that writes a committed name fails.
     """
     names = names or project_names()
     real = load_policies(policies, policy_cases.VALUES, names=names)
@@ -879,9 +880,7 @@ def name_defects(documents: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
 
     record(
         "the project folder of the parameter grant drifts from the folder of the managed names",
-        check_names(
-            drift(documents, "ssm", policy_cases.PROJECT_FOLDER_STATEMENT, "parameter/healthcare_hai_prediction/", "parameter/healthcare_hai_predictions/")
-        ),
+        check_names(drift(documents, "ssm", policy_cases.PROJECT_FOLDER_STATEMENT, f"parameter/{policy_cases.P}/", f"parameter/{policy_cases.P}s/")),
     )
     record(
         "the pseudonym key prefix is missing from the protected names",
@@ -1073,7 +1072,7 @@ def name_defects(documents: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
         drifted = copied("literal_drift")
         template = drifted / "healthcare_hai_prediction_ssm_policy.json"
         template.write_text(
-            template.read_text(encoding="utf-8").replace(placeholder, listed.replace(policy_cases.PARAMETER_FOLDER, "healthcare_hai_predictions")),
+            template.read_text(encoding="utf-8").replace(placeholder, listed.replace(policy_cases.PARAMETER_FOLDER, f"{policy_cases.P}s")),
             encoding="utf-8",
         )
         record(
@@ -1091,7 +1090,7 @@ def name_defects(documents: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
         document["Statement"].append(statement)
         template.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
         record("a statement outside the named parameters names one more parameter", check_name_source(extra))
-        names_now = project_names()
+        names_now = project_names(project=DEFAULT_PROJECT)
         real_values = {**policy_cases.VALUES, "PROJECT_NAME": "healthcare_hai_prediction"}
 
         def real_sts(directory: Path) -> set[str]:
@@ -1104,25 +1103,19 @@ def name_defects(documents: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
         hard = copied("sts_project_name")
         template = hard / "healthcare_hai_prediction_sts_policy.json"
         template.write_text(plant(template.read_text(encoding="utf-8"), "${LAKEHOUSE_WRITER_ROLE_NAME}", "${PROJECT_NAME}_lakehouse_writer"), encoding="utf-8")
-        record("an sts role name is built from PROJECT_NAME, right for the real project name only", check_roles(policies=hard))
+        record("an sts role name is built from PROJECT_NAME, right for the default role names only", check_name_source(hard))
         results[-1]["identical_with_the_real_project_name"] = not difference("sts", real_sts(hard), expected_grants(names_now)[STS])
-        results[-1]["caught_by_the_name_source_check"] = bool(check_name_source(hard))
         owner = root / "owner_policies"
         shutil.copytree(OWNER_DIRECTORY, owner)
         template = owner / "task_execution.json"
         original_owner = template.read_text(encoding="utf-8")
         template.write_text(plant(original_owner, "parameter${POSTGRES_PASSWORD_NAME}", "parameter/${PROJECT_NAME}/postgres_password"), encoding="utf-8")
-        built = render_task_execution(owner)
-        record(
-            "a task execution parameter is built from PROJECT_NAME, right for the real project name only",
-            check_names({**documents, TASK_EXECUTION: built}),
-        )
+        record("a task execution parameter is built from PROJECT_NAME, right for the default parameter names only", check_name_source(owner_directory=owner))
         real_owner = render_task_execution(owner, names_now, real_values)
         results[-1]["identical_with_the_real_project_name"] = not difference(
             "exec", statement_resources({TASK_EXECUTION: real_owner}, INJECT), expected_grants(names_now)[INJECT]
         )
-        results[-1]["caught_by_the_name_source_check"] = bool(check_name_source(owner_directory=owner))
-        template.write_text(plant(original_owner, "parameter${REDIS_PASSWORD_NAME}", "parameter/healthcare_hai_prediction/redis_password"), encoding="utf-8")
+        template.write_text(plant(original_owner, "parameter${REDIS_PASSWORD_NAME}", f"parameter/{policy_cases.P}/redis_password"), encoding="utf-8")
         record("a task execution parameter is written out in the template (right today)", check_name_source(owner_directory=owner))
         template.write_text(plant(original_owner, "parameter${REDIS_PASSWORD_NAME}", "parameter/healthcare_hai_prediction/redis_passwd"), encoding="utf-8")
         built = render_task_execution(owner)
@@ -1171,6 +1164,19 @@ def name_defects(documents: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
         (padded_ecs / ECS_POLICY_FILE).write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
         record("the project ECS policy fits the old fixture but is over the limit at the longest names the variables accept", check_ecs_policy_size(padded_ecs))
         results[-1]["missed_by_the_longest_fixture"] = not check_sizes(policy_directory=padded_ecs, values=LONGEST_VALUES)
+        # A project user policy that is over the limit only when its names follow the longest project name, not the name of the stand-in project.
+        padded_user = root / "padded_user_policy"
+        padded_user.mkdir()
+        document = json.loads((POLICY_DIRECTORY / SSM_POLICY_FILE).read_text(encoding="utf-8"))
+        document["Statement"].append({"Sid": "Padding", "Effect": "Deny", "Action": "sns:Publish", "Resource": ""})
+        bound = name_bounds()
+        short, longest = (
+            non_whitespace_length(render_with_names(json.dumps(document), bound, names, check_size=False))
+            for names in (project_names(), project_names(project=bound["PROJECT_NAME"]))
+        )
+        document["Statement"][-1]["Resource"] = "x" * (MAX_POLICY_CHARACTERS - (short + longest) // 2)
+        (padded_user / SSM_POLICY_FILE).write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+        record("a project user policy is over the limit only with names that follow the longest project name", check_sizes(padded_user, padded_user))
         oidc = planted_stack(
             "delivery_apply",
             "github_oidc.tf",
@@ -1490,7 +1496,7 @@ def ssm_baseline_documents(documents: dict[str, dict[str, Any]], baseline: Mappi
 def parameter_paths(value: Any) -> set[str]:
     """Every parameter path under the project folder in an input value: a string, or the strings of a list or of a map's keys and values at any depth."""
     if isinstance(value, str):
-        return {value} if value.startswith(secret_store.PREFIX) else set()
+        return {value} if value.startswith(f"/{policy_cases.P}/") else set()
     if isinstance(value, dict):
         return {path for key, item in value.items() for path in parameter_paths(key) | parameter_paths(item)}
     if isinstance(value, list):
@@ -1771,7 +1777,7 @@ def precondition_sizes() -> dict[str, dict[str, int]]:
     sizes = {}
     for environment in supported_environments():
         values = name_bounds(environment=environment)
-        inputs = stack_inputs(values, overrides=project_folder_names(values["PROJECT_NAME"]))
+        inputs = stack_inputs(values)
         sizes[environment] = console_json(initialized_iam_stack(), "local.project_boundary_size", inputs)
     return sizes
 
@@ -2045,7 +2051,6 @@ def run_suite(output: Path, script_defects: str = "all", script_workers: int = 1
     names_ok = all(item["caught"] for item in name_checks) and all(
         item.get("right_values_pass_the_names_check", True)
         and item.get("identical_with_the_real_project_name", True)
-        and item.get("caught_by_the_name_source_check", True)
         and item.get("missed_by_the_longest_fixture", True)
         for item in name_checks
     )

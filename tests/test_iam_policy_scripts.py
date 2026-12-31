@@ -24,10 +24,11 @@ import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError, ParamValidationError
 
 from infra.iam.scripts import manage_policies, render_policy
-from scripts.infrastructure import policy_cases, role_boundary_checks, secret_store, state_migration, terraform_eval
+from scripts.infrastructure import policy_cases, role_boundary_checks, secret_store, stack_settings, state_migration, terraform_eval
 from scripts.infrastructure.policy_evaluator import Request, as_list, decide, decide_bounded, merged_context
 from scripts.infrastructure.render_project_config import ConfigurationError, load_configuration
 from scripts.process import run_command
+from scripts.project_names import DEFAULT_PROJECT, MAX_LENGTH, for_project
 from tests.support import check
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -375,7 +376,8 @@ def arguments(
     )
 
 
-CONFIRMED = {manage_policies.CONFIRMATION_VARIABLE: manage_policies.CONFIRMATION}
+CONFIRMATION = manage_policies.confirm_word("example_project")
+CONFIRMED = {manage_policies.CONFIRMATION_VARIABLE: CONFIRMATION}
 # A well-formed digest that no plan prints: runs that must stop before the digest is compared use it.
 UNMATCHED_DIGEST = "0" * 64
 DIGEST_LINE = re.compile(r"^Plan digest: ([0-9a-f]{64})$", re.MULTILINE)
@@ -406,7 +408,7 @@ def test_renderer_fills_every_placeholder_and_keeps_policy_variables() -> None:
     check("${" not in text.replace("${aws:username}", "").replace("${aws:userid}", ""), "an unresolved placeholder remains")
     check("${aws:username}" in text and "${aws:userid}" in text, "a session policy variable was replaced")
     check(
-        "arn:aws:s3:::example-data/lakehouse/*" in text and "role/healthcare_hai_prediction_lakehouse_reader" in text and f"{PROJECT}_lakehouse" not in text,
+        "arn:aws:s3:::example-data/lakehouse/*" in text and f"role/{PROJECT}_lakehouse_reader" in text and "healthcare" not in text,
         "the bucket or the project name was not substituted",
     )
     check(len(documents) == POLICY_COUNT, f"the renderer must produce the {POLICY_COUNT} approved policies")
@@ -427,7 +429,7 @@ def test_the_five_shared_secret_names_have_one_length_limit_that_every_policy_an
         block = text[text.index(f'variable "{name}" {{') :]
         block = block[: block.index("\n}\n")]
         check("length(var." + name + ") <= local.shared_secret_name_max" in block, f"{name} is capped by the one limit")
-    bounds = {"AWS_REGION": "r" * 14, "AWS_ACCOUNT_ID": "9" * 12, "PROJECT_NAME": "p" * 37, "ENVIRONMENT": "prod", "DATA_BUCKET_NAME": "b" * 63}
+    bounds = {"AWS_REGION": "r" * 14, "AWS_ACCOUNT_ID": "9" * 12, "PROJECT_NAME": "p" * MAX_LENGTH, "ENVIRONMENT": "prod", "DATA_BUCKET_NAME": "b" * 63}
     key = {"DATA_KEY_ARN": f"arn:aws:kms:{bounds['AWS_REGION']}:{bounds['AWS_ACCOUNT_ID']}:key/{DATA_KEY_ID}"}
     overrides = {name: chr(97 + index) * limit for index, name in enumerate(secret_store.SHARED_VARIABLES)}
     for template in ("policies/healthcare_hai_prediction_secretsmanager_policy.json", "boundary/healthcare_hai_prediction_delivery_boundary_policy.json"):
@@ -469,11 +471,32 @@ def test_the_env_secret_names_replace_the_variable_defaults_in_every_grant() -> 
     )
 
 
+@pytest.mark.parametrize("variable", ["bls_secret_name", "dhi_token_secret_name"])
+@pytest.mark.parametrize("name", ["", "/pseudonym_key_", "/openmetadata_bot_lineage", "/mlflow_admin_password", "/aws_polaris_reader_client_id", "/extra"])
+def test_a_shared_secret_name_under_the_committed_folder_changes_only_the_grants_of_that_secret(variable: str, name: str) -> None:
+    values = {"AWS_REGION": "eu-west-1", "AWS_ACCOUNT_ID": ACCOUNT, "PROJECT_NAME": PROJECT, "ENVIRONMENT": "dev", "DATA_BUCKET_NAME": "example-data"}
+    written = f"/{DEFAULT_PROJECT}{name}"
+    plain = render_policy.load_documents({**values, "DATA_KEY_ARN": SERVICE_KEY})
+    documents = render_policy.load_documents({**values, "DATA_KEY_ARN": SERVICE_KEY}, overrides={variable: written})
+    changed = [service for service in plain if documents[service] != plain[service]]
+    check(changed == ["secretsmanager"], f"the shared name {written} changed the policies {changed}")
+    check(
+        f"arn:aws:secretsmanager:eu-west-1:{ACCOUNT}:secret:{written}-??????" in statement_resources(documents, "secretsmanager", "ReadSharedApiKeys"),
+        "the grant keeps the shared name as .env writes it",
+    )
+    default, declared = render_policy.terraform_names(project=PROJECT), render_policy.terraform_names(overrides={variable: written}, project=PROJECT)
+    moved = {placeholder for placeholder in {*default, *declared} if default.get(placeholder) != declared.get(placeholder)}
+    shared = {"SHARED_SECRET_NAME", "DHI_TOKEN_SECRET_NAME" if variable.startswith("dhi") else "API_KEY_SECRET_NAME"}
+    check(moved == shared, f"the shared name {written} changed the placeholders {sorted(moved)}")
+    kept = {placeholder: written in ([found] if isinstance(found := declared[placeholder], str) else found) for placeholder in shared}
+    check(all(kept.values()), f"the placeholders keep the shared name as .env writes it: {kept}")
+
+
 def test_the_names_come_from_the_terraform_variable_defaults_and_nowhere_else() -> None:
     values = {"AWS_REGION": "eu-west-1", "AWS_ACCOUNT_ID": ACCOUNT, "PROJECT_NAME": PROJECT, "ENVIRONMENT": "dev", "DATA_BUCKET_NAME": "example-data"}
     prefix = f"arn:aws:ssm:eu-west-1:{ACCOUNT}:parameter"
     documents = render_policy.load_documents({**values, "DATA_KEY_ARN": SERVICE_KEY})
-    declared = render_policy.terraform_names()
+    declared = render_policy.terraform_names(project=PROJECT)
     check(
         statement_resources(documents, "ssm", "ManageProjectParameters") == [f"{prefix}{declared['PARAMETER_FOLDER_NAME']}/*"],
         "the one parameter grant must be the project folder of the managed variable defaults",
@@ -513,14 +536,14 @@ def test_the_names_come_from_the_terraform_variable_defaults_and_nowhere_else() 
         all(name.startswith(f"{declared['PARAMETER_FOLDER_NAME']}/") for name in declared["READ_PARAMETER_NAME"]),
         "every parameter that was read is under the folder of the one grant",
     )
-    check(declared["MANAGED_PARAMETER_NAME"] == sorted(secret_store.MANAGED), "the written parameters are exactly the managed names")
+    managed = [for_project(name, PROJECT) for name in secret_store.MANAGED]
+    check(declared["MANAGED_PARAMETER_NAME"] == sorted(managed), "the written parameters are exactly the managed names")
     check(
-        declared["READ_PARAMETER_NAME"] == sorted([secret_store.AIRFLOW_ADMIN, *secret_store.MANAGED]),
+        declared["READ_PARAMETER_NAME"] == sorted([f"/{PROJECT}/airflow_admin", *managed]),
         "the read parameters are exactly the managed names and the Airflow administrator password",
     )
     check(
-        "/healthcare_hai_prediction/airflow_admin" in declared["READ_PARAMETER_NAME"]
-        and "/healthcare_hai_prediction/airflow_admin" not in declared["MANAGED_PARAMETER_NAME"],
+        f"/{PROJECT}/airflow_admin" in declared["READ_PARAMETER_NAME"] and f"/{PROJECT}/airflow_admin" not in declared["MANAGED_PARAMETER_NAME"],
         "the Airflow administrator password is outside the managed list: its setup command creates it once",
     )
     check(
@@ -529,7 +552,10 @@ def test_the_names_come_from_the_terraform_variable_defaults_and_nowhere_else() 
     )
     check(declared.get("DHI_TOKEN_SECRET_NAME") == "dhi_token", "the delivery boundary names the Docker read token on its own")
     roles = [f"arn:aws:iam::{ACCOUNT}:role/{declared[key]}" for key in ("LAKEHOUSE_READER_ROLE_NAME", "LAKEHOUSE_WRITER_ROLE_NAME")]
-    check(statement_resources(documents, "sts", "AssumeLakehouseRolesOnly") == roles, "the sts roles must be the role-name variable defaults, not PROJECT_NAME")
+    check(
+        statement_resources(documents, "sts", "AssumeLakehouseRolesOnly") == roles,
+        "the sts roles must be the role-name variable defaults, moved to the project",
+    )
     owner = render_policy.render_template((REPO_ROOT / "infra/iam/owner_policies/task_execution.json").read_text(encoding="utf-8"), values)
     monitoring = render_policy.render_template((REPO_ROOT / "infra/iam/owner_policies/task_execution_monitoring.json").read_text(encoding="utf-8"), values)
     injected_names = [item for item in owner["Statement"] if item["Sid"] == "InjectNamedParameters"][0]["Resource"]
@@ -543,13 +569,16 @@ def test_the_names_come_from_the_terraform_variable_defaults_and_nowhere_else() 
         secret_store.AIRFLOW_API_SECRET_KEY,
         secret_store.REDIS_PASSWORD,
     )
-    check(sorted(injected_names) == sorted(prefix + name for name in base), "the base task execution policy names exactly these and no Grafana parameter")
+    check(
+        sorted(injected_names) == sorted(prefix + for_project(name, PROJECT) for name in base),
+        "the base task execution policy names exactly these and no Grafana parameter",
+    )
     injected_names = [*injected_names, *(item for statement in monitoring["Statement"] for item in statement["Resource"])]
     monitored = (secret_store.GRAFANA_ADMIN_PASSWORD, secret_store.REDIS_EXPORTER_PASSWORD, secret_store.POSTGRES_EXPORTER_PASSWORD)
     check(
-        sorted(injected_names) == sorted(prefix + name for name in (*base, *monitored))
+        sorted(injected_names) == sorted(prefix + for_project(name, PROJECT) for name in (*base, *monitored))
         and all(item.removeprefix(prefix) in declared["MANAGED_PARAMETER_NAME"] for item in injected_names),
-        "the task execution parameters must be managed parameters named by their variables, not PROJECT_NAME",
+        "the task execution parameters must be managed parameters named by their variables, moved to the project",
     )
     injected = {
         **declared,
@@ -588,7 +617,7 @@ def test_the_names_come_from_the_terraform_variable_defaults_and_nowhere_else() 
 )
 def test_renderer_refuses_unresolved_unknown_malformed_and_oversized_templates(text: str, message: str) -> None:
     with pytest.raises(render_policy.PolicyRenderError) as error:
-        render_policy.render_template(text, {"AWS_ACCOUNT_ID": ACCOUNT})
+        render_policy.render_template(text, {"AWS_ACCOUNT_ID": ACCOUNT, "PROJECT_NAME": PROJECT})
     check(message in str(error.value), f"the refusal must cite its cause: {error.value}")
 
 
@@ -823,10 +852,10 @@ def test_the_other_grants_of_the_project_user_are_reported(env_file: Path, capsy
 
 
 def test_apply_refuses_without_the_confirmation_word_before_any_aws_call(env_file: Path) -> None:
-    for environment in ({}, {manage_policies.CONFIRMATION_VARIABLE: "yes"}, {manage_policies.CONFIRMATION_VARIABLE: manage_policies.CONFIRMATION + " "}):
+    for environment in ({}, {manage_policies.CONFIRMATION_VARIABLE: "yes"}, {manage_policies.CONFIRMATION_VARIABLE: CONFIRMATION + " "}):
         with pytest.raises(ConfigurationError) as error:
             manage_policies.run(arguments(env_file, "apply", digest=UNMATCHED_DIGEST), environment, forbidden_session)
-        check(manage_policies.CONFIRMATION in str(error.value), "the refusal must name the confirmation word")
+        check(CONFIRMATION in str(error.value), "the refusal must name the confirmation word")
 
 
 def test_the_administrator_profile_is_required_and_is_not_the_project_profile(env_file: Path) -> None:
@@ -1274,7 +1303,7 @@ def run_cli(module: str, env_file: Path, *extra: str, checkout: Path = REPO_ROOT
 
 def test_the_command_line_refuses_an_apply_without_the_word_and_renders_offline(env_file: Path, tmp_path: Path, iam_stack: Path) -> None:
     refused = run_cli("infra.iam.scripts.manage_policies", env_file, "apply", "--admin-profile", "example_administrator", "--digest", "0" * 64)
-    check(refused.returncode == 2 and manage_policies.CONFIRMATION in refused.stderr, f"apply must refuse: {refused.stderr}")
+    check(refused.returncode == 2 and CONFIRMATION in refused.stderr, f"apply must refuse: {refused.stderr}")
     check("Credentials" not in refused.stderr and "botocore" not in refused.stderr, "the refusal must come before any AWS client")
     undigested = run_cli("infra.iam.scripts.manage_policies", env_file, "apply", "--admin-profile", "example_administrator")
     check(undigested.returncode == 2 and "--digest" in undigested.stderr, f"the command line must require the digest for apply: {undigested.stderr}")
@@ -1310,7 +1339,7 @@ def test_the_command_line_refuses_an_apply_without_the_word_and_renders_offline(
         str(tmp_path / "boundaries"),
     )
     names = sorted(path.name for path in (tmp_path / "boundaries").glob("*.json"))
-    expected = sorted(path.name for path in (REPO_ROOT / "infra/iam/boundary").glob("*_policy.json"))
+    expected = sorted(for_project(path.name, PROJECT) for path in (REPO_ROOT / "infra/iam/boundary").glob("*_policy.json"))
     check(boundaries.returncode == 0 and names == expected and len(names) == 8, f"the boundary render must write every boundary: {boundaries.stderr} {names}")
     carrying = [path.name for path in (tmp_path / "boundaries").glob("*.json") if "UseTheDataKeyThroughS3" in path.read_text(encoding="utf-8")]
     check(
@@ -1367,7 +1396,7 @@ def test_the_boundary_command_line_names_the_configured_secrets_of_the_three_pub
         str(tmp_path / "out"),
     )
     check(result.returncode == 0, f"the boundary command line must render with custom names: {result.stderr}")
-    document = json.loads((tmp_path / "out" / "healthcare_hai_prediction_ingest_boundary_policy.json").read_text(encoding="utf-8"))
+    document = json.loads((tmp_path / "out" / f"{PROJECT}_ingest_boundary_policy.json").read_text(encoding="utf-8"))
     named = {
         resource.split(":secret:", 1)[1]
         for statement in document["Statement"]
@@ -2656,7 +2685,7 @@ def scoped_refusal(env_file: Path, iam: FakeIam, action: str, policies: list[str
 
 def mlflow_reader(iam: FakeIam) -> tuple[dict[str, Any], Request]:
     """A statement that reads the registry reader password, the one name of the ssm policy that the folder grant carries, and a request that it allows."""
-    resource = f"arn:aws:ssm:eu-west-1:{ACCOUNT}:parameter/healthcare_hai_prediction/mlflow_metadata_reader_password"
+    resource = f"arn:aws:ssm:eu-west-1:{ACCOUNT}:parameter/{PROJECT}/mlflow_metadata_reader_password"
     reader = {"Sid": MLFLOW_READ, "Effect": "Allow", "Action": ["ssm:GetParameter"], "Resource": [resource]}
     return reader, Request("ssm:GetParameter", resource, {})
 
@@ -3585,15 +3614,10 @@ def test_a_retirement_deletes_the_versions_of_equal_creation_time_in_number_orde
     check(deleted == ["v8", "v9", "v10", "v11", "v12"], f"the versions must be deleted in number order: {iam.writes()}")
 
 
-WRAPPER_PROJECT = "healthcare_hai_prediction"
-
-
 def wrapper_world(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[Path, FakeIam]:
-    """A converged IAM of the project whose policy names the alert-email wrapper reviews, and a working folder with its .env, entered."""
-    monkeypatch.setattr(sys.modules[__name__], "PROJECT", WRAPPER_PROJECT)
-    monkeypatch.setattr(sys.modules[__name__], "USER", f"{WRAPPER_PROJECT}_dev")
+    """A converged IAM of the project and a working folder with its .env, entered."""
     env = tmp_path / ".env"
-    env.write_text("".join(f"{key}={value}\n" for key, value in (ENV | {"PROJECT_NAME": WRAPPER_PROJECT, "AWS_PROFILE": USER}).items()), encoding="utf-8")
+    env.write_text("".join(f"{key}={value}\n" for key, value in ENV.items()), encoding="utf-8")
     (tmp_path / "infra/alerts").mkdir(parents=True)
     monkeypatch.chdir(tmp_path)
     return env, applied_iam(env)
@@ -3669,10 +3693,8 @@ def test_the_alert_email_wrapper_saves_and_applies_every_contained_sns_plan(
     check({line.split()[0] for line in planned_lines(env, iam, capsys)} == {"KEEP"}, "the apply must leave nothing to change")
 
 
-PROJECT_FOLDER_NAMES = (
-    'variable "drift_mlflow_admin_password_name" {\n  default = "/example_project/mlflow_admin_password"\n}\n'
-    'variable "openmetadata_admin_password_name" {\n  default = "/example_project/openmetadata_admin_password"\n}\n'
-)
+FOLDER_NAMES = {"drift_mlflow_admin_password_name": "mlflow_admin_password", "openmetadata_admin_password_name": "openmetadata_admin_password"}
+PROJECT_FOLDER_NAMES = "".join(f'variable "{name}" {{\n  default = "/{PROJECT}/{leaf}"\n}}\n' for name, leaf in FOLDER_NAMES.items())
 
 
 @pytest.fixture(scope="session")
@@ -3709,12 +3731,12 @@ BOUNDARY_VALUES = {
 }
 
 
-def boundary_resources(names: dict[str, Any] | None = None) -> dict[str, dict[str, list[str]]]:
+def boundary_resources(names: dict[str, Any] | None = None, values: dict[str, str] = BOUNDARY_VALUES) -> dict[str, dict[str, list[str]]]:
     """The resources of every named Allow statement of each family boundary, as the administrator renders it."""
     rendered = {}
     for family in ("role", "host", "launch", "catalog", "ingest"):
         text = (REPO_ROOT / f"infra/iam/boundary/healthcare_hai_prediction_{family}_boundary_policy.json").read_text(encoding="utf-8")
-        document = render_policy.render_template(text, BOUNDARY_VALUES, names)
+        document = render_policy.render_template(text, values, names)
         listed = {item["Sid"]: item["Resource"] for item in document["Statement"] if "Resource" in item}
         rendered[family] = {sid: sorted([found] if isinstance(found, str) else found) for sid, found in listed.items()}
     return rendered
@@ -3735,7 +3757,9 @@ def test_the_rendered_boundaries_name_what_the_plan_test_names(tmp_path: Path, i
         }
     )
     (tmp_path / "preparation.json").write_text(json.dumps(preparation), encoding="utf-8")
-    rendered = boundary_resources(render_policy.boundary_names(BOUNDARY_VALUES, iam_stack, tmp_path / "preparation.json"))
+    # The plan test gives no parameter name but the one that a validation ties to the project folder, so its other names are the variable defaults.
+    names = {**stack_settings.parameter_defaults(render_policy.IAM_DIRECTORY), **{name: f"/{PROJECT}/{leaf}" for name, leaf in FOLDER_NAMES.items()}}
+    rendered = boundary_resources(render_policy.boundary_names(BOUNDARY_VALUES, iam_stack, tmp_path / "preparation.json", names))
     for family in rendered:
         path = REPO_ROOT / f"infra/iam/boundary/healthcare_hai_prediction_{family}_boundary_policy.json"
         named = {item["Sid"] for item in json.loads(path.read_text(encoding="utf-8"))["Statement"] if "${BOUNDARY_" in json.dumps(item)}
@@ -3764,7 +3788,6 @@ def test_the_boundaries_follow_the_inputs_of_the_grants(tmp_path: Path) -> None:
     mirror["layers"]["gold"]["database"] = "example_gold"
     (tmp_path / "preparation.json").write_text(json.dumps(preparation), encoding="utf-8")
     mirror_path.write_text(json.dumps(mirror), encoding="utf-8")
-    (stack / "project_folder_names_override.tf").write_text(PROJECT_FOLDER_NAMES, encoding="utf-8")
     names = render_policy.boundary_names(BOUNDARY_VALUES, stack, tmp_path / "preparation.json")
     rendered = boundary_resources(names)
     bucket = "arn:aws:s3:::example-data-bucket"
@@ -3795,10 +3818,10 @@ def test_a_boundary_name_is_only_a_resource_of_an_allow(statement: dict[str, Any
         render_policy.render_template(text, BOUNDARY_VALUES, {"BOUNDARY_DEPLOYMENT_PREFIX": []})
 
 
-def terraform_boundary_resources(stack: Path) -> dict[str, dict[str, list[str]]]:
+def terraform_boundary_resources(stack: Path, values: dict[str, str]) -> dict[str, dict[str, list[str]]]:
     """The resources of every named Allow statement of each family boundary as Terraform renders it (``local.project_boundary_documents``), for the inputs
     that the renderer takes."""
-    documents = terraform_eval.console_json(stack, "local.project_boundary_documents", render_policy.stack_inputs(BOUNDARY_VALUES))
+    documents = terraform_eval.console_json(stack, "local.project_boundary_documents", render_policy.stack_inputs(values))
     rendered = {}
     for family, document in documents.items():
         listed = {item["Sid"]: item["Resource"] for item in document["Statement"] if "Resource" in item and "Sid" in item}
@@ -3819,14 +3842,16 @@ def test_a_name_of_one_component_is_its_own_parameter_in_every_boundary(tmp_path
     """The Python render and Terraform's own render name the same resources for a name or prefix written in any form that HCL decodes."""
     stack = fresh_stack(tmp_path)
     override = f'variable "aws_polaris_reader_client_id_name" {{\n  default = "{reader}"\n}}\nvariable "pseudonym_key_prefix" {{\n  default = "{prefix}"\n}}\n'
-    (stack / "project_folder_names_override.tf").write_text(PROJECT_FOLDER_NAMES + override, encoding="utf-8")
-    python = boundary_resources(render_policy.boundary_names(BOUNDARY_VALUES, stack))
-    check(python == terraform_boundary_resources(stack), f"the renders differ: {python}")
+    (stack / "project_folder_names_override.tf").write_text(override, encoding="utf-8")
+    # The committed project takes every name from a variable default, so Terraform reads the written form.
+    values = {**BOUNDARY_VALUES, "PROJECT_NAME": DEFAULT_PROJECT}
+    python = boundary_resources(render_policy.boundary_names(values, stack), values)
+    check(python == terraform_boundary_resources(stack, values), f"the renders differ: {python}")
     arn = f"arn:aws:ssm:us-west-2:{ACCOUNT}:"
     named = 0
     for family, statements in python.items():
         for sid, resources in statements.items():
-            if f"{arn}parameter/{PROJECT}/*" in resources:
+            if f"{arn}parameter/{DEFAULT_PROJECT}/*" in resources:
                 named += 1
                 check(f"{arn}{exact}" in resources, f"{family} {sid}: {exact} is missing from {resources}")
                 check(f"{arn}{wildcard}" in resources, f"{family} {sid}: {wildcard} is missing from {resources}")
@@ -3937,7 +3962,6 @@ def test_a_refusal_shows_terraform_detail_only_for_a_refusal_the_configuration_w
 def test_white_space_inside_a_policy_string_is_counted_by_neither(tmp_path: Path) -> None:
     """IAM leaves out all white space, inside strings too: the plan's count and the administrator's count agree on a boundary that holds some."""
     stack = fresh_stack(tmp_path)
-    (stack / "project_folder_names_override.tf").write_text(PROJECT_FOLDER_NAMES, encoding="utf-8")
     path = stack / "boundary" / ROLE_BOUNDARY.name
     document = json.loads(path.read_text(encoding="utf-8"))
     document["Statement"][0]["Condition"] = {"StringEquals": {"aws:RequestTag/review": "a value with four spaces"}}
@@ -3951,7 +3975,6 @@ def test_white_space_inside_a_policy_string_is_counted_by_neither(tmp_path: Path
 def test_characters_that_terraform_escapes_in_json_count_as_the_administrator_counts_them(tmp_path: Path) -> None:
     """Terraform's jsonencode writes &, < and > as six-character escapes; the administrator's JSON keeps them as one character each, and IAM counts that."""
     stack = fresh_stack(tmp_path)
-    (stack / "project_folder_names_override.tf").write_text(PROJECT_FOLDER_NAMES, encoding="utf-8")
     path = stack / "boundary" / ROLE_BOUNDARY.name
     document = json.loads(path.read_text(encoding="utf-8"))
     document["Statement"][0]["Condition"] = {"StringEquals": {"aws:RequestTag/review": "a&b<c>d&&&"}}
@@ -3971,7 +3994,6 @@ def test_characters_that_terraform_escapes_in_json_count_as_the_administrator_co
 def test_a_model_api_name_that_reaches_a_boundary_is_checked_even_while_the_model_api_is_off(tmp_path: Path, name: str, value: str) -> None:
     """The boundary holds these names whether or not the model API is prepared, so a name IAM or the administrator would count differently never plans."""
     stack = fresh_stack(tmp_path)
-    (stack / "project_folder_names_override.tf").write_text(PROJECT_FOLDER_NAMES, encoding="utf-8")
     base = {**render_policy.stack_inputs(BOUNDARY_VALUES), "model_api_prepared": False, "model_api_prediction_writes": False}
     control = "lakehouse/feast/registry.pb" if name == "model_api_registry_key" else "serving/deployments"
     check(

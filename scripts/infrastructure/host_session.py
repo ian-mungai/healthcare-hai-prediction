@@ -1,4 +1,5 @@
-"""Start and stop the AWS host control plane for a working session: ``start``, ``refresh``, ``bootstrap``, ``stop``, ``status`` and ``session``.
+"""Start and stop the AWS host control plane for a working session: ``start``, ``refresh``, ``bootstrap``, ``stop``, ``status``, ``session`` and
+``first-start-check``, which only reads and refuses unless the first start of a new account can run.
 
 Run from the repository root: ``.venv/bin/python -m scripts.infrastructure.host_session start``. The profile and region come from ``.env`` through
 ``load_configuration``. The cluster, the host group, the capacity provider, the service names and the one-shot task families come from the ``terraform output
@@ -58,7 +59,7 @@ from scripts import data_key
 from scripts.acquisition.cli_tools import run_argv
 from scripts.acquisition.s3_store import AwsCli, StorageError
 from scripts.command_flags import Once
-from scripts.infrastructure.ecs_answers import SETUP_CLOSING_LINE, closing_value, services_answer, task_page, tasks_answer, update_answer
+from scripts.infrastructure.ecs_answers import SETUP_CLOSING_LINE, closing_value, services_answer, task_page, tasks_answer, update_answer, validated
 from scripts.infrastructure.render_platform_config import PLATFORM_DIRECTORY, made_up_empty_state, state_exists, terraform_document
 from scripts.infrastructure.render_project_config import REPO_ROOT, ConfigurationError, load_configuration, project_data_key, storage_data_key_arn
 from scripts.process import CompletedProcess
@@ -158,6 +159,7 @@ RELOAD_CONTAINER = (
     "feast"  # the last container of the features task runs the reload (LAYER_PHASE reload); a task of an older revision lacks RELEASE_MODEL there
 )
 RELOAD_VARIABLE = "RELEASE_MODEL"
+TASK_FAMILY = re.compile(r"[A-Za-z0-9_-]{1,255}")  # the family names that ECS accepts
 POLARIS_PORT = 8181
 CODE_RECORD_KEY = "lakehouse/host_state/code_run_record.json"
 CATALOG_PENDING_KEY = "lakehouse/host_state/catalog_recovery_pending.json"  # ``start --catalog-recovery`` asked for a recovery that has not ended
@@ -178,6 +180,22 @@ SETUP_DATA_LINES = frozenset(
         "postgres_databases: restored database polaris in place",
         "postgres_databases: restored database polaris",
     }
+)
+# The whole lines of the same script that say that the catalog database holds nothing: Polaris then has no realm and no catalog, so no reload can succeed.
+CATALOG_ABSENT_LINES = frozenset(
+    {
+        "postgres_databases: database polaris is empty and has no completed dump",
+        "postgres_databases: database polaris is empty, restore is off",
+        "postgres_databases: database polaris created empty, no completed dump",
+        "postgres_databases: database polaris created empty, restore is off",
+    }
+)
+# What makes the catalog of a new account and then reloads the online store, in this order. The reader names no namespace, so it takes no approval.
+CATALOG_COMMANDS = (
+    "bootstrap --again --keep-on",
+    "catalog-setup catalog",
+    *(f"catalog-setup principal --identity {name}{'' if name == 'reader' else ' --namespace-approval APPROVAL_ID'}" for name in CATALOG_IDENTITIES),
+    "start --catalog-recovery",
 )
 CATALOG_RESTORE_SECONDS = 900
 # The reviewed installer. Every code task carries its text as the container command, so the registered task definition, which may still hold an older
@@ -479,14 +497,20 @@ def limit(remaining: Callable[[], float] | None) -> dict[str, float]:
     return {} if remaining is None else {"timeout": remaining()}
 
 
+def family_name(task: object) -> str | None:
+    """The task definition family that one task of an output names, or None when it names none that ECS accepts."""
+    family = task.get("task_definition") if isinstance(task, dict) else None
+    return family if isinstance(family, str) and TASK_FAMILY.fullmatch(family) else None
+
+
 def reload_task(jobs: dict[str, Any]) -> ReloadTask | None:
     """The features host task of the jobs outputs, or None when ``host_run_tasks`` is null (host jobs are off) or has no features task with a family and its
     container variables."""
     tasks = (jobs.get("host_run_tasks") or {}).get("value")
     features = tasks.get("features") if isinstance(tasks, dict) else None
-    family = features.get("task_definition") if isinstance(features, dict) else None
+    family = family_name(features)
     variables = features.get("container_environment") if isinstance(features, dict) else None
-    if not isinstance(family, str) or not family or not isinstance(variables, dict) or RELOAD_VARIABLE not in (variables.get(RELOAD_CONTAINER) or []):
+    if family is None or not isinstance(variables, dict) or RELOAD_VARIABLE not in (variables.get(RELOAD_CONTAINER) or []):
         return None
     return ReloadTask(family, {str(container): [str(name) for name in names] for container, names in variables.items()})
 
@@ -498,6 +522,14 @@ def jobs_log_group(settings: dict[str, str]) -> str:
     return f"{project}_jobs_{environment}" if project and environment else ""
 
 
+def task_family(key: str, task: object) -> str:
+    """The task definition that the services outputs name for a one-shot task."""
+    family = family_name(task)
+    if family is None:
+        raise ConfigurationError(f"The one_shot_run_task output names no task definition for {key}.")
+    return family
+
+
 def load_names(settings: dict[str, str], remaining: Callable[[], float] | None = None, reload: bool = False, serial: bool = False) -> Names:
     """Read the platform and services outputs with the project profile; with ``reload`` also the jobs outputs (a stop never waits for them).
 
@@ -506,7 +538,7 @@ def load_names(settings: dict[str, str], remaining: Callable[[], float] | None =
     platform = terraform_document(PLATFORM_DIRECTORY, ["output", "-json"], settings, "The platform outputs could not be read.", **limit(remaining))
     services = terraform_document(SERVICES_DIRECTORY, ["output", "-json"], settings, "The services outputs could not be read.", **limit(remaining))
     service_names = output_value(services, "service_names", dict)
-    one_shot = {str(key): str(task["task_definition"]) for key, task in output_value(services, "one_shot_run_task", dict).items()}
+    one_shot = {str(key): task_family(str(key), task) for key, task in output_value(services, "one_shot_run_task", dict).items()}
     ordered = {key: service_names[key] for key in sorted(service_names, key=lambda key: key != FIRST_SERVICE)}
     if FIRST_SERVICE not in ordered:
         raise ConfigurationError("The service_names output has no postgres service.")
@@ -552,6 +584,7 @@ class Session:
         self.failed_tasks: dict[str, str] = {}  # the failed container of each task that an error named (``name_failures``), by task ARN
         self.interrupted = False  # a signal ended the hold of a development session or arrived during a cleanup, which held it
         self.host_off_open = False  # a host-off began and is not verified
+        self.catalog_absent = False  # the setup of the current postgres task said that the catalog database is empty
         self.owed_id = ""  # what the setup of the current postgres task printed: the owed ID of a restore or NOTHING_OWED; empty until its log was read
         self.launch_settle: HostLaunchSettle | None = None  # set by ``open_session``: ends the launches that a stopped host leaves with no end record
         self.launch_tokens: dict[str, str] = {}
@@ -627,13 +660,18 @@ class Session:
             self.deadline = outer
 
     def group_state(self) -> dict[str, Any]:
-        """The host group, read only."""
-        groups: list[dict[str, Any]] = self.call("autoscaling", "describe-auto-scaling-groups", ["--auto-scaling-group-names", self.names.group]).get(
-            "AutoScalingGroups", []
-        )
-        if len(groups) != 1:
+        """The host group, read only. The answer must be the one asked group with a whole number as its capacity and a list of its instances."""
+        reply = self.call("autoscaling", "describe-auto-scaling-groups", ["--auto-scaling-group-names", self.names.group])
+        if reply.get("AutoScalingGroups") == []:
             raise HostSessionError("the host group was not found")
-        return groups[0]
+
+        def refuse(problem: str) -> WrongAnswer:
+            return WrongAnswer(f"the answer about the host group cannot be used: {problem}")
+
+        group = validated(validated(reply, "groups", refuse)["AutoScalingGroups"][0], "group", refuse)
+        if group["AutoScalingGroupName"] != self.names.group:
+            raise refuse("it names another group")
+        return group
 
     def active_instances(self) -> list[dict[str, Any]]:
         """The container instances that are ACTIVE with a connected agent."""
@@ -737,7 +775,7 @@ class Session:
 
         def gone() -> bool:
             group = self.group_state()
-            return group.get("DesiredCapacity") == 0 and not group.get("Instances")
+            return group["DesiredCapacity"] == 0 and not group["Instances"]
 
         self.wait("host termination", gone, TERMINATE_SECONDS, POLL_SECONDS)
         self.host_off_open = False
@@ -928,8 +966,10 @@ class Session:
             forced[name] = self.force_deployment(key, name, count)
         self.step("services_deployment_forced", ", ".join(self.names.services.values()))
         lines, counts = self.stable_databases_log(forced)
+        no_data = SETUP_DATA_LINES.isdisjoint(lines)
+        self.catalog_absent = no_data and not CATALOG_ABSENT_LINES.isdisjoint(lines)
         self.owed_id = closing_value(lines, lambda problem: WrongAnswer(f"the setup log of the databases is contradictory: {problem}"))
-        if SETUP_DATA_LINES.isdisjoint(lines):
+        if no_data:
             if not new_databases:
                 raise HostSessionError(
                     "the databases are empty, as far as the setup log shows: it does not say that the catalog database polaris has data or was restored. "
@@ -1800,10 +1840,12 @@ class Session:
         feast container that loads the newest run of the set with load evidence again (``scripts.features.online_reload``). The store keeps no snapshot, so
         it is empty after every start. A launch that is refused, fails or passes its deadline raises, and ``start`` then stops the host unless ``keep_on``.
 
-        A launch that ends ``skipped`` (a held newer run on a changed schema) is no failure: it loaded nothing, and the report
-        names the set, the held run and the reason. A launch whose outcome its log did not confirm in time is reported as unknown, never as reloaded. Two
-        closing lines keep the two apart: the sets whose result confirmed a skip serve no online features, and the sets whose outcome is unknown may not. The
-        answer is the sets that are not confirmed loaded (skipped, then unknown)."""
+        A launch that ends ``skipped`` (a held newer run on a changed schema) is no failure: it loaded nothing, and the report names the set, the held run and
+        the reason. The sets whose result says that no features table exists yet (``tables_absent``) share one line. A launch whose outcome its log did not
+        confirm in time is reported as unknown, never as reloaded. Two closing lines keep the two apart: the sets whose result confirmed a skip serve no
+        online features, and the sets whose outcome is unknown may not. The answer is the sets that are not confirmed loaded (absent, skipped, then
+        unknown)."""
+        absent: list[str] = []
         skipped: list[str] = []
         unknown: list[str] = []
         for model in online_sets():
@@ -1818,11 +1860,15 @@ class Session:
                     "online_store_reload_outcome_unknown",
                     f"{model}: the launch exited 0 but this command could not confirm its outcome from its log; check the set's online store",
                 )
+            elif outcome["outcome"] == "skipped" and outcome.get("tables_absent") is True:
+                absent.append(model)
             elif outcome["outcome"] == "skipped":
                 skipped.append(model)
                 self.step("online_store_reload_skipped", f"{model}: {outcome['reason']}")
             else:
                 self.step("online_store_reloaded", model)
+        if absent:
+            self.step("features_tables_absent", f"{', '.join(absent)}: the features tables do not exist yet, so nothing was loaded; a features run makes them")
         if skipped:
             self.step(
                 "online_store_not_loaded",
@@ -1833,7 +1879,7 @@ class Session:
                 "online_store_reload_unconfirmed",
                 f"{', '.join(unknown)}: the outcome of the reload is unknown, so these sets may serve no online features; check their online stores",
             )
-        return skipped + unknown
+        return absent + skipped + unknown
 
     def refuse_missing_inputs(self, code: tuple[str, str] | None) -> None:
         """Refuse, before the host turns on, a start that cannot place its code or reload the online store."""
@@ -1863,7 +1909,9 @@ class Session:
         without it the identity task reads it from the record of the release repo shows. start refuses before the host turns on when the stack has no
         code one-shot or no features task. ``catalog_recovery`` runs the catalog recovery although no database is restored, for a data volume that was made
         from a snapshot: its databases have data, but S3 may hold later commits. The marker is written before the host turns on. ``new_databases``
-        accepts empty databases (the first start of an account, or a wanted new disk with no backup) and skips no other check."""
+        accepts empty databases (the first start of an account, or a wanted new disk with no backup) and skips no other check. When the databases setup then
+        says that the catalog database is empty, there is no catalog to reload from: the start ends in success after the services and names the commands that
+        make the catalog, with the reload last (``name_catalog_commands``)."""
         self.refuse_missing_inputs(code)
         if catalog_recovery:
             try:
@@ -1879,12 +1927,44 @@ class Session:
             self.deploy_services(new_databases)
             self.catalog_recovery()
             self.mlflow_user()
-            self.reload_online_store(identity)
-            self.openmetadata_bootstrap()
+            if self.catalog_absent:
+                self.name_catalog_commands()
+            else:
+                self.reload_online_store(identity)
+                self.openmetadata_bootstrap()
             succeeded = True
         finally:
             if not succeeded:
                 self.stop_after_failure("start", keep_on)
+
+    def name_catalog_commands(self) -> None:
+        """Say that the catalog does not exist yet and print the commands that make it and then reload the online store, in their order."""
+        self.step(
+            "catalog_absent",
+            "the code and the services are in place and the host stays on; the databases setup says that the catalog database is empty, so the online store "
+            "was not reloaded. Run the next commands in this order, one after the other, while the host is on. Put an approval word of your own in place of "
+            "APPROVAL_ID (letters, digits, dashes and underscores)",
+        )
+        for number, command in enumerate(CATALOG_COMMANDS, 1):
+            self.step(f"next_command_{number}", f"bash scripts/host.sh {command}")
+
+    def check_first_start(self) -> None:
+        """Refuse a first start that ``start`` cannot finish, or one on a host that is not at zero. Read only."""
+        if CODE_FETCH not in self.names.one_shot:
+            raise HostSessionError(f"nothing was changed: the code one-shot task definition is not registered; {apply_first('services')}")
+        if self.names.reload is None:
+            raise HostSessionError(f"nothing was changed: the jobs stack has no features host task; {apply_first('jobs')}")
+        try:
+            group = self.group_state()
+        except HostSessionError as error:
+            raise HostSessionError(f"nothing was changed: {error}; run the same command again") from None
+        if group["DesiredCapacity"] != 0 or group["Instances"]:
+            raise HostSessionError(
+                f"nothing was changed: the host is not at zero (desired capacity {group['DesiredCapacity']}, group instances "
+                f"{len(group['Instances'])}); after a first start that stopped, run bash scripts/host.sh stop and then "
+                "scripts/infrastructure/owner/code_checkout.sh --first-start again; a host with your services needs no first start"
+            )
+        self.step("first_start_ready", "the code one-shot is registered and the host is at zero")
 
     def state_report(self) -> str:
         """What the session read its names from: the serial of the services state and the number of services and one-shot tasks."""
@@ -2174,6 +2254,11 @@ class Session:
         }
 
 
+def apply_first(stack: str) -> str:
+    """The next command of a first start that comes before the apply of a stack."""
+    return f'apply the {stack} stack first: run bash scripts/infrastructure/terraform.sh --{stack} plan -out "$PWD/plans/{stack}.tfplan"'
+
+
 def catalog_command(step: str, identity: str | None, approval: str | None, seconds: int, dry_run: bool = False) -> list[str]:
     """The container command of one catalog setup launch, checked before anything is sent: the step, its identity and approval, the step deadline and, for
     the restore step, the dry run flag."""
@@ -2338,6 +2423,7 @@ def build_parser() -> argparse.ArgumentParser:
     development.add_argument("--code-run", help="run ID whose staged code archive becomes /data/repo; give it with --code-sha256")
     development.add_argument("--code-sha256", help="SHA-256 of that code.tar.gz (the content of its code.sha256)")
     development.add_argument("--record-folder", type=Path, default=SESSION_RECORDS, help="where the session record is written")
+    commands.add_parser("first-start-check", help="refuse unless the code one-shot is registered and the host is at zero, read only")
     commands.add_parser("status", help="host and service counts, read only")
     return parser
 
@@ -2376,9 +2462,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         # These three commands place the code and reload the online store.
         places_code = arguments.command in {"start", "refresh", "session"}
-        session = open_session(places_code, arguments.command in {"status", "refresh", "session"}, places_code)
+        first = arguments.command == "first-start-check"
+        session = open_session(places_code or first, arguments.command in {"status", "refresh", "session"}, places_code)
     except ConfigurationError as error:
-        sys.stderr.write(f"configuration: {error}\n")
+        refused = f" nothing was changed; when an output is missing, {apply_first('services')}" if first else ""
+        sys.stderr.write(f"configuration: {error}{refused}\n")
         return 2
     restore = install_termination_handler()
     try:
@@ -2394,6 +2482,8 @@ def main(argv: list[str] | None = None) -> int:
             session.catalog_setup(arguments.step, arguments.identity, arguments.namespace_approval, arguments.seconds, arguments.dry_run)
         elif arguments.command == "stop":
             session.stop(arguments.wait_seconds, arguments.force_stop)
+        elif arguments.command == "first-start-check":
+            session.check_first_start()
         else:
             sys.stdout.write(json.dumps(session.status(), indent=2, sort_keys=True) + "\n")
         session.explain_failures(arguments.command)

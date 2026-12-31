@@ -32,11 +32,10 @@ from typing import Any
 
 from scripts.infrastructure.render_project_config import REPO_ROOT, ConfigurationError
 from scripts.process import TimeoutExpired, run_command
+from scripts.project_names import DEFAULT_PROJECT, committed, for_project
 
 INFRA = REPO_ROOT / "infra"
 IMAGE_RECORD = INFRA / "services" / "images.auto.tfvars.json"
-DEFAULT_PROJECT = "healthcare_hai_prediction"
-NAMESPACE = f"/{DEFAULT_PROJECT}/"
 GIT_SECONDS = 30
 TERRAFORM_SECONDS = 120
 SHA256_HEX = re.compile(r"[0-9a-f]{64}")
@@ -112,27 +111,22 @@ def stack_resources(directory: Path) -> set[str]:
 
 
 def parameter_defaults(directory: Path) -> dict[str, str | dict[str, str]]:
-    """The defaults of a stack's variables that name a Parameter Store path of the default project: a string, or the strings of a map."""
+    """The defaults of a stack's variables that name a parameter or a role of the default project: a string, or the strings of a map."""
     defaults: dict[str, str | dict[str, str]] = {}
     for name, body in stack_variables(directory).items():
         scalar = SCALAR_DEFAULT.search(body)
         mapping = MAP_DEFAULT.search(body)
-        if scalar is not None and scalar["value"].startswith(NAMESPACE):
+        if scalar is not None and committed(scalar["value"]):
             defaults[name] = scalar["value"]
         elif mapping is not None:
             entries = {entry["key"]: entry["value"] for entry in MAP_ENTRY.finditer(mapping["entries"])}
-            if any(value.startswith(NAMESPACE) for value in entries.values()):
+            if any(committed(value) for value in entries.values()):
                 defaults[name] = entries
     return defaults
 
 
-def for_project(value: str, project: str) -> str:
-    """The Parameter Store path of the default project, moved to the namespace of ``project``."""
-    return f"/{project}/{value.removeprefix(NAMESPACE)}" if value.startswith(NAMESPACE) else value
-
-
 def project_parameter_values(directory: Path, project: str) -> dict[str, Any]:
-    """Every project-bound parameter name of a stack for ``project``: nothing for the default project, whose committed defaults already hold them."""
+    """Every project-bound parameter and role name of a stack for ``project``: nothing for the default project, whose committed defaults already hold them."""
     if project == DEFAULT_PROJECT:
         return {}
     defaults = parameter_defaults(directory)

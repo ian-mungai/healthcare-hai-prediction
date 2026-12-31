@@ -37,11 +37,11 @@ from botocore.exceptions import BotoCoreError, ClientError
 from scripts import data_key
 from scripts import pseudonym_core as pseudonymize
 from scripts.lakehouse.file_readers import open_rows
+from scripts.lakehouse.task_capacity import running_project
 from scripts.pseudonym_core import KeyReader, PseudonymizationError
 from scripts.sdk_logs import guard_client, quiet_sdk_logs, request_deadline
 
 POLICY_PATH = Path("config/lakehouse/person_policies.json")
-PROJECT_TAG = {"Key": "Project", "Value": pseudonymize.PARAMETER_PREFIX.split("/")[1]}  # project fact 2: every resource carries Project = the project
 KEY_WAIT_SECONDS = 10.0
 KEY_POLL_SECONDS = 0.25
 # What a policy file that cannot be used raises: no file or text, a wrong type or field, and a pattern that is wrong, too large or nested too deep.
@@ -174,7 +174,7 @@ def check_present(name: str, version: str, value: str) -> None:
         raise PersonFieldError(f"the pseudonym key {name} is present but not a usable key: {error}") from None
 
 
-def ensure_key(client: Any, version: str | None = None, path: Path = POLICY_PATH, wait: float = KEY_WAIT_SECONDS) -> bool:
+def ensure_key(client: Any, project: str, version: str | None = None, path: Path = POLICY_PATH, wait: float = KEY_WAIT_SECONDS) -> bool:
     """Create the key version when it is confirmed absent and return true when this call created it.
 
     The version is ``version``, else the ``key_version`` of the person policy file. Only an explicit "does not exist" answer is absence. A record that exists
@@ -186,9 +186,9 @@ def ensure_key(client: Any, version: str | None = None, path: Path = POLICY_PATH
     the text ``load_key`` decodes.
     """
     version = read_policies(path)["key_version"] if version is None else version
-    name = pseudonymize.PARAMETER_PREFIX + version
+    name = pseudonymize.key_name(version, project)
     guard_client(client)
-    reader = pseudonymize.parameter_store_reader(client)
+    reader = pseudonymize.parameter_store_reader(client, project)
     end = time.monotonic() + wait
 
     def read() -> str | None:
@@ -205,7 +205,7 @@ def ensure_key(client: Any, version: str | None = None, path: Path = POLICY_PATH
                 Type="SecureString",
                 Tier="Standard",
                 Overwrite=False,
-                Tags=[PROJECT_TAG],
+                Tags=[{"Key": "Project", "Value": project}],
                 **data_key.parameter_arguments(),
             )
 
@@ -248,12 +248,13 @@ def parameter_store_reader(version: str | None = None) -> KeyReader:
     """
     client = ssm_client()
     selected = read_policies(POLICY_PATH)["key_version"] if version is None else version
-    name = pseudonymize.PARAMETER_PREFIX + selected
+    project = running_project(os.environ)
+    name = pseudonymize.key_name(selected, project)
     with ENSURE_LOCK:
         if name not in ENSURED:
-            ensure_key(client, selected)
+            ensure_key(client, project, selected)
             ENSURED.add(name)
-    return pseudonymize.parameter_store_reader(client)
+    return pseudonymize.parameter_store_reader(client, project)
 
 
 def stored_rows(rows_path: Path, headers: list[str]) -> Iterator[tuple[int, dict[str, str]]]:

@@ -48,6 +48,7 @@ from scripts.infrastructure.render_project_config import (
     stand_in_data_key,
 )
 from scripts.infrastructure.secret_store import (
+    DOCKER_READ_NAME_VARIABLE,
     SecretStoreError,
     features_pair_names,
     launch_hold_names,
@@ -56,7 +57,9 @@ from scripts.infrastructure.secret_store import (
     protected_names,
     variable_names,
 )
+from scripts.infrastructure.stack_settings import project_parameter_values
 from scripts.infrastructure.terraform_eval import TerraformError, console_json, initialized_iam_stack
+from scripts.project_names import DEFAULT_PROJECT, for_project
 
 POLICIES_DIRECTORY = Path(__file__).resolve().parents[1] / "policies"
 VARIABLES_FILE = Path(__file__).resolve().parents[1] / "variables.tf"
@@ -75,9 +78,10 @@ BOUNDARY_PLACEHOLDERS = (
     "BOUNDARY_REGISTRY_KEY",
 )
 PLACEHOLDER = re.compile(r"\$\{([A-Z][A-Z0-9_]*)\}")
-TEMPLATE_PREFIX = "healthcare_hai_prediction_"
+TEMPLATE_PREFIX = f"{DEFAULT_PROJECT}_"
 PLACEHOLDER_NAMES = ("AWS_REGION", "AWS_ACCOUNT_ID", "PROJECT_NAME", "ENVIRONMENT", "DATA_BUCKET_NAME")
 NAME_PLACEHOLDERS = ("SHARED_SECRET_NAME", "API_KEY_SECRET_NAME", "READ_PARAMETER_NAME", "MANAGED_PARAMETER_NAME", *BOUNDARY_PLACEHOLDERS)
+SHARED_PLACEHOLDERS = ("SHARED_SECRET_NAME", "API_KEY_SECRET_NAME", DOCKER_READ_NAME_VARIABLE.upper())
 MAX_POLICY_CHARACTERS = 6144
 
 
@@ -101,13 +105,15 @@ def non_whitespace_length(document: Mapping[str, Any]) -> int:
     return len(re.sub(r"\s", "", json.dumps(document, separators=(",", ":"))))
 
 
-def terraform_names(variables: Path = VARIABLES_FILE, overrides: Mapping[str, str] | None = None) -> dict[str, Sequence[str]]:
+def terraform_names(variables: Path = VARIABLES_FILE, overrides: Mapping[str, str] | None = None, project: str = DEFAULT_PROJECT) -> dict[str, Sequence[str]]:
     """The names of the Terraform variable defaults, by placeholder: the three name lists, and each single name as a string.
 
     ``overrides`` are the secret name settings of ``.env`` by variable name (``render_project_config``); each replaces its variable's default.
+    A default that names the committed project moves to ``project``. The placeholders of the shared secrets (``SHARED_PLACEHOLDERS``) stay as they are
+    written: those secrets belong to no project.
     """
     try:
-        return {
+        names: dict[str, Sequence[str]] = {
             **policy_names(variables, overrides),
             **variable_names(variables, overrides),
             **openmetadata_names(variables),
@@ -117,6 +123,13 @@ def terraform_names(variables: Path = VARIABLES_FILE, overrides: Mapping[str, st
         }
     except (OSError, SecretStoreError) as error:
         raise PolicyRenderError(f"the names cannot be read from {variables.name}: {error}") from None
+
+    def moved(placeholder: str, found: Sequence[str]) -> Sequence[str]:
+        if placeholder in SHARED_PLACEHOLDERS:
+            return found
+        return for_project(found, project) if isinstance(found, str) else [for_project(name, project) for name in found]
+
+    return {placeholder: moved(placeholder, found) for placeholder, found in names.items()}
 
 
 def stack_inputs(values: Mapping[str, str], preparation: Path = PREPARATION_PATH, overrides: Mapping[str, Any] | None = None) -> dict[str, Any]:
@@ -140,6 +153,7 @@ def stack_inputs(values: Mapping[str, str], preparation: Path = PREPARATION_PATH
         "aws_profile": f"{identity['project_name']}_{identity['environment']}",
         "admin_profile": "boundary_render_administrator",
         "github_oidc_subject_prefix": STAND_IN_GITHUB_SUBJECT,
+        **project_parameter_values(IAM_DIRECTORY, identity["project_name"]),
         **(overrides or {}),
     }
 
@@ -150,8 +164,7 @@ def boundary_names(
     """The names of each boundary placeholder, evaluated by Terraform in the initialized IAM stack folder ``directory``.
 
     The inputs are ``stack_inputs``. The names are ``local.project_boundary_names``: the same locals that the boundaries of the plan use. ``overrides``
-    replace stack inputs, for values whose project is not the one that the variable defaults name (the validations tie the drift and catalog admin password
-    names to the project folder).
+    replace stack inputs.
     """
     try:
         names = console_json(directory, "local.project_boundary_names", stack_inputs(values, preparation, overrides))
@@ -211,7 +224,13 @@ def render_template(
     found = set(PLACEHOLDER.findall(text))
     scalars = found - set(PLACEHOLDER_NAMES) - set(NAME_PLACEHOLDERS)
     if names is None and (scalars or found & set(NAME_PLACEHOLDERS)):
-        names = boundary_names(values, stack, overrides=overrides) if found & set(BOUNDARY_PLACEHOLDERS) else terraform_names(overrides=overrides)
+        if not values.get("PROJECT_NAME"):
+            raise PolicyRenderError("missing values for: PROJECT_NAME")
+        names = (
+            boundary_names(values, stack, overrides=overrides)
+            if found & set(BOUNDARY_PLACEHOLDERS)
+            else terraform_names(overrides=overrides, project=values["PROJECT_NAME"])
+        )
     unknown = sorted(scalars - set(values) - {key for key in (names or {}) if key not in NAME_PLACEHOLDERS})
     if unknown:
         raise PolicyRenderError(f"unknown placeholders: {', '.join(unknown)}")
@@ -253,7 +272,7 @@ def render_policy_document(
 
 
 def template_service(stem: str) -> str:
-    """The service of a template file stem, ``healthcare_hai_prediction_<service>_policy``."""
+    """The service of a template file stem, ``TEMPLATE_PREFIX`` and ``<service>_policy``."""
     return stem.removeprefix(TEMPLATE_PREFIX).removesuffix("_policy")
 
 
@@ -325,7 +344,7 @@ def main() -> None:
     output = arguments.output_directory.expanduser().absolute()
     output.mkdir(mode=0o700, parents=True, exist_ok=True)
     for service, document in documents.items():
-        target = output / f"{TEMPLATE_PREFIX}{service}_policy.json"
+        target = output / f"{values['PROJECT_NAME']}_{service}_policy.json"
         target.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
         target.chmod(0o600)
         sys.stdout.write(f"Rendered {target.stem}: {non_whitespace_length(document)} of {MAX_POLICY_CHARACTERS} characters\n")

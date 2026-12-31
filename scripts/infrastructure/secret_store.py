@@ -1,9 +1,10 @@
 """Read, create and put the project's managed secrets in AWS Systems Manager Parameter Store; a value lives in memory and nowhere else.
 
 The managed names are the committed defaults of the root variables in ``infra/iam/variables.tf``; ``terraform_defaults`` reads them back so a check
-can compare the two. Each is a SecureString parameter named ``/healthcare_hai_prediction/<name_with_underscores>`` on the standard tier, encrypted with
-the key of ``key_arguments``. The five shared secrets stay in Secrets Manager, created by hand; this module only reads them. The project profile and
-region come from the rendered ``infra/deployment.auto.tfvars.json``. Errors name the secret and the action, never a value.
+can compare the two. Each is a SecureString parameter named ``/<project>/<name_with_underscores>`` on the standard tier, encrypted with the key of
+``key_arguments``. The constants hold the committed project name, and a ``SecretStore`` moves every name to the project of the settings. The five shared
+secrets stay in Secrets Manager, created by hand; this module only reads them. The project name, profile and region come from the rendered
+``infra/deployment.auto.tfvars.json``. Errors name the secret and the action, never a value.
 
 A write takes the services apply lock (``APPLY_LOCK``) with its own token, checks the token just before it sends the value and gives the lock back once the
 outcome of the write is known. So no secret is written while a services apply or a catalog setup holds the lock, and neither of them starts during a write.
@@ -33,13 +34,11 @@ from typing import Any
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError
 
-from scripts import data_key
+from scripts import data_key, project_names
 from scripts.infrastructure.aws_answers import error_code, refusal_code, refused
 from scripts.sdk_logs import guard_client, quiet_sdk_logs, request_deadline
 
-PREFIX = "/healthcare_hai_prediction/"
-# Project fact 2: every resource carries Project = the project. A creator whose grant allows ssm:AddTagsToResource passes this to ``ensure``.
-PROJECT_TAGS: list[dict[str, str]] = [{"Key": "Project", "Value": PREFIX.strip("/")}]
+PREFIX = project_names.FOLDER
 POSTGRES_PASSWORD = PREFIX + "postgres_password"
 POLARIS_DB_PASSWORD = PREFIX + "polaris_db_password"
 POLARIS_ROOT_SECRET = PREFIX + "polaris_root_secret"
@@ -129,7 +128,7 @@ PSEUDONYM_PREFIX_VARIABLE, PSEUDONYM_FILES = "pseudonym_key_prefix", ("bronze_wr
 BOT_TOKEN_VARIABLE, BOT_TOKEN_FILES = "openmetadata_bot_token_names", ("openmetadata_persistent.tf",)
 FEATURES_PAIR_VARIABLES = ("aws_polaris_features_client_id_name", "aws_polaris_features_client_secret_name")
 FEATURES_PAIR_FILES = ("job_writer_variables.tf",)
-DEPLOYMENT = "infra/deployment.auto.tfvars.json"
+DEPLOYMENT = project_names.SETTINGS_FILE
 VARIABLES = "infra/iam/variables.tf"
 LOOPBACK = {"127.0.0.1", "localhost"}
 STAND_IN_CREDENTIAL = "stand-in"
@@ -271,7 +270,8 @@ def policy_names(variables: Path, overrides: Mapping[str, str] | None = None) ->
     missing = [name for name in (*SHARED_VARIABLES, *READ_ONLY_VARIABLES) if name not in defaults]
     if missing:
         raise SecretStoreError(f"{variables.name} has no default for: {', '.join(missing)}")
-    managed = [value for name, value in defaults.items() if value.startswith(PREFIX) and name not in (*READ_ONLY_VARIABLES, *AWS_POLARIS_VARIABLES)]
+    other = (*SHARED_VARIABLES, *READ_ONLY_VARIABLES, *AWS_POLARIS_VARIABLES)
+    managed = [value for name, value in defaults.items() if value.startswith(PREFIX) and name not in other]
     names = {
         "SHARED_SECRET_NAME": sorted(defaults[name] for name in SHARED_VARIABLES),
         "API_KEY_SECRET_NAME": sorted(defaults[name] for name in API_KEY_VARIABLES),
@@ -295,9 +295,8 @@ def variable_names(variables: Path, overrides: Mapping[str, str] | None = None) 
     missing = [name for name in (*ROLE_VARIABLES, *AWS_POLARIS_VARIABLES, DOCKER_READ_NAME_VARIABLE) if name not in defaults]
     if missing:
         raise SecretStoreError(f"{variables.name} has no default for: {', '.join(missing)}")
-    wanted = [
-        name for name, value in defaults.items() if name in (*ROLE_VARIABLES, *AWS_POLARIS_VARIABLES, DOCKER_READ_NAME_VARIABLE) or value.startswith(PREFIX)
-    ]
+    named = (*ROLE_VARIABLES, *AWS_POLARIS_VARIABLES, DOCKER_READ_NAME_VARIABLE)
+    wanted = [name for name, value in defaults.items() if name in named or (value.startswith(PREFIX) and name not in SHARED_VARIABLES)]
     return {name.upper(): defaults[name] for name in wanted}
 
 
@@ -371,11 +370,11 @@ def features_pair_names(variables: Path) -> dict[str, str]:
 
 
 def project_settings(root: Path) -> dict[str, str]:
-    """The project AWS profile and region from the rendered Terraform variables."""
+    """The project name, its AWS profile and its region from the rendered Terraform variables."""
     path = root / DEPLOYMENT
     try:
         values = json.loads(path.read_text())
-        return {key: str(values[key]) for key in ("aws_profile", "aws_region")}
+        return {**{key: str(values[key]) for key in ("aws_profile", "aws_region")}, "project_name": project_names.rendered_project(root)}
     except (OSError, KeyError, ValueError):
         raise SecretStoreError(f"{DEPLOYMENT} is missing or incomplete; render the configuration first") from None
 
@@ -395,10 +394,12 @@ def key_arguments(name: str) -> dict[str, str]:
 class SecretStore:
     """The managed secrets through one Parameter Store client; the shared secrets, read only, through a Secrets Manager client made on first use.
 
-    ``writer`` is the client of every write, which sends a request once (``WRITE_OPTIONS``); without one the writes go through ``parameters``.
+    ``writer`` is the client of every write, which sends a request once (``WRITE_OPTIONS``); without one the writes go through ``parameters``. A caller names a
+    secret by its constant; the requests and the messages carry the name under ``project``.
     """
 
-    def __init__(self, parameters: Any, shared: Callable[[], Any] | None = None, writable: tuple[str, ...] = (), writer: Any = None) -> None:
+    def __init__(self, parameters: Any, shared: Callable[[], Any] | None = None, writable: tuple[str, ...] = (), writer: Any = None, *, project: str) -> None:
+        self.project = project
         self.parameters = parameters
         self.writer = parameters if writer is None else writer
         guard_client(self.parameters)
@@ -415,14 +416,25 @@ class SecretStore:
             self.shared_client = self.shared()
         return self.shared_client
 
-    def check(self, name: str, write: bool = False) -> None:
-        """Refuse a name outside the allowed set before a request.
+    def named(self, name: str) -> str:
+        """The name that the secret of a constant has in this project."""
+        return project_names.for_project(name, self.project)
+
+    @property
+    def tags(self) -> list[dict[str, str]]:
+        """The Project tag. A creator whose grant allows ssm:AddTagsToResource passes it to ``ensure``."""
+        return [{"Key": "Project", "Value": self.project}]
+
+    def check(self, name: str, write: bool = False) -> str:
+        """The name of the secret in this project. A name outside the allowed set is refused before a request.
 
         A write takes the managed names and the extra names that this store was opened for; a read also takes the read-only and shared names.
         """
         allowed = (*MANAGED, *self.writable) if write else (*MANAGED, *self.writable, *READ_ONLY, *SHARED)
-        if name not in allowed:
+        found = self.named(name)
+        if found not in {self.named(item) for item in allowed}:
             raise SecretStoreError(f"{name} is not a managed secret name")
+        return found
 
     @staticmethod
     def failure(action: str, name: str, error: Exception) -> SecretStoreError:
@@ -431,7 +443,7 @@ class SecretStore:
 
     def read(self, name: str) -> str | None:
         """The stored value, or ``None`` when the secret does not exist; a parameter is read with decryption, a shared key from Secrets Manager."""
-        self.check(name)
+        name = self.check(name)
         try:
             if name in SHARED:
                 client = self.secrets_manager()
@@ -459,7 +471,7 @@ class SecretStore:
         """The stored value; a missing or empty secret raises ``SecretMissing`` naming it."""
         value = self.find(name)
         if value is None:
-            raise SecretMissing(f"secret {name} is missing or empty")
+            raise SecretMissing(f"secret {self.named(name)} is missing or empty")
         return value
 
     def present(self, name: str) -> bool:
@@ -467,7 +479,7 @@ class SecretStore:
 
         A parameter of the name with another type (String, StringList) raises ``SecretStoreError`` naming the type: it is not counted as present, and the
         tools never overwrite it."""
-        self.check(name)
+        name = self.check(name)
         try:
             with quiet_sdk_logs():
                 found = self.parameters.get_parameter(Name=name, WithDecryption=False)
@@ -485,7 +497,7 @@ class SecretStore:
         """The token of the apply lock's holder, or ``None`` while there is no lock."""
         try:
             with quiet_sdk_logs():
-                answer = self.parameters.get_parameter(Name=APPLY_LOCK)
+                answer = self.parameters.get_parameter(Name=self.named(APPLY_LOCK))
         except Exception as error:
             if refusal_code(error) == "ParameterNotFound":
                 return None
@@ -499,7 +511,7 @@ class SecretStore:
         """Create the apply lock with ``token``, without overwrite and in one request. While it exists the write is refused and the holder is named."""
         try:
             with quiet_sdk_logs():
-                self.writer.put_parameter(Name=APPLY_LOCK, Value=token, Type="String", Overwrite=False)
+                self.writer.put_parameter(Name=self.named(APPLY_LOCK), Value=token, Type="String", Overwrite=False)
         except Exception as error:
             if refusal_code(error) in THROTTLED:
                 raise WriteDeferred(f"secret {name} was not written, because the services apply lock could not be taken ({error_code(error)})") from None
@@ -529,7 +541,7 @@ class SecretStore:
             try:
                 if self.lock_value() == token:
                     with quiet_sdk_logs():
-                        self.writer.delete_parameter(Name=APPLY_LOCK)
+                        self.writer.delete_parameter(Name=self.named(APPLY_LOCK))
                 return
             except SecretStoreError as error:
                 raise SecretStoreError(f"{error}, so it was not given back. {lock_recovery(token)}") from None
@@ -571,7 +583,7 @@ class SecretStore:
         same way. A written value is also read back and compared. The write and its readback run under the apply lock (``locked``), with ``token`` when the
         caller names the lock's token itself.
         """
-        self.check(name, write=True)
+        name = self.check(name, write=True)
         if tags and overwrite:
             raise SecretStoreError(f"secret {name} cannot be tagged by an overwrite")
         if not value:
@@ -631,7 +643,7 @@ class SecretStore:
         after it, none is waited for past it, no request is sent after it (the client's gate refuses a retry of an abandoned call) and an answer that arrives
         later is not accepted. ``tags`` go with the create only. While another secret write has the apply lock, the create waits for it within the same budget.
         """
-        self.check(name, write=True)
+        name = self.check(name, write=True)
         end = time.monotonic() + wait
 
         def bounded[T](call: Callable[[], T], action: str) -> T:
@@ -757,13 +769,14 @@ def client_config() -> Config:
 
 
 def open_store(root: Path, endpoint: str | None = None, writable: tuple[str, ...] = ()) -> SecretStore:
-    """The store for the project profile and region; ``endpoint`` is a loopback stand-in that only a test registry names.
+    """The store for the project name, profile and region of the settings; ``endpoint`` is a loopback stand-in that only a test registry names.
 
     ``writable`` adds names that only one setup script writes, such as the catalog passwords; a store opened without it refuses to write them.
     """
     import boto3
 
-    settings = {"aws_profile": "", "aws_region": "us-west-2"} if endpoint else project_settings(root)
+    stand_in = {"aws_profile": "", "aws_region": "us-west-2", "project_name": project_names.DEFAULT_PROJECT}
+    settings = stand_in if endpoint else project_settings(root)
     config = client_config()
     if endpoint is not None and urllib.parse.urlparse(endpoint).hostname not in LOOPBACK:
         raise SecretStoreError("a stand-in endpoint must be on the loopback address")
@@ -775,6 +788,7 @@ def open_store(root: Path, endpoint: str | None = None, writable: tuple[str, ...
                 lambda: session.client("secretsmanager", config=config),
                 writable,
                 writer=session.client("ssm", config=write_config()),
+                project=settings["project_name"],
             )
         session = boto3.Session(aws_access_key_id=STAND_IN_CREDENTIAL, aws_secret_access_key=STAND_IN_CREDENTIAL, region_name=settings["aws_region"])
         return SecretStore(
@@ -782,6 +796,7 @@ def open_store(root: Path, endpoint: str | None = None, writable: tuple[str, ...
             lambda: session.client("secretsmanager", config=config, endpoint_url=endpoint),
             writable,
             writer=session.client("ssm", config=write_config(), endpoint_url=endpoint),
+            project=settings["project_name"],
         )
     except (BotoCoreError, ValueError) as error:
         raise SecretStoreError(f"setting up the Parameter Store client failed: {type(error).__name__}") from None

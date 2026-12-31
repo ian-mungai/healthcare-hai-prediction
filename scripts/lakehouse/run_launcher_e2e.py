@@ -6974,7 +6974,9 @@ def role_session_history(env: Env) -> dict[str, bool]:
                         client = pipeline_session.SessionCli(
                             settings, lambda command, *, env=None, timeout=30.0, **_: start("aws", list(command)[1:], env=env, timeout=timeout)
                         )
-                        result = pipeline_session.assume(client, sts_stand_in.ACCOUNT, pipeline_session.READER, 900, "hai-history")
+                        result = pipeline_session.assume(
+                            client, sts_stand_in.ACCOUNT, pipeline_session.DEFAULT_PROJECT, pipeline_session.READER, 900, "hai-history"
+                        )
                 except pipeline_session.SessionError as error:
                     result = error
             return result, wire, sts_stand_in.history_bytes(home)

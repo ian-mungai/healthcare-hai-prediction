@@ -21,6 +21,7 @@ from scripts.command_flags import Once
 from scripts.infrastructure.policy_cases import DATA_KEY
 from scripts.infrastructure.policy_evaluator import Request, UnsupportedPolicyElement, decide, merged_context, statement_matches
 from scripts.infrastructure.render_project_config import REPO_ROOT
+from scripts.project_names import DEFAULT_PROJECT
 
 INFRA = REPO_ROOT / "infra" / "iam"
 TABLE = REPO_ROOT / "config" / "aws" / "iam_preflight_checks.json"
@@ -32,12 +33,12 @@ PUBLISH_CONTRACTS = {
     "gold": REPO_ROOT / "data_contracts" / "lakehouse" / "gold_contract.json",
     "features": REPO_ROOT / "data_contracts" / "lakehouse" / "features_publish.json",
 }
-# The values of the offline run. The project name is the real one because the parameter name defaults start with it.
+# The values of the offline run.
 OFFLINE_VALUES = {
     "DATA_KEY_ARN": DATA_KEY.replace("eu-west-1", "us-west-2"),
     "AWS_REGION": "us-west-2",
     "AWS_ACCOUNT_ID": "111111111111",
-    "PROJECT_NAME": "healthcare_hai_prediction",
+    "PROJECT_NAME": DEFAULT_PROJECT,
     "ENVIRONMENT": "dev",
     "DATA_BUCKET_NAME": "example-hai-data-bucket",
     "AWS_PROFILE": "offline_preflight",
@@ -142,17 +143,11 @@ def terraform_list(infra: Path, file: str, variable: str) -> list[str]:
     return re.findall(r'"([^"]*)"', match.group(1))
 
 
-def infra_names(infra: Path = INFRA) -> dict[str, str]:
-    """The single names a table row or policy may use: the Terraform variable defaults, the features parameters and one real table each
+def infra_names(infra: Path = INFRA, project: str = DEFAULT_PROJECT) -> dict[str, str]:
+    """The single names a table row or policy may use: the Terraform variable defaults moved to ``project``, the features parameters and one real table each
     of the bronze map and of the silver publish contract."""
-    names = {key: value for key, value in terraform_names(infra / "variables.tf").items() if isinstance(value, str)}
+    names = {key: value for key, value in terraform_names(infra / "variables.tf", project=project).items() if isinstance(value, str)}
     names["AIRFLOW_LAUNCH_RECORD_PREFIX"] = terraform_default(infra, "airflow_launch.tf", "airflow_launch_record_prefix")
-    names["HOST_LAUNCH_HOLD_PARAMETER_NAME"] = terraform_default(infra, "airflow_launch.tf", "host_launch_hold_parameter_name")
-    names["SERVICES_APPLY_LOCK_PARAMETER_NAME"] = terraform_default(infra, "airflow_launch.tf", "services_apply_lock_parameter_name")
-    for part in ("id", "secret"):
-        names[f"AWS_POLARIS_FEATURES_CLIENT_{part.upper()}_NAME"] = terraform_default(
-            infra, "job_writer_variables.tf", f"aws_polaris_features_client_{part}_name"
-        )
     names["BRONZE_TABLE"] = json.loads(BRONZE_TABLES.read_text(encoding="utf-8"))["tables"][0]["table"]
     names["SILVER_TABLE"] = sorted(json.loads(SILVER_CONTRACT.read_text(encoding="utf-8"))["publish"]["tables"])[0]
     return names
@@ -331,7 +326,9 @@ def role_documents(role: Mapping[str, Any], infra: Path, values: Mapping[str, st
     for policy in role["policies"]:
         try:
             if policy == USER_POLICIES:
-                documents += load_documents(values, directory=infra / "policies", names=terraform_names(infra / "variables.tf")).values()
+                documents += load_documents(
+                    values, directory=infra / "policies", names=terraform_names(infra / "variables.tf", project=values["PROJECT_NAME"])
+                ).values()
                 continue
             text = (infra / policy).read_text(encoding="utf-8")
             if policy.startswith("role_policies/"):
@@ -569,7 +566,7 @@ def evidence_problems(table: Mapping[str, Any], lakehouse: Path = LAKEHOUSE) -> 
 
 def problems(table: Mapping[str, Any], infra: Path = INFRA, values: Mapping[str, str] = OFFLINE_VALUES, lakehouse: Path = LAKEHOUSE) -> list[str]:
     """Every row that the policy files do not support, and every policy that Terraform does not attach to its role."""
-    names = infra_names(infra)
+    names = infra_names(infra, values["PROJECT_NAME"])
     found = []
     documents: dict[str, list[dict[str, Any]]] = {}
     for key, role in table["roles"].items():

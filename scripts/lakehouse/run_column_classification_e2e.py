@@ -54,7 +54,15 @@ from unittest import mock
 
 from scripts import pseudonym_core
 from scripts.acquisition import raw_root
-from scripts.lakehouse import bronze, bronze_consumer_columns, bronze_consumer_declare, column_classification, dbt_package_archive, person_fields
+from scripts.lakehouse import (
+    bronze,
+    bronze_consumer_columns,
+    bronze_consumer_declare,
+    column_classification,
+    dbt_package_archive,
+    geography_file_periods,
+    person_fields,
+)
 from scripts.process import CompletedProcess, LaunchPool, run_command
 from scripts.quality import ci_groups
 
@@ -62,6 +70,8 @@ ROOT = Path(__file__).resolve().parents[2]
 CONFIG_FILES = (*column_classification.FILES, column_classification.CONTRACT, dbt_package_archive.RECORD.as_posix())
 # The list that the bronze table map also reads while the raw read is on (``HAI_READ_RAW_ROOT=true``).
 RAW_READ = bronze.RAW_READ.as_posix()
+# The list that the period rules of the files read when they are imported. The check takes nothing from it.
+READ_AT_IMPORT = geography_file_periods.REVIEWED_LIST.relative_to(ROOT).as_posix()
 # Each JSON file that the check reads and the way to an object inside it.
 JSON_FILES: dict[str, tuple[str | int, ...]] = {
     column_classification.POLICIES: ("tables",),
@@ -1415,7 +1425,7 @@ def case_group_inputs(result: CompletedProcess[str], compiled: Path) -> dict[str
     expected = {"scripts/lakehouse/column_classification.py", "scripts/lakehouse/bronze.py", *CONFIG_FILES}
     # The files of dbt that a compile reads without an entry of their own would be missing here.
     unlisted = {name for name in tracked if name.startswith("dbt/") and name.endswith((".sql", ".yml", ".csv"))} - built
-    documents = {name for name in read if name.endswith(".json")} - {RAW_READ}
+    documents = {name for name in read if name.endswith(".json")} - {RAW_READ, READ_AT_IMPORT}
     return {
         "case14_every_json_file_the_check_reads_has_a_double_key_case": documents == {*JSON_FILES, column_classification.CONTRACT},
         "case5_current_tree_passes_plain_check": report["code"] == 0 and any("column classification ok" in line for line in lines),

@@ -26,6 +26,7 @@ from typing import Any
 
 from scripts.acquisition.s3_store import encoded_json, fingerprint, write_once
 from scripts.acquisition.source_registry import canonical_hash, read_json
+from scripts.project_names import ProjectNameError, rendered_project
 from scripts.pseudonym_core import (
     CLASSIFICATION,
     CLIENT_OPTIONS,
@@ -59,6 +60,7 @@ from scripts.pseudonym_core import (
     validate_policy,
 )
 
+REPO_ROOT = Path(__file__).resolve().parents[2]
 # The names the derivative tool's callers and its E2E reach through this module.
 __all__ = [
     "CLASSIFICATION",
@@ -302,8 +304,12 @@ def run(args: argparse.Namespace) -> dict:
     if args.action == "verify":
         return verify_derivative(args.output, policy, args.expect_contract_sha256)
     require(bool(args.profile) and bool(args.region), "aws_settings_invalid")
-    reader = parameter_store_reader(open_parameter_client(args.profile, args.region))
-    return transform(args.input, args.output, policy, args.key_version, reader, args.expect_input_sha256)
+    client = open_parameter_client(args.profile, args.region)
+    try:
+        project = rendered_project(REPO_ROOT)
+    except ProjectNameError:
+        raise PseudonymizationError("project_name_missing") from None
+    return transform(args.input, args.output, policy, args.key_version, parameter_store_reader(client, project), args.expect_input_sha256)
 
 
 def main(argv: list[str] | None = None) -> None:

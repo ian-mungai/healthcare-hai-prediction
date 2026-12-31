@@ -782,6 +782,124 @@ def case_e34_reload_is_idempotent(c: Checker) -> None:
         c.check("the reload wrote no hold, release or load record", sorted(path.name for path in Path(raw).rglob("*")) == records)
 
 
+class RunsTableAnswer:
+    """A catalog that answers ``loads`` table loads and then raises ``error``. The namespace answers unless ``namespace`` is an error."""
+
+    def __init__(self, error: Exception, namespace: Exception | None = None, loads: int = 0) -> None:
+        self.error, self.namespace, self.loads = error, namespace, loads
+        self.asked: list[str] = []
+
+    def load_table(self, identifier: str) -> None:
+        self.loads -= 1
+        if self.loads < 0:
+            raise self.error
+
+    def load_namespace_properties(self, namespace: str) -> dict[str, str]:
+        self.asked.append(namespace)
+        if self.namespace is not None:
+            raise self.namespace
+        return {}
+
+
+def catalog_error(name: str, module: str = "pyiceberg.exceptions") -> Exception:
+    """An error with the name and the module of a PyIceberg error, which this environment does not install."""
+    kind: type[Exception] = type(name, (Exception,), {"__module__": module})
+    return kind("the text of the service")
+
+
+def case_e34_reload_without_the_runs_table(c: Checker) -> None:
+    """A new account has no features table before its first features run: only the catalog's own answer about that one table skips the reload.
+
+    PyIceberg turns every 404 of a table load into ``NoSuchTableError``, also for an absent namespace or a wrong address, so the namespace must answer too.
+    A set with a Production model was published before, so its missing runs table is lost and the reload is refused by name."""
+    online_reload: Any = importlib.import_module("scripts.features.online_reload")
+    aws_cases: Any = importlib.import_module("scripts.features.feast_aws_cases")
+    feast_aws: Any = importlib.import_module("scripts.features.feast_aws")
+    schema, sha = reads.read_schema()
+    run = RELOAD_RUNS[5]
+    real_session = feast_aws.catalog_session
+
+    def reload_with(catalog: Any, *, production: Any = dict, **injected: Any) -> tuple[int, str, str, Reloadable]:
+        environ, secret, server = aws_cases.prepared()
+        store = Reloadable()
+
+        def session(*arguments: Any, **options: Any) -> Any:
+            stand_ins = {"open_store": lambda: secret, "exchange": aws_cases.exchange_stand_in(), "redis_factory": aws_cases.redis_factory(server)}
+            return real_session(*arguments, **{**options, **stand_ins, "loader": aws_cases.loader_for(catalog)})
+
+        out, err = io.StringIO(), io.StringIO()
+        with tempfile.TemporaryDirectory(prefix="online_reload_cases_") as raw, mock.patch.object(feast_aws, "catalog_session", session):
+            wiring = {"schema": (schema, sha), "holds": feast_sets.FolderHoldStore(Path(raw)), "loader": store.loader(), "production": production, **injected}
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = online_reload.main(["--model", "m1", "--run", LAUNCH_RUN], environ, **wiring)
+        return code, out.getvalue(), err.getvalue(), store
+
+    absent = "NoSuchTableError"
+    catalog = RunsTableAnswer(catalog_error(absent))
+    code, out, err, store = reload_with(catalog)
+    line = json.loads(out) if out.strip() else {}
+    c.check("a runs table that does not exist at the catalog check skips the set and exits 0", code == 0 and err == "" and line.get("outcome") == "skipped")
+    c.check("the result says that the tables do not exist yet", line.get("tables_absent") is True and "do not exist yet" in line.get("reason", ""))
+    c.check("nothing is loaded and no held run is named", store.loads == [] and line.get("skipped_held") == [])
+    c.check("the namespace of the run was asked once", catalog.asked == ["features"])
+    gone = f"online_reload failed: features.publish_runs cannot be loaded from the catalog ({absent})\n"
+    code, out, err, store = reload_with(RunsTableAnswer(catalog_error(absent), loads=1))
+    c.check("a runs table that the catalog check found and the next read does not is a failure", code == 1 and out == "" and err == gone and store.loads == [])
+    feast_job: Any = importlib.import_module("scripts.features.feast_job")
+    local = RunsTableAnswer(catalog_error(absent))
+    with (
+        mock.patch.object(feast_aws, "selected_profile", lambda _: "local"),
+        mock.patch.object(feast_job, "job_settings", lambda *_: types.SimpleNamespace(region="")),
+        mock.patch.object(feast_job, "catalog_session", lambda *_: contextlib.nullcontext(local)),
+    ):
+        result = online_reload.reload_set("m1", launch_run=LAUNCH_RUN, environ={}, schema=(schema, sha), production=dict)
+    c.check(
+        "a profile whose session checks no table skips at its first read",
+        result["outcome"] == "skipped" and result["tables_absent"] and local.asked == ["features"],
+    )
+    others = {
+        "a denied read": RunsTableAnswer(catalog_error("ForbiddenError")),
+        "an unknown login": RunsTableAnswer(catalog_error("UnauthorizedError")),
+        "a failed service": RunsTableAnswer(catalog_error("ServerError")),
+        "no answer": RunsTableAnswer(ConnectionError("no route")),
+        "an error of the same name from another module": RunsTableAnswer(catalog_error(absent, "another.module")),
+        "an absent namespace": RunsTableAnswer(catalog_error(absent), catalog_error("NoSuchNamespaceError")),
+        "a namespace that may not be read": RunsTableAnswer(catalog_error(absent), catalog_error("ForbiddenError")),
+        "a namespace that does not answer": RunsTableAnswer(catalog_error(absent), ConnectionError("no route")),
+    }
+    for label, catalog in others.items():
+        kind = type(catalog.error).__name__
+        code, out, err, store = reload_with(catalog)
+        named = err == f"online_reload failed: features.publish_runs cannot be loaded from the catalog ({kind})\n"
+        c.check(f"{label} fails as before and is no skip", code == 1 and out == "" and named and store.loads == [])
+    missing: Any = RunsTableAnswer(catalog_error(absent))
+    try:
+        reads.load_table(missing, "features", "another_table")
+    except ReadError as error:
+        c.check("another table that does not exist is a plain read error", type(error) is ReadError and "features.another_table" in str(error))
+    for label, models in (("a Production model", {"HAI_1": OLD_HASH}), ("a Production model without a schema hash", {"HAI_1": None})):
+        code, out, err, store = reload_with(RunsTableAnswer(catalog_error(absent)), production=lambda models=models: dict(models))
+        words = ("features.publish_runs", "HAI_1", "is lost")
+        c.check(f"{label} refuses the missing table by name", code == 1 and out == "" and all(word in err for word in words) and store.loads == [])
+
+    def unresolved() -> dict[str, str | None]:
+        raise ReadError("the promotion of HAI_1 is unresolved")
+
+    code, out, err, _ = reload_with(RunsTableAnswer(catalog_error(absent)), production=unresolved)
+    c.check("Production records that cannot be read refuse the missing table", code == 1 and out == "" and "unresolved" in err)
+    lost: Any = RunsTableAnswer(catalog_error(absent), loads=1)
+    mine = importlib.import_module("scripts.features.feature_schema").set_schema_sha256("m1", schema=schema)
+    with tempfile.TemporaryDirectory(prefix="online_reload_cases_") as raw:
+        holds = feast_sets.FolderHoldStore(Path(raw))
+        holds.write_new(feast_sets.HOLD_NAME, run, hold_of("m1", run, mine))
+        holds.write_new(feast_sets.RELEASE_NAME, run, release_of("m1", run, mine, sha))
+        with mock.patch.object(feast_sets, "hold_store", lambda *_: holds):
+            code, out, err, _ = reload_with(
+                lost, holds=None, runs=lambda name: [run], loader=lambda request: str(reads.load_table(lost, "features", reads.RUNS_TABLE))
+            )
+    c.check("a runs table that goes away during the load is a failure, not a skip", code == 1 and out == "" and "publish_runs" in err)
+
+
 def case_e34_reload_command(c: Checker) -> None:
     """``python -m scripts.features.online_reload --model <SET> --run <LAUNCH_RUN>``: its result line and exit codes."""
     online_reload: Any = importlib.import_module("scripts.features.online_reload")

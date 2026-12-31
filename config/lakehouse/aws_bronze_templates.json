@@ -98,6 +98,7 @@
     "scripts/metrics_push.py",
     "scripts/phase_failure.py",
     "scripts/process.py",
+    "scripts/project_names.py",
     "scripts/pseudonym_core.py",
     "scripts/s3_listing.py",
     "scripts/sdk_logs.py"

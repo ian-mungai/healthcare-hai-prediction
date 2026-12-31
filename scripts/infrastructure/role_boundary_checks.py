@@ -43,6 +43,7 @@ from typing import Any
 from scripts.infrastructure import role_boundary_matrix as matrix
 from scripts.infrastructure import secret_read_grants
 from scripts.infrastructure import terraform_eval as terraform
+from scripts.project_names import DEFAULT_PROJECT
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 IAM = Path("infra/iam")
@@ -746,7 +747,7 @@ class Defect:
     control: Callable[[Path], object] | None = None
 
 
-SSM_PARAMETER = "arn:aws:ssm:us-west-2:111111111111:parameter/healthcare_hai_prediction/"
+SSM_PARAMETER = f"arn:aws:ssm:us-west-2:111111111111:parameter/{DEFAULT_PROJECT}/"
 SHARED_ARN = "arn:aws:secretsmanager:us-west-2:111111111111:secret:"
 UNLISTED = ", which create_project_secrets does not list"
 # Each statement of the planted policy and what the check must say that it reads: the action, the resource as Terraform text and the text of the problem.
@@ -852,7 +853,7 @@ def secret_read_defects() -> dict[str, Defect]:
 def one_more_secret(text: str) -> str:
     """The change that adds a new secret to the list of a policy file, beside the database password."""
     listed = '"arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${POSTGRES_PASSWORD_NAME}",'
-    return text.replace(listed, f'{listed}\n        "arn:aws:ssm:${{AWS_REGION}}:${{AWS_ACCOUNT_ID}}:parameter/healthcare_hai_prediction/new_password",', 1)
+    return text.replace(listed, f'{listed}\n        "arn:aws:ssm:${{AWS_REGION}}:${{AWS_ACCOUNT_ID}}:parameter/{DEFAULT_PROJECT}/new_password",', 1)
 
 
 def defects() -> dict[str, Defect]:

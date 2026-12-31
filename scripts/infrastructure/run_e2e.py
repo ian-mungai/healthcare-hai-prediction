@@ -77,6 +77,7 @@ DISCLOSURE_SENTINEL = "example_e2e_value_do_not_print"
 SOURCE_PATHS = (
     "scripts/command_flags.py",
     "scripts/process.py",
+    "scripts/project_names.py",
     "scripts/data_key.py",
     "scripts/sdk_logs.py",
     "scripts/infrastructure/render_project_config.py",
@@ -97,6 +98,7 @@ SOURCE_PATHS = (
     "scripts/infrastructure/synthetic_workspace.py",
     "scripts/infrastructure/render_project_config.sh",
     "scripts/infrastructure/terraform.sh",
+    "infra/iam/variables.tf",
     "config/aws/iam_preparation.json",
     "config/lakehouse/bronze_tables.json",
     "data_contracts/infrastructure/services_preparation.schema.json",
@@ -972,7 +974,7 @@ class Evidence:
             "environment": "dev",
             "github_oidc_subject_prefix": ANSWER["sub_claim_prefix"],
         }
-        expected = (common, common)
+        expected = (common, {**common, **iam_names(project)})
         hashes = {}
         step["outputs"] = []
         for name, values in zip(OUTPUT_NAMES, expected, strict=True):
@@ -1056,6 +1058,15 @@ def copy_variable_files(evidence: Evidence, stack: Path, names: tuple[str, ...])
         content = (REPO_ROOT / "infra/iam" / name).read_bytes()
         evidence.report["source_hashes"][f"infra/iam/{name}"] = {"original_sha256": sha256(content), "fixture_sha256": sha256(content)}
         (stack / name).write_bytes(content)
+
+
+def iam_names(project: str = FIXTURE["PROJECT_NAME"]) -> dict[str, str]:
+    """The parameter and role names that the renderer writes for another project than the one that infra/iam/variables.tf names in its defaults."""
+    text = (REPO_ROOT / "infra/iam/variables.tf").read_text(encoding="utf-8")
+    return {
+        name: f"{slash}{project}{rest}"
+        for name, slash, rest in re.findall(r'^variable "(\w+)" \{(?:(?!^\}).)*?^  default\s*= "(/?)healthcare_hai_prediction([/_]\w+)"$', text, re.M | re.S)
+    }
 
 
 def mapped_collections() -> list[str]:
@@ -1276,11 +1287,11 @@ def preparation_rejected(
 
 
 def storage_ignores_file(evidence: Evidence, sources: dict[str, bytes], prefix: str) -> tuple[dict[str, Any], bool]:
-    """The storage stack must render although the IAM input file is invalid, and must not create the IAM directory."""
+    """The storage stack must render although the IAM input file is invalid, and must write nothing for the IAM stack."""
     workspace = copied_workspace(evidence.temporary, f"{prefix}_storage", sources, FIXTURE)
     write_preparation(workspace, None, "{not json")
     step, result = evidence.run(f"{prefix}_storage_stack_untouched", [sys.executable, "-m", RENDERER_MODULE, "--stack", "storage"], workspace)
-    return step, result.returncode == 0 and (workspace / "infra/deployment.auto.tfvars.json").is_file() and not (workspace / "infra/iam").exists()
+    return step, result.returncode == 0 and (workspace / "infra/deployment.auto.tfvars.json").is_file() and not list((workspace / "infra/iam").glob("*.json"))
 
 
 def render_written(evidence: Evidence, sources: dict[str, bytes], prefix: str, **changes: Any) -> tuple[dict[str, Any], bool]:
@@ -1468,10 +1479,10 @@ def run_preparation_plan_cases(evidence: Evidence, sources: dict[str, bytes], re
 def check_saved_plans(evidence: Evidence, sources: dict[str, bytes], renderer: list[str], shell_renderer: list[str]) -> None:
     """Plan the real IAM variables with the real terraform command, then check which saved plans the renderer accepts."""
     workspace = copied_workspace(evidence.temporary, "saved_plan", sources, FIXTURE)
-    step, result = evidence.run("render_for_saved_plan", shell_renderer, workspace)
-    evidence.check(step, "render_succeeded", result.returncode == 0 and not result.stderr)
     stack = workspace / "infra" / "iam"
     copy_variable_files(evidence, stack, PREPARATION_VARIABLE_FILES)
+    step, result = evidence.run("render_for_saved_plan", shell_renderer, workspace)
+    evidence.check(step, "render_succeeded", result.returncode == 0 and not result.stderr)
     terraform_environment = {"CHECKPOINT_DISABLE": "1", "TF_IN_AUTOMATION": "1"}
     terraform = ["terraform", f"-chdir={stack}"]
     plan_arguments = ["plan", "-input=false", "-lock=false", f"-var=admin_profile={ADMIN}", "-var=example_extra_input=example_value"]
@@ -1524,7 +1535,7 @@ def check_saved_plans(evidence: Evidence, sources: dict[str, bytes], renderer: l
     step, result = evidence.run(
         "reject_managed_secret_override", [*check_plan, "--check-plan", str(stack / "managed_override.tfplan")], workspace, terraform_environment
     )
-    evidence.check(step, "override_rejected", result.returncode == 2 and "airflow_jwt_secret_name" in result.stderr and not result.stdout)
+    evidence.check(step, "override_rejected", result.returncode == 2 and "Saved plan inputs differ from .env" in result.stderr and not result.stdout)
     evidence.check(step, "value_not_echoed", managed_override not in result.stdout + result.stderr)
     (stack / "extra.tf").write_text('variable "example_extra_input" {\n  type = string\n}\n', encoding="utf-8")
     step, result = evidence.run("plan_with_extra_input", [*terraform, *plan_arguments, "-out=extra.tfplan"], workspace, terraform_environment)
@@ -1767,7 +1778,7 @@ def run_platform_cases(evidence: Evidence, sources: dict[str, bytes]) -> None:
         workspace,
         {"PATH": str(stand_in)},
     )
-    wanted = {**expected, "data_bucket_name": FIXTURE["S3_BUCKET"], "github_oidc_subject_prefix": ANSWER["sub_claim_prefix"]}
+    wanted = {**expected, **iam_names(), "data_bucket_name": FIXTURE["S3_BUCKET"], "github_oidc_subject_prefix": ANSWER["sub_claim_prefix"]}
     evidence.check(step, "iam_inputs_rendered", iam_path.is_file() and json.loads(iam_path.read_bytes()) == wanted)
     calls = json.loads((stand_in / "validate_calls.json").read_bytes())
     evidence.check(

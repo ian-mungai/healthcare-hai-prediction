@@ -1256,6 +1256,29 @@ def a_skipped_reload_does_not_stop_start_and_is_reported() -> dict[str, bool]:
     }
 
 
+def a_start_before_the_first_features_run_says_so_in_one_line() -> dict[str, bool]:
+    """No features table exists before the first features run: start ends in success and says it once, apart from the sets that are skipped for a reason."""
+    host, session, lines = build({f"reload_tables_absent:{model}" for model in sets_online()}, openmetadata=True)
+    message = failure(lambda: session.start(code=(CODE_RUN, CODE_SHA)))
+    absent = step_lines(lines, "features_tables_absent")
+    _, mixed_session, mixed_lines = build({"reload_tables_absent:m1", "reload_skipped:m2"})
+    failure(lambda: mixed_session.start(code=(CODE_RUN, CODE_SHA)))
+    mixed_absent, not_loaded = step_lines(mixed_lines, "features_tables_absent"), step_lines(mixed_lines, "online_store_not_loaded")
+    return {
+        "start ends in success with the host on and no set online": message is None and host.desired == 1 and host.online == {},
+        "every online set was launched": [item["model"] for item in reload_runs(host)] == sets_online(),
+        "one line says that the tables do not exist yet and names the sets": len(absent) == 1
+        and "do not exist yet" in absent[0]
+        and all(model in absent[0] for model in sets_online()),
+        "no set is reported as skipped, unloaded or reloaded": not any(line.startswith(("online_store_reload", "online_store_not_loaded")) for line in lines),
+        "a set that is skipped for another reason stays in its own line": len(mixed_absent) == len(not_loaded) == 1
+        and "m1" in mixed_absent[0]
+        and "m2" not in mixed_absent[0]
+        and "m2" in not_loaded[0]
+        and "m1" not in not_loaded[0],
+    }
+
+
 def a_start_with_every_set_loaded_reports_no_unloaded_set() -> dict[str, bool]:
     host, session, lines = build()
     session.start(code=(CODE_RUN, CODE_SHA))
@@ -1652,6 +1675,10 @@ def load_names_reads_the_jobs_outputs_for_start_only() -> dict[str, bool]:
         no_feast = module.load_names({}, reload=True)
         jobs["host_run_tasks"] = {"value": {"features": {"task_definition": RELOAD_FAMILY, "container_environment": {"feast": ["RUN_ID", "LAYER_PHASE"]}}}}
         older = module.load_names({}, reload=True)
+        malformed = []
+        for family in ("", "   ", "stand-in features", "stand-in\0features", f"{RELOAD_FAMILY}\n", "a" * 256):
+            jobs["host_run_tasks"] = {"value": {"features": {"task_definition": family, "container_environment": variables}}}
+            malformed.append(module.load_names({}, reload=True).reload)
         platform.pop("host_private_ip")
         platform.pop("log_group_names")
         bare = module.load_names({})
@@ -1675,6 +1702,7 @@ def load_names_reads_the_jobs_outputs_for_start_only() -> dict[str, bool]:
             older.reload,
         )
         == (None, None, None, None),
+        "a features task whose family is no ECS family name is no reload task": malformed == [None] * 6,
         "a platform without the two outputs loads, so stop and status never wait on them": bare.host_address == "" and bare.log_group == "",
         "the jobs log group is the one the jobs stack requires, from the project name and environment, for start only": named.jobs_log_group
         == "stand_in_jobs_dev"
@@ -1740,6 +1768,7 @@ CASES: dict[str, Callable[[], dict[str, bool]]] = {
     "code_options_are_checked_before_any_call": code_options_are_checked_before_any_call,
     "start_reloads_every_online_set_after_the_services_are_stable": start_reloads_every_online_set_after_the_services_are_stable,
     "a_skipped_reload_does_not_stop_start_and_is_reported": a_skipped_reload_does_not_stop_start_and_is_reported,
+    "a_start_before_the_first_features_run_says_so_in_one_line": a_start_before_the_first_features_run_says_so_in_one_line,
     "a_start_with_every_set_loaded_reports_no_unloaded_set": a_start_with_every_set_loaded_reports_no_unloaded_set,
     "a_reload_with_no_readable_result_is_reported_and_does_not_stop_start": a_reload_with_no_readable_result_is_reported_and_does_not_stop_start,
     "a_result_that_is_forged_repeated_or_incomplete_is_reported_unknown": a_result_that_is_forged_repeated_or_incomplete_is_reported_unknown,

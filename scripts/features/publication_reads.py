@@ -118,12 +118,29 @@ def listed(items: Sequence[str]) -> str:
     return shown if len(items) <= LISTED_MAX else f"{shown}; and {len(items) - LISTED_MAX} more"
 
 
+class RunsTableAbsent(ReadError):
+    """The catalog answers that the namespace exists and that its runs table does not."""
+
+
+def table_is_absent(catalog: Any, namespace: str, error: Exception) -> bool:
+    """True when ``error`` is PyIceberg's answer that a table does not exist and the catalog then answers for the namespace. PyIceberg turns every HTTP 404
+    of a table load into this error, also for an absent namespace or a wrong address, so the error alone proves nothing."""
+    if (type(error).__module__, type(error).__name__) != ("pyiceberg.exceptions", "NoSuchTableError"):
+        return False
+    try:
+        catalog.load_namespace_properties(namespace)
+    except Exception:
+        return False
+    return True
+
+
 def load_table(catalog: IcebergCatalog, namespace: str, name: str) -> IcebergTable:
-    """Load a table fresh from the catalog; any failure names the table and the error type, not its text."""
+    """Load a table fresh from the catalog; any failure names the table and the error type, not its text. An absent runs table is ``RunsTableAbsent``."""
     try:
         return catalog.load_table(f"{namespace}.{name}")
     except Exception as error:
-        raise ReadError(f"{namespace}.{name} cannot be loaded from the catalog ({type(error).__name__})") from None
+        kind = RunsTableAbsent if name == RUNS_TABLE and table_is_absent(catalog, namespace, error) else ReadError
+        raise kind(f"{namespace}.{name} cannot be loaded from the catalog ({type(error).__name__})") from None
 
 
 def as_utc(value: Any) -> datetime:

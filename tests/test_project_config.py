@@ -87,6 +87,44 @@ def test_configuration_has_one_source_and_no_credentials(environment: dict[str, 
     )
 
 
+@pytest.mark.parametrize("name", ["abc", "a1_b2", "p" * 35, "healthcare_hai_prediction"])
+def test_a_project_name_that_works_everywhere_is_accepted(environment: dict[str, Any], name: str) -> None:
+    for stage in ("dev", "prod"):
+        storage, _ = build_configuration(
+            {**environment, "PROJECT_NAME": name, "ENVIRONMENT": stage, "AWS_PROFILE": f"{name}_{stage}", "S3_BUCKET": "example-data"}
+        )
+        check(storage["project_name"] == name, "the name is read as it is written")
+
+
+@pytest.mark.parametrize("name", ["ab", "p" * 36, "1abc", "Abc", "a-b", "a__b", "abc_", "_abc", "aws_data", "ssm_data", "amazon_data", "amzn_data", "awsdata"])
+def test_a_project_name_that_a_service_refuses_stops_the_first_render_and_names_the_rule(environment: dict[str, Any], name: str) -> None:
+    with pytest.raises(ConfigurationError) as error:
+        build_configuration({**environment, "PROJECT_NAME": name, "AWS_PROFILE": f"{name}_dev"})
+    check("PROJECT_NAME" in str(error.value) and "3 to 35" in str(error.value), "the error names the setting and the limit")
+    check(name not in str(error.value).split(), "the error does not repeat the value")
+
+
+# The longest bucket name that the IAM policies hold beside a project name, in the region with the longest code and in a short one.
+@pytest.mark.parametrize(
+    ("project", "region", "stage", "longest"),
+    [
+        ("p" * 35, "ap-southeast-2", "prod", 11),
+        ("p" * 35, "us-west-2", "dev", 26),
+        ("p" * 16, "ap-southeast-2", "prod", 63),
+        ("p" * 25, "us-west-2", "dev", 54),
+    ],
+)
+def test_names_that_are_too_long_together_stop_the_first_render_with_the_longest_bucket_name(
+    environment: dict[str, Any], project: str, region: str, stage: str, longest: int
+) -> None:
+    names = {**environment, "PROJECT_NAME": project, "AWS_REGION": region, "ENVIRONMENT": stage, "AWS_PROFILE": f"{project}_{stage}"}
+    storage, _ = build_configuration({**names, "S3_BUCKET": "b" * longest})
+    check(storage["data_bucket_name"] == "b" * longest, "the longest bucket name is accepted")
+    if longest < 63:
+        with pytest.raises(ConfigurationError, match=f"S3_BUCKET of at most {longest} characters"):
+            build_configuration({**names, "S3_BUCKET": "b" * (longest + 1)})
+
+
 def test_admin_selection_does_not_change_project_profile(environment: dict[str, Any]) -> None:
     storage, iam = build_configuration(environment, "example_admin")
     check(storage["aws_profile"] == TEST_PROJECT_PROFILE, 'storage["aws_profile"] == TEST_PROJECT_PROFILE')
@@ -679,7 +717,7 @@ def test_cli_checks_selected_saved_plan(environment: dict[str, Any], tmp_path: P
     path = tmp_path / ".env"
     path.write_text("\n".join(f"{key}={value}" for key, value in environment.items()), encoding="utf-8")
     storage, iam = build_configuration(environment, "example_admin")
-    values = {**(storage if stack == "storage" else iam), **GITHUB_SUBJECT}
+    values = {**(storage if stack == "storage" else renderer.with_project_names(iam)), **GITHUB_SUBJECT}
     # The IAM stack also carries the four committed preparation inputs.
     committed = renderer.load_preparation
     preparation = committed(storage["data_bucket_name"], DEFAULT_PREPARATION) if stack == "iam" else {}
@@ -1035,6 +1073,21 @@ def test_cli_writes_the_derived_iam_inputs_and_none_of_the_preparation_only_sett
     check(sanitize(written, environment) == live_inputs(), "the written file equals the sanitized live inputs")
 
 
+def test_cli_writes_the_names_of_another_project_into_the_iam_inputs(environment: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    rendered = json.loads(render_iam_cli(environment, tmp_path, monkeypatch).with_name("deployment.auto.tfvars.json").read_text(encoding="utf-8"))
+    check(rendered["pseudonym_key_prefix"] == "/example_project/pseudonym_key_", "a parameter name follows the project")
+    check(rendered["openmetadata_bot_token_names"]["lineage"] == "/example_project/openmetadata_bot_lineage", "a name inside a map follows the project")
+    check(rendered["lakehouse_reader_role_name"] == "example_project_lakehouse_reader", "the reader role follows the project")
+    check(rendered["lakehouse_writer_role_name"] == "example_project_lakehouse_writer", "the writer role follows the project")
+    check("healthcare" not in json.dumps(rendered), "no input keeps the committed project")
+
+
+def test_cli_adds_no_name_to_the_iam_inputs_of_the_committed_project(environment: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    environment |= {"PROJECT_NAME": "healthcare_hai_prediction", "AWS_PROFILE": "healthcare_hai_prediction_dev"}
+    rendered = json.loads(render_iam_cli(environment, tmp_path, monkeypatch).with_name("deployment.auto.tfvars.json").read_text(encoding="utf-8"))
+    check(rendered == {**build_configuration(environment)[1], **GITHUB_SUBJECT}, "the present project renders its settings and nothing more")
+
+
 @pytest.mark.parametrize("change", [None, "alerts_topic_arn"])
 def test_cli_saved_plan_check_uses_the_derived_iam_inputs(
     environment: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str | None
@@ -1043,7 +1096,7 @@ def test_cli_saved_plan_check_uses_the_derived_iam_inputs(
     _, iam = build_configuration(environment, "example_admin")
     # The saved plan holds the inputs the reviewed render must write, built here without the command line.
     reviewed = renderer.derive_environment_inputs(renderer.load_preparation(environment["S3_BUCKET"]), iam, data_key=lambda _iam: storage_key(environment))
-    variables = {key: {"value": value} for key, value in {**iam, **GITHUB_SUBJECT, **reviewed}.items()}
+    variables = {key: {"value": value} for key, value in {**renderer.with_project_names(iam), **GITHUB_SUBJECT, **reviewed}.items()}
     if change:
         variables[change] = {"value": "arn:aws:sns:eu-west-1:" + "2" * 12 + ":example_project_alerts_dev"}
     plan = {"complete": True, "variables": variables}
@@ -1065,7 +1118,7 @@ def test_the_github_oidc_provider_is_changed_only_by_the_administrator(
     render_iam_cli(environment, tmp_path, monkeypatch)
     _, iam = build_configuration(environment, "example_admin" if administrator else None)
     reviewed = renderer.derive_environment_inputs(renderer.load_preparation(environment["S3_BUCKET"]), iam, data_key=lambda _iam: storage_key(environment))
-    variables = {key: {"value": value} for key, value in {**iam, **GITHUB_SUBJECT, **reviewed}.items()}
+    variables = {key: {"value": value} for key, value in {**renderer.with_project_names(iam), **GITHUB_SUBJECT, **reviewed}.items()}
     changes = [
         {"address": "aws_iam_openid_connect_provider.github[0]", "type": "aws_iam_openid_connect_provider", "change": {"actions": actions}},
         {"address": "aws_iam_role.job[0]", "type": "aws_iam_role", "change": {"actions": ["update"]}},
@@ -1106,7 +1159,7 @@ def test_a_forward_document_is_changed_only_by_the_administrator(
     render_iam_cli(environment, tmp_path, monkeypatch)
     _, iam = build_configuration(environment, "example_admin" if administrator else None)
     reviewed = renderer.derive_environment_inputs(renderer.load_preparation(environment["S3_BUCKET"]), iam, data_key=lambda _iam: storage_key(environment))
-    variables = {key: {"value": value} for key, value in {**iam, **GITHUB_SUBJECT, **reviewed}.items()}
+    variables = {key: {"value": value} for key, value in {**renderer.with_project_names(iam), **GITHUB_SUBJECT, **reviewed}.items()}
     plan = {"complete": True, "variables": variables, "resource_changes": [{"address": address, "type": "aws_ssm_document", "change": {"actions": actions}}]}
     argv = ["renderer", "--stack", "iam", *(["--admin-profile", "example_admin"] if administrator else []), "--check-plan", str(tmp_path / "reviewed.tfplan")]
     monkeypatch.setattr(sys, "argv", argv)
@@ -1131,7 +1184,10 @@ def test_wrapper_applies_a_forward_document_change_only_as_the_administrator(
     root = tmp_path / "workspace"
     for folder in ("scripts", "config"):
         shutil.copytree(repository / folder, root / folder, ignore=shutil.ignore_patterns("__pycache__"))
+    # The renderer moves the parameter names that the IAM variables default to.
     (root / "infra" / "iam").mkdir(parents=True)
+    for source in (repository / "infra" / "iam").glob("*.tf"):
+        shutil.copy(source, root / "infra" / "iam" / source.name)
     # The copy selects no service on the key: the renderer runs as its own program here and would read the cutover record from the bucket.
     preparation = root / "config" / "aws" / "iam_preparation.json"
     preparation.write_text(json.dumps({**json.loads(preparation.read_text(encoding="utf-8")), "data_key_services": []}), encoding="utf-8")
@@ -1143,7 +1199,7 @@ def test_wrapper_applies_a_forward_document_change_only_as_the_administrator(
     reviewed = renderer.derive_environment_inputs(loaded, iam, data_key=lambda _iam: storage_key(environment))
     plan = {
         "complete": True,
-        "variables": {key: {"value": value} for key, value in {**iam, **GITHUB_SUBJECT, **reviewed}.items()},
+        "variables": {key: {"value": value} for key, value in {**renderer.with_project_names(iam), **GITHUB_SUBJECT, **reviewed}.items()},
         "resource_changes": [{"address": FORWARD_DOCUMENTS[0], "type": "aws_ssm_document", "change": {"actions": actions}}],
     }
     (tmp_path / "plan.json").write_text(json.dumps(plan), encoding="utf-8")

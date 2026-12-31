@@ -35,6 +35,9 @@ from typing import Any
 from scripts import phase_failure
 from scripts.lakehouse.ecs_engine import TASK_ENVIRONMENTS
 from scripts.lakehouse.memory_budget import BudgetError, parse_size, spark_heap
+from scripts.project_names import family_project, rendered_project
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 GIB = 1024**3
 MIB = 1024**2
@@ -365,6 +368,13 @@ def fetch_metadata(environ: Mapping[str, str]) -> dict[str, Any] | None:
         finally:
             connection.close()
     return {"container": documents[0], "task": documents[1]}
+
+
+def running_project(environ: Mapping[str, str], root: Path = REPO_ROOT) -> str:
+    """The project whose resources this process uses: in an ECS task the one of its task definition family, elsewhere the one of the rendered settings."""
+    if environ.get("ECS_CONTAINER_METADATA_URI_V4"):
+        return family_project(((fetch_metadata(environ) or {}).get("task") or {}).get("Family"))
+    return rendered_project(root)
 
 
 def current_affinity() -> int | None:

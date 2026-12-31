@@ -43,6 +43,8 @@ from scripts.features import feast_job, fixture_catalog, historical, online_rele
 from scripts.features import publication_reads as reads
 from scripts.features.feast_harness import Checker, fake_module, fake_redis_modules, run_cases, write_report
 from scripts.features.publication_reads import ReadError
+from scripts.lakehouse import task_capacity
+from scripts.project_names import DEFAULT_PROJECT
 
 ROOT = reads.REPO_ROOT
 # The banned store-removal command, spelled in two pieces so that no source file of the package contains the word.
@@ -2510,6 +2512,7 @@ LOCAL_CASES: dict[str, tuple[Callable[[Checker], None], str]] = {
     "E34_reload_held_skip_evidence": (online_release_cases.case_e34_reload_skip_needs_a_genuine_held_run_and_valid_evidence, "FS6"),
     "E34_reload_refusals": (online_release_cases.case_e34_reload_refuses_what_does_not_fit, "FS6"),
     "E34_reload_idempotent": (online_release_cases.case_e34_reload_is_idempotent, "FS6"),
+    "E34_reload_without_the_runs_table": (online_release_cases.case_e34_reload_without_the_runs_table, "FS6"),
     "E34_reload_command": (online_release_cases.case_e34_reload_command, "FS6"),
     "E35_launch_without_deployment_file": (online_release_cases.case_e35_launch_without_the_deployment_file, "FS6"),
     "E11_register": (case_e11_register, "LC29 LC30"),
@@ -2553,7 +2556,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         from scripts.features import feast_image_cases
 
         cases = feast_image_cases.IMAGE_CASES
-    report = run_cases(cases, args.case)
+    # The rendered settings of the committed project, which a clean checkout does not hold.
+    with mock.patch.object(task_capacity, "rendered_project", return_value=DEFAULT_PROJECT):
+        report = run_cases(cases, args.case)
     path = write_report(args.part, report, args.report_dir)
     for item in report["cases"]:
         sys.stdout.write(

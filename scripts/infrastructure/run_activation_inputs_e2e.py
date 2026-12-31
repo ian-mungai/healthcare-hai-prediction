@@ -28,7 +28,7 @@ from typing import Any, NamedTuple
 from scripts.infrastructure import data_key_cutover
 from scripts.infrastructure.data_key_policy import GOLDEN_FILES
 from scripts.infrastructure.github_stand_in import ANSWER, ORIGIN, REPOSITORY, write_gh
-from scripts.infrastructure.run_e2e import SERVICES_FOUNDATION
+from scripts.infrastructure.run_e2e import SERVICES_FOUNDATION, iam_names
 from scripts.infrastructure.state_migration_s3_stand_in import StateBucket
 from scripts.infrastructure.state_protection import deployment_digest
 from scripts.infrastructure.synthetic_workspace import add_repository_files
@@ -39,6 +39,7 @@ SOURCES = (
     "scripts/__init__.py",
     "scripts/command_flags.py",
     "scripts/process.py",
+    "scripts/project_names.py",
     "scripts/data_key.py",
     "scripts/sdk_logs.py",
     "scripts/infrastructure/__init__.py",
@@ -63,6 +64,7 @@ SOURCES = (
     "config/lakehouse/bronze_tables.json",
     "infra/kms_key_policy.json",
     "infra/kms_key_roles.json",
+    "infra/iam/variables.tf",
 )
 # The default inputs in the shape the renderer reads, for cases that need all-off flags; the committed config/aws/iam_preparation.json holds the live flags.
 DEFAULT_PREPARATION = "tests/fixtures/iam_preparation_default.json"
@@ -694,6 +696,7 @@ def plan_cases(workspace: Workspace, row: Row, siblings: list[Row]) -> dict[str,
             "environment": "dev",
             "expected_account_id": ACCOUNT,
             "project_name": "example_project",
+            **iam_names("example_project"),
             "github_oidc_subject_prefix": ANSWER["sub_claim_prefix"],
         }
         rendered = {**deployment, **rendered}
@@ -1063,6 +1066,7 @@ def procedure_cases(workspace: Workspace) -> dict[str, bool]:
                     "environment": "dev",
                     "expected_account_id": ACCOUNT,
                     "project_name": "example_project",
+                    **iam_names("example_project"),
                     "github_oidc_subject_prefix": ANSWER["sub_claim_prefix"],
                     **rendered,
                 }

@@ -44,11 +44,11 @@ names the full plan (the same command without ``--policy``). So a scoped run nev
 refuses whenever anything else in the IAM end state is stale. The digest is the SHA-256 of the full snapshot, every rendered document, the steps and the
 selected services, so a reviewed digest applies only with the command that printed it.
 
-``apply`` needs ``CONFIRM_IAM_POLICIES=apply-healthcare-hai-prediction-policies`` and ``--digest`` with the digest the reviewed plan printed, and checks both
-before any AWS call. It plans again and changes nothing unless the new digest matches. Then, for every IAM write: it takes a fresh snapshot and refuses
-the write (and every later one) unless the snapshot equals the state the reviewed plan expects after the writes already run; it checks that the state the write
-would make is within the start or the end of the run and skips the step when it is not; it makes the write; it takes a snapshot again and stops the
-run, before the next write, unless the snapshot equals the expected state with the intended change and nothing else. A failed read skips the step. The exit
+``apply`` needs ``CONFIRM_IAM_POLICIES=apply-<project>-policies`` (the project name with hyphens) and ``--digest`` with the digest the reviewed plan printed.
+It checks both before any AWS call. It plans again and changes nothing unless the new digest matches. Then, for every IAM write: it takes a fresh snapshot
+and refuses the write (and every later one) unless the snapshot equals the state the reviewed plan expects after the writes already run; it checks that the
+state the write would make is within the start or the end of the run and skips the step when it is not; it makes the write; it takes a snapshot again and stops
+the run, before the next write, unless the snapshot equals the expected state with the intended change and nothing else. A failed read skips the step. The exit
 code is non-zero after any skipped, refused, unconfirmed or failed step. After the last write the final snapshot is checked the same way: the lines
 "Applied N step(s).", "unchanged", "completed" and "detached and deleted" appear only when that snapshot equals the expected end state and the principals
 hold the statements of the plan's end state.
@@ -105,10 +105,10 @@ from infra.iam.scripts.render_policy import (
     render_policy_document,
     template_service,
 )
+from scripts import project_names
 from scripts.infrastructure.policy_evaluator import as_list
 from scripts.infrastructure.render_project_config import REPO_ROOT, SECRET_NAME_SETTINGS, ConfigurationError, load_configuration, project_data_key
 
-CONFIRMATION = "apply-healthcare-hai-prediction-policies"
 CONFIRMATION_VARIABLE = "CONFIRM_IAM_POLICIES"
 DIGEST_PATTERN = re.compile(r"[0-9a-f]{64}")
 # The form of a policy version identifier in the IAM API reference (PolicyVersion, VersionId).
@@ -1474,6 +1474,11 @@ def report_results(results: list[StepResult], confirmed: bool) -> None:
         sys.stdout.write(f"{status.upper():9} {result.step.text()}: {detail}\n")
 
 
+def confirm_word(project: str) -> str:
+    """The word that ``apply`` needs for ``project``."""
+    return project_names.confirmation(project, "policies")
+
+
 def run(arguments: argparse.Namespace, environment: Mapping[str, str], session_factory: SessionFactory = boto3.Session) -> int:
     """Plan, apply or export. The confirmation word and the form of the digest are checked before any AWS client exists."""
     storage, iam_inputs = load_configuration(arguments.env_file)
@@ -1481,8 +1486,8 @@ def run(arguments: argparse.Namespace, environment: Mapping[str, str], session_f
     secret_overrides = {name: iam_inputs[name] for name in SECRET_NAME_SETTINGS.values() if name in iam_inputs}
     if arguments.admin_profile == storage["aws_profile"] or not arguments.admin_profile.strip():
         raise ConfigurationError("Pass an administrator profile that is not the project profile.")
-    if arguments.action == "apply" and environment.get(CONFIRMATION_VARIABLE) != CONFIRMATION:
-        raise ConfigurationError(f"Set {CONFIRMATION_VARIABLE}={CONFIRMATION} to apply; nothing was read or changed.")
+    if arguments.action == "apply" and environment.get(CONFIRMATION_VARIABLE) != confirm_word(storage["project_name"]):
+        raise ConfigurationError(f"Set {CONFIRMATION_VARIABLE}={confirm_word(storage['project_name'])} to apply; nothing was read or changed.")
     if arguments.action == "apply" and not DIGEST_PATTERN.fullmatch(arguments.digest or ""):
         raise ConfigurationError("Pass --digest with the 64-character digest that the reviewed plan printed; nothing was read or changed.")
     names = Names(storage["project_name"], storage["environment"])

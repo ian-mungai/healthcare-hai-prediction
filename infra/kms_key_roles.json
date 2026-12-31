@@ -37,8 +37,8 @@
     ]
   },
   "lakehouse_role": {
-    "reader_role": "healthcare_hai_prediction_lakehouse_reader",
-    "writer_role": "healthcare_hai_prediction_lakehouse_writer"
+    "reader_role": "lakehouse_reader",
+    "writer_role": "lakehouse_writer"
   },
   "delivery_switch": {
     "github_oidc_enabled": true,

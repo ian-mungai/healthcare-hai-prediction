@@ -19,8 +19,12 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
+import boto3
+
+from scripts import project_names
 from scripts.infrastructure import (
     create_airflow_admin_password,
     create_model_api_redis_password,
@@ -120,6 +124,7 @@ def scene(root: Path, stage: str | None = data_key_cutover.KEYED[-1], project: s
             if stage is not None:
                 held = data_key_cutover.Record(stage, "" if stage == data_key_cutover.PRE_KEY else DATA_KEY)
                 bucket.objects[data_key_cutover.RECORD_KEY] = data_key_cutover.encoded(held, deployment_digest(BUCKET, ACCOUNT))
+            parameters.lock_name = project_names.for_project(secret_store.APPLY_LOCK, project)
             yield Scene(checkout, parameters, time.time() - 1)
 
 
@@ -230,7 +235,7 @@ def too_early_is_refused(root: Path) -> dict[str, bool]:
             checks[f"the stage {stage} creates nothing"] = not made.parameters.log and not made.parameters.lock_requests
     with scene(root, project="another_project") as made:
         code, text = made.run()
-        checks["a project name that the secret names do not start with is refused"] = code == 1 and "PROJECT_NAME" in text and not made.parameters.log
+        checks["settings that name another project than the rendered ones are refused"] = code == 1 and "PROJECT_NAME" in text and not made.parameters.log
     with scene(root) as made:
         (made.root / ".env").unlink()
         code, text = made.run()
@@ -414,6 +419,48 @@ def unlisted_secrets_stop_the_run(root: Path) -> dict[str, bool]:
     return checks
 
 
+def sessions_at(endpoint: str) -> type[boto3.Session]:
+    """The sessions of the AWS library, with the two secret stores at the stand-in."""
+
+    class Session(boto3.Session):
+        def client(self, service_name: str, *arguments: Any, **options: Any) -> Any:
+            if service_name in ("ssm", "secretsmanager"):
+                options["endpoint_url"] = endpoint
+            made: Any = super()
+            return made.client(service_name, *arguments, **options)
+
+    return Session
+
+
+def another_project_has_its_own_names(root: Path) -> dict[str, bool]:
+    """A set with another PROJECT_NAME: every name that the command asks for, writes and prints is in the folder of that project. The command runs without a
+    stand-in endpoint, so it takes the project, the profile and the region from the rendered settings; only its clients then reach the stand-in."""
+    project = "another_project"
+    mine = {project_names.for_project(name, project) for name in CREATED}
+    version, stray = f"/{project}/pseudonym_key_v1", f"/{project}/new_password"
+    checks: dict[str, bool] = {}
+    with scene(root, project=project) as made, mock.patch.object(boto3, "Session", sessions_at(made.parameters.endpoint)):
+        store = made.parameters
+        settings = {"aws_profile": f"{project}_dev", "aws_region": "us-west-2", "project_name": project}
+        (made.root / project_names.SETTINGS_FILE).write_text(json.dumps(settings), encoding="utf-8")
+
+        def run(*arguments: str) -> tuple[int, str]:
+            return captured(lambda: create_project_secrets.main(["--root", str(made.root), *arguments]))
+
+        store.values[version] = "key-" + os.urandom(16).hex()
+        code, text = run()
+        asked = {name for action, name in store.log if action in ("GetParameter", "PutParameter")}
+        checks["the run exits 0 and creates every secret under the new name"] = code == 0 and set(store.values) == mine | {version}
+        checks["no request and no printed line holds the committed project"] = secret_store.PREFIX not in text and not any(PROJECT in name for name in asked)
+        checks["every created secret is printed under the new name"] = all(f"{name}: missing" in text for name in mine)
+        store.values[stray] = "unlisted-" + os.urandom(16).hex()
+        code, text = run()
+        checks["a secret of the new folder that is not listed stops the run"] = code == 1 and f"holds {stray}, which" in text
+        code, text = run("--list")
+        checks["the list alone shows the new names"] = code == 0 and secret_store.PREFIX not in text and all(f"{name}: " in text for name in mine)
+    return checks
+
+
 def a_pipe_shows_the_states_first(root: Path) -> dict[str, bool]:
     """With the output in a pipe, the whole list has arrived when the first create reaches the store."""
     names = [*(secret_name(name) for name in create_project_secrets.LISTED if name != create_project_secrets.PSEUDONYM), *SHARED_NAMES]
@@ -461,5 +508,6 @@ CASES: dict[str, Case] = {
     "the_rest_is_listed": the_rest_is_listed,
     "every_state_is_read_first": every_state_is_read_first,
     "unlisted_secrets_stop_the_run": unlisted_secrets_stop_the_run,
+    "another_project_has_its_own_names": another_project_has_its_own_names,
     "a_pipe_shows_the_states_first": a_pipe_shows_the_states_first,
 }

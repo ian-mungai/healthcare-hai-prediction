@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from scripts.infrastructure.policy_evaluator import Request, as_list, build_request, glob_match, merged_context, substitute
+from scripts.project_names import DEFAULT_PROJECT
 
 R, A, P, E, B = "eu-west-1", "111111111111", "example_project", "dev", "example-project-ci-bucket"
 TAG = {"Project": P}
@@ -146,12 +147,12 @@ APPROVED_OWN_SESSION_STATEMENTS: tuple[tuple[str, str, dict[str, Any]], ...] = (
     ),
 )
 PUBLIC_PARAMETER = f"arn:aws:ssm:{R}::parameter/aws/service/ecs/optimized-ami/amazon-linux-2023/arm64/recommended/image_id"
-# The lakehouse roles take their names from the Terraform variable defaults, whatever PROJECT_NAME is, so the oracle names them outright.
-READER = f"arn:aws:iam::{A}:role/healthcare_hai_prediction_lakehouse_reader"
-WRITER = f"arn:aws:iam::{A}:role/healthcare_hai_prediction_lakehouse_writer"
+# The lakehouse roles take their names from the Terraform variables, whose names follow PROJECT_NAME.
+READER = f"arn:aws:iam::{A}:role/{P}_lakehouse_reader"
+WRITER = f"arn:aws:iam::{A}:role/{P}_lakehouse_writer"
 # The Athena reader role of the IAM stack, named from PROJECT_NAME and ENVIRONMENT. The project user may assume it and holds no Athena or Glue grant itself.
 ATHENA_READER = f"arn:aws:iam::{A}:role/{P}_athena_reader_{E}"
-PROJECT_NAME_ROLES = (f"arn:aws:iam::{A}:role/{P}_lakehouse_reader", f"arn:aws:iam::{A}:role/{P}_lakehouse_writer")
+OTHER_SET_ROLES = tuple(f"arn:aws:iam::{A}:role/{DEFAULT_PROJECT}_lakehouse_{name}" for name in ("reader", "writer"))
 BUCKET = f"arn:aws:s3:::{B}"
 LOGS_BUCKET = f"arn:aws:s3:::{B}-logs"
 # The two bucket-level statements of the S3 policy. The first reads and manages the configuration of the data bucket and its logging bucket; the second
@@ -277,8 +278,8 @@ OPENMETADATA_NEIGHBORS = (
 JOB_TASK_ROLES = ("job_execution",)
 
 
-# The project user's parameter names are the defaults of the Terraform root variables, whatever PROJECT_NAME is, so the oracle names them outright.
-PARAMETER_FOLDER = "healthcare_hai_prediction"
+# The parameter and role names follow PROJECT_NAME, so the oracle asks for those of its own project, which no committed default names.
+PARAMETER_FOLDER = P
 
 
 def parameter(name: str) -> str:
@@ -286,9 +287,9 @@ def parameter(name: str) -> str:
     return arn("ssm", f"parameter/{PARAMETER_FOLDER}/{name}")
 
 
-def project_name_parameter(name: str) -> str:
-    """The ARN of a parameter in the PROJECT_NAME folder, which no secret-name variable names."""
-    return arn("ssm", f"parameter/{P}/{name}")
+def other_set_parameter(name: str) -> str:
+    """The ARN of a parameter of another set of this project in the same account: the one with the committed name."""
+    return arn("ssm", f"parameter/{DEFAULT_PROJECT}/{name}")
 
 
 def role(name: str) -> str:
@@ -1349,8 +1350,8 @@ def parameter_cases() -> Iterator[Case]:
             False,
         )
         yield Case(
-            f"parameter: {action} in the PROJECT_NAME folder, which the variable defaults do not name",
-            request(action, project_name_parameter("postgres_password"), region=None),
+            f"parameter: {action} in the folder of another set",
+            request(action, other_set_parameter("postgres_password"), region=None),
             False,
         )
     for name in (*PROTECTED_PARAMETERS, *BOT_PARAMETERS):
@@ -1377,9 +1378,7 @@ def parameter_cases() -> Iterator[Case]:
         PROTECTED_STATEMENT,
     )
     for action in ("ssm:GetParameter", "ssm:PutParameter"):
-        yield Case(
-            f"protected parameter: refuse {action} on the code run record", request(action, project_name_parameter("current_code_run"), region=None), False
-        )
+        yield Case(f"protected parameter: refuse {action} on the code run record", request(action, parameter("current_code_run"), region=None), False)
     yield Case("parameter: batch read of a project name", request("ssm:GetParameters", parameter("postgres_password"), region=None), False)
     yield Case(
         "parameter: the IAM plan reads the ECS image parameter with a single read",
@@ -1486,10 +1485,8 @@ def pass_role_cases() -> Iterator[Case]:
         )
     for target in (f"arn:aws:iam::{A}:role/{P}_ecs_host_{E}", f"arn:aws:iam::{A}:role/administrator", f"arn:aws:iam::{A}:role/{P}_snapshots_prod"):
         yield Case(f"AssumeRole {target.rsplit('/', 1)[-1]}", request("sts:AssumeRole", target, region=None), False)
-    for target in PROJECT_NAME_ROLES:
-        yield Case(
-            f"AssumeRole {target.rsplit('/', 1)[-1]}, named from PROJECT_NAME, not by the role variables", request("sts:AssumeRole", target, region=None), False
-        )
+    for target in OTHER_SET_ROLES:
+        yield Case(f"AssumeRole {target.rsplit('/', 1)[-1]} of another set", request("sts:AssumeRole", target, region=None), False)
     yield Case("AssumeRole a lakehouse role of another account", request("sts:AssumeRole", READER.replace(A, "222222222222"), region=None), False)
     yield Case("AssumeRole athena_reader", request("sts:AssumeRole", ATHENA_READER, region=None), True, "AssumeAthenaReaderOnly")
     for label, target in (
@@ -1846,7 +1843,7 @@ def adoption_cases() -> Iterator[Case]:
     for action in ("GetParameter", "PutParameter", *SECRET_METADATA_ACTIONS):
         yield Case(
             f"adoption: refuse {action} current_code_run",
-            request("ssm:" + action, project_name_parameter("current_code_run"), region=None),
+            request("ssm:" + action, parameter("current_code_run"), region=None),
             False,
             PROTECTED_STATEMENT,
         )
@@ -3642,9 +3639,7 @@ def execution_cases() -> Iterator[Case]:
     yield case("another name in the project folder", "ssm:GetParameters", parameter("other_secret"), False)
     yield case("the same name in another project", "ssm:GetParameters", parameter("postgres_password").replace(PARAMETER_FOLDER, "other_project"), False)
     yield case("the same name in another region", "ssm:GetParameters", parameter("postgres_password").replace(R, "us-east-1"), False)
-    yield case(
-        "the name in the PROJECT_NAME folder, which the variable defaults do not name", "ssm:GetParameters", project_name_parameter("postgres_password"), False
-    )
+    yield case("the same name in the folder of another set", "ssm:GetParameters", other_set_parameter("postgres_password"), False)
     yield case("a name without the project folder", "ssm:GetParameters", arn("ssm", "parameter/postgres_password"), False)
     for action in ("ssm:GetParameter", "ssm:GetParametersByPath", "ssm:PutParameter", "ssm:DescribeParameters", "secretsmanager:GetSecretValue", "kms:Decrypt"):
         yield case(f"no {action}", action, parameter("postgres_password"), False)

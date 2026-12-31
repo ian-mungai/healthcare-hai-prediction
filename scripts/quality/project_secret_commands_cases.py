@@ -53,6 +53,7 @@ FILLED = {
     "<the key ARN>": DATA_KEY,
     "<run ID>": "bronze_0123abcd",
     "<project profile>": "example",
+    "<project-name>": "example-project",
     "<admin>": "example",
     "<region>": "us-west-2",
     "<SHA-256>": "0" * 64,

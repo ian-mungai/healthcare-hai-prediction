@@ -25,6 +25,7 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, cast
+from unittest import mock
 
 import pytest
 
@@ -32,6 +33,8 @@ from scripts import sdk_logs
 from scripts.acquisition import api_keys, pseudonymize, task_role
 from scripts.features import feast_aws
 from scripts.infrastructure import secret_store
+from scripts.lakehouse import task_capacity
+from scripts.project_names import DEFAULT_PROJECT
 from tests.support import check
 
 ACCOUNT = "1" * 12
@@ -187,21 +190,22 @@ def read_api_key_in_child(server: Loopback, directory: Path) -> str:
 
 
 def read_shared_key_store(server: Loopback, _directory: Path) -> str:
-    store = secret_store.SecretStore(client("ssm", server), lambda: client("secretsmanager", server))
+    store = secret_store.SecretStore(client("ssm", server), lambda: client("secretsmanager", server), project=DEFAULT_PROJECT)
     return store.read("bls_api_key") or ""
 
 
 def read_parameter_store(server: Loopback, _directory: Path) -> str:
-    store = secret_store.SecretStore(client("ssm", server), lambda: client("secretsmanager", server))
+    store = secret_store.SecretStore(client("ssm", server), lambda: client("secretsmanager", server), project=DEFAULT_PROJECT)
     return store.read(secret_store.REDIS_PASSWORD) or ""
 
 
 def read_feast_password(server: Loopback, _directory: Path) -> str:
-    return feast_aws.SsmSecretReader(client("ssm", server)).get(feast_aws.redis_secret_name())
+    with mock.patch.object(task_capacity, "rendered_project", lambda _root: DEFAULT_PROJECT):
+        return feast_aws.SsmSecretReader(client("ssm", server)).get(feast_aws.redis_secret_name())
 
 
 def read_pseudonym_key(server: Loopback, _directory: Path) -> str:
-    return pseudonymize.parameter_store_reader(client("ssm", server))("v1") or ""
+    return pseudonymize.parameter_store_reader(client("ssm", server), DEFAULT_PROJECT)("v1") or ""
 
 
 SITES: dict[str, Callable[[Loopback, Path], str]] = {

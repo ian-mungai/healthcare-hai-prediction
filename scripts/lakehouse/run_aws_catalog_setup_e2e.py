@@ -325,7 +325,7 @@ class Services:
             return real(**kwargs)
 
         parameters.get_parameter = spy
-        return setup.PairVault(parameters, writer=store.writer)
+        return setup.PairVault(parameters, writer=store.writer, project=store.project)
 
 
 @contextlib.contextmanager
@@ -2012,6 +2012,7 @@ def case_import_closure(_: Path) -> dict[str, bool]:
         # catalog_restore lists S3 through it (the S3 listing truncation fix); it imports only the standard library.
         "scripts.s3_listing",
         "scripts.data_key",
+        "scripts.project_names",  # the project of the task definition family; stdlib only
     }
     standard = sys.stdlib_module_names
     seen: set[str] = set()
@@ -2202,7 +2203,7 @@ MUTATIONS: dict[str, tuple[str, str, Plant]] = {
     "the vault writes any name": (
         "vault_scope",
         "the Mac, root and other names are refused",
-        lambda: mock.patch.object(setup.PairVault, "check", staticmethod(lambda name, write=False: None)),
+        lambda: mock.patch.object(setup.PairVault, "check", lambda self, name, write=False: self.named(name)),
     ),
     "the identity is not verified": (
         "identity_refused",

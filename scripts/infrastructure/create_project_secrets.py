@@ -28,7 +28,7 @@ from pathlib import Path
 
 from dotenv import dotenv_values
 
-from scripts import data_key
+from scripts import data_key, project_names
 from scripts.infrastructure import (
     create_airflow_admin_password,
     create_model_api_redis_password,
@@ -109,18 +109,19 @@ GENERATED: dict[str, tuple[Callable[[], str], Callable[[str], bool]]] = {
 }
 
 
-def new_value(name: str) -> str:
-    """A new value for the secret, refused before it reaches the store when it has not the form that its reader needs."""
+def new_value(name: str, shown: str) -> str:
+    """A new value for the secret, which messages call ``shown``, refused before it reaches the store when it has not the form that its reader needs."""
     make, accepts = GENERATED[name]
     value = make()
     if not accepts(value):
-        raise SecretStoreError(f"the value made for {secret_name(name)} does not have the form that its reader needs, so it was not stored")
+        raise SecretStoreError(f"the value made for {shown} does not have the form that its reader needs, so it was not stored")
     return value
 
 
 def generate(name: str, store: SecretStore, root: Path, endpoint: str | None) -> bool:
-    _, created = store.ensure(secret_name(name), functools.partial(new_value, name))
-    say(f"{secret_name(name)}: {'created' if created else 'present'}")
+    shown = store.named(secret_name(name))
+    _, created = store.ensure(secret_name(name), functools.partial(new_value, name, shown))
+    say(f"{shown}: {'created' if created else 'present'}")
     return True
 
 
@@ -128,7 +129,7 @@ def model_api_keys(store: SecretStore, root: Path, endpoint: str | None) -> bool
     """The two keys and their hashes. Hashes that exist without one of the keys are refused, because ``ensure_api_keys`` may replace them with new ones."""
     hashes = secret_name("model_api_key_hashes")
     if store.present(hashes):
-        raise SecretStoreError(f"{hashes} exists without one of its keys and this command changes nothing that exists; run {KEYED}{SERVING}")
+        raise SecretStoreError(f"{store.named(hashes)} exists without one of its keys and this command changes nothing that exists; run {KEYED}{SERVING}")
     return create_serving_secrets.ensure_api_keys(store)
 
 
@@ -223,6 +224,11 @@ def say(line: str) -> None:
     sys.stdout.write(line + "\n")
 
 
+def named(name: str, project: str) -> str:
+    """The whole parameter name of the secret in the folder of ``project``."""
+    return project_names.for_project(secret_name(name), project)
+
+
 def brought_names(root: Path) -> dict[str, str]:
     """The Secrets Manager name of each shared secret by its variable: the one that ``.env`` sets, else the committed default."""
     named = secret_name_inputs(dict(dotenv_values(root / ".env", interpolate=False)))
@@ -230,13 +236,13 @@ def brought_names(root: Path) -> dict[str, str]:
     return {variable: declared[variable] for variable in BROUGHT}
 
 
-def show_rest(names: dict[str, str], later: Callable[[Later, str], str], brought: dict[str, str]) -> None:
+def show_rest(names: dict[str, str], later: Callable[[Later, str], str], brought: dict[str, str], project: str) -> None:
     """The later secrets and the shared ones, each with its state."""
     say("\nMade by a later step:")
     for step in LATER:
         for name in step.names:
             shown = f"{name}<version>" if name == PSEUDONYM else name
-            say(f"{secret_name(shown)}: {later(step, name)} ({step.command}; {step.when})")
+            say(f"{named(shown, project)}: {later(step, name)} ({step.command}; {step.when})")
     say("\nBrought by you, in Secrets Manager, by hand (.venv/bin/python -m scripts.infrastructure.external_secrets shows how):")
     for variable, name in names.items():
         about = BROUGHT[variable]
@@ -244,21 +250,24 @@ def show_rest(names: dict[str, str], later: Callable[[Later, str], str], brought
 
 
 def show_list(root: Path) -> int:
-    """The list alone, with no request."""
+    """The list alone, with no request, for the project of ``.env`` or, before there is one, the committed project."""
     names = brought_names(root)
+    given = dotenv_values(root / ".env", interpolate=False).get("PROJECT_NAME")
+    project = str(given) if project_names.usable(given) else project_names.DEFAULT_PROJECT
     say(f"{WHEN}\n\nCreated by {OWN}:")
     for step in CREATED:
         for name in step.names:
-            say(f"{secret_name(name)}: {step.command}")
-    show_rest(names, lambda step, name: "later", {})
+            say(f"{named(name, project)}: {step.command}")
+    show_rest(names, lambda step, name: "later", {}, project)
     return 0
 
 
-def require_in_time(root: Path) -> str:
-    """The key that every secret is written under, refused before the project may use it and for settings that name another project than the secrets do."""
+def require_in_time(root: Path, project: str) -> str:
+    """The key that every secret is written under, refused before the project may use it and for settings of another project than ``project``, the one of the
+    rendered inputs, whose folder the store writes to."""
     storage, _ = load_configuration(root / ".env", None)
-    if f"/{storage['project_name']}/" != secret_store.PREFIX:
-        raise SecretStoreError(f"PROJECT_NAME in .env is not the project of the secret names, which start with {secret_store.PREFIX}; nothing was created")
+    if storage["project_name"] != project:
+        raise SecretStoreError(f"PROJECT_NAME in .env is not the project of the rendered inputs, {project}; render them again first. Nothing was created")
     key = recorded_key(root)
     if key == data_key.MANAGED_KEY:
         raise SecretStoreError(TOO_EARLY)
@@ -279,8 +288,8 @@ def require_listed(store: SecretStore, root: Path) -> None:
     """Refuse while the project's folder holds a secret that the list does not name. The names come from the store itself, with no value."""
     storage, _ = load_configuration(root / ".env", None)
     held = DeploymentReads(storage, lambda settings, service: store.parameters).secret_keys()
-    listed = {secret_name(name) for name in LISTED if name != PSEUDONYM}
-    if unlisted := sorted(name for name in held if name not in listed and not is_key_version(name)):
+    listed = {named(name, store.project) for name in LISTED if name != PSEUDONYM}
+    if unlisted := sorted(name for name in held if name not in listed and not is_key_version(name, store.project)):
         raise SecretStoreError(
             f"Parameter Store holds {', '.join(unlisted)}, which this command does not list, so nothing was created. Add each secret that the project uses to "
             "the list, with the command that makes it, and delete each one that nothing uses"
@@ -290,22 +299,22 @@ def require_listed(store: SecretStore, root: Path) -> None:
 def create_missing(root: Path, endpoint: str | None) -> int:
     """Look at every secret and show its state, then create the missing ones step by step. The first refusal ends the run."""
     names = brought_names(root)
-    os.environ[data_key.VARIABLE] = require_in_time(root)
     checker, store = secret_store.open_store(root, endpoint, writable=tuple(map(secret_name, LISTED))), secret_store.open_store(root, endpoint)
+    os.environ[data_key.VARIABLE] = require_in_time(root, store.project)
 
     # Every read comes before the first write, so the person sees what is missing before anything changes.
     absent = {step: [name for name in step.names if not checker.present(secret_name(name))] for step in CREATED}
     say("Created by this command or by the command in brackets:")
     for step in CREATED:
         for name in step.names:
-            say(f"{secret_name(name)}: {'missing' if name in absent[step] else 'present'} ({step.command})")
-    show_rest(names, functools.partial(state_of_later, checker), external_secrets.check_secrets(root, endpoint, list(names.values())))
+            say(f"{named(name, store.project)}: {'missing' if name in absent[step] else 'present'} ({step.command})")
+    show_rest(names, functools.partial(state_of_later, checker), external_secrets.check_secrets(root, endpoint, list(names.values())), store.project)
     say("")
     sys.stdout.flush()
     require_listed(checker, root)
     for step in CREATED:
         if absent[step] and not step.create(store, root, endpoint):
-            raise SecretStoreError(f"not every secret of this step was created: {', '.join(secret_name(name) for name in step.names)}")
+            raise SecretStoreError(f"not every secret of this step was created: {', '.join(named(name, store.project) for name in step.names)}")
     say(f"\nEvery secret that this command creates is in place ({sum(len(step.names) for step in CREATED)}).")
     return 0
 

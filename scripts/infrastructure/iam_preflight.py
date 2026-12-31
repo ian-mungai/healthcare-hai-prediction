@@ -238,7 +238,7 @@ def key_rows(table: dict[str, Any], scope: str | None, root: Path, values: dict[
     table's own object rows are joined, so each source can only add a need. ``principal`` is the name of the role. The key role table names the lakehouse
     reader and writer."""
     tables = data_key_policy.load(root)
-    lakehouse = {"LAKEHOUSE_READER_ROLE_NAME": tables.lakehouse["reader_role"], "LAKEHOUSE_WRITER_ROLE_NAME": tables.lakehouse["writer_role"]}
+    lakehouse = {f"LAKEHOUSE_{kind.upper()}_NAME": f"{values['PROJECT_NAME']}_{suffix}" for kind, suffix in tables.lakehouse.items()}
     names = {key: expand(role["name"], {**values, **lakehouse}) for key, role in table["roles"].items() if role.get("kind", "role") == "role"}
     listed = data_key_policy.role_uses(tables, values["PROJECT_NAME"], values["ENVIRONMENT"])
     uses = {name: {use} for name, use in listed.items()}
@@ -360,7 +360,7 @@ def run(
     roles = table["roles"]
     if LAUNCH_ROLE not in roles:
         raise TableError(f"The preflight table has no role {LAUNCH_ROLE}.")
-    values = {**infra_names(), **{key: settings[source] for key, source in BASE.items()}}
+    values = {**infra_names(project=settings["project_name"]), **{key: settings[source] for key, source in BASE.items()}}
     checks = checks + key_rows(table, scope, root, values)
     families = launch_families(root) if scope is None else []
     verify_identity(calls, settings)

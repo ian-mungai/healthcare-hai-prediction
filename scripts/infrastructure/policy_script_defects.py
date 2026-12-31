@@ -52,6 +52,7 @@ COPIED = (
     "infra/iam/scripts/render_policy.py",
     "infra/iam/scripts/manage_policies.py",
     "scripts/process.py",
+    "scripts/project_names.py",
     "scripts/infrastructure/render_project_config.py",
     "scripts/infrastructure/aws_answers.py",
     "scripts/infrastructure/secret_store.py",
@@ -84,6 +85,23 @@ COPIED = (
     "scripts/infrastructure/policy_workspace.py",
     "scripts/infrastructure/role_boundary_checks.py",
     "scripts/infrastructure/role_boundary_matrix.py",
+    "scripts/infrastructure/secret_read_grants.py",
+    "scripts/infrastructure/access_logging.py",
+    "scripts/infrastructure/create_airflow_admin_password.py",
+    "scripts/infrastructure/create_model_api_redis_password.py",
+    "scripts/infrastructure/create_polaris_db_password.py",
+    "scripts/infrastructure/create_postgres_exporter_password.py",
+    "scripts/infrastructure/create_project_secrets.py",
+    "scripts/infrastructure/create_redis_exporter_password.py",
+    "scripts/infrastructure/create_serving_secrets.py",
+    "scripts/infrastructure/external_secrets.py",
+    "scripts/infrastructure/github_code_staging_bootstrap.py",
+    "scripts/infrastructure/openmetadata_secrets.py",
+    "scripts/infrastructure/project_infra_cases.py",
+    "scripts/infrastructure/secret_metadata_apply.py",
+    "scripts/infrastructure/secret_metadata_structure.py",
+    "scripts/pseudonym_core.py",
+    "scripts/serving/keys.py",
     "scripts/command_flags.py",
     "scripts/data_key.py",
     "scripts/infrastructure/data_key_cutover.py",
@@ -95,8 +113,10 @@ COPIED = (
 )
 MANAGE, RENDER = "infra/iam/scripts/manage_policies.py", "infra/iam/scripts/render_policy.py"
 SECRET_STORE, VARIABLES = "scripts/infrastructure/secret_store.py", "infra/iam/variables.tf"
-CONFIRMATION_CHECK = 'if arguments.action == "apply" and environment.get(CONFIRMATION_VARIABLE) != CONFIRMATION:'
-CONFIRMATION_REFUSAL = 'raise ConfigurationError(f"Set {CONFIRMATION_VARIABLE}={CONFIRMATION} to apply; nothing was read or changed.")'
+CONFIRMATION_CHECK = 'if arguments.action == "apply" and environment.get(CONFIRMATION_VARIABLE) != confirm_word(storage["project_name"]):'
+CONFIRMATION_REFUSAL = (
+    """raise ConfigurationError(f"Set {CONFIRMATION_VARIABLE}={confirm_word(storage['project_name'])} to apply; nothing was read or changed.")"""
+)
 REFUSE_UNCONFIRMED = "test_apply_refuses_without_the_confirmation_word_before_any_aws_call"
 REFUSE_PROJECT_USER = "test_the_wrong_account_or_the_project_user_is_refused_before_any_read"
 PLAN_CHANGES_NOTHING = "test_plan_in_an_empty_account_lists_every_creation_and_changes_nothing"
@@ -166,8 +186,8 @@ DEFECTS = (
     ScriptDefect(
         "a near miss of the confirmation word is accepted",
         MANAGE,
-        "environment.get(CONFIRMATION_VARIABLE) != CONFIRMATION",
-        'CONFIRMATION not in (environment.get(CONFIRMATION_VARIABLE) or "")',
+        'environment.get(CONFIRMATION_VARIABLE) != confirm_word(storage["project_name"])',
+        'confirm_word(storage["project_name"]) not in (environment.get(CONFIRMATION_VARIABLE) or "")',
         REFUSE_UNCONFIRMED,
     ),
     ScriptDefect(
@@ -420,8 +440,8 @@ DEFECTS = (
     ScriptDefect(
         "the read-only Airflow administrator password is also written",
         SECRET_STORE,
-        "    managed = [value for name, value in defaults.items() if value.startswith(PREFIX) and name not in (*READ_ONLY_VARIABLES, *AWS_POLARIS_VARIABLES)]",
-        "    managed = [value for name, value in defaults.items() if value.startswith(PREFIX)]",
+        "    other = (*SHARED_VARIABLES, *READ_ONLY_VARIABLES, *AWS_POLARIS_VARIABLES)",
+        "    other = (*SHARED_VARIABLES, *AWS_POLARIS_VARIABLES)",
         NAME_SOURCE,
     ),
     ScriptDefect(
@@ -434,8 +454,8 @@ DEFECTS = (
     ScriptDefect(
         "the lakehouse role names are not read from the variables",
         SECRET_STORE,
-        "if name in (*ROLE_VARIABLES, *AWS_POLARIS_VARIABLES, DOCKER_READ_NAME_VARIABLE) or value.startswith(PREFIX)",
-        "if name in (*AWS_POLARIS_VARIABLES, DOCKER_READ_NAME_VARIABLE) or value.startswith(PREFIX)",
+        "    named = (*ROLE_VARIABLES, *AWS_POLARIS_VARIABLES, DOCKER_READ_NAME_VARIABLE)",
+        "    named = (*AWS_POLARIS_VARIABLES, DOCKER_READ_NAME_VARIABLE)",
         NAME_SOURCE,
     ),
     ScriptDefect(
@@ -828,7 +848,7 @@ DEFECTS = (
     ScriptDefect(
         "the alert-email wrapper refuses the attachment of the SNS policy to the platform group",
         "scripts/infrastructure/alert_email.py",
-        '        or (attach is not None and attach.group("group") == config.platform_group)\n',
+        "        or (attach is not None and attach.group(1) == config.platform_group)\n",
         "",
         CONTAINED_WRAPPER,
     ),

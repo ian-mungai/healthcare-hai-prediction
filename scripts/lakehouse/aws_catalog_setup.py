@@ -72,6 +72,7 @@ from scripts.infrastructure import secret_store
 from scripts.infrastructure.aws_answers import error_code, refusal_code
 from scripts.lakehouse import bronze_writer, catalog_restore, polaris_writer, principal_credentials
 from scripts.lakehouse.catalog_setup_state import RESOLVE, CatalogState, Deadline, LaunchGuard, LaunchSpec, PendingMark, StateError, client_options, run_bounded
+from scripts.project_names import prefix_project
 
 CATALOG = catalog_restore.CATALOG
 POLARIS_HOST = "127.0.0.1"
@@ -177,15 +178,17 @@ class PairVault(secret_store.SecretStore):
         pending: PendingMark | None = None,
         writer: Any = None,
         confirm_hold: Callable[[], None] | None = None,
+        *,
+        project: str,
     ) -> None:
-        super().__init__(parameters, writer=writer)
+        super().__init__(parameters, writer=writer, project=project)
         self.deadline, self.clock, self.pending, self.confirm_hold = deadline, clock, pending, confirm_hold
 
     def bounded(
         self, deadline: float, clock: Clock = time.monotonic, pending: PendingMark | None = None, confirm_hold: Callable[[], None] | None = None
     ) -> PairVault:
         """The same store with every pair read and write held to the absolute deadline; ``pending`` is the principal's pending-write mark."""
-        return PairVault(self.parameters, deadline, clock, pending or self.pending, self.writer, confirm_hold or self.confirm_hold)
+        return PairVault(self.parameters, deadline, clock, pending or self.pending, self.writer, confirm_hold or self.confirm_hold, project=self.project)
 
     @contextlib.contextmanager
     def locked(self, name: str, token: str) -> Iterator[None]:
@@ -249,17 +252,17 @@ class PairVault(secret_store.SecretStore):
         if failure:
             raise failure[0]
 
-    @staticmethod
-    def check(name: str, write: bool = False) -> None:
+    def check(self, name: str, write: bool = False) -> str:
         """Refuse any name outside the fourteen pair names for a write, and outside those and the root secret for a read, before a request."""
         allowed = writable_names() if write else writable_names() | {secret_store.POLARIS_ROOT_SECRET}
-        if name not in allowed:
+        found = self.named(name)
+        if found not in {self.named(item) for item in allowed}:
             raise secret_store.SecretStoreError(f"{name} is not an AWS Polaris pair name this setup may {'write' if write else 'read'}")
+        return found
 
     def describe(self, name: str) -> dict[str, Any]:
         """The metadata of one pair parameter by exact name, without decryption: presence, type, version and data type, never a value."""
-        if name not in writable_names():
-            raise secret_store.SecretStoreError(f"{name} is not an AWS Polaris pair name")
+        name = self.check(name, write=True)
         try:
             reply = self.parameters.get_parameter(Name=name, WithDecryption=False)
         except Exception as error:
@@ -965,7 +968,11 @@ class HostServices:
         return self.root
 
     def vault(self) -> PairVault:
-        return PairVault(self.client("ssm"), writer=self.session.client("ssm", config=secret_store.write_config()))
+        return PairVault(
+            self.client("ssm"),
+            writer=self.session.client("ssm", config=secret_store.write_config()),
+            project=prefix_project(self.settings["CATALOG_SETUP_FAMILY_PREFIX"]),
+        )
 
     def backup_store(self, window: Deadline) -> catalog_restore.Store:
         return catalog_restore.LiveStore(self.bounded_client("s3", window.left("the backup store")), self.bucket, deadline=window.end, clock=window.clock)

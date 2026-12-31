@@ -1,6 +1,6 @@
 """Prove, with one throwaway parameter, that Terraform takes over a SecureString's metadata without its value ever reaching state, plan text or a file.
 
-    CONFIRM_SECRET_METADATA_PROOF=run-healthcare-hai-prediction-secret-metadata-proof \\
+    CONFIRM_SECRET_METADATA_PROOF=run-<PROJECT WITH HYPHENS>-secret-metadata-proof \\
         .venv/bin/python -m scripts.infrastructure.secret_metadata_proof --profile <PROFILE> --out <NEW FOLDER> [--run-id <8 HEX>]
 
 This is the live proof for the owner's admin apply of ``infra/secrets``. It is not run by any check. The lead runs it once, with the owner's approval, and only
@@ -11,7 +11,7 @@ stand-in in ``run_secret_metadata_e2e`` (cases ``live_proof_script``), so every 
 Steps. One time budget (``TOTAL_SECONDS``, minus a reserve that only the cleanup may use) covers every step, AWS calls and every Terraform command; a step that
 finds the budget used up does not start. The cleanup is armed before the first step, so a failure anywhere, even in creating the client, ends in it.
 
-1. Create the throwaway SecureString ``/healthcare_hai_prediction/zz_metadata_proof_<RUN ID>`` with a synthetic sentinel value, as the setup code does: a put
+1. Create the throwaway SecureString ``/<project>/zz_metadata_proof_<RUN ID>`` with a synthetic sentinel value, as the setup code does: a put
    that never overwrites. A lost reply is settled by reading the exact name back: this run's own value (it is derived from the run ID) means the parameter is
    ours, no parameter means the create failed, and another value is refused and left alone.
 2. Write a one-parameter root that calls the same module as ``infra/secrets`` (``infra/modules/secret_metadata``), with an import block for the name.
@@ -51,21 +51,20 @@ from typing import Any
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
+from scripts import project_names
 from scripts.infrastructure import secret_metadata_apply as wrapper
 from scripts.infrastructure.render_project_config import REPO_ROOT, ConfigurationError, load_configuration
-from scripts.infrastructure.secret_store import PREFIX, STAND_IN_CREDENTIAL, SecretStoreError, client_config, within
+from scripts.infrastructure.secret_store import STAND_IN_CREDENTIAL, SecretStoreError, client_config, within
 
 MODULE = REPO_ROOT / "infra" / "modules" / "secret_metadata"
 LOCK_FILE = REPO_ROOT / "infra" / "secrets" / ".terraform.lock.hcl"
 CONFIRM_VARIABLE = "CONFIRM_SECRET_METADATA_PROOF"
-CONFIRM_VALUE = "run-healthcare-hai-prediction-secret-metadata-proof"
-PROOF_PREFIX = PREFIX + "zz_metadata_proof_"
+PROOF_LEAF = "zz_metadata_proof_"
 MARKER = ".secret_metadata_proof"
 TOTAL_SECONDS = 1200
 CLEANUP_RESERVE_SECONDS = 180
 PROOF_ADDRESS = 'module.secret_metadata.aws_ssm_parameter.secret["proof"]'
 RUN_ID = re.compile(r"^[0-9a-f]{8}$")
-PROJECT = "healthcare_hai_prediction"
 ENVIRONMENT = "dev"
 REFUSED = wrapper.REFUSED
 
@@ -75,15 +74,21 @@ class Connection:
     """How the proof reaches Parameter Store: a profile in the project account (live), or a loopback endpoint with dummy credentials (offline)."""
 
     region: str
+    project: str
     profile: str | None = None
     account_id: str | None = None
     endpoint: str | None = None
 
 
-def proof_name(run_id: str) -> str:
+def proof_name(run_id: str, project: str) -> str:
     if not RUN_ID.fullmatch(run_id):
         raise wrapper.MetadataApplyError("the run ID is eight lower-case hex digits")
-    return PROOF_PREFIX + run_id
+    return f"/{project}/{PROOF_LEAF}{run_id}"
+
+
+def confirm_word(project: str) -> str:
+    """The word that the live proof needs for ``project``."""
+    return project_names.confirmation(project, "secret-metadata-proof", action="run")
 
 
 def proof_value(run_id: str) -> str:
@@ -133,7 +138,7 @@ def provider_block(connection: Connection) -> str:
         details = STAND_IN_CONNECTION.format(endpoint=connection.endpoint)
     else:
         details = LIVE_CONNECTION.format(profile=connection.profile, account=connection.account_id)
-    return PROVIDER_TEMPLATE.format(region=connection.region, connection=details, project=PROJECT, environment=ENVIRONMENT)
+    return PROVIDER_TEMPLATE.format(region=connection.region, connection=details, project=connection.project, environment=ENVIRONMENT)
 
 
 def config_text(connection: Connection, name: str, account_id: str) -> str:
@@ -144,7 +149,7 @@ def config_text(connection: Connection, name: str, account_id: str) -> str:
 module "secret_metadata" {{
   source              = "./module"
   secret_names        = {{ proof = "{name}" }}
-  project_name        = "{PROJECT}"
+  project_name        = "{connection.project}"
   aws_region          = "{connection.region}"
   expected_account_id = "{account_id}"
 }}
@@ -463,7 +468,7 @@ def cleanup(
 
 
 def rerun_advice(name: str) -> str:
-    return f"run this proof again with --run-id {name.removeprefix(PROOF_PREFIX)}; the rerun deletes the name only when it holds this run's own value"
+    return f"run this proof again with --run-id {name.rpartition(PROOF_LEAF)[2]}; the rerun deletes the name only when it holds this run's own value"
 
 
 def unconfirmed_report(name: str) -> str:
@@ -499,7 +504,7 @@ def run_proof(
     SIGTERM and SIGHUP are interrupts for the whole run. The cleanup is armed before the first step and runs with signals ignored, so it finishes inside
     the reserve whatever stops the run: a failure, a spent budget or a signal.
     """
-    name, value = proof_name(run_id), proof_value(run_id)
+    name, value = proof_name(run_id, connection.project), proof_value(run_id)
     budget = budget or Budget(seconds)
     api = Api(connection, budget, make_client)
     folder = out / f"proof_{run_id}"
@@ -523,7 +528,7 @@ def run_proof(
             report("throwaway parameter present with this run's value")
             before = version_of(api, name)
             setup.run(budget.step(wrapper.STATE_SECONDS), lambda cancel: copy_files(folder, module, connection, name, account_id, cancel))
-            record = {"aws_region": connection.region, "expected_account_id": account_id, "project_name": PROJECT, "environment": ENVIRONMENT}
+            record = {"aws_region": connection.region, "expected_account_id": account_id, "project_name": connection.project, "environment": ENVIRONMENT}
             root = wrapper.Root(folder, dict(environment), (PROOF_ADDRESS,), expected_names={PROOF_ADDRESS: name}, expected_record=record)
             code, output = wrapper.terraform(root, ["init", "-input=false"], budget.step(wrapper.INIT_SECONDS))
             seen.append(output)
@@ -535,7 +540,7 @@ def run_proof(
             applied = wrapper.apply(
                 root,
                 wrapper.digest_of(text),
-                wrapper.CONFIRM_VALUE,
+                wrapper.confirm_word(connection.project),
                 reads=None,
                 report=report,
                 seconds=budget.step(wrapper.APPLY_SECONDS),
@@ -552,7 +557,7 @@ def run_proof(
                 wrapper.apply(
                     root,
                     wrapper.digest_of(again),
-                    wrapper.CONFIRM_VALUE,
+                    wrapper.confirm_word(connection.project),
                     reads=None,
                     report=report,
                     seconds=budget.step(wrapper.APPLY_SECONDS),
@@ -572,7 +577,7 @@ def run_proof(
             untagged = "Parameter Store answered without the tags of the throwaway parameter"
             listed = wrapper.member(api("list_tags_for_resource", ResourceType="Parameter", ResourceId=name), "TagList", list, untagged)
             tags = {wrapper.member(item, "Key", str, untagged): wrapper.member(item, "Value", str, untagged) for item in listed}
-            checks["the tags are Project and Environment"] = tags == {"Project": PROJECT, "Environment": ENVIRONMENT}
+            checks["the tags are Project and Environment"] = tags == {"Project": connection.project, "Environment": ENVIRONMENT}
             checks["the run stayed within its time budget"] = budget.remaining() > -budget.reserve
         except BaseException as error:
             report(f"the proof stopped with {type(error).__name__}")
@@ -606,14 +611,17 @@ def run(arguments: argparse.Namespace) -> int:
     """The proof of the command line: its checks are written to the record and printed; a refusal before the first step gives ``REFUSED``."""
     budget = Budget(TOTAL_SECONDS)
     try:
-        if os.environ.get(CONFIRM_VARIABLE) != CONFIRM_VALUE:
-            raise wrapper.MetadataApplyError(f"set {CONFIRM_VARIABLE}={CONFIRM_VALUE} to run the live proof")
         environment = {name: value for name, value in os.environ.items() if name != "AWS_PROFILE"}
         wrapper.check_environment(os.environ)
         storage, _ = load_configuration(arguments.env_file)
-        connection = Connection(region=storage["aws_region"], profile=arguments.profile, account_id=storage["expected_account_id"])
+        wanted = confirm_word(storage["project_name"])
+        if os.environ.get(CONFIRM_VARIABLE) != wanted:
+            raise wrapper.MetadataApplyError(f"set {CONFIRM_VARIABLE}={wanted} to run the live proof")
+        connection = Connection(
+            region=storage["aws_region"], project=storage["project_name"], profile=arguments.profile, account_id=storage["expected_account_id"]
+        )
         run_id = arguments.run_id or secrets.token_hex(4)
-        proof_name(run_id)
+        proof_name(run_id, connection.project)
         if arguments.out.exists():
             raise wrapper.MetadataApplyError(f"{arguments.out} exists; give a new folder")
         import boto3

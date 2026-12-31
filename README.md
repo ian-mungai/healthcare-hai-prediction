@@ -34,14 +34,14 @@ The install script builds every environment with one Python 3.13 interpreter, th
 
 2. Fill every value in `.env`. Git ignores the file. Do it before your first commit: the privacy scan reports example values that are still in `.env`. `.env.example` lists the settings:
 
-   | Setting | Value |
+   | Setting | What you write |
    | --- | --- |
-   | `AWS_REGION` | The AWS Region of the project |
-   | `AWS_PROFILE` | The project profile, named `<PROJECT_NAME>_<ENVIRONMENT>` after its Identity and Access Management (IAM) user of the same name. `<PROJECT_NAME>` and `<ENVIRONMENT>` are the values of the two settings below |
-   | `AWS_ACCOUNT_ID` | The AWS account ID |
-   | `PROJECT_NAME` | The project name |
-   | `ENVIRONMENT` | The environment name (`dev`) |
-   | `S3_BUCKET` | The project data bucket |
+   | `AWS_REGION` | The AWS Region of the project, for example `us-west-2` |
+   | `AWS_PROFILE` | The project profile, named `<PROJECT_NAME>_<ENVIRONMENT>` after its Identity and Access Management (IAM) user of the same name. `<PROJECT_NAME>` and `<ENVIRONMENT>` are the values of the two settings below, for example `example_project_dev` |
+   | `AWS_ACCOUNT_ID` | The 12 digits of your AWS account ID |
+   | `PROJECT_NAME` | Your own name for the project, for example `example_project`. Every AWS resource takes its name from it, so choose it before the first apply. Use 3 to 35 characters: lowercase words of letters and digits, joined by single underscores. Start with a letter. A name that starts with `amazon`, `amzn`, `aws` or `ssm` is refused |
+   | `ENVIRONMENT` | The environment name: `dev` or `prod` |
+   | `S3_BUCKET` | A name for the project data bucket that no other AWS account uses, for example `example-project-dev-0a1b2c`. The policies hold it beside the project name, so a long project name leaves less room. In every Region, a bucket name of 63 characters fits a project name of up to 16. When the two are too long together, the first render stops and prints the longest bucket name that fits |
    | `GITHUB_REPOSITORY` | Your own GitHub repository as `<owner>/<name>`, the only one whose workflows may sign in to AWS. Needed from the first IAM render on (step 3) |
    | `BRONZE_RAW_WITHOUT_HISTORY` | `true` for a new project, whose bucket starts empty: the bronze load then reads every source from the fresh download. Set it once and keep it. `false` or empty for a bucket that holds files from before the ingestion records |
    | `ALERT_EMAIL` | Optional. One address for the cost alerts. Empty creates no subscription. For a mail about each failed run too, set the default of `run_alert_email` in `infra/alerts/variables.tf` to `true` |
