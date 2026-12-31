@@ -1176,7 +1176,7 @@ def publish_retry_after_an_interrupted_marker_completes_it(folder: Path) -> Prob
     try:
         publish_again(folder, s3, html="<html>other bytes</html>\n")
     except importlib.import_module("monitoring.drift_check").CheckError as error:
-        if "demo_object_conflict" not in str(error) or s3.objects != stored:
+        if "demo_object_conflict" not in str(error) or BUCKET in str(error) or s3.objects != stored:
             problems.append(f"unexpected refusal or write: {error}")
     else:
         problems.append("other HTML replaced an object of an unfinished publish")

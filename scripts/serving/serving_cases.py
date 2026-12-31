@@ -891,6 +891,10 @@ class S3Client:
         etag, data = self.objects[key]
         return {"ETag": etag, "Body": StoredObject(data)}
 
+    def list_objects_v2(self, **arguments: Any) -> dict[str, Any]:
+        names = [{"Key": key} for key in sorted(self.objects) if key.startswith(arguments["Prefix"])]
+        return {"KeyCount": len(names), "Contents": names, "IsTruncated": False}
+
     def put_object(self, **arguments: Any) -> None:
         key, create_only, match = arguments["Key"], arguments.get("IfNoneMatch"), arguments.get("IfMatch")
         failed = (create_only == "*" and key in self.objects) or (match is not None and (key not in self.objects or self.objects[key][0] != match))
@@ -2400,6 +2404,7 @@ class WireStore:
     - ``conflict``: S3 refuses the write because another write is in progress;
     - ``late``: the same, and that other write is ``landing``, which has landed when the record is read again.
 
+    The role may not list, so a listing is refused and is no numbered call.
     ``calls`` holds the operation, the key and whether S3 accepted the call in an answer that arrived whole. ``broken`` says whether a fault hit an answer: an
     answer that finds nothing has nothing to lack, and one to a write has no body to cut."""
 
@@ -2425,7 +2430,11 @@ class WireStore:
         from botocore.compat import HTTPHeaders
         from botocore.exceptions import ReadTimeoutError
 
-        key = urllib.parse.unquote(urllib.parse.urlsplit(request.url).path).split("/", 2)[2]
+        address = urllib.parse.urlsplit(request.url)
+        if "list-type" in urllib.parse.parse_qs(address.query):
+            status, _, content = self.error(403, "AccessDenied")
+            return AWSResponse(request.url, status, HTTPHeaders(), WireBody(content))
+        key = urllib.parse.unquote(address.path).split("/", 2)[2]
         fault = self.plan.get(len(self.calls) + 1)
         status, headers, content = self.act(request, key, fault)
         if fault == "malformed" and status == 200:
@@ -2600,6 +2609,86 @@ def case_deploy_malformed_store_answers(c: Checker) -> None:
     direct = manifests.S3ManifestStore(SimpleNamespace(get_object=unanswered), "example-bucket", "serving/deployments")
     said = store_failure(partial(direct.read_active, HAI))
     c.check("an error that S3 did not answer is a failed read and never an absent record", "GetObject (NoSuchKey)" in said)
+
+
+class GuardedStore(WireStore):
+    """An S3 whose reads tell a missing key and a forbidden one apart only through a listing: a read of a key that is not there answers 403, as S3 answers
+    a role whose list grant does not cover the read. ``denied`` holds keys whose read is refused although they are there, ``lost`` holds keys whose read gets
+    no answer, ``listable`` says whether the role may list and ``silent`` whether a listing gets no answer. ``listed`` holds the prefix of each listing."""
+
+    def __init__(self) -> None:
+        super().__init__((ACTIVE_KEY, b""))
+        self.denied: set[str] = set()
+        self.lost: set[str] = set()
+        self.listed: list[str] = []
+        self.listable = True
+        self.silent = False
+
+    def answer(self, request: Any, **settings: Any) -> Any:
+        from botocore.awsrequest import AWSResponse
+        from botocore.compat import HTTPHeaders
+        from botocore.exceptions import ReadTimeoutError
+
+        address = urllib.parse.urlsplit(request.url)
+        query = urllib.parse.parse_qs(address.query)
+        if "list-type" not in query:
+            if request.method == "GET" and urllib.parse.unquote(address.path).split("/", 2)[2] in self.lost:
+                raise ReadTimeoutError(endpoint_url=request.url)
+            return super().answer(request, **settings)
+        self.listed.append(query["prefix"][0])
+        if self.silent:
+            raise ReadTimeoutError(endpoint_url=request.url)
+        names = sorted(key for key in self.objects if key.startswith(self.listed[-1]))
+        status, _, content = self.error(403, "AccessDenied")
+        if self.listable:
+            entries = "".join(f"<Contents><Key>{name}</Key></Contents>" for name in names)
+            status, content = 200, f"<ListBucketResult><IsTruncated>false</IsTruncated><KeyCount>{len(names)}</KeyCount>{entries}</ListBucketResult>".encode()
+        return AWSResponse(request.url, status, HTTPHeaders(), WireBody(content))
+
+    def act(self, request: Any, key: str, fault: str | None) -> tuple[int, dict[str, str], bytes]:
+        if request.method == "GET" and (key not in self.objects or key in self.denied):
+            return self.error(403, "AccessDenied")
+        return super().act(request, key, fault)
+
+
+def case_deploy_refused_reads(c: Checker) -> None:
+    """S3 answers the read of a missing record with a refusal when the role may not list it by that read. A record is missing only when a listing of its exact
+    key does not name it: a refused read of a record that is there, a refused listing, a lost answer and a damaged record each refuse the run before it
+    writes anything."""
+    request = {"hai_type": HAI, "candidate_version": CANDIDATE, "percent": 10, "deploy_mode": "canary", "canary_ttl_hours": TTL_HOURS, "research_run": RESEARCH}
+    environment = {"SERVING_REQUEST": json.dumps(request), **MANIFEST_STORE}
+    binding = f"serving/deployments/canaries/{HAI}/{RESEARCH}-{CANDIDATE}.json"
+
+    def deployed(store: GuardedStore) -> tuple[int, str]:
+        status, _, error = run_deploy_job(cast(S3Client, store.client), Registry(), RUN_1, environment)
+        return status, error
+
+    first = GuardedStore()
+    status, error = deployed(first)
+    c.check(f"the first canary deploys when a missing record answers a refusal: exit {status} {error.strip()[:200]}", status == 0 and binding in first.objects)
+    c.check("the listing asks for the exact key of the binding", binding in first.listed and all(prefix.endswith(".json") for prefix in first.listed))
+    longer = GuardedStore()
+    longer.objects = {f"{binding}.old": b"{}"}
+    c.check("a key that only starts like the binding is not the binding", deployed(longer)[0] == 0 and binding in longer.objects)
+
+    stored = first.objects.get(binding, b"{}")
+    for name, record, settings, said in (
+        ("a refused read of a binding that is there", stored, {"denied": {binding}}, "GetObject (AccessDenied)"),
+        ("a refused read and a refused listing", None, {"listable": False}, "GetObject (AccessDenied)"),
+        ("a refused read and a listing without an answer", None, {"silent": True}, "ListObjectsV2 (ReadTimeoutError)"),
+        ("a binding whose read got no answer", stored, {"lost": {binding}}, "GetObject (ReadTimeoutError)"),
+        ("a missing binding whose read got no answer", None, {"lost": {binding}}, "GetObject (ReadTimeoutError)"),
+        ("a damaged binding", b"{", {}, "malformed"),
+    ):
+        store = GuardedStore()
+        store.objects = {} if record is None else {binding: record}
+        before = dict(store.objects)
+        for setting, value in settings.items():
+            setattr(store, setting, value)
+        status, error = deployed(store)
+        c.check(f"{name} refuses the run by name: exit {status} {error.strip()[:200]}", status == 2 and said in error)
+        c.check(f"{name} writes nothing", store.objects == before and not [call for call in store.calls if call[0] == "PUT" and call[2]])
+        c.check(f"{name} shows no bucket name", "example-bucket" not in error)
 
 
 def store_failure(call: Callable[[], object]) -> str:
@@ -6898,6 +6987,7 @@ CASES: dict[str, tuple[Callable[[Checker], None], str]] = {
     "deploy_unreadable_records": (case_deploy_unreadable_records, "deploy"),
     "deploy_refusals_say_what_is_known": (case_deploy_refusals_say_what_is_known, "deploy"),
     "deploy_records_belong_to_their_key": (case_deploy_records_belong_to_their_key, "deploy"),
+    "deploy_refused_reads": (case_deploy_refused_reads, "deploy"),
     "deploy_verifies_the_active_version": (case_deploy_verifies_the_active_version, "deploy"),
     "canary_expiry": (case_canary_expiry, "deploy"),
     "deploy_expiry": (case_deploy_expiry, "deploy"),

@@ -30,12 +30,12 @@ from botocore.exceptions import BotoCoreError, ClientError
 from feast.infra.registry.registry_store import RegistryStore
 from feast.protos.feast.core.Registry_pb2 import Registry as RegistryProto
 
+from orchestration.training_contract import ABSENT
 from scripts import data_key
 
 CONNECT_SECONDS = 5
 READ_SECONDS = 30
 ATTEMPTS = 3
-MISSING_CODES = frozenset({"NoSuchKey", "404"})
 DENIED_CODES = frozenset({"AccessDenied", "403"})
 BOOTSTRAP_VARIABLE = "FEAST_REGISTRY_BOOTSTRAP"
 BOOTSTRAP_VALUE = "conditional"
@@ -50,7 +50,6 @@ class S3ObjectRegistryStore(RegistryStore):
         key = uri.path.lstrip("/")
         if uri.scheme != "s3" or not uri.hostname or not key:
             raise ValueError("the registry path must be an s3://<bucket>/<key> URI")
-        self._uri = uri.geturl()
         self._bucket = uri.hostname
         self._key = key
         self._put_options = dict(registry_config.s3_additional_kwargs or {})
@@ -62,8 +61,8 @@ class S3ObjectRegistryStore(RegistryStore):
             body = self._client.get_object(Bucket=self._bucket, Key=self._key)["Body"].read()
         except ClientError as error:
             code = error.response.get("Error", {}).get("Code")
-            if code in MISSING_CODES or (code in DENIED_CODES and self._created_missing()):
-                raise FileNotFoundError(f"Error while trying to locate Registry at path {self._uri}") from error
+            if code in ABSENT or (code in DENIED_CODES and self._created_missing()):
+                raise FileNotFoundError(f"Error while trying to locate the registry at the key {self._key} of the registry bucket") from error
             raise
         registry_proto = RegistryProto()
         registry_proto.ParseFromString(body)

@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from botocore.exceptions import ClientError
 
 from scripts.acquisition import stale_record
 from scripts.lakehouse import bronze, bronze_metadata, bronze_pin
@@ -70,6 +71,8 @@ class Lake:
     def get(self, bucket: str, key: str, version_id: str) -> bytes:
         self.read.append(key)
         self.refuse_test_folder(key)
+        if (key, version_id) not in self.objects:
+            raise ClientError({"Error": {"Code": "NoSuchVersion", "Message": "synthetic"}}, "GetObject")
         return self.objects[(key, version_id)]
 
     def download(self, bucket: str, key: str, version_id: str, path: Path) -> None:

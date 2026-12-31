@@ -81,6 +81,8 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
+from orchestration.training_contract import ABSENT as MISSING_OBJECT
+from orchestration.training_contract import json_object
 from scripts import s3_listing
 from scripts.lakehouse import glue_mirror
 
@@ -401,16 +403,19 @@ def latest_attempt(client: Any, bucket: str, run: str) -> dict[str, Any] | None:
 
 
 def read_receipt(client: Any, bucket: str, run: str) -> dict[str, Any] | None:
-    """The immutable load receipt of the run (``check.json``), or None when it does not exist."""
+    """The immutable load receipt of the run (``check.json``), or None when it does not exist. A receipt that is not a JSON object raises."""
     from botocore.exceptions import ClientError
 
     try:
-        document = json.loads(client.get_object(Bucket=bucket, Key=RECEIPT_KEY.format(run=run))["Body"].read())
+        body = client.get_object(Bucket=bucket, Key=RECEIPT_KEY.format(run=run))["Body"].read()
     except ClientError as error:
-        if str(error.response.get("Error", {}).get("Code")) in ("NoSuchKey", "404"):
+        if error.response.get("Error", {}).get("Code") in MISSING_OBJECT:
             return None
         raise
-    return document if isinstance(document, dict) else None
+    document = json_object(body)
+    if document is None:
+        raise AttemptError(f"the load receipt of {run} is not a JSON object")
+    return document
 
 
 def acceptance(client: Any, bucket: str, run: str) -> dict[str, Any]:

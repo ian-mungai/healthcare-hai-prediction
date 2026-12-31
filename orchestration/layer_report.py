@@ -49,6 +49,7 @@ from orchestration.ecs_adapter import (
 )
 from orchestration.ecs_launch import S3LaunchStore, launch_record_prefix
 from orchestration.ecs_preflight import CODE_RUN
+from orchestration.training_contract import ABSENT
 from scripts import s3_listing
 from scripts.lakehouse import layer_acceptance as acceptance
 
@@ -59,6 +60,10 @@ LISTING_LIMIT = acceptance.LIMIT
 ARCHIVE_LIMIT = acceptance.ARCHIVE_LIMIT
 DEADLINE_SECONDS = 720.0  # the evidence task stops at 15 minutes
 FAILURE_EVIDENCE_SECONDS = 120.0  # the closing evidence of a failed launch is a best effort: it holds the pool slots, so it gets a short budget
+# The one exception to "only NoSuchKey is a missing record", for silver_carry.json alone. The launch role may read the run records and not list them, so S3
+# answers AccessDenied for a run that has no such record. Such a run is taken for a built one, which needs more evidence files than a carried one, so a
+# refused read of a record that is there never passes a carried run: its report fails on the files that it lacks.
+CARRY_ABSENT = (*ABSENT, "AccessDenied")
 LOG = logging.getLogger(__name__)
 
 
@@ -444,15 +449,14 @@ def checked_closing(path: Path, layer: str, run: str) -> dict[str, Any]:
 
 
 def carry_record(access: ReportAccess, layer: str, run: str) -> bytes | None:
-    """The bytes of a silver run's ``silver_carry.json``, or None when the run has none. An absent record (NoSuchKey) and a denied read (AccessDenied, what
-    S3 answers for an absent key to a role that may not list) are a run without a record, which is built; any other failure of the read fails by name."""
+    """The bytes of a silver run's ``silver_carry.json``, or None when the run has none (``CARRY_ABSENT``). Any other failure of the read fails by name."""
     if layer != "silver":
         return None
     key = f"lakehouse/layer_runs/{layer}/{run}/{acceptance.CARRY_RECORD}"
     try:
         data = body_bytes(access.s3.get_object(Bucket=access.bucket, Key=key), acceptance.LIMIT + 1)
     except Exception as error:
-        if refusal_code(error) in ("NoSuchKey", "AccessDenied"):
+        if refusal_code(error) in CARRY_ABSENT:
             return None
         raise aws_error(f"the read of the run record {acceptance.CARRY_RECORD}", error) from None
     if len(data) > acceptance.LIMIT:

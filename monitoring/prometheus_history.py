@@ -50,7 +50,8 @@ CHUNKS_FORMATS = (1,)
 INDEX_HEADER = 5
 TOMBSTONES_HEADER = 5
 CHUNKS_HEADER = 8
-GONE = ("NoSuchKey", "404", "NotFound")
+# As orchestration.training_contract.ABSENT, which this file cannot import: the task mounts the monitoring folder only.
+GONE = ("NoSuchKey",)
 ULID = re.compile(r"^[0-9A-HJKMNP-TV-Z]{26}$")
 FILE = re.compile(r"^(meta\.json|index|tombstones|manifest\.json|chunks/[0-9]{6,})$")
 REQUIRED = ("meta.json", "index", "tombstones")
@@ -268,9 +269,10 @@ def open_object(client: Any, bucket: str, name: str, file: str) -> Any:
     try:
         return client.get_object(Bucket=bucket, Key=f"{PREFIX}{name}/{file}")["Body"]
     except Exception as problem:
-        if getattr(problem, "response", {}).get("Error", {}).get("Code") in GONE:
+        code = getattr(problem, "response", {}).get("Error", {}).get("Code")
+        if code in GONE:
             raise Gone(f"{name}/{file}") from problem
-        raise HistoryError(f"{name}/{file}: download failed: {problem}") from problem
+        raise HistoryError(f"{name}/{file}: download failed: {code or type(problem).__name__}") from problem
 
 
 def download(client: Any, bucket: str, name: str, file: str, expected: dict[str, Any], target: Path) -> None:
@@ -292,7 +294,7 @@ def read_manifest(client: Any, bucket: str, name: str, sizes: dict[str, int]) ->
     try:
         manifest = json.loads(body.read(READ_SIZE))
     except Exception as problem:
-        raise HistoryError(f"{name}: the manifest cannot be read: {problem}") from problem
+        raise HistoryError(f"{name}: the manifest cannot be read: {type(problem).__name__}") from problem
     files = manifest.get("files") if isinstance(manifest, dict) else None
     if not isinstance(files, dict) or manifest.get("ulid") != name or not all(FILE.fullmatch(file) and file != "manifest.json" for file in files):
         raise HistoryError(f"{name}: the manifest is malformed")

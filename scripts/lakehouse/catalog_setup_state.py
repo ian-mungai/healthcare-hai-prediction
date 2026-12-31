@@ -36,6 +36,7 @@ from typing import Any
 from botocore.exceptions import BotoCoreError, ClientError, ConnectTimeoutError, ReadTimeoutError
 
 from orchestration.ecs_adapter import FamilyNames
+from orchestration.training_contract import ABSENT
 from scripts import data_key
 from scripts.infrastructure.aws_answers import (
     MalformedAnswer,
@@ -73,7 +74,6 @@ MAX_PAGES = 50
 GROUP_PREFIX = "family:"
 TERMINAL = ("STOPPED", "DELETED")
 DESIRED_STATUSES = ("RUNNING", "STOPPED")
-MISSING_CODES = ("NoSuchKey", "404", "NotFound")
 REFUSED_CODES = ("PreconditionFailed", "412", "ConditionalRequestConflict", "409")
 TIMEOUTS = (ConnectTimeoutError, ReadTimeoutError)
 HOLD_HOLDER = "catalog-setup"
@@ -235,7 +235,7 @@ class CatalogState:
         except StateError as error:
             raise StateError(error.code, str(error)) from None
         except (ClientError, BotoCoreError) as error:
-            if refusal_code(error) in MISSING_CODES:
+            if refusal_code(error) in ABSENT:
                 return None
             raise StateError("state", f"reading {key} failed ({error_code(error)})") from None
         try:
@@ -262,7 +262,7 @@ class CatalogState:
         try:
             reply = self.call("put_object", window=window, Key=key, Body=json.dumps(document, sort_keys=True).encode(), IfMatch=version, **data_key_arguments())
         except (ClientError, BotoCoreError) as error:
-            if refusal_code(error) in (*REFUSED_CODES, *MISSING_CODES):
+            if refusal_code(error) in (*REFUSED_CODES, *ABSENT):
                 return None
             raise write_error("state", f"writing {key}", error) from None
         return version_of(reply, key, unconfirmed=True)

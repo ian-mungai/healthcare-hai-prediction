@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
-from orchestration.training_contract import read_object, write_object
+from orchestration.training_contract import NoAnswer, key_listed, read_object, write_object
 from scripts import data_key
 
 
@@ -121,9 +121,24 @@ class S3ManifestStore:
         return "/".join([self.prefix, *parts])
 
     def _get(self, key: str) -> tuple[str, bytes] | None:
-        """The ETag and the body of an object, or None when the key is absent."""
-        answer = read_object(self.client, self.bucket, key, "ETag")
+        """The ETag and the body of an object, or None when the key is absent. S3 can refuse the read of an absent key as it refuses a read that the role
+        may not make, so after a refusal the key is absent only when a listing of its exact name says so. In every other case the failed read stands."""
+        try:
+            answer = read_object(self.client, self.bucket, key, "ETag")
+        except NoAnswer as error:
+            if error.refusal is None or self._may_exist(key):
+                raise
+            return None
         return None if answer is None else (answer["ETag"], answer["Body"])
+
+    def _may_exist(self, key: str) -> bool:
+        """Whether the listing of the exact key names it. A listing that S3 refuses leaves the key possible. One that ends without an answer raises."""
+        try:
+            return key_listed(self.client, self.bucket, key)
+        except NoAnswer as error:
+            if error.refusal is None:
+                raise
+            return True
 
     def _put(self, key: str, body: bytes, **condition: str) -> bool:
         """Write ``body`` under ``key`` on the condition. False when S3 refuses the condition, also while another write of the key is in progress."""

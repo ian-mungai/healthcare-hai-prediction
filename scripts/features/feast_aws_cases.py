@@ -978,7 +978,8 @@ class S3Handler(http.server.BaseHTTPRequestHandler):
 
     It records every request, and the ``If-None-Match`` header of every PUT in ``server.conditions``. The object is ``server.stored``;
     ``server.refuse_object`` makes a read of the key answer 403, ``server.allow_put = False`` models a reader role without PutObject and
-    ``server.drop_put`` closes the connection of every PUT without an answer, a transport failure. A read of a missing
+    ``server.drop_put`` closes the connection of every PUT without an answer, a transport failure. ``server.read_answer`` is a status and a body that every
+    GET answers in place of the object, and a status of 0 closes the connection. A read of a missing
     key answers 403, not 404, because S3 answers 404 only to a caller that may list the bucket. A PUT with ``If-None-Match: *`` answers 412 when the
     object exists. Any call on the bucket itself (HeadBucket, ListObjectsV2) and any call on another key answers 403, as S3 does for a caller without
     those grants.
@@ -996,6 +997,12 @@ class S3Handler(http.server.BaseHTTPRequestHandler):
             server.conditions.append(self.headers.get("If-None-Match", ""))
         if self.command == "PUT" and server.drop_put:
             self.close_connection = True
+            return
+        if self.command == "GET" and server.read_answer is not None:
+            status, content = server.read_answer
+            if status:
+                self._answer(status, content)
+            self.close_connection = status == 0
             return
         if parts.path != f"/{REGISTRY_BUCKET}/{REGISTRY_KEY}" or (self.command == "PUT" and not server.allow_put):
             self._answer(403, S3_ERROR.format(code="AccessDenied").encode())
@@ -1039,6 +1046,7 @@ def s3_server() -> Iterator[Any]:
     server.refuse_object = False
     server.allow_put = True
     server.drop_put = False
+    server.read_answer = None
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
     thread.start()
     try:
@@ -1166,8 +1174,8 @@ def case_fa19(c: Checker) -> None:
             server.conditions.clear()
             missing = outcome()
             c.check(
-                "the writer's denied read of a missing object is a FileNotFoundError that names the URI",
-                missing.startswith("missing ") and REGISTRY_URI in missing,
+                "the writer's denied read of a missing object is a FileNotFoundError that names the key and not the bucket",
+                missing.startswith("missing ") and REGISTRY_KEY in missing and REGISTRY_BUCKET not in missing,
             )
             c.check("the writer shows the object missing by one conditional create", server.conditions == ["*"] and server.stored is not None)
             created = server.stored
@@ -1186,6 +1194,23 @@ def case_fa19(c: Checker) -> None:
         c.check("no request reached the bucket itself or another key", bucket_level(server.requests) == [])
         methods = sorted({request["method"] for request in server.requests})
         c.check("the store used GET, PUT and DELETE on the registry key only", methods == ["DELETE", "GET", "PUT"])
+    with s3_server() as server, s3_client_environment(server), registry_store_module(real) as module, mock.patch.dict(os.environ, dict([REGISTRY_BOOTSTRAP])):
+        store = module.S3ObjectRegistryStore(SimpleNamespace(path=REGISTRY_URI, s3_additional_kwargs=None), Path("."))
+        for name, answer, missing_registry in (
+            ("the answer NoSuchKey", (404, S3_ERROR.format(code="NoSuchKey").encode()), True),
+            ("a bare 404 that names no error of S3", (404, b""), False),
+            ("a connection that ends without an answer", (0, b""), False),
+            ("a damaged registry", (200, b"{"), False),
+        ):
+            server.read_answer = answer
+            try:
+                store.get_registry_proto()
+                ended = "read"
+            except Exception as error:
+                ended = type(error).__name__
+            c.check(f"{name} {'is' if missing_registry else 'is not'} a missing registry: {ended}", (ended == "FileNotFoundError") == missing_registry)
+            c.check(f"{name} does not read as a registry", ended != "read")
+        c.check("none of these reads wrote a registry", server.conditions == [] and server.stored is None)
     if real:
         registry = importlib.import_module("feast.infra.registry.registry")
         repo_config = importlib.import_module("feast.repo_config")

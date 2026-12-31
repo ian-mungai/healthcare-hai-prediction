@@ -45,7 +45,7 @@ from typing import Any
 
 from monitoring import baseline, current_window, drift_check, drift_config, drift_gate, live_check
 from monitoring.drift_check import BASELINE_REFUSALS, CHECK_REFUSALS, HAI_TYPES, CheckError, deadline
-from orchestration.training_contract import MODELS, RUN_ID
+from orchestration.training_contract import ABSENT, MODELS, RUN_ID
 from scripts import data_key, metrics_push, phase_failure, resource_peaks
 from scripts.command_flags import Once
 from scripts.infrastructure import startup_check
@@ -324,11 +324,12 @@ def error_code_of(error: Exception) -> str:
 
 
 def read_object(client: Any, bucket: str, key: str) -> bytes | None:
-    """The object's bytes, or None when the key does not exist (S3 answers NoSuchKey to a caller that may list the prefix)."""
+    """The object's bytes, or None when the key does not exist (S3 answers NoSuchKey to a caller that may list the prefix). Every other error is raised as it
+    came, so the alarm of the phase's deadline that ends a blocked read stays the deadline."""
     try:
         body: bytes = client.get_object(Bucket=bucket, Key=key)["Body"].read()
     except Exception as error:
-        if error_code_of(error) in ("NoSuchKey", "404"):
+        if error_code_of(error) in ABSENT:
             return None
         raise
     return body
@@ -343,7 +344,7 @@ def create_object(client: Any, bucket: str, key: str, body: bytes, content_type:
         if error_code_of(error) not in ("PreconditionFailed", "ConditionalRequestConflict"):
             raise
         if read_object(client, bucket, key) != body:
-            raise CheckError("demo_object_conflict", f"s3://{bucket}/{key} exists with other content and is never replaced: use a new run ID") from None
+            raise CheckError("demo_object_conflict", f"{key} exists with other content and is never replaced: use a new run ID") from None
 
 
 def publish_live_phase(client: Any, bucket: str, work: Path, run: str, hai_type: str) -> dict[str, Any]:

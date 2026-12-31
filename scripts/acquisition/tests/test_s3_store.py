@@ -595,10 +595,15 @@ def test_fresh_capture_reuses_data_and_reference_versions(bundle: tuple, setup_c
     )
 
 
-def test_permission_denied_is_not_absence(bundle: tuple) -> None:
-    bundle[2].overrides["head-object"] = storage.StorageError("head-object", "403")
-    with pytest.raises(storage.StorageError, match="403"):
+@pytest.mark.parametrize("code", ["403", "request_unconfirmed", "request_failed", "invalid_response"])
+def test_permission_denied_is_not_absence(bundle: tuple, code: str) -> None:
+    """A refused head, one without an answer and one with a damaged answer each stop the upload: only the 404 of S3 says that the key is absent. The publisher
+    asks with a head and not with a listing, because only the head gives the version and the checksum that a stored object is checked by. The write after it is
+    create-only, so a wrong 404 replaces nothing."""
+    bundle[2].overrides["head-object"] = storage.StorageError("head-object", code)
+    with pytest.raises(storage.StorageError, match=code):
         upload(bundle)
+    check(not [operation for operation, _ in bundle[2].calls if operation == "put-object"], "a failed head was followed by a write")
     check(not bundle[2].objects, "not bundle[2].objects")
 
 

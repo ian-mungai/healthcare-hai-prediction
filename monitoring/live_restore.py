@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from monitoring import live_workspace
+from orchestration.training_contract import ABSENT
 from scripts import s3_listing
 
 PREFIX = "drift_demo/"
@@ -42,11 +43,11 @@ def error_code_of(error: Exception) -> str:
 
 
 def read_object(client: Any, bucket: str, key: str) -> bytes | None:
-    """The object's bytes, or None when the key does not exist."""
+    """The object's bytes, or None when S3 answers that the key does not exist. Every other error is raised as it came, the deadline's included."""
     try:
         body: bytes = client.get_object(Bucket=bucket, Key=key)["Body"].read()
     except Exception as error:
-        if error_code_of(error) in ("NoSuchKey", "404"):
+        if error_code_of(error) in ABSENT:
             return None
         raise
     return body
@@ -147,10 +148,11 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.write(f"live restore failed: dependency_missing: the restore needs boto3: {error}\n")
         return 1
     except (OSError, TimeoutError) as error:
-        sys.stderr.write(f"live restore failed: {type(error).__name__}: {error}\n")
+        sys.stderr.write(f"live restore failed: {type(error).__name__}: {str(error).replace(arguments.bucket, '<bucket>')}\n")
         return 1
     except Exception as error:
-        sys.stderr.write(f"live restore failed: s3_unreadable: {type(error).__name__}: {error_code_of(error) or error}\n")
+        said = error_code_of(error) or str(error).replace(arguments.bucket, "<bucket>")
+        sys.stderr.write(f"live restore failed: s3_unreadable: {type(error).__name__}: {said}\n")
         return 1
     for report in reports:
         sys.stdout.write(json.dumps(report, sort_keys=True) + "\n")

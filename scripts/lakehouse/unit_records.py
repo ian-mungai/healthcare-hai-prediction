@@ -35,7 +35,7 @@ from scripts.lakehouse import bootstrap_supersession
 from scripts.lakehouse.bronze import BronzeError, Storage, resolved_manifest
 
 TEST_FOLDER = "ingestion_test/"
-MISSING_CODES = frozenset({"NoSuchKey", "NoSuchVersion", "404"})
+MISSING_CODES = frozenset({"NoSuchKey", "NoSuchVersion"})
 MOMENT = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}:\d{2})")
 Identity = tuple[str, str]
 ManifestLister = Callable[[str], dict[Identity, bytes]]
@@ -197,7 +197,7 @@ def fetch_manifest(storage: Storage, bucket: str, collection: str, ref: dict[str
     try:
         raw = storage.get(bucket, ref["key"], ref["version_id"])
     except Exception as error:
-        if isinstance(error, KeyError) or getattr(error, "response", {}).get("Error", {}).get("Code") in MISSING_CODES:
+        if getattr(error, "response", {}).get("Error", {}).get("Code") in MISSING_CODES:
             raise BronzeError(f"{record_key}: the manifest {ref['key']} is not stored at the version the record names") from None
         raise
     if hashlib.sha256(raw).hexdigest() != ref["sha256"] or len(raw) != ref["byte_count"]:
