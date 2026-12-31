@@ -249,16 +249,21 @@ def check_secrets(root: Path, endpoint: str | None, names: list[str]) -> dict[st
     return states
 
 
+def build_parser() -> argparse.ArgumentParser:
+    """The options of this command."""
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
+    parser.add_argument(
+        "--root", type=Path, default=REPO_ROOT, help="the checkout whose own .env is updated; it holds the IAM variables and the rendered inputs"
+    )
+    return parser
+
+
 def main(argv: list[str] | None = None, endpoint: str | None = None, ask: Callable[[str], str] | None = None) -> int:
     """Ask, write .env, check the secrets and return 0 when all five are readable, else 1.
 
     ``endpoint`` is only for a loopback stand-in in tests, and ``ask`` replaces the terminal question there.
     """
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
-    parser.add_argument(
-        "--root", type=Path, default=REPO_ROOT, help="the checkout whose own .env is updated; it holds the IAM variables and the rendered inputs"
-    )
-    arguments = parser.parse_args(sys.argv[1:] if argv is None else argv)
+    arguments = build_parser().parse_args(sys.argv[1:] if argv is None else argv)
     try:
         env_file = checkout_env(arguments.root)
         current = dict(dotenv_values(env_file, interpolate=False)) if env_file.is_file() else {}

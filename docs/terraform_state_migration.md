@@ -445,8 +445,14 @@ After the first storage apply, a new account takes the steps of the owner order 
     | --- | --- |
     | `platform` | the network and the host resources of the IAM stack |
     | `alerts` | the platform output `alerts_topic_arn` |
-    | `services` | the platform outputs, the container images in the registries of the platform stack, the key and the stage `roles-named` or `services-named` |
+    | `services` | the platform outputs, the container images in the registries of the platform stack, the key, the project's secrets and the stage `parameters-named` |
     | `jobs` | the services output `host_capacity_binding`, the platform outputs `host_private_ip` and `alerts_topic_arn`, the container images, the key and the same stage |
+
+    Before the `services` stack, create the project's secrets (project profile). The command refuses to run before step 7 is done. It creates what is missing and changes nothing that exists, so after an error run it again. Before it writes anything it shows the state of every secret, also of those that a later step makes and those that you bring. If Parameter Store holds a secret of the project that the command does not list, it names the secret and creates nothing. Delete that secret when nothing uses it. Otherwise add it to the list in `scripts/infrastructure/create_project_secrets.py`:
+
+    ```sh
+    .venv/bin/python -m scripts.infrastructure.create_project_secrets
+    ```
 
     Run these five commands for each stack. Move a tracked `infra/<STACK>/backend.tf` aside:
 

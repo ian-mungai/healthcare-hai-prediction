@@ -16,7 +16,7 @@ from typing import Any, cast
 
 import pytest
 
-from scripts.infrastructure import policy_script_defects, run_policy_e2e, terraform_eval
+from scripts.infrastructure import policy_script_defects, run_policy_e2e, secret_read_grants, terraform_eval
 from scripts.infrastructure import render_project_config as renderer
 from scripts.infrastructure import role_boundary_checks as checks
 from scripts.infrastructure import role_boundary_matrix as matrix
@@ -325,6 +325,17 @@ def test_managed_policies_that_are_omitted_are_established_by_the_omitted_plan_a
     check(any("aws_iam_role.a" in item and "inline_policy" in item for item in found), f"a role with an inline policy was not refused: {found}")
 
 
+@pytest.mark.parametrize("argument", ["inline_policy", "managed_policy_arns"])
+def test_a_delivery_role_that_holds_a_grant_itself_is_refused_by_the_omitted_plan(argument: str) -> None:
+    omitted = {"inline_policy": [], "managed_policy_arns": checks.OMITTED_MANAGED_POLICIES}
+    held = {"inline_policy": [{"name": "x", "policy": "{}"}], "managed_policy_arns": ["arn:aws:iam::aws:policy/AdministratorAccess"]}
+    for after, refused in ((omitted, False), ({**omitted, argument: held[argument]}, True)):
+        delivery = {**role("gh", **after), "address": 'aws_iam_role.github["ci_image"]'}
+        found = checks.check_omitted(plan_of([role("a", **omitted), delivery], ["a"], []))
+        named = [item for item in found if 'aws_iam_role.github["ci_image"]' in item and argument in item]
+        check(len(found) == len(named) == int(refused), f"a delivery role with {argument} {after[argument]} gave {found}")
+
+
 def event(run: str, plan: dict[str, Any]) -> dict[str, Any]:
     return {"@testrun": run, "test_plan": plan}
 
@@ -366,9 +377,28 @@ def test_every_root_plan_is_judged_whatever_its_run_is_called() -> None:
     check(found == [], f"a plan that is fine was refused: {found}")
 
 
-OUTSIDE_GRANT = json.dumps(
-    {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "ssm:GetParameter", "Resource": "arn:aws:ssm:us-west-2:111111111111:parameter/x/y"}]}
-)
+def test_a_policy_text_on_a_resource_of_any_type_is_held_to_the_list_of_the_secrets() -> None:
+    """An endpoint and a topic can carry a policy text too. AWS fills in the one that a resource leaves out, so an unknown text is no finding there."""
+    place = "arn:aws:ssm:us-west-2:111111111111:parameter/healthcare_hai_prediction/"
+
+    def carrier(kind: str, resource: str | None, action: str = "ssm:GetParameter") -> dict[str, Any]:
+        policy = None if resource is None else json.dumps({"Statement": [{"Effect": "Allow", "Principal": "*", "Action": action, "Resource": resource}]})
+        return {"address": f"{kind}.x", "mode": "managed", "type": kind, "change": {"actions": ["create"], "after": {"policy": policy}, "after_unknown": {}}}
+
+    for kind in ("aws_vpc_endpoint", "aws_sns_topic", "aws_sns_topic_policy"):
+        for change, refused in (
+            (carrier(kind, f"{place}new_password"), True),
+            (carrier(kind, "*", "*"), True),
+            (carrier(kind, f"{place}redis_password"), False),
+            (carrier(kind, "arn:aws:sns:us-west-2:111111111111:alerts", "sns:Publish"), False),
+            (carrier(kind, None), False),
+        ):
+            found = secret_read_grants.read_problems({"resource_changes": [change]}, checks.STACK_VARIABLES)
+            check(bool(found) == refused, f"{change['address']} with {change['change']['after']} gave {found}")
+            check(all(item.startswith(f"{kind}.x reads ") for item in found), f"the finding does not name the resource: {found}")
+
+
+OUTSIDE_GRANT = json.dumps({"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:GetObject", "Resource": "arn:aws:s3:::outside/*"}]})
 
 
 def test_the_grants_of_every_root_plan_are_decided_by_the_boundary_evaluator() -> None:

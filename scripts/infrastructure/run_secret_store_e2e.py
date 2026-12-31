@@ -12,14 +12,20 @@ import sys
 from datetime import UTC, datetime
 
 from scripts import data_key
-from scripts.infrastructure.secret_store_cases import CASES, REPO_ROOT
+from scripts.infrastructure import project_secret_names_cases, project_secrets_cases, secret_store_cases
+from scripts.infrastructure.secret_store_cases import REPO_ROOT
+from scripts.quality import project_secret_commands_cases
 
+CASES = {**secret_store_cases.CASES, **project_secrets_cases.CASES, **project_secret_names_cases.CASES, **project_secret_commands_cases.CASES}
 OUTPUT = REPO_ROOT / "data" / "e2e" / "secret_store"
 
 
 def run_cases() -> dict[str, dict[str, bool]]:
     """The outcome of every case; a case that raises is one failed check named after the type of its exception, never its message. A write names its key, so the
-    cases run with the setting for the AWS managed key; the cases of the key set their own."""
+    cases run with the setting for the AWS managed key; the cases of the key set their own. The cases use no profile and no credential file of the caller."""
+    for name in ("AWS_PROFILE", "AWS_DEFAULT_PROFILE"):
+        os.environ.pop(name, None)
+    os.environ |= {"AWS_CONFIG_FILE": os.devnull, "AWS_SHARED_CREDENTIALS_FILE": os.devnull, "AWS_EC2_METADATA_DISABLED": "true"}
     os.environ[data_key.VARIABLE] = data_key.MANAGED_KEY
     results: dict[str, dict[str, bool]] = {}
     for name, function in CASES.items():

@@ -3,8 +3,9 @@
 Terraform is the only evaluator: this check never reads Terraform source. It asks Terraform for three things in a scratch copy of the repository's ``infra/``.
 
 1. The inventory: ``terraform graph -type=plan`` of every root (and of every folder of Terraform files that no root includes) lists the address of each
-   resource, module resources included. An IAM resource outside ``infra/iam``, an IAM resource of a type that no boundary check decides and a decided resource
-   that the plan below does not create each fail the check. Terraform reads every file format, label form, escape and comment, so the check does not.
+   resource, module resources included. An IAM resource outside ``infra/iam``, an IAM resource of a type that no boundary check decides, any other resource of
+   ``infra/iam`` whose type is not known to grant nothing (``PLAIN_TYPES``) and a decided resource that the plan below does not create each fail the check.
+   Terraform reads every file format, label form, escape and comment, so the check does not.
 2. The contribution: ``role_boundary_matrix`` plans the cases that ``config/iam/activation_cases.json`` declares (the smallest and the largest plan, each
    documented feature profile and every other value of every input that changes a count) in each supported environment (``local.supported_environments``,
    as Terraform evaluates it), on the mock provider without a role mock, and hands each plan to the boundary evaluator (``tests/boundary_requests``). A case
@@ -40,6 +41,7 @@ from pathlib import Path
 from typing import Any
 
 from scripts.infrastructure import role_boundary_matrix as matrix
+from scripts.infrastructure import secret_read_grants
 from scripts.infrastructure import terraform_eval as terraform
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -55,6 +57,30 @@ ROLE, ROLE_POLICY, POLICY, ATTACHMENT = "aws_iam_role", "aws_iam_role_policy", "
 # The IAM resource types that the plan decides. Any other type can grant a role what no decision reads.
 DECIDED_TYPES = (ROLE, ROLE_POLICY, POLICY, ATTACHMENT)
 UNGRANTING_TYPES = ("aws_iam_instance_profile", "aws_iam_openid_connect_provider")
+# The other resource types of infra/iam. None gives a role or a user a policy. secret_read_grants reads the policy text that an endpoint or a topic holds. The
+# check refuses every type that is not named here.
+PLAIN_TYPES = (
+    "aws_athena_workgroup",
+    "aws_autoscaling_group",
+    "aws_budgets_budget",
+    "aws_glue_catalog_database",
+    "aws_internet_gateway",
+    "aws_launch_template",
+    "aws_network_interface",
+    "aws_route",
+    "aws_route_table",
+    "aws_route_table_association",
+    "aws_security_group",
+    "aws_sns_topic",
+    "aws_sns_topic_policy",
+    "aws_ssm_document",
+    "aws_subnet",
+    "aws_vpc",
+    "aws_vpc_endpoint",
+    "aws_vpc_security_group_egress_rule",
+    "aws_vpc_security_group_ingress_rule",
+    "terraform_data",
+)
 # The attributes that the check relies on, by type. A plan that does not know one of them decides nothing about the instance.
 RELIED_ATTRIBUTES = {
     ROLE: ("name", "permissions_boundary"),
@@ -165,6 +191,12 @@ def ungranting_at_root(address: str) -> bool:
     return not modules and mode == "managed" and kind in UNGRANTING_TYPES
 
 
+def unread_type(address: str) -> bool:
+    """Whether ``address`` is a managed resource of infra/iam that is no IAM resource and whose type is not known to grant nothing."""
+    _, mode, kind = split_address(address)
+    return mode == "managed" and not kind.startswith("aws_iam_") and kind not in PLAIN_TYPES
+
+
 # The IAM resources that infra/iam keeps only to order a later delete, each with the literal count 0 (airflow_launch_lineage: infra/iam/airflow_launch.tf,
 # removed once the owner has applied step 3 there). No case creates one and it grants nothing, so no boundary decides it. A listed address that a declared
 # case creates, or that the inventory no longer holds, is a problem: the list never hides a live resource and never outlives its block.
@@ -194,6 +226,12 @@ def check_graphs(workspace: Workspace, selected: Sequence[str] | None = None) ->
                 f"{shown}: {address} is listed in RETIRED_RESOURCES but the stack no longer declares it: remove it from the list"
                 for address in sorted(RETIRED_RESOURCES - set(addresses))
             ]
+            unread = [address for address in addresses if unread_type(address)]
+            if unread:
+                problems.append(
+                    f"{shown}: {', '.join(unread)}: no boundary check reads a resource of this type, which may grant what no decision reads: use a policy "
+                    "resource that the plan decides, or add a type that grants nothing to PLAIN_TYPES"
+                )
         for address in addresses:
             modules, mode, kind = split_address(address)
             if mode != "managed" or not kind.startswith("aws_iam_") or (relative == IAM.name and address in RETIRED_RESOURCES):
@@ -222,28 +260,25 @@ def instance_base(address: str) -> str:
     return address.split("[", 1)[0]
 
 
-def created_iam(plan: Mapping[str, Any]) -> list[Mapping[str, Any]]:
-    """The IAM instances that a plan creates, without the delivery roles."""
+def all_created_iam(plan: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The IAM instances that a plan creates, the delivery roles included."""
     return [
         change
         for change in plan.get("resource_changes", [])
         if change.get("mode") == "managed"
         and str(change.get("type", "")).startswith("aws_iam_")
         and "create" in (change.get("change") or {}).get("actions", [])
-        and instance_base(change["address"]) not in DELIVERY_RESOURCES
     ]
+
+
+def created_iam(plan: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The IAM instances that a plan creates, without the delivery roles and their policies, whose own plan test decides their boundaries and grants."""
+    return [change for change in all_created_iam(plan) if instance_base(change["address"]) not in DELIVERY_RESOURCES]
 
 
 def created_delivery_roles(plan: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     """The delivery roles that a plan creates: one is in project_role_boundaries while it holds a data key grant."""
-    return [
-        change
-        for change in plan.get("resource_changes", [])
-        if change.get("mode") == "managed"
-        and change.get("type") == ROLE
-        and "create" in (change.get("change") or {}).get("actions", [])
-        and instance_base(change["address"]) in DELIVERY_RESOURCES
-    ]
+    return [change for change in all_created_iam(plan) if change["type"] == ROLE and instance_base(change["address"]) in DELIVERY_RESOURCES]
 
 
 def attributes(change: Mapping[str, Any]) -> tuple[Mapping[str, Any], Mapping[str, Any]]:
@@ -369,19 +404,22 @@ def check_policies(created: Sequence[Mapping[str, Any]], policies: list[Any]) ->
 
 
 def check_contribution(plan: Mapping[str, Any]) -> list[str]:
-    """Hold every IAM instance of one plan to the outputs of that same plan that hand the decisions to the plan test."""
+    """Hold every IAM instance of one plan to the outputs of that same plan that hand the decisions to the plan test, and every secret
+    that a policy reads, those of the delivery roles included, to the list of ``create_project_secrets``."""
     boundaries, policies, documents = (output_after(plan, name) for name in ("project_role_boundaries", "project_role_policies", "project_boundary_policies"))
-    created = created_iam(plan)
+    created, reads = created_iam(plan), secret_read_grants.read_problems(plan, STACK_VARIABLES)
     if not isinstance(boundaries, dict) or not isinstance(policies, list) or not isinstance(documents, dict):
         unknown = [
             name
             for name, value in (("project_role_boundaries", boundaries), ("project_role_policies", policies), ("project_boundary_policies", documents))
             if value is None
         ]
-        return unknown_policy_problems(created) + [
-            f"the plan holds no known {', '.join(unknown) or 'decision'} output, so no grant of it was decided: an unknown policy or ARN decides nothing"
+        return [
+            *unknown_policy_problems(created),
+            *reads,
+            f"the plan holds no known {', '.join(unknown) or 'decision'} output, so no grant of it was decided: an unknown policy or ARN decides nothing",
         ]
-    return check_roles(created, created_delivery_roles(plan), boundaries, documents) + check_policies(created, policies)
+    return check_roles(created, created_delivery_roles(plan), boundaries, documents) + check_policies(created, policies) + reads
 
 
 def hold(plan: Mapping[str, Any], environment: str) -> tuple[list[str], set[str]]:
@@ -393,21 +431,24 @@ def hold(plan: Mapping[str, Any], environment: str) -> tuple[list[str], set[str]
 
 
 def check_omitted(plan: Mapping[str, Any]) -> list[str]:
-    """The plan of the omitted run: every created role has the known value that the role mock gives an omitted ``managed_policy_arns`` and a known empty list.
+    """The plan of the omitted run: every created role, the delivery roles included, has the known value that the role mock gives an omitted
+    ``managed_policy_arns`` and a known empty list of inline policies.
 
     This one assertion establishes that no role names managed policies or inline policies, by a plan of its own. A role that sets either argument, from a known
     value or from one that is unknown at plan time, has another value there. The plan run never decides it: it has no role mock.
     """
     problems: list[str] = []
-    for change in created_iam(plan):
+    for change in all_created_iam(plan):
         if change["type"] != ROLE:
             continue
         after, unknown = attributes(change)
-        if after.get("managed_policy_arns") != OMITTED_MANAGED_POLICIES or is_unknown(unknown.get("managed_policy_arns")):
-            problems.append(f"{change['address']}: managed_policy_arns is not omitted, so the role may hold managed policies that no decision reads")
-        if after.get("inline_policy") or is_unknown(unknown.get("inline_policy")):
+        holds = {"inline_policy": bool(after.get("inline_policy")), "managed_policy_arns": after.get("managed_policy_arns") != OMITTED_MANAGED_POLICIES}
+        held = [name for name, given in holds.items() if given or is_unknown(unknown.get(name))]
+        if held:
+            verb = "is" if len(held) == 1 else "are"
             problems.append(
-                f"{change['address']}: inline_policy is not omitted or is not known at plan time, so the role may hold a policy that no decision reads"
+                f"{change['address']}: {' and '.join(held)} {verb} not omitted or {verb} not known at plan time, so the role may hold a policy that no "
+                "decision reads"
             )
     return problems
 
@@ -703,6 +744,115 @@ class Defect:
     steps: tuple[str, ...] = ("plan",)
     # A repair of the planted copy after which the same steps must report no problem, for a problem whose text does not name its cause.
     control: Callable[[Path], object] | None = None
+
+
+SSM_PARAMETER = "arn:aws:ssm:us-west-2:111111111111:parameter/healthcare_hai_prediction/"
+SHARED_ARN = "arn:aws:secretsmanager:us-west-2:111111111111:secret:"
+UNLISTED = ", which create_project_secrets does not list"
+# Each statement of the planted policy and what the check must say that it reads: the action, the resource as Terraform text and the text of the problem.
+UNLISTED_READS = (
+    ('Action = "ssm:GetParameters"', f'Resource = "{SSM_PARAMETER}new_password"', f"{SSM_PARAMETER}new_password"),
+    ('Action = "ssm:GetParameters"', 'Resource = [join("/", [local.review_folder, "joined_password"])]', f"{SSM_PARAMETER}joined_password"),
+    ('Action = "ssm:GetParameters"', f'Resource = "{SSM_PARAMETER}redis_password."', f"{SSM_PARAMETER}redis_password."),
+    ('Action = "ssm:GetParameters"', f'Resource = "{SSM_PARAMETER}redis_password-2"', f"{SSM_PARAMETER}redis_password-2"),
+    ('Action = "ssm:GetParameters"', f'Resource = "{SSM_PARAMETER}pseudonym_key_other"', f"{SSM_PARAMETER}pseudonym_key_other"),
+    ('Action = "ssm:GetParameters"', f'Resource = "{SSM_PARAMETER}*"', f"{SSM_PARAMETER}*"),
+    ('Action = "ssm:Get*"', 'Resource = "*"', "*"),
+    ('Action = ["SSM:*"]', f'Resource = "{SSM_PARAMETER}other_password"', f"{SSM_PARAMETER}other_password"),
+    ('Action = "secretsmanager:GetSecretValue"', f'Resource = "{SHARED_ARN}epa_api_key-??????"', f"{SHARED_ARN}epa_api_key-??????"),
+    ('Action = "ssm:GetParameters"', f'NotResource = "{SSM_PARAMETER}new_password"', "what NotResource leaves open"),
+    ('NotAction = "s3:*"', 'Resource = "*"', "what NotAction leaves open"),
+)
+
+
+SSM_ENDPOINT = '  service_name        = "com.amazonaws.${var.aws_region}.ssm"\n'
+ENDPOINT_GRANT = (
+    '  policy = jsonencode({ Version = "2012-10-17", Statement = '
+    f'[{{ Effect = "Allow", Principal = "*", Action = "ssm:GetParameter", Resource = "{SSM_PARAMETER}new_password" }}] }})\n'
+)
+DELIVERY_TRUST = "  assume_role_policy   = local.github_trust[each.key]\n"
+HELD_GRANTS = (
+    '  managed_policy_arns  = each.key == "ci_image" ? ["arn:aws:iam::aws:policy/SecretsManagerReadWrite"] : null\n'
+    '  dynamic "inline_policy" {\n    for_each = each.key == "ci_image" ? [1] : []\n    content {\n      name   = "hidden"\n'
+    '      policy = jsonencode({ Version = "2012-10-17", Statement = '
+    f'[{{ Effect = "Allow", Action = "ssm:GetParameter", Resource = "{SSM_PARAMETER}new_password" }}] }})\n    }}\n  }}\n'
+)
+# The types of the locked AWS provider outside aws_iam_ that give a role or a user a policy, let one read a secret, or create IAM resources from a template.
+GRANTING_TYPES = (
+    "aws_budgets_budget_action",
+    "aws_cloudcontrolapi_resource",
+    "aws_cloudformation_stack",
+    "aws_cloudformation_stack_set",
+    "aws_kms_grant",
+    "aws_quicksight_iam_policy_assignment",
+    "aws_ram_resource_share",
+    "aws_secretsmanager_secret",
+    "aws_secretsmanager_secret_policy",
+    "aws_serverlessapplicationrepository_cloudformation_stack",
+    "aws_servicecatalog_provisioned_product",
+    "aws_ssoadmin_account_assignment",
+    "aws_ssoadmin_customer_managed_policy_attachment",
+    "aws_ssoadmin_customer_managed_policy_attachments_exclusive",
+    "aws_ssoadmin_managed_policy_attachment",
+    "aws_ssoadmin_managed_policy_attachments_exclusive",
+    "aws_ssoadmin_permission_set_inline_policy",
+)
+
+
+def hidden_grant_defects() -> dict[str, Defect]:
+    """Grants outside the policy resources that the plan decides. Each row holds every form, and its expected text names each one, so a missed form fails it."""
+    return {
+        "a delivery role holds an inline policy and names managed policy ARNs": Defect(
+            lambda root: planted(root, "github_oidc.tf", lambda text: text.replace(DELIVERY_TRUST, DELIVERY_TRUST + HELD_GRANTS, 1)),
+            'aws_iam_role.github["ci_image"]: inline_policy and managed_policy_arns are not omitted',
+            ("matrix:delivery_roles_only",),
+        ),
+        "resources of other types grant what no policy resource holds": Defect(
+            lambda root: planted(root, "serve.tf", appended("\n".join(f'resource "{kind}" "extra" {{}}' for kind in GRANTING_TYPES))),
+            f"iam: {', '.join(f'{kind}.extra' for kind in GRANTING_TYPES)}: no boundary check reads",
+            ("graph:iam",),
+        ),
+    }
+
+
+def secret_read_defects() -> dict[str, Defect]:
+    """Read grants that the list of ``create_project_secrets`` does not cover, planted in the case with every flag. One policy holds every form of
+    a grant, because each row plans the whole stack; the expected text names each form, so a form that is missed fails the row."""
+    statements = ", ".join(f'{{ Effect = "Allow", {action}, {resource} }}' for action, resource, _ in UNLISTED_READS)
+    policy = (
+        f'locals {{\n  review_folder = "{SSM_PARAMETER.rstrip("/")}"\n}}\n\n'
+        f'resource "aws_iam_role_policy" "extra" {{\n  name   = "extra"\n  role   = "{TASK_ROLE}"\n'
+        f'  policy = jsonencode({{ Version = "2012-10-17", Statement = [{statements}] }})\n}}\n'
+    )
+    every_flag = ("matrix:every_flag",)
+    return {
+        "a role reads secrets that the list of the project does not hold": Defect(
+            lambda root: planted(root, "serve.tf", appended(policy)),
+            f"aws_iam_role_policy.extra reads {', '.join(text for *_, text in UNLISTED_READS)}{UNLISTED}",
+            every_flag,
+        ),
+        "a policy file that reads secrets names one more": Defect(
+            lambda root: planted(root, "owner_policies/task_execution.json", one_more_secret),
+            f"aws_iam_role_policy.task_execution reads {SSM_PARAMETER}new_password{UNLISTED}",
+            every_flag,
+        ),
+        "a delivery role reads a shared secret under another name": Defect(
+            lambda root: planted(root, "variables.tf", lambda text: text.replace('= "dhi_token"', '= "other_token"', 1)),
+            f'aws_iam_role_policy.github["ci_image"] reads {SHARED_ARN}other_token-??????{UNLISTED}',
+            every_flag,
+        ),
+        "the policy of an endpoint names a secret that the list does not hold": Defect(
+            lambda root: planted(root, "job_network.tf", lambda text: text.replace(SSM_ENDPOINT, SSM_ENDPOINT + ENDPOINT_GRANT, 1)),
+            f"aws_vpc_endpoint.job_ssm[0] reads {SSM_PARAMETER}new_password{UNLISTED}",
+            every_flag,
+        ),
+    }
+
+
+def one_more_secret(text: str) -> str:
+    """The change that adds a new secret to the list of a policy file, beside the database password."""
+    listed = '"arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter${POSTGRES_PASSWORD_NAME}",'
+    return text.replace(listed, f'{listed}\n        "arn:aws:ssm:${{AWS_REGION}}:${{AWS_ACCOUNT_ID}}:parameter/healthcare_hai_prediction/new_password",', 1)
 
 
 def defects() -> dict[str, Defect]:
@@ -1158,6 +1308,8 @@ def defects() -> dict[str, Defect]:
             "Missing expected failure",
             (f"test:{BOUNDARIES_TEST}",),
         ),
+        **hidden_grant_defects(),
+        **secret_read_defects(),
         "a plan test filter matches no test file": Defect(lambda root: None, "ran no test", ("test:tests/no_such_plan_test.tftest.hcl",)),
     }
 

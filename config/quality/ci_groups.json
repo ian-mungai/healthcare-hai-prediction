@@ -112,6 +112,7 @@
     ],
     "orchestration_checks": [
       "^scripts/orchestration/",
+      "^scripts/infrastructure/create_project_secrets\\.py$",
       "^scripts/quality/dockerfile_(reader|layouts)\\.py$",
       "^scripts/serving/",
       "^data_contracts/serving/",

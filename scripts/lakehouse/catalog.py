@@ -364,15 +364,20 @@ def release(since: float | None = RUN_STARTED) -> str:
     return f"Docker not quit: {answer.get('reason') or answer.get('outcome') or 'no reason given'}."
 
 
-def main() -> int:
-    """Parse the command and report failures without credentials."""
-    global TEST_REGISTRY
+def build_parser() -> argparse.ArgumentParser:
+    """The options of this command."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--test-registry", help="a test registry folder (for tests of this script only)")
     parser.add_argument("command", choices=["up", "status", "job", "down", "release"])
     parser.add_argument("job_name", nargs="?", help="job to run with the job command")
     parser.add_argument("job_args", nargs=argparse.REMAINDER, help="arguments passed to the job after --")
-    args = parser.parse_args()
+    return parser
+
+
+def main() -> int:
+    """Parse the command and report failures without credentials."""
+    global TEST_REGISTRY
+    args = build_parser().parse_args()
     TEST_REGISTRY = args.test_registry
     try:
         if args.command == "job":

@@ -17,6 +17,7 @@ import email.message
 import io
 import json
 import re
+import shlex
 import sys
 import time
 from collections.abc import Callable
@@ -25,7 +26,9 @@ from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
+from orchestration import ingestion_schedule
 from orchestration.training_contract import PIPELINE_ACTIVE_DAGS, PIPELINE_DAG, PIPELINE_STAGES
+from scripts.infrastructure import create_project_secrets
 from scripts.orchestration import airflow_api, trigger_dag
 from scripts.orchestration.airflow_api import AirflowApiError
 from scripts.orchestration.airflow_api_fake import State
@@ -1545,6 +1548,24 @@ def every_workflow_takes_only_its_options() -> dict[str, bool]:
     return results
 
 
+def printed_start_cases() -> dict[str, bool]:
+    """Each start that ``create_project_secrets`` prints runs as it is copied, with the part of an ingestion run ID that it asks for, and creates the bronze run
+    of that ingestion run. The example beside it follows the same rule."""
+    printed = [step for step in create_project_secrets.LATER if " -m scripts.orchestration.trigger_dag " in step.command]
+    checks = {"the list of the project secrets prints the start of the bronze DAG": len(printed) == 1}
+    for step in printed:
+        for ingestion in ("ingestion_0123abcd", "ingestion_0123abcd_2"):
+            bronze = ingestion_schedule.bronze_run_for(ingestion)
+            api = Ends()
+            command = step.command.replace("<ingestion run ID without ingestion_>", ingestion.removeprefix("ingestion_"))
+            code, _, error, _ = invoke(api, shlex.split(command)[3:])
+            started = code == 0 and list(api.states) == [bronze]
+            checks[f"it starts {bronze} for {ingestion}: {step.command}{'' if started else f' -> exit {code}: {error.strip()}'}"] = started
+        examples = re.findall(r"(ingestion_\S+) gives (bronze_[0-9a-z_]+)", step.when)
+        checks["its example is the rule of the ingestion schedule"] = len(examples) == 1 and ingestion_schedule.bronze_run_for(examples[0][0]) == examples[0][1]
+    return checks
+
+
 MALFORMED_DAG = {  # an HTTP 200 answer of the DAG read that is no DAG record
     "truncated JSON": b"{",
     "a JSON array": b"[]",
@@ -2274,6 +2295,7 @@ GROUPS: dict[str, Callable[[], dict[str, bool]]] = {
     "audit reach": audit_reach_cases,
     "missing member": missing_member_cases,
     "accepted options": every_workflow_takes_only_its_options,
+    "printed start": printed_start_cases,
 }
 
 

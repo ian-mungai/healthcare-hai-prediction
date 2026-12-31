@@ -139,6 +139,7 @@ WRITTEN = {
             "<the saved plan>",
         ),
         10: Step(
+            ".venv/bin/python -m scripts.infrastructure.create_project_secrets",
             "if [ -e infra/<STACK>/backend.tf ]; then mv infra/<STACK>/backend.tf infra/<STACK>/backend.tf.aside; fi",
             "terraform -chdir=infra/<STACK> init",
             "bash scripts/infrastructure/terraform.sh --<STACK> plan -out <absolute path of the saved plan>",

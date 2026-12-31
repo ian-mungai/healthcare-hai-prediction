@@ -169,11 +169,16 @@ def ensure_writer(writer: Writer, access: str, catalog: str, vault: secret_store
     return outcome
 
 
-def main(writer: Writer, description: str, argv: list[str] | None = None) -> int:
-    """Print the plan (``--dry-run``) or run the set-up against the local Polaris, keeping the writer's pair in Parameter Store."""
+def build_parser(description: str) -> argparse.ArgumentParser:
+    """The options of this command."""
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--dry-run", action="store_true", help="print the requests and send none")
-    args = parser.parse_args(sys.argv[1:] if argv is None else argv)
+    return parser
+
+
+def main(writer: Writer, description: str, argv: list[str] | None = None) -> int:
+    """Print the plan (``--dry-run``) or run the set-up against the local Polaris, keeping the writer's pair in Parameter Store."""
+    args = build_parser(description).parse_args(sys.argv[1:] if argv is None else argv)
     from scripts.lakehouse import catalog
 
     if args.dry_run:

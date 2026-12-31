@@ -202,6 +202,11 @@ def lock_recovery(token: str) -> str:
     return f"If services_apply status shows the apply lock {token}, check the secret and then run {RESOLVE_COMMAND} --token '{token}'"
 
 
+def secret_name(name: str) -> str:
+    """The whole parameter name of the project secret ``name``."""
+    return PREFIX + name
+
+
 def new_password() -> str:
     """A URL-safe random value for a database password or a client secret."""
     return secrets.token_urlsafe(32)

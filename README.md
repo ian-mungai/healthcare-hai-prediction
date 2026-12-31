@@ -66,6 +66,8 @@ The install script builds every environment with one Python 3.13 interpreter, th
    5. Apply the IAM stack (an owner step): the first time with the administrator profile, as step 2 of the data key cutover says, later with the project profile. After steps 4 and 5, the project user may read all five secrets. The image push role and the CI image role may each read only the Docker read token (`dhi_token`).
    6. Run the command of step 1 again. It checks that each secret exists and can be read. If one cannot be read, the command stops with the missing names and the steps to create them by hand. The command records the names, makes no call and repeats this order in two cases: before the render exists and when the render holds other names than `.env`.
 
+   Create the project's own secrets with one command, after the data key and the IAM roles exist and before the services stack is applied (step 10 of the [order of a new account](docs/terraform_state_migration.md#order-of-a-new-account)): `.venv/bin/python -m scripts.infrastructure.create_project_secrets`. It creates what is missing, never overwrites and shows no value. When Parameter Store holds a secret of the project that the command does not list, it names the secret and creates nothing. With `--list` it makes no AWS call and prints every secret with the command that makes it. For each shared secret it also prints where to get it and what stops without it.
+
    The GitHub Actions workflows of this public repository print every variable in their public logs. GitHub masks secrets. A role's Amazon Resource Name (ARN) holds the AWS account number and the Docker ID names a person, so set these as secrets of the GitHub environment that the job uses:
 
    | Environment | Workflow | Secrets |

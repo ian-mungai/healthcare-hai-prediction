@@ -38,11 +38,16 @@ def ensure_passwords(store: secret_store.SecretStore) -> dict[str, bool]:
     return {name: store.ensure(name, makers[name])[1] for name in NAMES}
 
 
-def main(argv: list[str] | None = None, endpoint: str | None = None) -> int:
-    """Create the absent passwords and return 0, or 1 when the store refuses or cannot be reached; ``endpoint`` is only for a loopback stand-in in tests."""
+def build_parser() -> argparse.ArgumentParser:
+    """The options of this command."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
     parser.add_argument("--root", type=Path, default=REPO_ROOT, help="the repository folder that holds the rendered deployment variables")
-    arguments = parser.parse_args(sys.argv[1:] if argv is None else argv)
+    return parser
+
+
+def main(argv: list[str] | None = None, endpoint: str | None = None) -> int:
+    """Create the absent passwords and return 0, or 1 when the store refuses or cannot be reached; ``endpoint`` is only for a loopback stand-in in tests."""
+    arguments = build_parser().parse_args(sys.argv[1:] if argv is None else argv)
     try:
         created = ensure_passwords(secret_store.open_store(arguments.root, endpoint, writable=NAMES))
     except secret_store.SecretStoreError as error:

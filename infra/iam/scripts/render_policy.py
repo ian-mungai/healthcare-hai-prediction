@@ -276,8 +276,8 @@ def load_documents(
     return {service: render_policy_document(path, values, names, stack, overrides) for service, path in paths.items() if not services or service in services}
 
 
-def main() -> None:
-    """Write the rendered policies to an owner-only directory outside Git, for review."""
+def build_parser() -> argparse.ArgumentParser:
+    """The options of this command."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--env-file", type=Path, default=REPO_ROOT / ".env")
     parser.add_argument(
@@ -300,6 +300,12 @@ def main() -> None:
         help="The data bucket key (the storage stack output data_key_arn, a key of the project account and region) for the boundaries that name it: "
         "the delivery boundaries and the five family boundaries. A boundary that names it is refused without it.",
     )
+    return parser
+
+
+def main() -> None:
+    """Write the rendered policies to an owner-only directory outside Git, for review."""
+    parser = build_parser()
     arguments = parser.parse_args()
     try:
         storage, iam = load_configuration(arguments.env_file)

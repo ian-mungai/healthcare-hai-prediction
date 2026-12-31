@@ -58,12 +58,17 @@ def plan(root: Path) -> tuple[list[tuple[str, str]], list[str]]:
     return steps, problems
 
 
-def main() -> int:
-    """Show the plan, and with ``--apply`` carry it out; every refusal comes before the first rename."""
+def build_parser() -> argparse.ArgumentParser:
+    """The options of this command."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--root", type=Path, default=Path.cwd(), help="the checkout to upgrade (default: the current folder)")
     parser.add_argument("--apply", action="store_true", help="rename each real folder aside (without it nothing changes)")
-    arguments = parser.parse_args()
+    return parser
+
+
+def main() -> int:
+    """Show the plan, and with ``--apply`` carry it out; every refusal comes before the first rename."""
+    arguments = build_parser().parse_args()
     root = arguments.root.resolve()
     if linked_worktree(root):
         sys.stderr.write("upgrade: this is a linked worktree, whose environments belong to the owner checkout; run the upgrade there\n")
