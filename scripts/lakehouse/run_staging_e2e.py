@@ -8,8 +8,8 @@ Run from the repository root with Docker running:
 
 Each fixture case writes a small bronze database, runs ``dbt build`` against it in the analytics image and compares the
 models with expectations computed here, independently of the SQL. Each case runs on its own copy of the dbt project,
-whose label and twin seeds are written by the real generator (``ipps_file_labels``) from the fixture's names and whose
-POS period seed names the fixture's POS files. The state sources (California HCAI utilization and Illinois report card) are checked
+whose label and twin seeds are written by the real generator (``ipps_file_labels``) from the fixture's names. Its
+``bronze.file_periods`` holds the periods of the fixture's files. The state sources (California HCAI utilization and Illinois report card) are checked
 for the latest release, the held rows, the county and reviewed CCN matches and the absence of every person, phone and address cell.
 The failing cases must fail one named dbt test each: a name clash under
 one release, copies with different row counts, a stale label hold, an object with two checksums, an unheld label
@@ -60,6 +60,7 @@ from scripts.lakehouse import (
     dbt_disabled_nodes,
     dbt_package_archive,
     deferred_models,
+    file_periods,
     geography_file_periods,
     gold_checks,
     ipps_file_labels,
@@ -1320,7 +1321,7 @@ GROUP_AL1 = (
     Stored("cms_hai_hospital", "h11", "2022-06-01", "HAI_Conflict_A.csv", sha("a9"), len(HAI_RELEASE_A), content=HAI_RELEASE_A),
     Stored("cms_hai_hospital", "h12", "2022-06-01", "HAI_Conflict_B.csv", sha("b9"), len(HAI_RELEASE_B), content=HAI_RELEASE_B),
 )
-# Each POS file's catalog coverage, as the period seed gives it.
+# Each POS file's catalog coverage, as the receipts give it.
 POS_PERIODS = {"pa": ("2018-10-01", "2018-12-31"), "pb": ("2019-01-01", "2019-03-31"), "pc": ("2020-10-01", "2020-12-31")}
 # Each owner, enrollment and change-of-ownership file's release label and catalog period, as the receipts give them.
 OWNERSHIP_PERIODS = {
@@ -4114,9 +4115,7 @@ FAILING: dict[str, tuple[str, tuple[Stored, ...], frozenset[str]]] = {
         ),
         frozenset(),
     ),
-    # The label map misses one loaded copy.
-    "unlabelled_copy": ("assert_file_labels_cover_copies", BASE, frozenset({"i05"})),
-    # The period seed misses one POS file.
+    # bronze.file_periods misses one POS file.
     "pos_missing_period": ("assert_pos_files_have_periods", BASE, frozenset({"pb"})),
     # A POS bed count that is not a number.
     "pos_uncast_value": (
@@ -4875,6 +4874,8 @@ CREATE TABLE bronze.hrsa_mua_detail AS SELECT * REPLACE (_row_number::BIGINT AS 
     FROM read_csv(getvariable('hrsa_mua_detail_csv'), header = true, all_varchar = true, delim = ',', quote = '"', escape = '"');
 CREATE TABLE bronze.file_preambles AS SELECT * REPLACE (line_number::INTEGER AS line_number)
     FROM read_csv(getvariable('file_preambles_csv'), header = true, all_varchar = true, delim = ',', quote = '"', escape = '"');
+CREATE TABLE bronze.file_periods AS SELECT *
+    FROM read_csv(getvariable('file_periods_csv'), header = true, all_varchar = true, delim = ',', quote = '"', escape = '"');
 CREATE TABLE bronze.column_map AS SELECT * REPLACE (position::INTEGER AS position)
     FROM read_csv(getvariable('column_map_csv'), header = true, all_varchar = true, delim = ',', quote = '"', escape = '"');
 CREATE TABLE bronze.stored_copies AS
@@ -5071,23 +5072,36 @@ def wide_csv(objects: Iterable[Stored], table: str) -> str:
     return buffer.getvalue()
 
 
-def periods_csv(objects: Iterable[Stored], unlabelled: frozenset[str]) -> str:
-    """Return the POS period seed for the fixture's POS files, without the ones a case leaves out."""
-    rows = [
-        {"member_sha256": item.sha, "release_id": item.release, "file_name": item.member, "period_start": start, "period_end": end}
-        for item in objects
-        if item.table == "cms_provider_of_services" and item.key not in unlabelled
-        for start, end in (POS_PERIODS[item.key],)
-    ]
-    return pos_file_periods.as_csv(rows)
-
-
-def ownership_periods_csv(objects: Iterable[Stored], unlabelled: frozenset[str]) -> str:
-    """Return the ownership period seed for the fixture's files, written by the real generator, without the ones a case leaves out."""
-    owned = [item for item in objects if item.table in ownership_release_periods.TABLES and item.key not in unlabelled]
-    loaded = [{"table": item.table, "sha256": item.sha, "release_id": item.release, "file_name": item.member} for item in owned]
-    periods = {item.release: OWNERSHIP_PERIODS[item.key] for item in owned}
-    return ownership_release_periods.as_csv(ownership_release_periods.rows_for(loaded, periods))
+def file_periods_csv(objects: Iterable[Stored], unlabelled: frozenset[str]) -> str:
+    """Return bronze.file_periods for the fixture's files, from the real row functions of the bronze load, without the ones a case leaves out."""
+    items = [item for item in objects if item.table in file_periods.TABLES and item.key not in unlabelled]
+    loaded = [{"table": item.table, "sha256": item.sha, "release_id": item.release, "file_name": item.member} for item in items]
+    names = {(table, name): vintage for (table, name, _sha256), vintage in geography_file_periods.REVIEWED_VINTAGES.items()}
+    reviewed = {(item.table, item.member, item.sha): names[(item.table, item.member)] for item in items if (item.table, item.member) in names}
+    with mock.patch.object(geography_file_periods, "REVIEWED_VINTAGES", reviewed):
+        rows = geography_file_periods.rows_for(
+            [entry for entry in loaded if entry["table"] in geography_file_periods.TABLES],
+            GEOGRAPHY_QUARTERS,
+            GEOGRAPHY_COVERAGE,
+            SVI_EDITIONS,
+            WONDER_DATABASES,
+        )
+    rows += ownership_release_periods.rows_for(
+        [entry for entry in loaded if entry["table"] in ownership_release_periods.TABLES],
+        {item.release: OWNERSHIP_PERIODS[item.key] for item in items if item.table in ownership_release_periods.TABLES},
+    )
+    for item in items:
+        if item.table == pos_file_periods.TABLE:
+            start, end = POS_PERIODS[item.key]
+            rows.append(
+                {"bronze_table": item.table, "member_sha256": item.sha, "release_id": item.release, "file_name": item.member}
+                | {"period_start": start, "period_end": end}
+            )
+    buffer = io.StringIO()
+    writer = csv.DictWriter(buffer, fieldnames=file_periods.FIELDS, lineterminator="\n")
+    writer.writeheader()
+    writer.writerows(rows)
+    return buffer.getvalue()
 
 
 def column_map_csv(objects: Iterable[Stored]) -> str:
@@ -5126,16 +5140,6 @@ def acs_map_csv(rows: Iterable[dict[str, str]]) -> str:
     writer.writeheader()
     writer.writerows(rows)
     return buffer.getvalue()
-
-
-def geography_periods_csv(objects: Iterable[Stored], unlabelled: frozenset[str]) -> str:
-    """Return the geography period seed for the fixture's files, written by the real generator, without the ones a case leaves out."""
-    loaded = [
-        {"table": item.table, "sha256": item.sha, "release_id": item.release, "file_name": item.member}
-        for item in objects
-        if item.table in geography_file_periods.TABLES and item.key not in unlabelled
-    ]
-    return geography_file_periods.as_csv(geography_file_periods.rows_for(loaded, GEOGRAPHY_QUARTERS, GEOGRAPHY_COVERAGE, SVI_EDITIONS, WONDER_DATABASES))
 
 
 def publication(item: Stored) -> tuple[str, str]:
@@ -5535,8 +5539,14 @@ class ReceiptStorage:
     def list_keys(self, bucket: str, prefix: str) -> list[tuple[str, str]]:
         return sorted((key, version) for key, version in self.current.items() if key.startswith(prefix))
 
+    def list_current(self, bucket: str, prefix: str) -> list[tuple[str, str]]:
+        return self.list_keys(bucket, prefix)
+
     def get(self, bucket: str, key: str, version_id: str) -> bytes:
         return self.objects[(key, version_id)]
+
+    def download(self, bucket: str, key: str, version_id: str, path: Path) -> None:
+        path.write_bytes(self.get(bucket, key, version_id))
 
 
 def allocation_checks() -> dict[str, bool]:
@@ -5637,7 +5647,7 @@ def receipt_declared_twice(storage: ReceiptStorage) -> tuple[str, str]:
 
 
 def period_receipt_checks() -> dict[str, bool]:
-    """Each period generator rebuilds its seed rows from S3 alone, from the one receipt its manifest lists, read by key and exact version.
+    """The bronze load dates each file from S3 alone, from the one receipt its manifest lists, read by key and exact version.
 
     A manifest that lists no receipt, two, or one without a required field, and a receipt that another manifest declares differently, stop the run with
     the manifest named.
@@ -5654,19 +5664,16 @@ def period_receipt_checks() -> dict[str, bool]:
     storage.put(identity[0], storage.objects[identity].replace(b"2020-12-31", b"2021-12-31"))
     checks: dict[str, bool] = {}
 
-    def run(module: Any, world: ReceiptStorage) -> tuple[list[dict[str, str]], BaseException | None]:
-        table_map = bronze.load_table_map()
-        with mock.patch.object(period_receipts, "source", return_value=(world, RECEIPT_BUCKET, table_map, bronze.RetiredObjects())):
-            try:
-                return module.build(), None
-            except Exception as error:
-                return [], error
+    def run(world: ReceiptStorage, *tables: str) -> tuple[list[dict[str, str]], BaseException | None]:
+        try:
+            found = bronze.discover(world, RECEIPT_BUCKET, bronze.load_table_map(), tables, bronze.RetiredObjects())
+            return [row for rows in file_periods.of_inputs(world, RECEIPT_BUCKET, *found).values() for row in rows], None
+        except Exception as error:
+            return [], error
 
-    for module in (pos_file_periods, geography_file_periods, ownership_release_periods):
-        rows, _error = run(module, storage)
-        name = module.__name__.rsplit(".", 1)[-1]
-        stated = (rows[0]["period_start"], rows[0].get("period_end", "2020-12-31")) if len(rows) == 1 else ()
-        checks[f"{name}_rebuilt_from_s3_receipts"] = stated == ("2020-01-01", "2020-12-31")
+    for table in RECEIPT_TABLES:
+        rows, _error = run(storage, table)
+        checks[f"{table}_period_read_from_s3_receipts"] = [(row["period_start"], row["period_end"]) for row in rows] == [("2020-01-01", "2020-12-31")]
     stopped = {
         "tamper": ("a_receipt_that_differs_from_its_manifest_stops_the_run", "differs from the SHA-256"),
         "no_receipt": ("a_manifest_without_a_receipt_stops_the_run", "lists 0 capture receipts"),
@@ -5676,11 +5683,11 @@ def period_receipt_checks() -> dict[str, bool]:
     for defect, (name, text) in stopped.items():
         world = ReceiptStorage()
         manifest_key = receipt_capture(world, "cms_hospital_enrollments", "rel_a", defect=defect)
-        _rows, error = run(ownership_release_periods, world)
+        _rows, error = run(world, *ownership_release_periods.TABLES)
         checks[name] = isinstance(error, period_receipts.ReceiptError) and text in str(error) and manifest_key in str(error)
     world = ReceiptStorage()
     named = receipt_declared_twice(world)
-    _rows, error = run(ownership_release_periods, world)
+    _rows, error = run(world, *ownership_release_periods.TABLES)
     checks["conflicting_declarations_of_one_receipt_stop_the_run"] = (
         isinstance(error, period_receipts.ReceiptError) and "conflicting declarations" in str(error) and all(key in str(error) for key in named)
     )
@@ -5988,18 +5995,27 @@ def generator_objects(objects: Iterable[Stored]) -> list[ipps_file_labels.Stored
 STATE_CCN_MATCHES = "source_id,facility_key,ccn,evidence\nHCAI_UTIL,106000001,050001,synthetic fixture match\nIL,1001,140001,synthetic fixture match\n"
 
 
+# The case whose label map misses one loaded copy, its test, the copy, and the texts that the refusal holds: the file and the command that makes its row.
+UNLABELLED = (
+    "unlabelled_copy",
+    "assert_file_labels_cover_copies",
+    frozenset({"i05"}),
+    ("files without a label: 1,", "cms_ipps_text_lines FY 2021 Final Rule Impact File.txt", "-m scripts.lakehouse.ipps_file_labels"),
+)
+# The label row of a file that the publisher added after the captures of the fixture, which no copy holds.
+ADDED_FILE = ipps_file_labels.Stored("cms_ipps_text_lines", "", "f" * 64, "", FIXTURE_CONTAINER, ("FY 2027 CMIs (CN 2027).txt",))
+
+
 def fixture_project(source: Path, case_dir: Path, objects: tuple[Stored, ...], unlabelled: frozenset[str]) -> None:
     """Copy the dbt project ``source`` into the case and write its label and twin seeds with the real generator functions."""
     project = case_dir / "project"
     dbt_package_archive.copy_project(source, project)
     stored = generator_objects(objects)
     rows = [row for row in ipps_file_labels.labels(stored, {}) if row["object_key"] not in unlabelled]
+    rows = ipps_file_labels.with_added(rows, [ipps_file_labels.label(ADDED_FILE, {})])
     (project / "seeds/ipps_occmix_copy_labels.csv").write_text(ipps_file_labels.as_csv(rows, ipps_file_labels.LABEL_COLUMNS))
     twin_rows = ipps_file_labels.twins(stored, FIXTURE_RENAMED)
     (project / "seeds/ipps_occmix_twins.csv").write_text(ipps_file_labels.as_csv(twin_rows, ipps_file_labels.TWIN_COLUMNS))
-    (project / "seeds/pos_file_periods.csv").write_text(periods_csv(objects, unlabelled))
-    (project / "seeds/ownership_release_periods.csv").write_text(ownership_periods_csv(objects, unlabelled))
-    (project / "seeds/geography_file_periods.csv").write_text(geography_periods_csv(objects, unlabelled))
     (project / "seeds/acs_variable_map.csv").write_text(acs_map_csv(FIXTURE_ACS_MAP))
     (project / "seeds/state_facility_ccn_matches.csv").write_text(STATE_CCN_MATCHES)
     (project / SHEET_STAGES_SEED).write_text(SHEET_STAGES)
@@ -6112,6 +6128,8 @@ def run_fixture(case: str, objects: tuple[Stored, ...], unlabelled: frozenset[st
         (case_dir / f"{table}.csv").write_text(wide_csv(objects, table))
         variables += f"SET VARIABLE {table}_csv = '{CONTAINER_OUT}/e2e/{case}/{table}.csv';\n"
     (case_dir / "column_map.csv").write_text(column_map_csv(objects))
+    (case_dir / "file_periods.csv").write_text(file_periods_csv(objects, unlabelled))
+    variables += f"SET VARIABLE file_periods_csv = '{CONTAINER_OUT}/e2e/{case}/file_periods.csv';\n"
     (case_dir / "file_preambles.csv").write_text(file_preambles_csv(objects))
     variables += f"SET VARIABLE file_preambles_csv = '{CONTAINER_OUT}/e2e/{case}/file_preambles.csv';\n"
     variables += f"SET VARIABLE column_map_csv = '{CONTAINER_OUT}/e2e/{case}/column_map.csv';\n"
@@ -6264,20 +6282,11 @@ def refuses(action: Any, fragment: str) -> bool:
     return False
 
 
-def refuses_geography(action: Any, fragment: str) -> bool:
-    """Return whether the action raises the geography period generator's error with the fragment in its message."""
-    try:
-        action()
-    except geography_file_periods.PeriodError as error:
-        return fragment in str(error)
-    return False
-
-
 def refuses_period(action: Any, fragment: str) -> bool:
-    """Return whether the action raises the ownership period generator's error with the fragment in its message."""
+    """Return whether the action raises the period error of the bronze load with the fragment in its message."""
     try:
         action()
-    except ownership_release_periods.PeriodError as error:
+    except period_receipts.PeriodError as error:
         return fragment in str(error)
     return False
 
@@ -6455,13 +6464,13 @@ def geography_checks(base: dict[str, Any]) -> dict[str, bool]:
             ("2016", "10001", "false", "32422", "false", "false", "15.0", "false", "1000.0", "false"),
         ]
     )
-    checks["geography_generator_refuses_file_without_period"] = refuses_geography(
+    checks["geography_generator_refuses_file_without_period"] = refuses_period(
         lambda: geography_file_periods.rows_for(
             [{"table": "hud_zip_county", "sha256": sha("q9"), "release_id": "missing", "file_name": "crosswalk.csv"}], {}, {}
         ),
         "no recorded quarter",
     )
-    checks["geography_generator_refuses_two_periods"] = refuses_geography(
+    checks["geography_generator_refuses_two_periods"] = refuses_period(
         lambda: geography_file_periods.receipt_quarter(
             {
                 "snapshot_id": "two",
@@ -6474,7 +6483,7 @@ def geography_checks(base: dict[str, Any]) -> dict[str, bool]:
         ),
         "more than one",
     )
-    checks["geography_generator_refuses_unreviewed_vintage"] = refuses_geography(
+    checks["geography_generator_refuses_unreviewed_vintage"] = refuses_period(
         lambda: geography_file_periods.rows_for([{"table": "rucc", "sha256": sha("q8"), "release_id": "r", "file_name": "2033-rucc.csv"}], {}, {}),
         "no reviewed vintage",
     )
@@ -6518,11 +6527,11 @@ def county_context_checks(base: dict[str, Any]) -> dict[str, bool]:
             ("2000", "01001", "g1v1r", "15.2", ""),
         ]
     )
-    checks["vintage_generator_refuses_acs_name_without_year"] = refuses_geography(
+    checks["vintage_generator_refuses_acs_name_without_year"] = refuses_period(
         lambda: geography_file_periods.rows_for([{"table": "acs_dp04", "sha256": sha("q7"), "release_id": "r", "file_name": "DP04-Data.csv"}], {}, {}),
         "no publisher vintage",
     )
-    checks["vintage_generator_refuses_svi_without_edition"] = refuses_geography(
+    checks["vintage_generator_refuses_svi_without_edition"] = refuses_period(
         lambda: geography_file_periods.rows_for([{"table": "svi", "sha256": sha("q6"), "release_id": "r", "file_name": "SVI.csv"}], {}, {}, {}),
         "no recorded edition",
     )
@@ -6556,11 +6565,11 @@ def income_labor_checks(base: dict[str, Any]) -> dict[str, bool]:
             ("01001", "labor_force", "2023", "1", "false", "false", "26000.0", "", "", "2026-09-26"),
         ]
     )
-    checks["vintage_generator_refuses_saipe_name_without_year"] = refuses_geography(
+    checks["vintage_generator_refuses_saipe_name_without_year"] = refuses_period(
         lambda: geography_file_periods.rows_for([{"table": "saipe_text_lines", "sha256": sha("q5"), "release_id": "r", "file_name": "estall.txt"}], {}, {}),
         "no publisher year",
     )
-    checks["vintage_generator_refuses_bls_without_capture_date"] = refuses_geography(
+    checks["vintage_generator_refuses_bls_without_capture_date"] = refuses_period(
         lambda: geography_file_periods.rows_for([{"table": "bls_laus", "sha256": sha("q4"), "release_id": "BLS", "file_name": "observations.csv"}], {}, {}),
         "no capture date",
     )
@@ -6614,7 +6623,7 @@ def county_health_checks(base: dict[str, Any]) -> dict[str, bool]:
             (SINGLE_RACE, "01001", "2024", "520.0", "", "Unreliable", "repeated_in_wider_export"),
         ]
     )
-    checks["vintage_generator_refuses_wonder_without_database"] = refuses_geography(
+    checks["vintage_generator_refuses_wonder_without_database"] = refuses_period(
         lambda: geography_file_periods.rows_for(
             [{"table": "wonder_county_mortality", "sha256": sha("q3"), "release_id": "r", "file_name": "county_year.csv"}], {}, {}
         ),
@@ -6742,11 +6751,11 @@ def shortage_checks(base: dict[str, Any]) -> dict[str, bool]:
         ),
         "names both",
     )
-    checks["vintage_generator_refuses_mmd_name_without_year"] = refuses_geography(
+    checks["vintage_generator_refuses_mmd_name_without_year"] = refuses_period(
         lambda: geography_file_periods.rows_for([{"table": "cms_mmd_csv", "sha256": sha("q6"), "release_id": "r", "file_name": "mmd_extract.csv"}], {}, {}),
         "no publisher year",
     )
-    checks["vintage_generator_refuses_hpsa_without_capture_date"] = refuses_geography(
+    checks["vintage_generator_refuses_hpsa_without_capture_date"] = refuses_period(
         lambda: geography_file_periods.rows_for(
             [{"table": "hrsa_hpsa_detail", "sha256": sha("q7"), "release_id": "HPSA", "file_name": "BCD_HPSA_FCT_DET_PC.csv"}], {}, {}
         ),
@@ -7001,7 +7010,7 @@ def _fixture_jobs() -> list[tuple[str, tuple[Stored, ...], frozenset[str]]]:
     jobs += [(case, objects, frozenset()) for case, (objects, _sql, _view) in BRONZE_SHAPES.items()]
     jobs += [(case, BASE, frozenset()) for case in GLOBAL_CHECKS]
     jobs += [(case, BASE, frozenset()) for case in COPY_COUNT_REFUSALS]
-    jobs += [(COUNT_OFF_BY_ONE, BASE, frozenset())]
+    jobs += [(COUNT_OFF_BY_ONE, BASE, frozenset()), (UNLABELLED[0], BASE, UNLABELLED[2])]
     return jobs
 
 
@@ -7709,6 +7718,12 @@ def _failure_checks(results: FixtureResults) -> dict[str, bool]:
     for case, (test, _sql) in GLOBAL_CHECKS.items():
         result = results[case]
         checks[f"{case}_fails_{test}"] = not isinstance(result, BaseException) and result[0] != 0 and result[1].get(test) == "fail"
+    case, test, _copies, texts = UNLABELLED
+    result = results[case]
+    message = model_message(case, test)
+    checks[f"{case}_refused_by_name"] = (
+        not isinstance(result, BaseException) and result[0] != 0 and result[1].get(test) == "error" and all(text in message for text in texts)
+    )
     result = results[COUNT_OFF_BY_ONE]
     checks[f"{COUNT_OFF_BY_ONE}_fails_assert_staging_rows_match_files"] = (
         not isinstance(result, BaseException) and result[0] != 0 and result[1].get("assert_staging_rows_match_files") == "fail"
@@ -7875,7 +7890,7 @@ def county_retirements_real(database: str) -> dict[str, Any]:
 
 
 def geography_real(database: str, init: str) -> dict[str, Any]:
-    """Reconcile the real county geography models with their staging rows, the HUD workbooks with their CSV twins and the period seed with storage."""
+    """Reconcile the real county geography models with their staging rows, the HUD workbooks with their CSV twins and the stored periods with the files."""
     checks: dict[str, bool] = {}
     counts: dict[str, Any] = {}
     for name, staged, typed in duckdb_csv(database, GEOGRAPHY_RECONCILE_SQL, init):
@@ -7886,10 +7901,10 @@ def geography_real(database: str, init: str) -> dict[str, Any]:
     checks["geography_hud_holds_are_the_approved_47"] = holds == [["not_county_code", "47"]]
     sheets = duckdb_csv(
         database,
-        "SELECT (SELECT count(*) FROM stg_rucc_sheet_rows r JOIN geography_file_periods p ON r._member_sha256 = p.member_sha256 "
+        "SELECT (SELECT count(*) FROM stg_rucc_sheet_rows r JOIN stg_bronze__geography_file_periods p ON r._member_sha256 = p.member_sha256 "
         "WHERE p.file_name = '2013-rural-urban-continuum-codes.xls' AND r.sheet_name = 'Rural-urban Continuum Code 2013' AND r.sheet_row > 1)::VARCHAR, "
         "(SELECT count(*) FROM int_rucc_county_codes WHERE vintage = '2013')::VARCHAR, "
-        "(SELECT count(*) FROM stg_ruca_sheet_rows r JOIN geography_file_periods p ON r._member_sha256 = p.member_sha256 "
+        "(SELECT count(*) FROM stg_ruca_sheet_rows r JOIN stg_bronze__geography_file_periods p ON r._member_sha256 = p.member_sha256 "
         "WHERE p.file_name = '2010-rural-urban-commuting-area-codes-revised-732019.xlsx' AND r.sheet_name = 'Data' AND r.sheet_row > 2)::VARCHAR, "
         "(SELECT count(*) FROM int_ruca_codes WHERE sheet_name = 'Data')::VARCHAR;",
         init,
@@ -7907,14 +7922,13 @@ def geography_real(database: str, init: str) -> dict[str, Any]:
     matching = [row[0] for row in twins if row[5] == "true" and row[2] == row[3] and int(row[4]) - int(row[3]) == repeats.get(row[1], 0) and int(row[2]) > 0]
     counts["hud_workbook_twins"] = {"releases": len(twins), "matching": len(matching), "approved_repeat_rows": sum(int(row[4]) - int(row[3]) for row in twins)}
     checks["geography_hud_workbooks_match_csv_twins"] = len(matching) == len(twins) > 0
-    checks["geography_periods_seed_reproduced"] = geography_file_periods.SEED.read_text() == geography_file_periods.as_csv(geography_file_periods.build())
     return {"checks": checks, "counts": counts}
 
 
 # County rows of each ACS file times the columns the map names for its vintage, counted from the staging views without the
 # model; and SVI county rows per edition.
 ACS_EXPECTED_SQL = """WITH files AS (
-    SELECT p.member_sha256, p.bronze_table, p.vintage FROM geography_file_periods AS p WHERE starts_with(p.bronze_table, 'acs_')
+    SELECT p.member_sha256, p.bronze_table, p.vintage FROM stg_bronze__geography_file_periods AS p WHERE starts_with(p.bronze_table, 'acs_')
 ), mapped AS (
     SELECT bronze_table, vintage, count(*) AS columns FROM acs_variable_map WHERE status = 'mapped' GROUP BY 1, 2
 ), county_rows AS (
@@ -7953,21 +7967,21 @@ SVI_EXPECTED_SQL = """WITH rows AS (
 SELECT p.vintage, count(*) FILTER (WHERE regexp_full_match(r.county, '[0-9]{4,5}'))::VARCHAR,
     count(*) FILTER (WHERE NOT coalesce(regexp_full_match(r.county, '[0-9]{4,5}'), false))::VARCHAR,
     (SELECT count(DISTINCT v.member_sha256 || v.source_row_number) FROM int_svi_county_values AS v WHERE v.edition = p.vintage)::VARCHAR
-FROM rows AS r JOIN geography_file_periods AS p ON r.member_sha256 = p.member_sha256 GROUP BY 1 ORDER BY 1;"""
+FROM rows AS r JOIN stg_bronze__geography_file_periods AS p ON r.member_sha256 = p.member_sha256 GROUP BY 1 ORDER BY 1;"""
 
 
 # Staged rows counted from the staging views without the models: SAIPE county lines of the all-geography files, SAHIE
 # county rows and every BLS row, against the typed rows; and the Alabama-only 2023 SAIPE lines against the full file.
 INCOME_LABOR_SQL = """WITH saipe AS (
     SELECT l._member_sha256, l.line_text FROM stg_saipe_text_lines AS l
-    JOIN geography_file_periods AS p ON l._member_sha256 = p.member_sha256
+    JOIN stg_bronze__geography_file_periods AS p ON l._member_sha256 = p.member_sha256
     WHERE regexp_full_match(p.file_name, 'est[0-9]{2}all\\.(txt|dat)') AND regexp_full_match(substr(l.line_text, 1, 2), '[0-9]{2}')
         AND regexp_full_match(trim(substr(l.line_text, 4, 3)), '[0-9]{1,3}') AND trim(substr(l.line_text, 4, 3))::INTEGER > 0
 )
 SELECT 'saipe', (SELECT count(*) FROM saipe)::VARCHAR, (SELECT count(*) FROM int_saipe_county_estimates)::VARCHAR
 UNION ALL SELECT 'sahie', (SELECT count(*) FROM stg_sahie WHERE trim(geocat) = '50')::VARCHAR, (SELECT count(*) FROM int_sahie_county_rows)::VARCHAR
 UNION ALL SELECT 'bls', (SELECT count(*) FROM stg_bls_laus)::VARCHAR, (SELECT count(*) FROM int_bls_county_series)::VARCHAR;"""
-SAIPE_TWIN_SQL = """WITH files AS (SELECT member_sha256, file_name FROM geography_file_periods WHERE bronze_table = 'saipe_text_lines'),
+SAIPE_TWIN_SQL = """WITH files AS (SELECT member_sha256, file_name FROM stg_bronze__geography_file_periods WHERE bronze_table = 'saipe_text_lines'),
 state_lines AS (
     SELECT substr(l.line_text, 1, 241) AS line FROM stg_saipe_text_lines AS l JOIN files AS f ON l._member_sha256 = f.member_sha256
     WHERE f.file_name = 'est23-al.txt'
@@ -8291,12 +8305,7 @@ def real_stage(once: bool = False) -> dict[str, Any]:
             outcome["checks"][name] = all(outcome[f"real_{key}"] == outcome[f"real_again_{key}"] for key in keys)
 
     stored = ipps_file_labels.collect()
-    rebuilt_labels = ipps_file_labels.as_csv(ipps_file_labels.labels(stored, ipps_file_labels.load_overrides()), ipps_file_labels.LABEL_COLUMNS)
-    rebuilt_twins = ipps_file_labels.as_csv(ipps_file_labels.twins(stored, ipps_file_labels.load_renamed()), ipps_file_labels.TWIN_COLUMNS)
-    outcome["checks"]["generator_reproduces_seeds"] = (
-        ipps_file_labels.LABELS_SEED.read_text() == rebuilt_labels and ipps_file_labels.TWINS_SEED.read_text() == rebuilt_twins
-    )
-    outcome["checks"]["pos_periods_seed_reproduced"] = pos_file_periods.SEED.read_text() == pos_file_periods.as_csv(pos_file_periods.build())
+    outcome["checks"]["generator_reproduces_seeds"] = ipps_file_labels.committed_seeds() == ipps_file_labels.seeds(stored)
     database = f"{CONTAINER_OUT}/staging.duckdb"
     init = f"{CONTAINER_OUT}/real_attach.sql"
     builds = []
@@ -8424,10 +8433,17 @@ def real_stage(once: bool = False) -> dict[str, Any]:
         "(SELECT data_year, count(*) AS cells FROM int_mup_drg_discharges GROUP BY 1) AS d ON p.data_year = d.data_year GROUP BY 1 ORDER BY 1;"
     )
     outcome["mup_providers"] = dict(duckdb_csv(database, mup_sql))
-    # Ownership: the period seed reproduced; files, rows and events per table; the measure seed matches.
-    outcome["checks"]["ownership_periods_seed_reproduced"] = ownership_release_periods.SEED.read_text() == ownership_release_periods.as_csv(
-        ownership_release_periods.build()
+    # The stored periods are those of the receipts in S3; the release may differ, because the load keeps the copy it published first.
+    periods_sql = (
+        "SELECT bronze_table, member_sha256, vintage, period_start::VARCHAR, period_end::VARCHAR FROM stg_bronze__geography_file_periods UNION ALL "
+        "SELECT bronze_table, member_sha256, NULL, period_start::VARCHAR, period_end::VARCHAR FROM stg_bronze__ownership_release_periods UNION ALL "
+        "SELECT 'cms_provider_of_services', member_sha256, NULL, period_start::VARCHAR, period_end::VARCHAR FROM stg_bronze__pos_file_periods;"
     )
+    derived = file_periods.of_bucket()
+    fields = ("bronze_table", "member_sha256", "vintage", "period_start", "period_end")
+    expected_periods = sorted([row.get(field) or "" for field in fields] for rows in derived.values() for row in rows)
+    outcome["checks"]["file_periods_reproduced_from_receipts"] = sorted(list(row) for row in duckdb_csv(database, periods_sql)) == expected_periods
+    # Ownership: files, rows and events per table; the measure seed matches.
     ownership_sql = (
         "SELECT 'owners', count(DISTINCT member_sha256)::VARCHAR || ' files, ' || count(*)::VARCHAR || ' rows, ' "
         "|| count(*) FILTER (WHERE flags_published)::VARCHAR || ' in the flag layout, ' "

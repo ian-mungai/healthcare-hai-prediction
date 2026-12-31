@@ -44,19 +44,19 @@ periods as (
         member_sha256,
         period_start,
         period_end
-    from {{ ref('geography_file_periods') }}
+    from {{ ref('stg_bronze__geography_file_periods') }}
     union all
     select
         member_sha256,
         period_start,
         period_end
-    from {{ ref('pos_file_periods') }}
+    from {{ ref('stg_bronze__pos_file_periods') }}
     union all
     select
         member_sha256,
         period_start,
         period_end
-    from {{ ref('ownership_release_periods') }}
+    from {{ ref('stg_bronze__ownership_release_periods') }}
 ),
 
 final as (

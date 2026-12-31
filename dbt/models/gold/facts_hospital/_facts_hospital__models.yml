@@ -877,9 +877,9 @@ models:
       - name: cah_or_hospital_ccn
         description: The published critical access hospital or hospital CCN, as text; null when blank.
       - name: release_id
-        description: The release ID of the file from the ownership_release_periods seed.
+        description: The release ID of the file from the stg_bronze__ownership_release_periods table.
       - name: release_label
-        description: The release label of the file from the ownership_release_periods seed.
+        description: The release label of the file from the stg_bronze__ownership_release_periods table.
       - name: period_start
         description: "First day of the release's catalog period."
       - name: period_end
@@ -1787,9 +1787,9 @@ models:
       - name: other_type_text_owner
         description: "The owner's published other type text; null when blank."
       - name: release_id
-        description: The release ID of the file from the ownership_release_periods seed.
+        description: The release ID of the file from the stg_bronze__ownership_release_periods table.
       - name: release_label
-        description: The release label of the file from the ownership_release_periods seed.
+        description: The release label of the file from the stg_bronze__ownership_release_periods table.
       - name: period_start
         description: "First day of the release's catalog period."
       - name: period_end
@@ -2836,9 +2836,9 @@ models:
       - name: doing_business_as_name_seller
         description: "The seller's published doing-business-as name; null when blank."
       - name: release_id
-        description: "The release ID of the kept row's file from the ownership_release_periods seed."
+        description: "The release ID of the kept row's file from the stg_bronze__ownership_release_periods table."
       - name: release_label
-        description: "The release label of the kept row's file from the ownership_release_periods seed."
+        description: "The release label of the kept row's file from the stg_bronze__ownership_release_periods table."
       - name: period_start
         description: "First day of the release's catalog period."
       - name: period_end

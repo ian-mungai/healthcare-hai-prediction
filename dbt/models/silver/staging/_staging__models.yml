@@ -181,6 +181,95 @@ models:
         description: True when the owner holds the file's labels (staging_label_holds); its rows are held from intermediate models.
         data_tests: [not_null]
 
+  - name: stg_bronze__geography_file_periods
+    meta:
+      classification: Public
+    description: >
+      Each loaded county-context file's vintage and period, from bronze.file_periods. HUD files take the publisher quarter their capture receipt records,
+      service-area files the catalog coverage their receipt records, and RUCC, RUCA and adjacency files the vintage reviewed for their exact published file
+      name and bytes. A vintage is a reference year, not a publication date.
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "bronze_table || ':' || member_sha256"
+    columns:
+      - name: member_sha256
+        description: SHA-256 of the loaded file.
+        data_tests: [not_null]
+      - name: bronze_table
+        description: The bronze table that loads the file.
+        data_tests: [not_null]
+      - name: release_id
+        description: The release ID of the capture the row was derived from.
+      - name: file_name
+        description: The publisher file name.
+      - name: vintage
+        description: USPS quarter label (HUD), data year (service areas) or reviewed reference year (RUCC, RUCA, adjacency).
+        data_tests: [not_null]
+      - name: period_start
+        description: First day of the period, null for a file that has a vintage only.
+      - name: period_end
+        description: Last day of the period, null for a file that has a vintage only.
+      - name: period_basis
+        description: Where the vintage or period comes from.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [receipt_publisher_quarter, job_catalog_coverage, reviewed_file_name, receipt_edition_year, publisher_file_name, capture_date, receipt_database_period]
+  - name: stg_bronze__ownership_release_periods
+    meta:
+      classification: Public
+    description: >
+      Each loaded owner, enrollment and change-of-ownership file's release label and period, the publisher-stated catalog period its capture receipt
+      records, from bronze.file_periods. Names are never parsed.
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "bronze_table || ':' || member_sha256"
+    columns:
+      - name: member_sha256
+        description: SHA-256 of the file.
+        data_tests: [not_null]
+      - name: bronze_table
+        description: The bronze table the file loads into.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [cms_hospital_owners, cms_hospital_enrollments, cms_change_of_ownership]
+      - name: release_id
+        description: The capture release the period was recorded for.
+        data_tests: [not_null]
+      - name: release_label
+        description: The publisher's release label as the catalog writes it, with the release date.
+      - name: period_start
+        description: First day of the catalog period.
+        data_tests: [not_null]
+      - name: period_end
+        description: Last day of the catalog period.
+        data_tests: [not_null]
+  - name: stg_bronze__pos_file_periods
+    meta:
+      classification: Public
+    description: >
+      Each loaded Provider of Services file's period, the temporal coverage the data.cms.gov catalog gave it, as its capture receipt records it, from
+      bronze.file_periods. Names are never parsed.
+    columns:
+      - name: member_sha256
+        description: SHA-256 of the POS file.
+        data_tests: [unique, not_null]
+      - name: release_id
+        description: The capture release the coverage was recorded for.
+        data_tests: [not_null]
+      - name: file_name
+        description: The file name, for reading only.
+      - name: period_start
+        description: First day of the catalog coverage.
+        data_tests: [not_null]
+      - name: period_end
+        description: Last day of the catalog coverage; the snapshot date.
+        data_tests: [not_null]
   - name: stg_cms_hai_hospital
     description: >
       Bronze `cms_hai_hospital` with one copy of each stored file, read from its canonical object (failure mode 166). The data
@@ -702,7 +791,7 @@ models:
   - name: stg_bronze__file_labels
     description: >
       One IPPS or occupational-mix manifest observation with its labels, including retired versions and aliases.
-      The original object key maps each observation to the label seed and the checksum associates its canonical file.
+      The checksum and the path of the file map each observation to the label seed, so a later capture of the same file has the same labels.
     meta:
       classification: Public
     columns:
@@ -747,7 +836,7 @@ models:
 
   - name: stg_bronze__twin_comparison
     description: >
-      One row per text/workbook twin pair (seed ipps_occmix_twins): the text layout, the workbook sheet that matches
+      One row per text/workbook twin pair (seed ipps_occmix_twins) whose two files are loaded: the text layout, the workbook sheet that matches
       best, data rows on each side, matched rows, and the pair's status and preferred file (failure modes 183 to 190).
     meta:
       classification: Public

@@ -8,7 +8,7 @@ A bronze table is a **root** in two cases: a dbt model other than the operationa
 names it, the copy-accounting model reads it and the project defers its staging model (``vars.deferred_models``, read by ``deferred_models``). A declared dbt
 source that no model reads is no reader. A **dictionary** is the table named by
 ``dictionary.table`` of a root. **Default scope** is the roots plus the dictionaries; every other mapped table **leaves**. The report also derives the silver
-source declaration (roots and the four loader tables), the pins and the Glue mirror names, with the real ``pins.pinned_tables``.
+source declaration (roots and the five loader tables), the pins and the Glue mirror names, with the real ``pins.pinned_tables``.
 
 ``leaving`` lists the tables of the given map outside that consumer scope. It is not the list of tables bronze stopped loading: that is
 ``config/lakehouse/bronze_leaving_scope.json``. The loaded map may keep a table that no consumer derives by an owner decision.
@@ -71,7 +71,7 @@ KIND = "bronze_scope_report"
 TIMING_KIND = "bronze_scope_timing"
 SCHEMA_VERSION = 1
 # The tables bronze itself writes beside the mapped ones; silver declares them, but no map entry and no scope decision covers them.
-LOADER_TABLES = ("column_map", "file_metadata", "file_preambles", "stored_copies")
+LOADER_TABLES = ("column_map", "file_metadata", "file_periods", "file_preambles", "stored_copies")
 # The model that loops over copy_tables (stg_bronze__file_copies.sql): an output of the scope calculation, so it is no reader that makes a root.
 OPERATIONAL_MODELS = ("stg_bronze__file_copies",)
 LEAVING_REASON = "no_model_reader_and_not_a_required_dictionary"

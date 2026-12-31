@@ -326,8 +326,8 @@ run "bronze_writer_grant_covers_only_the_bronze_mirror_database" {
     condition = alltrue([
       for table in keys(local.bronze_table_map.classification.loader_tables) :
       anytrue([for resource in flatten([for s in jsondecode(aws_iam_role_policy.athena_mirror_writer["bronze"].policy).Statement : s.Resource]) : startswith("arn:aws:glue:eu-west-1:111111111111:table/bronze/${table}", trimsuffix(resource, "*"))])
-    ]) && length(keys(local.bronze_table_map.classification.loader_tables)) == 4
-    error_message = "The bronze grant covers the names of the four side tables that a load commits beside the mapped tables (file_metadata, stored_copies, column_map and file_preambles)."
+    ]) && length(keys(local.bronze_table_map.classification.loader_tables)) == 5
+    error_message = "The bronze grant covers the names of the five side tables that a load commits beside the mapped tables (file_metadata, stored_copies, column_map, file_preambles and file_periods)."
   }
 
   assert {

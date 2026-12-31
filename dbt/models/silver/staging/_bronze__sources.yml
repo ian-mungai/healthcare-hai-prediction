@@ -949,6 +949,19 @@ sources:
           - name: _row_number
             description: Row position within the file, from 1.
             data_tests: [bronze_not_null]
+      - name: file_periods
+        description: >
+          The vintage or period of each loaded file whose rows state none, derived by the bronze load from the capture receipt, the publisher file name or the
+          reviewed list of file names and checksums.
+        meta:
+          classification: Public
+        columns:
+          - name: bronze_table
+            description: The bronze table that loads the file.
+            data_tests: [bronze_not_null]
+          - name: member_sha256
+            description: SHA-256 of the file.
+            data_tests: [bronze_not_null]
       - name: file_preambles
         description: The note lines bronze skipped before a file's header, with their line numbers (SAHIE category definitions).
         meta:

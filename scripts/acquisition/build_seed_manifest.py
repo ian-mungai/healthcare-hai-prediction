@@ -5,7 +5,7 @@ The seed folder holds what a run in an empty environment cannot fetch: the plan 
 files and the 34 hospital archives, which are seed-only units. A unit's derived
 file (a HUD crosswalk.csv or a WONDER county_year.csv) is rebuilt on the host from its original, so the seed holds the original only. The manifest lists
 each file with the folder it takes and, where a tracked source holds one, its SHA-256: the browser CSVs from the comparison report, the MMD references
-from the MMD plan, the county adjacency file from the geography file period seed, the HUD workbooks from the HUD plan, the WONDER originals from the
+from the MMD plan, the county adjacency file from the reviewed file vintages, the HUD workbooks from the HUD plan, the WONDER originals from the
 WONDER plan, the AHRQ files from the AHRQ plan and the hospital archives from the digest each specification records. Every other file has no digest until
 the files are added; the check then refuses a present file without one.
 """
@@ -13,11 +13,9 @@ the files are added; the check then refuses a present file without one.
 from __future__ import annotations
 
 import argparse
-import csv
 import hashlib
 import json
 import sys
-from collections.abc import Mapping, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -30,13 +28,14 @@ MMD_PLAN = "plan_inputs/data/datasets/historical_acquisition/mmd_api_history/202
 HUD_PLAN = Path("config/acquisition/hud_xlsx_plan_2010q1_2020q4.json")
 WONDER_PLAN = Path("config/acquisition/wonder_export_plan.json")
 AHRQ_PLAN = Path("config/acquisition/ahrq_compendium_plan.json")
-PERIODS = Path("dbt/seeds/geography_file_periods.csv")
+REVIEWED_FILES = Path("config/lakehouse/reviewed_file_vintages.json")
+STRUCTURE_FOLDER = "structure_history"
 CAPTURES_FOLDER, RAW_FOLDER = "captures", "raw"
 HISTORY = ("data", "datasets", "historical_acquisition")
 # The fixed layout of each kind of plan input below the repository root: browser capture, job capture and MMD comparison file. None stands for any name.
 LAYOUTS = {
     "mmd_browser_history": (*HISTORY, "mmd_browser_history", None, CAPTURES_FOLDER, None, None, RAW_FOLDER, None),
-    "structure_history": (*HISTORY, "structure_history", "jobs", None, CAPTURES_FOLDER, None, None, RAW_FOLDER, None),
+    STRUCTURE_FOLDER: (*HISTORY, STRUCTURE_FOLDER, "jobs", None, CAPTURES_FOLDER, None, None, RAW_FOLDER, None),
     "mmd_references": ("data", "e2e", "mmd_api_comparison", None, "references", None),
 }
 
@@ -74,27 +73,14 @@ def build(queue_bytes: bytes, specs: dict[str, Any], inputs: list[str], digests:
     return (json.dumps(document, indent=1, sort_keys=True) + "\n").encode()
 
 
-def capture_release(path: str) -> str | None:
-    """The release (snapshot ID) of a plan input stored by the capture step, or None when the path has another layout.
-
-    The capture step writes the original to ``<job>/captures/<source ID>/<snapshot ID>/raw/<file name>`` (``capture.py``: ``snapshot_root / "raw"``).
-    """
-    parts = PurePosixPath(path).parts
-    return parts[-3] if len(parts) >= 5 and parts[-5] == CAPTURES_FOLDER and parts[-2] == RAW_FOLDER else None
-
-
-def period_digests(inputs: list[str], rows: Sequence[Mapping[str, str]]) -> dict[str, str]:
-    """The SHA-256 of each plan input that a geography file period row names: the row's release is the input's capture folder and its file name is the input's.
-
-    Only the capture folder position of the path counts: another folder that carries a release ID selects nothing. Two rows with different digests for one
-    input are refused.
-    """
+def reviewed_digests(inputs: list[str], reviewed: list[dict[str, str]]) -> dict[str, str]:
+    """The SHA-256 of each structure capture among INPUTS that a reviewed file vintage names by its file name. Two digests for one input are refused."""
     found: dict[str, str] = {}
     for path in inputs:
-        name, release = PurePosixPath(path).name, capture_release(path)
-        digests = {row["member_sha256"] for row in rows if release is not None and row["file_name"] == name and row["release_id"] == release}
+        name = PurePosixPath(path).name
+        digests = {entry["sha256"] for entry in reviewed if entry["file_name"] == name and input_folder(path) == STRUCTURE_FOLDER}
         if len(digests) > 1:
-            raise ValueError(f"{path} has more than one digest in {PERIODS}")
+            raise ValueError(f"{path} has more than one reviewed digest")
         found |= {name: digests.pop()} if digests else {}
     return found
 
@@ -108,8 +94,7 @@ def manifest_body(root: Path) -> bytes:
     plan = json.loads((root / MMD_PLAN).read_text(encoding="utf-8"))
     digests |= {PurePosixPath(item["path"]).name: item["sha256"] for item in plan["references"].values()}
     inputs = [path for path in expected if path not in tracked]
-    with PERIODS.open(encoding="utf-8", newline="") as handle:
-        digests |= period_digests(inputs, list(csv.DictReader(handle)))
+    digests |= reviewed_digests(inputs, json.loads(REVIEWED_FILES.read_text(encoding="utf-8"))["files"])
     originals = {batch["file_name"]: batch["sha256"] for batch in json.loads(HUD_PLAN.read_text(encoding="utf-8"))["batches"]}
     originals |= {stored_name(batch): batch["sha256"] for batch in json.loads(WONDER_PLAN.read_text(encoding="utf-8"))["batches"]}
     originals |= {item["file_name"]: item["sha256"] for item in json.loads(AHRQ_PLAN.read_text(encoding="utf-8"))["files"]}

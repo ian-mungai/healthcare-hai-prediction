@@ -250,7 +250,7 @@ def test_the_manifest_is_made_from_the_declaration_texts_of_one_revision() -> No
     bronze = {entry["table"] for entry in json.loads((ROOT / manifest_source.BRONZE_MAP).read_text())["tables"]}
     declared = run_manifest.declared_sources((ROOT / manifest_source.SOURCES).read_text())
     check(set(manifest.pin_tables) == (bronze & declared) | set(manifest.pin_policy), "the pin tables are the declared mapped tables and the policy's")
-    check(manifest.pin_policy == ("column_map", "file_metadata", "file_preambles", "stored_copies"), f"{manifest.pin_policy}")
+    check(manifest.pin_policy == ("column_map", "file_metadata", "file_periods", "file_preambles", "stored_copies"), f"{manifest.pin_policy}")
     check(
         set(manifest.publish_contracts) == {"silver", "gold", "features"} and all(manifest.publish_contracts.values()), "the three publish contracts are held"
     )
@@ -260,7 +260,7 @@ def test_the_manifest_is_made_from_the_declaration_texts_of_one_revision() -> No
 
 def test_the_pin_policy_is_that_of_the_revisions_own_pin_code() -> None:
     legacy = manifest_of(declaration_texts(""))
-    check(legacy.pin_policy == ("file_metadata",) and len(legacy.pin_tables) == len(manifest_of().pin_tables) - 3, f"{legacy.pin_policy}")
+    check(legacy.pin_policy == ("file_metadata",) and len(legacy.pin_tables) == len(manifest_of().pin_tables) - 4, f"{legacy.pin_policy}")
     earlier = manifest_of(declaration_texts('PINNED_ALWAYS = ("file_metadata", "stored_copies")\n'))
     check(earlier.pin_policy == ("file_metadata", "stored_copies"), f"{earlier.pin_policy}")
     with pytest.raises(run_manifest.ManifestError, match="not a non-empty tuple"):

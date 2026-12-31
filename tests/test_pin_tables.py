@@ -26,10 +26,11 @@ SOURCES_FILE = "dbt/models/silver/staging/_bronze__sources.yml"
 LOADERS = [
     "column_map",
     "file_metadata",
+    "file_periods",
     "file_preambles",
     "stored_copies",
 ]  # the loader tables every silver pin holds: silver reads them and its source tests read them
-LOADER_SNAPSHOTS = {"column_map": "6", "file_metadata": "3", "file_preambles": "7", "stored_copies": "4"}
+LOADER_SNAPSHOTS = {"column_map": "6", "file_metadata": "3", "file_periods": "8", "file_preambles": "7", "stored_copies": "4"}
 TABLE_MAP_FILE = "config/lakehouse/bronze_tables.json"
 SOURCES_TEXT = """version: 2
 
@@ -82,6 +83,15 @@ def fake_pyspark(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(sys.modules, "pyspark.errors", errors)
 
 
+def pin_session(spark: FakeSpark, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give the pin command ``spark`` as its session."""
+    session = types.ModuleType("scripts.lakehouse.session")
+    vars(session).update(
+        CATALOG="hai_lakehouse", spark_session=lambda *_a, **_k: types.SimpleNamespace(sql=spark.sql, stop=lambda: None), job_memory=lambda: "1g"
+    )
+    monkeypatch.setitem(sys.modules, "scripts.lakehouse.session", session)
+
+
 def checkout(root: Path, tables: list[str], sources: str = SOURCES_TEXT) -> Path:
     """A small checkout with a table map and a sources file; returns the table map path."""
     (root / "config/lakehouse").mkdir(parents=True)
@@ -97,7 +107,7 @@ def test_a_bronze_table_no_silver_source_declares_is_not_pinned(tmp_path: Path) 
     tables = manifest_source.mapped_tables(table_map)
     check(
         tables == ["alpha", "beta", *LOADERS],
-        "the pin lists the declared tables and the four loader tables silver reads, not the undeclared one",
+        "the pin lists the declared tables and the five loader tables silver reads, not the undeclared one",
     )
     spark = FakeSpark({"alpha": "1", "beta": "2", **LOADER_SNAPSHOTS})
     check(
@@ -112,6 +122,35 @@ def test_a_declared_source_that_is_missing_still_stops_the_pin(tmp_path: Path) -
     spark = FakeSpark({"alpha": "1", **LOADER_SNAPSHOTS, "gamma_unused": "9"})
     with pytest.raises(pins.PinError, match="bronze table beta cannot be read"):
         pins.current_snapshots(spark, "hai_lakehouse", "bronze", tables)
+
+
+@pytest.mark.parametrize("command", ["pin", "verify"])
+@pytest.mark.parametrize("exists", [False, True], ids=["no table", "no snapshot"])
+def test_a_missing_period_table_names_the_run_that_makes_it(
+    exists: bool, command: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    manifest = manifest_source.from_checkout(declared_checkout(tmp_path / "root", ["alpha", "beta"]), REVISION)
+    folder = tmp_path / pins.RUNS / PIN_RUN
+    folder.mkdir(parents=True)
+    (folder / run_manifest.MANIFEST_NAME).write_bytes(manifest.to_bytes())
+    monkeypatch.chdir(tmp_path)
+    held: dict[str, Any] = {"alpha": "1", "beta": "2", **LOADER_SNAPSHOTS, "file_periods": None}
+    if not exists:
+        del held["file_periods"]
+    pin_session(FakeSpark(held), monkeypatch)
+    monkeypatch.setattr(sys, "argv", ["pins", command, "--run", PIN_RUN])
+    check(pins.main() == 1, "a pin without the table passes")
+    text = capsys.readouterr().err
+    check(all(word in text for word in ("bronze table file_periods", "scripts.lakehouse.bronze --bootstrap-all")) and "Traceback" not in text, text)
+
+
+@pytest.mark.parametrize("missing", ["beta", "column_map"])
+def test_another_missing_table_does_not_name_that_run(missing: str, tmp_path: Path) -> None:
+    tables = manifest_source.mapped_tables(checkout(tmp_path, ["alpha", "beta"]))
+    held = {name: snapshot for name, snapshot in {"alpha": "1", "beta": "2", **LOADER_SNAPSHOTS}.items() if name != missing}
+    with pytest.raises(pins.PinError) as caught:
+        pins.current_snapshots(FakeSpark(held), "hai_lakehouse", "bronze", tables)
+    check(missing in str(caught.value) and "--bootstrap-all" not in str(caught.value), str(caught.value))
 
 
 def test_the_pin_has_no_table_the_sources_file_leaves_out_even_when_the_map_lists_it(tmp_path: Path) -> None:
@@ -146,7 +185,7 @@ def test_the_committed_pin_set_is_the_declared_sources_the_table_map_lists() -> 
     tables = manifest_source.mapped_tables(ROOT / TABLE_MAP_FILE)
     check(
         set(tables) == (declared & mapped) | set(LOADERS),
-        "the pin is the declared sources the map lists, plus the four loader tables",
+        "the pin is the declared sources the map lists, plus the five loader tables",
     )
     check(tables == sorted(tables), "the pin list is sorted")
     check("hcai_util_workbook_sheet_rows" in mapped, "the table map lists the HCAI utilization sheet table")
@@ -726,11 +765,7 @@ def test_the_pin_writer_reads_the_manifest_and_no_declaration_file(tmp_path: Pat
     work = tmp_path / "work"  # a working folder that holds no declaration file at all
     monkeypatch.chdir(work)
     spark = FakeSpark({name: str(index + 1) for index, name in enumerate(manifest.pin_tables)})
-    session = types.ModuleType("scripts.lakehouse.session")
-    vars(session).update(
-        CATALOG="hai_lakehouse", spark_session=lambda *_a, **_k: types.SimpleNamespace(sql=spark.sql, stop=lambda: None), job_memory=lambda: "1g"
-    )
-    monkeypatch.setitem(sys.modules, "scripts.lakehouse.session", session)
+    pin_session(spark, monkeypatch)
     monkeypatch.setattr(sys, "argv", ["pins", "pin", "--run", PIN_RUN])
     printed = io.StringIO()
     monkeypatch.setattr(sys, "stdout", printed)

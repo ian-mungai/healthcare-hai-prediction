@@ -24,7 +24,7 @@ periods as (
     select
         member_sha256,
         period_end
-    from {{ ref('pos_file_periods') }}
+    from {{ ref('stg_bronze__pos_file_periods') }}
 ),
 
 state_fips (state_code, state_fips) as (

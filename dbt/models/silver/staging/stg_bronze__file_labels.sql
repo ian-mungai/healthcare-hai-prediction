@@ -1,5 +1,6 @@
 -- One row per IPPS and occupational-mix observation with its labels from the generated map: role, rule and data
 -- fiscal years, identity year and rule stage, read from its names and stored container (failure modes 178 to 182).
+-- The join takes the file's bytes and its path in the download, not its capture: the same bytes can have other labels at another path.
 {{ config(materialized='table', pre_hook='{{ assert_original_label_keys() }}') }}
 
 with
@@ -11,6 +12,7 @@ copies as (
         bronze_table,
         object_key,
         member_sha256,
+        member_path,
         file_name
     from {{ ref('stg_bronze__release_observations') }}
     where source_family in ('ipps', 'occupational_mix')
@@ -19,8 +21,8 @@ copies as (
 labels as (
     select distinct
         bronze_table,
-        object_key,
         member_sha256,
+        member_path,
         label_source,
         family,
         role,
@@ -51,7 +53,8 @@ final as (
     left join labels
         on
             copies.bronze_table = labels.bronze_table
-            and copies.object_key = labels.object_key
+            and copies.member_sha256 = labels.member_sha256
+            and copies.member_path = labels.member_path
 )
 
 select * from final

@@ -17,7 +17,7 @@ periods as (
         member_sha256,
         vintage,
         period_start
-    from {{ ref('geography_file_periods') }}
+    from {{ ref('stg_bronze__geography_file_periods') }}
 ),
 
 period_counts as (

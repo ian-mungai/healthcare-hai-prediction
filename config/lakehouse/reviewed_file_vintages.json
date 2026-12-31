@@ -1,0 +1,29 @@
+{
+ "note": "The vintage of each file that states none in its receipt or in a dated file name, reviewed against the published name and, where present, the year-bearing headers (RUCC_2013, Primary RUCA Code 2010, countyfips20). Two vintages in one workbook are listed together. The rows of mmd_data.csv are 2023 data by inspection. An entry holds for the reviewed bytes only: a file that the publisher changes under the same name needs a review and an entry of its own.",
+ "files": [
+  {"table": "cms_geographic_variation_csv", "file_name": "2014-2024_Original_Medicare_Geographic_Variation_Public_Use_File.csv", "sha256": "10c8304012da34da3ecfe4caf4548927095f693383814d0e79ce6711b6806fad", "vintage": "2014-2024"},
+  {"table": "cms_mmd_csv", "file_name": "mmd_data.csv", "sha256": "a1a45135dc9417f4a0e22c26a73988ecfae66c295fea375e9299bef0093ad168", "vintage": "2023"},
+  {"table": "county_adjacency", "file_name": "county_adjacency2023.txt", "sha256": "df62fedd7d27528af7fd870c7ec92232fb2d6bea3ec6cbc9928946b78e128f64", "vintage": "2023"},
+  {"table": "county_adjacency", "file_name": "county_adjacency2024.txt", "sha256": "912ca408163016864fe64aaf667b53ad03a19ce4acbc586d3ac508395bdac980", "vintage": "2024"},
+  {"table": "county_adjacency", "file_name": "county_adjacency2025.txt", "sha256": "8233d2aed342f62eb02bae9f9002ad1d8fc6bd82d739185eba8bad832bf8fc87", "vintage": "2025"},
+  {"table": "county_adjacency", "file_name": "county_adjacency2026.txt", "sha256": "a8ad0d26f5a17deebcc2907633a70dfaf73c4c953c42a74ead4748f076c22015", "vintage": "2026"},
+  {"table": "county_adjacency_2010_text_lines", "file_name": "county_adjacency2010.txt", "sha256": "b6df774db9ad5b94c47036379e207dd4622e46ef22c01ca2b7603453a4901014", "vintage": "2010"},
+  {"table": "ruca_sheet_rows", "file_name": "1990-rural-urban-commuting-area-codes.xls", "sha256": "3d2d1bcc63fc56d350d9ec298bb4fd750a1a48dc83541fd187c8543e19cc10da", "vintage": "1990"},
+  {"table": "ruca_sheet_rows", "file_name": "2000-rural-urban-commuting-area-codes.xls", "sha256": "1f5c4bd91908f619a72b3d2c8c42f0411b03263eeecefe31ee93bc8353a8faa9", "vintage": "2000"},
+  {"table": "ruca_sheet_rows", "file_name": "2010-rural-urban-commuting-area-codes-revised-732019.xlsx", "sha256": "d02a2329294db567ebf23eaa3ca5702ee531f020cee25cb5f653df99bd668c70", "vintage": "2010"},
+  {"table": "ruca_sheet_rows", "file_name": "2010-rural-urban-commuting-area-codes-zip-code-file.xlsx", "sha256": "92f23fd320b1ebdb6484670e051da8d250e007d2d80c8ad8580ee388792c9021", "vintage": "2010"},
+  {"table": "ruca_sheet_rows", "file_name": "2020-rural-urban-commuting-area-codes-census-tracts.xlsx", "sha256": "705e7c6eeccb57ac03d95374ad44c6f02d193929cfea77f40b2c9b06df87e420", "vintage": "2020"},
+  {"table": "ruca_sheet_rows", "file_name": "2020-rural-urban-commuting-area-codes-zip-codes.xlsx", "sha256": "76a56446af901fd8c56a74caf7186e4fb5dee0a4f5bc9004297ea3880babf11d", "vintage": "2020"},
+  {"table": "ruca_tracts_2020", "file_name": "2020-rural-urban-commuting-area-codes-census-tracts.csv", "sha256": "e056ee1bcf387e39c220f20a506801030c1105351fa8a1bb814d0a686013a8a8", "vintage": "2020"},
+  {"table": "ruca_zip_2010", "file_name": "2010-rural-urban-commuting-area-codes-zip-code-file.csv", "sha256": "7beac2abad5070bb9a8bc62ab0798aff7767e51dfc77331263709a1b3ec6bc32", "vintage": "2010"},
+  {"table": "ruca_zip_2020", "file_name": "2020-rural-urban-commuting-area-codes-zip-codes.csv", "sha256": "b7fce586b30bc89aee4219cd06cf319c35186773250297b0a83efdedfd79b095", "vintage": "2020"},
+  {"table": "rucc", "file_name": "2023-rural-urban-continuum-codes.csv", "sha256": "ec455ee2a8bc5fc8e070575ea5bee7dce46fc6037f8c3449cbf56e8b45331fa7", "vintage": "2023"},
+  {"table": "rucc_sheet_rows", "file_name": "1974-rural-urban-continuum-codes.xls", "sha256": "001e496e88e6c53b675ff760e6cffb7b6c4df52c79b13fa4f0755b05e3326060", "vintage": "1974"},
+  {"table": "rucc_sheet_rows", "file_name": "1983-and-1993-rural-urban-continuum-codes.xls", "sha256": "266c8e5124bdae20a84bbf3f44573fc358f0bdaba96f5a5801f72cdc62df6ea2", "vintage": "1983 1993"},
+  {"table": "rucc_sheet_rows", "file_name": "1993-rural-urban-continuum-codes.xls", "sha256": "869d57a94bb1bbcc988888b7b8836b8dea2fcd6354b3c269ebfc88d99f2570ec", "vintage": "1993"},
+  {"table": "rucc_sheet_rows", "file_name": "2003-rural-urban-continuum-codes-codes-for-puerto-rico.xls", "sha256": "ebf58601d31f9b836e6f777f412ff8cdc95613762a90c6b8beb15a7d82a1659e", "vintage": "2003"},
+  {"table": "rucc_sheet_rows", "file_name": "2003-rural-urban-continuum-codes.xls", "sha256": "aecb72d93e1eb4e484f7f0d5e260d67704ef5dec2e2265a03a445aa3e0715644", "vintage": "2003"},
+  {"table": "rucc_sheet_rows", "file_name": "2013-rural-urban-continuum-codes.xls", "sha256": "142dbbcf4a01f7237708ee4738c75ac4f975d49dbce36b6da240b02d5e9cd8ae", "vintage": "2013"},
+  {"table": "rucc_sheet_rows", "file_name": "2023-rural-urban-continuum-codes.xlsx", "sha256": "aeaae451663c7ea70cd15ef26fdc991bebcaf3a39d658ab2133d321530777df5", "vintage": "2023"}
+ ]
+}

@@ -54,6 +54,7 @@
     "county_adjacency",
     "county_adjacency_2010_text_lines",
     "file_metadata",
+    "file_periods",
     "file_preambles",
     "hcai_finance_csv",
     "hcai_util_nonresponse_csv",

@@ -13,7 +13,7 @@ periods as (
         vintage,
         period_start,
         period_end
-    from {{ ref('geography_file_periods') }}
+    from {{ ref('stg_bronze__geography_file_periods') }}
     where bronze_table = 'wonder_county_mortality'
 ),
 

@@ -1,7 +1,7 @@
-"""The capture receipts of the files bronze loads, read from S3 for the period generators (POS, ownership and geography).
+"""The capture receipts of the files bronze loads, read from S3 for the period rows (POS, ownership and geography).
 
 Each loaded file's manifest lists exactly one capture receipt (role ``capture_receipt``) with the key, exact version ID, SHA-256 and length of the stored
-object. The generators read that object by bucket, key and version, so a capture that exists only in S3 gets its period without any local acquisition
+object. The bronze load reads that object by bucket, key and version, so a capture that exists only in S3 gets its period without any local acquisition
 record. A manifest that lists no receipt or two, a listed object without a required field, two manifests that declare one stored receipt differently, and
 bytes that differ from the recorded SHA-256 or length stop the run with the manifest named. Only the S3 reader is called: nothing is written.
 """
@@ -20,24 +20,26 @@ if TYPE_CHECKING:
     from scripts.lakehouse.bronze import RetiredObjects, Storage
 
 RECEIPT_ROLE = "capture_receipt"
-FIELDS = ("table", "sha256", "release_id", "file_name")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 Identity = tuple[str, str, str]
 
 
-class ReceiptError(ValueError):
+class PeriodError(ValueError):
+    """A file bronze loads has no recorded period or vintage, or it has two."""
+
+
+class ReceiptError(PeriodError):
     """A receipt a manifest lists is missing, extra or malformed, or its bytes differ from the manifest's record."""
 
 
 def source() -> tuple[Storage, str, dict[str, Any], RetiredObjects]:
     """The S3 reader, the project bucket, the table map and the retired list that a real run reads."""
     from scripts.lakehouse import bronze
-    from scripts.lakehouse.catalog import deployment
 
-    settings = deployment()
+    settings = json.loads(bronze.DEPLOYMENT.read_text())
     os.environ.setdefault("AWS_PROFILE", settings["aws_profile"])
     os.environ.setdefault("AWS_REGION", settings["aws_region"])
-    return bronze.S3Storage(), settings["data_bucket_name"], bronze.load_table_map(), bronze.load_retired()
+    return bronze.S3Storage(), str(settings["data_bucket_name"]), bronze.load_table_map(), bronze.load_retired()
 
 
 def listed_receipt(manifest_key: str, evidence: Iterable[Mapping[str, Any]], bucket: str) -> dict[str, Any]:
@@ -114,10 +116,9 @@ def stored_receipts(storage: Storage, bucket: str, inputs: Iterable[Mapping[str,
     return {table: [receipts[identity] for identity in sorted(receipts)] for table, receipts in by_table.items()}
 
 
-def loaded(tables: Iterable[str], receipted: Iterable[str]) -> tuple[list[dict[str, str]], dict[str, list[dict[str, Any]]]]:
-    """The loaded files of the tables, as bronze discovers them from the S3 manifests, and the receipts of the tables that take their period from one."""
+def loaded(tables: Iterable[str]) -> tuple[Storage, str, list[dict[str, Any]], list[dict[str, Any]]]:
+    """The S3 reader, the project bucket and what bronze discovers there for the tables: the files it loads and the objects it leaves out."""
     from scripts.lakehouse import bronze
 
     storage, bucket, config, retired = source()
-    inputs, _ = bronze.discover(storage, bucket, config, tuple(tables), retired)
-    return [{name: item[name] for name in FIELDS} for item in inputs], stored_receipts(storage, bucket, inputs, receipted)
+    return storage, bucket, *bronze.discover(storage, bucket, config, tuple(tables), retired)

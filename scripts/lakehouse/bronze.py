@@ -15,7 +15,8 @@ of a batch has passed its checks, one Iceberg commit replaces the partitions of 
 its batch. A later file whose rows do not fit the batch is put off: it starts the next batch and is downloaded and parsed a second time, at most once for each
 filled batch. The rows carry lineage back to the manifest and the stored file; ``bronze.column_map`` records each published
 header, and any SAS variable label, beside its column, and ``bronze.file_preambles`` the lines before a header. Both are
-committed before the table, so a load that stops between the commits leaves side rows that the next load replaces. After
+committed before the table, so a load that stops between the commits leaves side rows that the next load replaces. ``bronze.file_periods`` holds the
+period or vintage of the files whose rows state none (``scripts/lakehouse/file_periods.py``): a file without one stops the load before its first write. After
 the counts pass, each loaded table's dictionary in ``bronze_dictionary`` is rebuilt (``scripts/lakehouse/dictionary.py``).
 Only S3 and the committed table map are read, so a clean checkout can rebuild bronze.
 A table may declare how its CSV is laid out (delimiter, byte-order mark, label row, preamble, unnamed
@@ -188,6 +189,7 @@ PRUNE_SIDE_ROWS = {
 # Side rows of removed tables, matched by table name only [260].
 REMOVED_SIDE_ROWS = {
     "column_map": "DELETE FROM column_map WHERE table_name IN (SELECT table_name FROM removed_names)",
+    "file_periods": "DELETE FROM file_periods WHERE bronze_table IN (SELECT table_name FROM removed_names)",
     "file_preambles": "DELETE FROM file_preambles WHERE table_name IN (SELECT table_name FROM removed_names)",
     "stored_copies": "DELETE FROM stored_copies WHERE table_name IN (SELECT table_name FROM removed_names)",
 }
@@ -2338,7 +2340,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     bucket = args.bucket if args.bucket is not None else str(json.loads(DEPLOYMENT.read_text())["data_bucket_name"])
     storage: Storage = S3Storage(task_role=args.task_role)
-    from scripts.lakehouse import bronze_metadata, bronze_mirror, bronze_pin, dictionary
+    from scripts.lakehouse import bronze_metadata, bronze_mirror, bronze_pin, dictionary, file_periods
 
     inventory = bronze_pin.read_inventory(args.inventory.read_bytes()) if args.inventory else None
     history = storage
@@ -2389,14 +2391,15 @@ def main(argv: list[str] | None = None) -> int:
         if inventory is not None:
             bronze_pin.verify_replay(inventory, inputs)
         check_unsourced(storage, bucket, config, names, unsourced, previous, load_retired())
+        # The inventory pins the manifests, and each manifest names its receipt by version and SHA-256, so the receipts are read from the bucket itself.
+        periods = file_periods.of_inputs(history, bucket, inputs, unselected)
+        period_digests = file_periods.digests(periods)
         if args.diagnose:
-            diagnostic = bronze_metadata.diagnose(names, inputs, unselected, previous, everything, unsourced, leaving)
+            diagnostic = bronze_metadata.diagnose(names, inputs, unselected, previous, everything, unsourced, leaving) | {"file_periods": period_digests}
             path = REPORT_ROOT / "diagnostic.json"
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(diagnostic, indent=2, sort_keys=True) + "\n")
-            sys.stdout.write(
-                json.dumps({"report": str(path), "passed": diagnostic["passed"], "failing_checksum_count": diagnostic["failing_checksum_count"]}) + "\n"
-            )
+            sys.stdout.write(json.dumps({"report": str(path), **{key: diagnostic[key] for key in ("passed", "failing_checksum_count", "file_periods")}}) + "\n")
             return 0 if diagnostic["passed"] else 1
         load_inputs = [item for item in inputs if item["table"] in repair_names] if repair_names else inputs
         rewrite = bool(args.copies_only or args.bootstrap_all or repair_names)
@@ -2434,6 +2437,8 @@ def main(argv: list[str] | None = None) -> int:
                 if dictionary_names and not unchanged:
                     dictionaries = dictionary.build(spark, config, dictionary_names, config["namespace"], dictionary_namespace=args.dictionary_namespace)
                 dictionary_lineage = dictionary.rebuilt(spark, args.dictionary_namespace, sorted(dictionaries), snapshots, rebuild_began)
+            with seconds.timed("commit_file_periods"):
+                file_periods.write(spark, config["namespace"], names, periods)
             # The tables this attempt wrote the copies of, all verified above, name its load generation; every other table keeps the published one.
             # A retry that wrote nothing publishes what is published, which publish leaves as it is.
             metadata = [{**row, "load_generation": attempt if row["table_name"] in written else loads.get(row["table_name"])} for row in metadata]
@@ -2455,7 +2460,7 @@ def main(argv: list[str] | None = None) -> int:
                 table_map=config,
                 dictionary_namespace=args.dictionary_namespace,
             )
-    except (BronzeError, bronze_metadata.MetadataError) as error:
+    except (BronzeError, bronze_metadata.MetadataError, file_periods.PeriodError) as error:
         sys.stderr.write(f"bronze: {error}\n")
         return 1
     finally:
@@ -2485,6 +2490,7 @@ def main(argv: list[str] | None = None) -> int:
         "pruned": {name: count for name, count in pruned.items() if count},
         "stored_copies": copies,
         "counts_backfilled": counted_elsewhere,
+        "file_periods": period_digests,
         "metadata_index": metadata_index,
         "snapshots": snapshots,
         "dictionaries": dictionaries,

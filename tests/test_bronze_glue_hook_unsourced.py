@@ -30,8 +30,8 @@ def table_map() -> dict[str, Any]:
     return bronze.load_table_map()
 
 
-# Every mapped table plus the four loader tables: what the Glue mirror registers when no table is left out. The count follows the table map.
-ALL_TABLES = len(table_map()["tables"]) + 4
+# Every mapped table plus the five loader tables: what the Glue mirror registers when no table is left out. The count follows the table map.
+ALL_TABLES = len(table_map()["tables"]) + 5
 
 
 def loaded_names() -> list[str]:

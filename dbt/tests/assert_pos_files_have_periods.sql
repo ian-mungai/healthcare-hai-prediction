@@ -12,7 +12,7 @@ periods as (
     select
         member_sha256,
         period_end
-    from {{ ref('pos_file_periods') }}
+    from {{ ref('stg_bronze__pos_file_periods') }}
 ),
 
 period_counts as (

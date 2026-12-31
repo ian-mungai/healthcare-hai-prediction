@@ -165,7 +165,7 @@ models:
   - name: int_pos_hospital_snapshots
     description: >
       One Provider of Services hospital row (category 01) per CCN and snapshot, the snapshot dated by the catalog
-      coverage in the pos_file_periods seed. Codes are left-padded, the county is 5-character FIPS from both padded parts, counts, switches
+      coverage in the stg_bronze__pos_file_periods table. Codes are left-padded, the county is 5-character FIPS from both padded parts, counts, switches
       and dates are typed; values that do not fit their kind are null and fail assert_pos_values_cast. Every hospital
       row stays; the population flags let later models filter.
     meta:
@@ -1279,7 +1279,7 @@ models:
   - name: int_hospital_owner_rows
     description: >
       One row per organisation owner row and owner file (release), with the release label and catalog period from the
-      ownership_release_periods seed. A flag is true for Y and false for N; a blank flag, and every flag of a file in the
+      stg_bronze__ownership_release_periods table. A flag is true for Y and false for N; a blank flag, and every flag of a file in the
       layout before April 2025, is null; flags_published says whether the file has the private-equity column. Dates and
       shares are typed. Associate IDs that lost leading zeros are padded to 10 digits. Choosing a release for a hospital-year waits for the alignment step.
     meta:
@@ -1362,9 +1362,9 @@ models:
       - name: other_type_text_owner
         description: "The owner's published other type text; null when blank."
       - name: release_id
-        description: The release ID of the file from the ownership_release_periods seed.
+        description: The release ID of the file from the stg_bronze__ownership_release_periods table.
       - name: release_label
-        description: The release label of the file from the ownership_release_periods seed.
+        description: The release label of the file from the stg_bronze__ownership_release_periods table.
       - name: period_start
         description: "First day of the release's catalog period."
 
@@ -1478,9 +1478,9 @@ models:
       - name: cah_or_hospital_ccn
         description: The published critical access hospital or hospital CCN, as text; null when blank.
       - name: release_id
-        description: The release ID of the file from the ownership_release_periods seed.
+        description: The release ID of the file from the stg_bronze__ownership_release_periods table.
       - name: release_label
-        description: The release label of the file from the ownership_release_periods seed.
+        description: The release label of the file from the stg_bronze__ownership_release_periods table.
       - name: period_start
         description: "First day of the release's catalog period."
 
@@ -1531,9 +1531,9 @@ models:
       - name: effective_date
         description: The published effective date of the change, read from M/D/YYYY; null for any other value.
       - name: release_id
-        description: "The release ID of the kept row's file from the ownership_release_periods seed."
+        description: "The release ID of the kept row's file from the stg_bronze__ownership_release_periods table."
       - name: release_label
-        description: "The release label of the kept row's file from the ownership_release_periods seed."
+        description: "The release label of the kept row's file from the stg_bronze__ownership_release_periods table."
       - name: period_start
         description: "First day of the release's catalog period."
       - name: enrollment_id_buyer
@@ -2197,9 +2197,9 @@ models:
       - name: source_row_number
         description: Row position within the file, from 1.
       - name: quarter_start_date
-        description: "First day of the file's USPS quarter, from the geography_file_periods seed."
+        description: "First day of the file's USPS quarter, from the stg_bronze__geography_file_periods table."
       - name: quarter_end_date
-        description: "Last day of the file's USPS quarter, from the geography_file_periods seed."
+        description: "Last day of the file's USPS quarter, from the stg_bronze__geography_file_periods table."
       - name: usps_state
         description: The published USPS state in upper case; null when blank.
       - name: city
@@ -2678,7 +2678,7 @@ models:
       - name: source_row_number
         description: Row position within the file, from 1.
       - name: file_year
-        description: "The file's year from the geography_file_periods seed."
+        description: "The file's year from the stg_bronze__geography_file_periods table."
       - name: release_version
         description: The published version; null when blank.
       - name: agecat
@@ -3007,7 +3007,7 @@ models:
         description: File checksum and source row number.
         data_tests: [unique, not_null]
       - name: capture_date
-        description: The capture date from geography_file_periods; status and dates are as of this day.
+        description: The capture date from stg_bronze__geography_file_periods; status and dates are as of this day.
         data_tests: [not_null]
       - name: hpsa_id
         description: HPSA ID; one ID can hold successive designations, told apart by designation date.
@@ -3081,7 +3081,7 @@ models:
         description: File checksum and source row number.
         data_tests: [unique, not_null]
       - name: capture_date
-        description: The capture date from geography_file_periods; status and dates are as of this day.
+        description: The capture date from stg_bronze__geography_file_periods; status and dates are as of this day.
         data_tests: [not_null]
       - name: mua_id
         description: MUA or MUP ID; one ID can hold designations of two types or dates.

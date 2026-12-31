@@ -349,7 +349,7 @@ models:
       - name: source_row_number
         description: Row position within the file, from 1.
       - name: capture_date
-        description: The capture date from geography_file_periods; status and dates are as of this day.
+        description: The capture date from stg_bronze__geography_file_periods; status and dates are as of this day.
       - name: hpsa_id
         description: HPSA ID; one ID can hold successive designations, told apart by designation date.
       - name: hpsa_name
@@ -798,7 +798,7 @@ models:
       - name: source_row_number
         description: Row position within the file, from 1.
       - name: capture_date
-        description: The capture date from geography_file_periods; status and dates are as of this day.
+        description: The capture date from stg_bronze__geography_file_periods; status and dates are as of this day.
       - name: mua_id
         description: MUA or MUP ID; one ID can hold designations of two types or dates.
       - name: designation_type_code
@@ -1369,7 +1369,7 @@ models:
       - name: source_row_number
         description: Row position within the file, from 1.
       - name: file_year
-        description: "The file's year from the geography_file_periods seed."
+        description: "The file's year from the stg_bronze__geography_file_periods table."
       - name: release_version
         description: The published version; null when blank.
       - name: county_fips

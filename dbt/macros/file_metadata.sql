@@ -80,15 +80,25 @@ copies.generation is null or copies.generation is distinct from (
 {% macro assert_original_label_keys() %}
 select case
     when count(*) = 0 then true
-    else error('one original object key maps to conflicting IPPS label classifications')
+    else error('one file at one path maps to conflicting IPPS label classifications')
 end as labels_are_unambiguous
 from (
-    select bronze_table, object_key
-    from (select distinct * from {{ ref('ipps_occmix_copy_labels') }}) as labels
-    group by bronze_table, object_key
+    select bronze_table, member_sha256, member_path
+    from (select distinct * exclude (object_key, snapshot_id) from {{ ref('ipps_occmix_copy_labels') }}) as labels
+    group by bronze_table, member_sha256, member_path
     having count(*) > 1
 ) as conflicts
 {% endmacro %}
+
+{% macro holds_reviewed_capture() %}
+{#- True when the set holds a capture that the label seed was made from. Every reviewed file must then be stored. A set of other captures may lack one. -#}
+exists (
+    select 1
+    from {{ ref('stg_bronze__release_observations') }} as stored
+    inner join {{ ref('ipps_occmix_copy_labels') }} as reviewed
+        on stored.bronze_table = reviewed.bronze_table and stored.object_key = reviewed.object_key
+)
+{%- endmacro %}
 
 {% macro assert_file_metadata_generation() %}
 {#- One complete metadata generation whose rows of each table name one load generation, and the stored copies the run pinned of each table name that

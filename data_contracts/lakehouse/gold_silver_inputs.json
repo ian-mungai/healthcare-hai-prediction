@@ -54,6 +54,9 @@
     "int_wonder_county_deaths",
     "stg_bronze__file_copies",
     "stg_bronze__files",
+    "stg_bronze__geography_file_periods",
+    "stg_bronze__ownership_release_periods",
+    "stg_bronze__pos_file_periods",
     "stg_bronze__release_observations"
   ],
   "suite_tables": [
@@ -231,6 +234,9 @@
     "int_wonder_county_deaths",
     "stg_bronze__file_copies",
     "stg_bronze__files",
+    "stg_bronze__geography_file_periods",
+    "stg_bronze__ownership_release_periods",
+    "stg_bronze__pos_file_periods",
     "stg_bronze__release_observations"
   ]
 }

@@ -33,10 +33,13 @@ from orchestration.training_contract import RUN_ID as RUN_ID_PATTERN
 RUNS = Path("data/analytics/dbt/runs")
 RUN_ID = re.compile(RUN_ID_PATTERN)
 IDENTIFIER = re.compile(r"[a-z][a-z0-9_]{0,127}")
-# The loader tables every silver pin holds beside the dbt sources it declares: silver reads the generation of file_metadata and the counts of stored_copies, and
-# two silver tests read the column labels and the preambles of the files (column_map and file_preambles), so the tests read the snapshot the run pinned too.
+# The loader tables every silver pin holds beside the dbt sources it declares: silver reads the generation of file_metadata, the counts of stored_copies and the
+# periods of file_periods, and two silver tests read the column labels and the preambles of the files (column_map and file_preambles), so the tests read the
+# snapshot the run pinned too.
 # This is the policy of the code in use; a run's policy is the one its manifest records (read from the pin code of the run's revision).
-PINNED_ALWAYS = ("column_map", "file_metadata", "file_preambles", "stored_copies")
+PINNED_ALWAYS = ("column_map", "file_metadata", "file_periods", "file_preambles", "stored_copies")
+# What to do about a loader table that the last bronze load did not make, because it ran before the table was added.
+RECOVERY = {"file_periods": ". Run the bronze load of the whole table map, which creates it: scripts.lakehouse.bronze --bootstrap-all"}
 # Iceberg's refs metadata table; every name is checked against IDENTIFIER first.
 REFS_SQL = "SELECT snapshot_id FROM {catalog}.{namespace}.{table}.refs WHERE name = 'main'"
 
@@ -65,9 +68,9 @@ def current_snapshots(spark: Any, catalog: str, namespace: str, tables: list[str
                 raise PinError(f"{catalog}.{namespace}.{table} is not a plain identifier")
             rows = spark.sql(REFS_SQL.format(catalog=catalog, namespace=namespace, table=table)).collect()
         except AnalysisException as exc:
-            raise PinError(f"bronze table {table} cannot be read: {type(exc).__name__}") from exc
+            raise PinError(f"bronze table {table} cannot be read: {type(exc).__name__}{RECOVERY.get(table, '')}") from exc
         if len(rows) != 1 or rows[0]["snapshot_id"] is None:
-            raise PinError(f"bronze table {table} has no current snapshot")
+            raise PinError(f"bronze table {table} has no current snapshot{RECOVERY.get(table, '')}")
         snapshots[table] = str(rows[0]["snapshot_id"])
     return snapshots
 

@@ -5,6 +5,7 @@
     {
       "snapshot_id": "main-cmi-ipps__20260924T173714Z__be5fd2fe029f4a14bf674d7cde3c680c",
       "member": "Alternative Considered MS-DRG RELATIVE WEIGHTS AND LOS.txt",
+      "member_sha256": "f4b0d23dcf87bb8ee08936032fa39ea6c33b12d43333153dbc02fd876ba11877",
       "rule_fiscal_year": 2022,
       "rule_stage": "proposed",
       "evidence": "Capture receipt: requested URL fy2022-ipps-nprm-alternatives-considered-msdrg-weights.zip; release label 'FY 2022 Proposed Rule Alternatives Considered MS-DRG Weights (ZIP)'."
@@ -12,6 +13,7 @@
     {
       "snapshot_id": "main-cmi-ipps__20260924T173714Z__be5fd2fe029f4a14bf674d7cde3c680c",
       "member": "Alternative Considered MS-DRG RELATIVE WEIGHTS AND LOS.xlsx",
+      "member_sha256": "09a5c1443d5a59c2ae23ea24aa962ba7049a499c7687491a9207bd574b5f3849",
       "rule_fiscal_year": 2022,
       "rule_stage": "proposed",
       "evidence": "Capture receipt: requested URL fy2022-ipps-nprm-alternatives-considered-msdrg-weights.zip; release label 'FY 2022 Proposed Rule Alternatives Considered MS-DRG Weights (ZIP)'."

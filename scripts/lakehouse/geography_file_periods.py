@@ -1,39 +1,29 @@
-"""Generate the vintages and periods of the county-context files that staging reads (failure modes 403, 410, 416 and 427).
+"""The vintages and periods of the county-context files that bronze loads (failure modes 403, 410, 416 and 427).
 
-Run from the repository root with read-only S3 access (no local acquisition record is read):
+``scripts/lakehouse/file_periods.py`` calls this module in the bronze load and stores the rows.
 
-    .venv/bin/python -m scripts.lakehouse.geography_file_periods           # rewrite the seed
-    .venv/bin/python -m scripts.lakehouse.geography_file_periods --check   # rebuild and compare with the committed seed
-
-A HUD ZIP-to-county file takes the one publisher-stated USPS quarter its capture receipt records. A hospital service
-area file takes the one catalog coverage its capture receipt records. Every receipt is read from S3 by the key and version that the
-file's manifest lists. RUCC, RUCA and county adjacency captures record no period, so each of their files takes the vintage reviewed
-below for its exact published file name; the vintage is the publisher's reference year, not a publication date. An ACS file takes the year in
-its publisher file name
-(ACSDP5Y2023..., acsdt5y2023-...), with the five-year period ending that year. An SVI file takes the edition year its
-capture receipt's release label names, as does a PLACES file; a WONDER file takes its database name and publisher-stated period
-from its receipt. SAIPE, SAHIE and MMD files take the year in their publisher file names (est23all.txt,
-sahie_2023.csv, mmd_ffs_county_c258_02_prevalence_2023.csv); the one MMD file named mmd_data.csv takes its reviewed year.
-A BLS capture takes its capture date, the revision vintage of the series it holds, and an HPSA or MUA capture its capture
-date, the day its statuses are as of. A loaded file with no period or vintage, or with two, stops the run. Failure modes:
-plans/group_c_20261006/failure_modes_c1.md to failure_modes_c5.md.
+A HUD ZIP-to-county file takes the one publisher-stated USPS quarter its capture receipt records. A hospital service area file takes the one catalog coverage
+its capture receipt records. RUCC, RUCA and county adjacency captures record no period, so each of their files takes the vintage that
+``config/lakehouse/reviewed_file_vintages.json`` holds for its exact published file name and its bytes. The vintage is the publisher's reference year, not a
+publication date. An ACS file takes the year in its publisher file name (ACSDP5Y2023..., acsdt5y2023-...), with the five-year period ending that year. An SVI
+file takes the edition year its capture receipt's release label names, as does a PLACES file; a WONDER file takes its database name and publisher-stated
+period from its receipt. SAIPE, SAHIE and MMD files take the year in their publisher file names (est23all.txt, sahie_2023.csv,
+mmd_ffs_county_c258_02_prevalence_2023.csv); the one MMD file named mmd_data.csv takes its reviewed year. A BLS capture takes its capture date, the revision
+vintage of the series it holds, and an HPSA or MUA capture its capture date, the day its statuses are as of. A loaded file with no period or vintage, or with
+two, stops the load. So does a file that has a reviewed name and other bytes. Failure modes: plans/group_c_20261006/failure_modes_c1.md to
+failure_modes_c5.md.
 """
 
 from __future__ import annotations
 
-import argparse
-import csv
-import io
+import json
 import re
-import sys
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
-from scripts.lakehouse import period_receipts
+from scripts.lakehouse.period_receipts import PeriodError
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-SEED = REPO_ROOT / "dbt/seeds/geography_file_periods.csv"
 QUARTER_TABLE = "hud_zip_county"
 COVERAGE_TABLE = "cms_hsa_csv"
 EDITION_TABLES = ("svi", "places")
@@ -51,35 +41,19 @@ NAMED_YEAR_TABLES = ("saipe_text_lines", "sahie", "cms_mmd_csv")
 NAMED_YEAR_FILES = {"saipe_text_lines": SAIPE_FILE, "sahie": SAHIE_FILE, "cms_mmd_csv": MMD_FILE}
 CAPTURE_TABLES = ("bls_laus", "hrsa_hpsa_detail", "hrsa_mua_detail")
 TEMPORAL = re.compile(r'"catalog_temporal": "(\d{4}-\d{2}-\d{2})/(\d{4}-\d{2}-\d{2})"')
-# Reviewed against each file's published name and, where present, its year-bearing headers (RUCC_2013,
-# Primary RUCA Code 2010, countyfips20). Two vintages in one workbook are listed together.
-REVIEWED_VINTAGES: dict[tuple[str, str], str] = {
-    ("county_adjacency", "county_adjacency2023.txt"): "2023",
-    # Its only rows are 2023 data (by inspection); the name carries no year.
-    ("cms_mmd_csv", "mmd_data.csv"): "2023",
-    ("county_adjacency", "county_adjacency2024.txt"): "2024",
-    ("county_adjacency", "county_adjacency2025.txt"): "2025",
-    ("county_adjacency", "county_adjacency2026.txt"): "2026",
-    ("county_adjacency_2010_text_lines", "county_adjacency2010.txt"): "2010",
-    ("rucc", "2023-rural-urban-continuum-codes.csv"): "2023",
-    ("rucc_sheet_rows", "1974-rural-urban-continuum-codes.xls"): "1974",
-    ("rucc_sheet_rows", "1983-and-1993-rural-urban-continuum-codes.xls"): "1983 1993",
-    ("rucc_sheet_rows", "1993-rural-urban-continuum-codes.xls"): "1993",
-    ("rucc_sheet_rows", "2003-rural-urban-continuum-codes.xls"): "2003",
-    ("rucc_sheet_rows", "2003-rural-urban-continuum-codes-codes-for-puerto-rico.xls"): "2003",
-    ("rucc_sheet_rows", "2013-rural-urban-continuum-codes.xls"): "2013",
-    ("rucc_sheet_rows", "2023-rural-urban-continuum-codes.xlsx"): "2023",
-    ("ruca_tracts_2020", "2020-rural-urban-commuting-area-codes-census-tracts.csv"): "2020",
-    ("ruca_zip_2020", "2020-rural-urban-commuting-area-codes-zip-codes.csv"): "2020",
-    ("ruca_zip_2010", "2010-rural-urban-commuting-area-codes-zip-code-file.csv"): "2010",
-    ("ruca_sheet_rows", "1990-rural-urban-commuting-area-codes.xls"): "1990",
-    ("ruca_sheet_rows", "2000-rural-urban-commuting-area-codes.xls"): "2000",
-    ("ruca_sheet_rows", "2010-rural-urban-commuting-area-codes-revised-732019.xlsx"): "2010",
-    ("ruca_sheet_rows", "2010-rural-urban-commuting-area-codes-zip-code-file.xlsx"): "2010",
-    ("ruca_sheet_rows", "2020-rural-urban-commuting-area-codes-census-tracts.xlsx"): "2020",
-    ("ruca_sheet_rows", "2020-rural-urban-commuting-area-codes-zip-codes.xlsx"): "2020",
-    ("cms_geographic_variation_csv", "2014-2024_Original_Medicare_Geographic_Variation_Public_Use_File.csv"): "2014-2024",
-}
+REVIEWED_LIST = Path(__file__).resolve().parents[2] / "config/lakehouse/reviewed_file_vintages.json"
+
+
+def reviewed_vintages(path: Path = REVIEWED_LIST) -> dict[tuple[str, str, str], str]:
+    """The reviewed vintage of each listed file, by bronze table, file name and SHA-256."""
+    files = json.loads(path.read_text())["files"]
+    vintages = {(entry["table"], entry["file_name"], entry["sha256"]): entry["vintage"] for entry in files}
+    if len(vintages) != len(files):
+        raise PeriodError(f"{path.name} lists one file twice")
+    return vintages
+
+
+REVIEWED_VINTAGES = reviewed_vintages()
 # Each table once: an MMD file is dated by its name or, for mmd_data.csv, by its reviewed vintage.
 TABLES = tuple(
     dict.fromkeys(
@@ -91,15 +65,10 @@ TABLES = tuple(
             *CAPTURE_TABLES,
             *NAMED_YEAR_TABLES,
             *ACS_TABLES,
-            *sorted({table for table, _ in REVIEWED_VINTAGES}),
+            *sorted({table for table, _, _ in REVIEWED_VINTAGES}),
         )
     )
 )
-COLUMNS = ("member_sha256", "bronze_table", "release_id", "file_name", "vintage", "period_start", "period_end", "period_basis")
-
-
-class PeriodError(ValueError):
-    """A loaded geography file has no recorded period or vintage, or two."""
 
 
 def receipt_quarter(receipt: Mapping[str, object]) -> tuple[str, str, str] | None:
@@ -141,8 +110,11 @@ def receipt_editions(receipts: Iterable[Mapping[str, Any]]) -> dict[str, str]:
         years = set(EDITION.findall(label))
         if len(years) > 1:
             raise PeriodError(f"release {receipt.get('snapshot_id')} names more than one edition year")
-        if years:
-            editions[str(receipt["snapshot_id"])] = years.pop()
+        if not years:
+            continue
+        year = years.pop()
+        if editions.setdefault(str(receipt["snapshot_id"]), year) != year:
+            raise PeriodError(f"release {receipt['snapshot_id']} has two recorded editions")
     return editions
 
 
@@ -151,8 +123,8 @@ def receipt_databases(receipts: Iterable[Mapping[str, Any]]) -> dict[str, tuple[
     databases: dict[str, tuple[str, str, str]] = {}
     for receipt in receipts:
         found = receipt_quarter(receipt)
-        if found is not None:
-            databases[str(receipt["snapshot_id"])] = found
+        if found is not None and databases.setdefault(str(receipt["snapshot_id"]), found) != found:
+            raise PeriodError(f"release {receipt['snapshot_id']} has two recorded databases or periods")
     return databases
 
 
@@ -181,7 +153,7 @@ def file_row(
     editions: Mapping[str, str],
     databases: Mapping[str, tuple[str, str, str]],
 ) -> dict[str, str]:
-    """Return one loaded file's seed row; a file without a period or vintage stops the run [403] [410] [416] [427]."""
+    """Return one loaded file's period row; a file without a period or vintage stops the run [403] [410] [416] [427]."""
     table, release, name = item["table"], item["release_id"], item["file_name"]
     row = {"member_sha256": item["sha256"], "bronze_table": table, "release_id": release, "file_name": name}
     if table == QUARTER_TABLE:
@@ -203,7 +175,12 @@ def file_row(
         if release not in editions:
             raise PeriodError(f"{table} file {name} (release {release}) has no recorded edition")
         return row | {"vintage": editions[release], "period_start": "", "period_end": "", "period_basis": "receipt_edition_year"}
-    if table in NAMED_YEAR_TABLES and (table, name) not in REVIEWED_VINTAGES:
+    reviewed = REVIEWED_VINTAGES.get((table, name, item["sha256"]))
+    if reviewed is not None:
+        return row | {"vintage": reviewed, "period_start": "", "period_end": "", "period_basis": "reviewed_file_name"}
+    if (table, name) in {(listed_table, listed_name) for listed_table, listed_name, _ in REVIEWED_VINTAGES}:
+        raise PeriodError(f"{table} file {name} (release {release}) has a reviewed name but not the reviewed bytes: its SHA-256 is {item['sha256']}")
+    if table in NAMED_YEAR_TABLES:
         match = NAMED_YEAR_FILES[table].fullmatch(name)
         if not match:
             raise PeriodError(f"{table} file {name} (release {release}) has no publisher year in its name")
@@ -222,9 +199,7 @@ def file_row(
             raise PeriodError(f"{table} file {name} (release {release}) has no publisher vintage in its name")
         year = int(match.group(1) or match.group(2))
         return row | {"vintage": str(year), "period_start": f"{year - 4}-01-01", "period_end": f"{year}-12-31", "period_basis": "publisher_file_name"}
-    if (table, name) not in REVIEWED_VINTAGES:
-        raise PeriodError(f"{table} file {name} (release {release}) has no reviewed vintage")
-    return row | {"vintage": REVIEWED_VINTAGES[(table, name)], "period_start": "", "period_end": "", "period_basis": "reviewed_file_name"}
+    raise PeriodError(f"{table} file {name} (release {release}) has no reviewed vintage")
 
 
 def rows_for(
@@ -234,7 +209,7 @@ def rows_for(
     editions: Mapping[str, str] | None = None,
     databases: Mapping[str, tuple[str, str, str]] | None = None,
 ) -> list[dict[str, str]]:
-    """Return one seed row per loaded file; copies of one file must agree, and the row keeps the first release ID."""
+    """Return one period row per loaded file; copies of one file must agree, and the row keeps the first release ID."""
     rows: dict[tuple[str, str], dict[str, str]] = {}
     for item in sorted(loaded, key=lambda entry: (entry["table"], entry["sha256"], entry["release_id"])):
         row = file_row(item, quarters, coverage, editions or {}, databases or {})
@@ -243,47 +218,3 @@ def rows_for(
         if tuple(kept[column] for column in dated) != tuple(row[column] for column in dated):
             raise PeriodError(f"{row['bronze_table']} file {row['file_name']} has copies with two periods")
     return sorted(rows.values(), key=lambda row: (row["bronze_table"], row["vintage"], row["member_sha256"]))
-
-
-def build() -> list[dict[str, str]]:
-    """Return the seed rows from the loaded files and the receipts that their S3 manifests list."""
-    files, receipts = period_receipts.loaded(TABLES, (QUARTER_TABLE, COVERAGE_TABLE, DATABASE_TABLE, *EDITION_TABLES))
-    return rows_for(
-        files,
-        receipt_quarters(receipts.get(QUARTER_TABLE, [])),
-        receipt_coverage(receipts.get(COVERAGE_TABLE, [])),
-        receipt_editions([receipt for table in EDITION_TABLES for receipt in receipts.get(table, [])]),
-        receipt_databases(receipts.get(DATABASE_TABLE, [])),
-    )
-
-
-def as_csv(rows: Iterable[Mapping[str, str]]) -> str:
-    """Return the rows as the seed's CSV text."""
-    buffer = io.StringIO()
-    writer = csv.DictWriter(buffer, fieldnames=COLUMNS, lineterminator="\n")
-    writer.writeheader()
-    writer.writerows(rows)
-    return buffer.getvalue()
-
-
-def main() -> int:
-    """Rebuild the geography file periods and write or check the committed seed."""
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--check", action="store_true", help="compare with the committed seed instead of writing it")
-    args = parser.parse_args()
-    try:
-        text = as_csv(build())
-    except PeriodError as error:
-        sys.stderr.write(f"geography file periods: {error}\n")
-        return 1
-    if args.check:
-        same = SEED.exists() and SEED.read_text() == text
-        sys.stdout.write(f"geography file periods: {'committed seed reproduced' if same else 'committed seed differs from storage'}\n")
-        return 0 if same else 1
-    SEED.write_text(text)
-    sys.stdout.write(f"geography file periods: {text.count(chr(10)) - 1} files\n")
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

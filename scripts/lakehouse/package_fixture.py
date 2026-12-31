@@ -199,6 +199,8 @@ def make_case(name: str, session: Session) -> Case:
         (folder / f"{table}.csv").write_text(staging.wide_csv(objects, table))
         variables += f"SET VARIABLE {table}_csv = '{CONTAINER_OUT}/{name}/{table}.csv';\n"
     (folder / "column_map.csv").write_text(staging.column_map_csv(objects))
+    (folder / "file_periods.csv").write_text(staging.file_periods_csv(objects, frozenset()))
+    variables += f"SET VARIABLE file_periods_csv = '{CONTAINER_OUT}/{name}/file_periods.csv';\n"
     (folder / "file_preambles.csv").write_text(staging.file_preambles_csv(objects))
     variables += f"SET VARIABLE file_preambles_csv = '{CONTAINER_OUT}/{name}/file_preambles.csv';\n"
     variables += f"SET VARIABLE column_map_csv = '{CONTAINER_OUT}/{name}/column_map.csv';\n"

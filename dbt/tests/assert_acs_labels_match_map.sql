@@ -19,7 +19,7 @@ files as (
         files.canonical_object_key,
         periods.vintage
     from {{ ref('stg_bronze__files') }} as files
-    inner join {{ ref('geography_file_periods') }} as periods
+    inner join {{ ref('stg_bronze__geography_file_periods') }} as periods
         on
             files.bronze_table = periods.bronze_table
             and files.member_sha256 = periods.member_sha256

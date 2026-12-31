@@ -1,11 +1,11 @@
 {
-  "decision": "declare the 74 analytical roots plus the 4 loader tables; load the 11 required dictionaries through the bronze map and do not declare them to silver",
-  "declared_sources": 78,
+  "decision": "declare the 74 analytical roots plus the 5 loader tables; load the 11 required dictionaries through the bronze map and do not declare them to silver",
+  "declared_sources": 79,
   "analytical_roots": 74,
-  "loader_tables": ["column_map", "file_metadata", "file_preambles", "stored_copies"],
+  "loader_tables": ["column_map", "file_metadata", "file_periods", "file_preambles", "stored_copies"],
   "pins": {
-    "decided_roots_only": 78,
-    "if_all_scope_tables_declared": 89,
+    "decided_roots_only": 79,
+    "if_all_scope_tables_declared": 90,
     "extra_if_all_declared": [
       "acs_documents_csv",
       "cms_geographic_variation_documents_pdf",
@@ -19,8 +19,8 @@
       "sahie_documents_pdf",
       "svi_documents_pdf"
     ],
-    "rule": "the pinned tables are the mapped tables that silver declares, with the four loader tables (column_map, file_metadata, file_preambles and stored_copies)",
-    "current_yml_declared_sources": 78
+    "rule": "the pinned tables are the mapped tables that silver declares, with the five loader tables (column_map, file_metadata, file_periods, file_preambles and stored_copies)",
+    "current_yml_declared_sources": 79
   },
-  "glue_mirror_names": {"map_union_declared": 89, "rule": "the 85 tables in default scope and the 4 loader tables"}
+  "glue_mirror_names": {"map_union_declared": 90, "rule": "the 85 tables in default scope and the 5 loader tables"}
 }

@@ -1,18 +1,27 @@
--- One row per text/workbook twin pair: the text layout, the workbook sheet that matches best, data rows on each side,
--- matched rows, and the pair's status and preferred file (failure modes 183 to 190). Data rows (rows with a number)
--- align by position; fields are compared one by one, a text number within half a unit of its displayed decimals.
+-- One row per text/workbook twin pair whose two files are loaded: the text layout, the workbook sheet that matches
+-- best, data rows on each side, matched rows, and the pair's status and preferred file (failure modes 183 to 190). A
+-- file whose twin is not loaded stands alone. Data rows (rows with a number) align by position; fields are compared one
+-- by one, a text number within half a unit of its displayed decimals.
 {{ config(materialized='table') }}
 
 with
 
 twins as (
     select
-        text_table,
-        text_sha256,
-        workbook_table,
-        workbook_sha256,
-        text_sha256 || ':' || workbook_sha256 as twin_key
-    from {{ ref('ipps_occmix_twins') }}
+        pairs.text_table,
+        pairs.text_sha256,
+        pairs.workbook_table,
+        pairs.workbook_sha256,
+        pairs.text_sha256 || ':' || pairs.workbook_sha256 as twin_key
+    from {{ ref('ipps_occmix_twins') }} as pairs
+    inner join {{ ref('stg_bronze__files') }} as texts
+        on
+            pairs.text_table = texts.bronze_table
+            and pairs.text_sha256 = texts.member_sha256
+    inner join {{ ref('stg_bronze__files') }} as workbooks
+        on
+            pairs.workbook_table = workbooks.bronze_table
+            and pairs.workbook_sha256 = workbooks.member_sha256
 ),
 
 {{ twin_parsed_rows('select twins.text_sha256 from twins', 'select twins.workbook_sha256 from twins') }},

@@ -483,12 +483,29 @@
           "file_key"
         ]
       },
+      "stg_bronze__geography_file_periods": {
+        "merge_key": [
+          "bronze_table",
+          "member_sha256"
+        ]
+      },
       "stg_bronze__metadata": {
         "merge_key": [
           "metadata_key"
         ]
       },
+      "stg_bronze__ownership_release_periods": {
+        "merge_key": [
+          "bronze_table",
+          "member_sha256"
+        ]
+      },
       "stg_bronze__physical_object_index": {
+        "merge_key": [
+          "member_sha256"
+        ]
+      },
+      "stg_bronze__pos_file_periods": {
         "merge_key": [
           "member_sha256"
         ]

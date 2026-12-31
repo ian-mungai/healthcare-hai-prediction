@@ -49,7 +49,7 @@ class Source:
         return list(COLUMNS)
 
 
-SIDE = ["column_map", "file_metadata", "file_preambles", "stored_copies"]
+SIDE = ["column_map", "file_metadata", "file_periods", "file_preambles", "stored_copies"]
 NO_SIDE_TABLE = dict.fromkeys(SIDE, "not mirrored: no such table in the catalog yet")
 
 
@@ -286,7 +286,7 @@ def test_the_run_id_must_be_a_bronze_run_id(tmp_path: Path) -> None:
 
 # Review round 2: the side tables that a load commits beside the mapped tables.
 
-SIDE_SNAPSHOTS = {"column_map": 71, "file_metadata": 72, "file_preambles": 73, "stored_copies": 74}
+SIDE_SNAPSHOTS = {"column_map": 71, "file_metadata": 72, "file_periods": 75, "file_preambles": 73, "stored_copies": 74}
 
 
 class Reader:
@@ -426,7 +426,7 @@ def test_the_default_read_takes_the_exact_snapshots_of_the_side_tables_that_exis
 @pytest.mark.parametrize("empty_table", SIDE)
 def test_a_side_table_that_exists_without_a_snapshot_is_waiting_and_blocks_nothing(empty_table: str) -> None:
     """A first load of headerless formats creates ``column_map`` but writes no row to it, so the table exists with no snapshot. Any side table can be in that
-    state, so the rule is the same for all four: it is reported as not mirrored yet, and the committed tables are registered."""
+    state, so the rule is the same for all five: it is reported as not mirrored yet, and the committed tables are registered."""
     snapshots = {name: [SIDE_SNAPSHOTS[name]] for name in SIDE}
     snapshots[empty_table] = []
     glue = FakeGlue()

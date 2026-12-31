@@ -15,7 +15,7 @@ periods as (
         bronze_table,
         member_sha256,
         period_end
-    from {{ ref('ownership_release_periods') }}
+    from {{ ref('stg_bronze__ownership_release_periods') }}
 ),
 
 period_counts as (

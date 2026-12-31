@@ -308,7 +308,7 @@ owner_links as (
         periods.period_start,
         periods.period_end
     from {{ ref('fct_hospital_owner_release') }} as owners
-    inner join {{ ref('ownership_release_periods') }} as periods on owners.member_sha256 = periods.member_sha256
+    inner join {{ ref('dim_release') }} as periods on owners.member_sha256 = periods.member_sha256
     inner join enrollment_ccns
         on
             owners.enrollment_id = enrollment_ccns.enrollment_id
@@ -406,7 +406,7 @@ parent_reach as (
         owner_rows.associate_id_owner,
         count(distinct enrollment_ccns.ccn) as hospitals
     from {{ ref('fct_hospital_owner_release') }} as owner_rows
-    inner join {{ ref('ownership_release_periods') }} as periods on owner_rows.member_sha256 = periods.member_sha256
+    inner join {{ ref('dim_release') }} as periods on owner_rows.member_sha256 = periods.member_sha256
     inner join enrollment_ccns
         on
             owner_rows.enrollment_id = enrollment_ccns.enrollment_id

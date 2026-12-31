@@ -86,10 +86,10 @@ GRAPH_1_COUNTS = {
     "collections_before": 4,  # x/a x/b x/d x/e
     "collections_retained": 3,  # x/a x/b x/d
     "collections_leaving": 1,  # x/e
-    "silver_declared_sources": 7,  # 3 roots + 4 loader tables
-    "silver_pins": 7,  # 3 roots + the 4 loader tables
-    "silver_pins_if_dictionaries_declared": 9,  # 3 roots + 2 dictionaries + the 4 loader tables
-    "glue_mirror_bronze_names": 9,  # 5 scope tables + 4 loader tables
+    "silver_declared_sources": 8,  # 3 roots + 5 loader tables
+    "silver_pins": 8,  # 3 roots + the 5 loader tables
+    "silver_pins_if_dictionaries_declared": 10,  # 3 roots + 2 dictionaries + the 5 loader tables
+    "glue_mirror_bronze_names": 10,  # 5 scope tables + 5 loader tables
 }
 GRAPH_1_READERS = {"stg_a": ["t_a"], "stg_b": ["t_b"], "stg_c": ["t_c"], OPERATIONAL: ["t_a", "t_b", "t_c", "t_x"]}
 GRAPH_1_SOURCES = ["t_a", "t_b", "t_c", "t_x"]
@@ -106,10 +106,10 @@ GRAPH_2_COUNTS = {
     "collections_before": 6,  # x/a x/b x/d x/e x/f x/g
     "collections_retained": 4,  # x/a x/b x/d x/f
     "collections_leaving": 2,  # x/e x/g
-    "silver_declared_sources": 8,  # 4 roots + 4 loader tables
-    "silver_pins": 8,  # 4 roots + the 4 loader tables
-    "silver_pins_if_dictionaries_declared": 11,  # 4 roots + 3 dictionaries + the 4 loader tables
-    "glue_mirror_bronze_names": 11,  # 7 scope tables + 4 loader tables
+    "silver_declared_sources": 9,  # 4 roots + 5 loader tables
+    "silver_pins": 9,  # 4 roots + the 5 loader tables
+    "silver_pins_if_dictionaries_declared": 12,  # 4 roots + 3 dictionaries + the 5 loader tables
+    "glue_mirror_bronze_names": 12,  # 7 scope tables + 5 loader tables
 }
 
 
@@ -148,17 +148,17 @@ def test_graph_1_lists_match_the_hand_derived_scope() -> None:
 @pytest.mark.parametrize(
     ("roots", "dictionaries", "extra", "expected"),
     [
-        (3, 2, 0, {"mapped": 5, "declared": 7, "pins": 7, "mirror_names": 9}),
-        (3, 2, 1, {"mapped": 5, "declared": 8, "pins": 7, "mirror_names": 10}),
-        (3, 2, 2, {"mapped": 5, "declared": 9, "pins": 7, "mirror_names": 11}),
-        (74, 11, 3, {"mapped": 85, "declared": 81, "pins": 78, "mirror_names": 92}),
-        (0, 0, 0, {"mapped": 0, "declared": 4, "pins": 4, "mirror_names": 4}),
-        (74, 11, 0, {"mapped": 85, "declared": 78, "pins": 78, "mirror_names": 89}),
-        (74, 11, 1, {"mapped": 85, "declared": 79, "pins": 78, "mirror_names": 90}),
-        (75, 11, 0, {"mapped": 86, "declared": 79, "pins": 79, "mirror_names": 90}),
-        (75, 11, 1, {"mapped": 86, "declared": 80, "pins": 79, "mirror_names": 91}),
-        (73, 11, 0, {"mapped": 84, "declared": 77, "pins": 77, "mirror_names": 88}),
-        (73, 11, 1, {"mapped": 84, "declared": 78, "pins": 77, "mirror_names": 89}),
+        (3, 2, 0, {"mapped": 5, "declared": 8, "pins": 8, "mirror_names": 10}),
+        (3, 2, 1, {"mapped": 5, "declared": 9, "pins": 8, "mirror_names": 11}),
+        (3, 2, 2, {"mapped": 5, "declared": 10, "pins": 8, "mirror_names": 12}),
+        (74, 11, 3, {"mapped": 85, "declared": 82, "pins": 79, "mirror_names": 93}),
+        (0, 0, 0, {"mapped": 0, "declared": 5, "pins": 5, "mirror_names": 5}),
+        (74, 11, 0, {"mapped": 85, "declared": 79, "pins": 79, "mirror_names": 90}),
+        (74, 11, 1, {"mapped": 85, "declared": 80, "pins": 79, "mirror_names": 91}),
+        (75, 11, 0, {"mapped": 86, "declared": 80, "pins": 80, "mirror_names": 91}),
+        (75, 11, 1, {"mapped": 86, "declared": 81, "pins": 80, "mirror_names": 92}),
+        (73, 11, 0, {"mapped": 84, "declared": 78, "pins": 78, "mirror_names": 89}),
+        (73, 11, 1, {"mapped": 84, "declared": 79, "pins": 78, "mirror_names": 90}),
     ],
     ids=["3_2", "3_2_index", "3_2_two_extra", "today_three_extra", "empty", "today", "today_index", "d3_a1", "d3_a1_index", "d3_a2", "d3_a2_index"],
 )
@@ -428,7 +428,7 @@ def test_a_change_to_the_mirror_name_count_of_the_declaration_is_named() -> None
     found = scope.equality_problems(report, changed)
     check(len(found) == 1 and "map_union_declared" in found[0], f"{found}")
     changed["silver_source_declaration"]["decision"] = "text"
-    changed["silver_source_declaration"]["glue_mirror_names"] = {"map_union_declared": 9, "rule": "text"}
+    changed["silver_source_declaration"]["glue_mirror_names"] = {"map_union_declared": 10, "rule": "text"}
     check(scope.equality_problems(report, changed) == [], "descriptive text must not matter")
 
 

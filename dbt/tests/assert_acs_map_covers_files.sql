@@ -23,7 +23,7 @@ files as (
     select distinct
         periods.bronze_table,
         periods.vintage
-    from {{ ref('geography_file_periods') }} as periods
+    from {{ ref('stg_bronze__geography_file_periods') }} as periods
     inner join {{ ref('stg_bronze__files') }} as files
         on
             periods.bronze_table = files.bronze_table

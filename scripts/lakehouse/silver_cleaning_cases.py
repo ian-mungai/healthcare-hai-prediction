@@ -90,9 +90,11 @@ def create(connection: Any, table: str, columns: Sequence[str], rows: list[tuple
 
 def staged_tables(connection: Any, places_rows: list[tuple[Any, ...]] | None = None, hhs_rows: list[tuple[Any, ...]] | None = None) -> None:
     """The staged publisher rows, each source with the suppression state its publisher uses (blank with a footnote, a token, a mark, -999999)."""
-    connection.execute("create table geography_file_periods (member_sha256 varchar, bronze_table varchar, vintage varchar, period_start date, period_end date)")
+    connection.execute(
+        "create table stg_bronze__geography_file_periods (member_sha256 varchar, bronze_table varchar, vintage varchar, period_start date, period_end date)"
+    )
     connection.executemany(
-        "insert into geography_file_periods values (?, ?, ?, ?, ?)",
+        "insert into stg_bronze__geography_file_periods values (?, ?, ?, ?, ?)",
         [("f_places", "places", "2022", START, END), ("f_wonder", "wonder_county_mortality", "2020", START, END), ("f_hsa", "cms_hsa_csv", "2019", START, END)],
     )
     create(connection, "hhs_reviewed_ccn_matches", ("hospital_pk", "ccn", "evidence"), [])

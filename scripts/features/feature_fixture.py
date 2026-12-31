@@ -232,7 +232,7 @@ CONTEXT_COUNTY_VALUES = (
     (2022, "28003", None),
     (2023, "02261", 70.0),
 )
-# Owner releases of the seed ownership_release_periods and the enrollment release of the same month: (release, month, enrollment, hospital that the enrollment
+# Owner releases and the enrollment release of the same month: (release, month, enrollment, hospital that the enrollment
 # has in that month, owner ID, private equity). The release of November 2022 has no private equity and REIT columns. The enrollment I990022 moves from the
 # hospital 990022 to 990023 between June and December 2023, and one of the two private equity owners of 990024 has no ID.
 CONTEXT_OWNERS: tuple[tuple[str, date, str, str, str | None, bool | None], ...] = (

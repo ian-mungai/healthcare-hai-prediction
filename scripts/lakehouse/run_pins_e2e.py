@@ -64,15 +64,16 @@ def scenarios(spark: Any, root: Path) -> dict[str, bool]:
 
     sql = spark.sql
     sql(f"CREATE NAMESPACE IF NOT EXISTS {CATALOG}.{NAMESPACE}")
-    for table in ("first", "second", "file_metadata", "stored_copies", "column_map", "file_preambles", "empty"):
+    for table in ("first", "second", "file_metadata", "stored_copies", "column_map", "file_periods", "file_preambles", "empty"):
         sql(CREATE_SQL.format(catalog=CATALOG, namespace=NAMESPACE, table=table))
     sql(INSERT_SQL.format(catalog=CATALOG, namespace=NAMESPACE, table="first", value=1))
     sql(INSERT_SQL.format(catalog=CATALOG, namespace=NAMESPACE, table="second", value=2))
     sql(INSERT_SQL.format(catalog=CATALOG, namespace=NAMESPACE, table="file_metadata", value=1))
     sql(INSERT_SQL.format(catalog=CATALOG, namespace=NAMESPACE, table="stored_copies", value=1))
     sql(INSERT_SQL.format(catalog=CATALOG, namespace=NAMESPACE, table="column_map", value=1))
+    sql(INSERT_SQL.format(catalog=CATALOG, namespace=NAMESPACE, table="file_periods", value=1))
     sql(INSERT_SQL.format(catalog=CATALOG, namespace=NAMESPACE, table="file_preambles", value=1))
-    tables = ["column_map", "file_metadata", "file_preambles", "first", "second", "stored_copies"]
+    tables = ["column_map", "file_metadata", "file_periods", "file_preambles", "first", "second", "stored_copies"]
     path = root / "runs" / "silver_0a1b2c3d" / "pins.json"
     pinned = pins.current_snapshots(spark, CATALOG, NAMESPACE, tables)
     pins.write_once(path, pinned)
@@ -240,7 +241,7 @@ def source_scenarios(spark: Any, root: Path) -> dict[str, bool]:
     tables = manifest_source.mapped_tables(table_map)
     results = {
         "the pin lists the declared tables and the loader tables silver reads, not a mapped table no silver source declares": tables
-        == ["column_map", "file_metadata", "file_preambles", "first", "second", "stored_copies"],
+        == ["column_map", "file_metadata", "file_periods", "file_preambles", "first", "second", "stored_copies"],
         "a mapped table that no source declares and bronze lacks does not stop the pin": sorted(pins.current_snapshots(spark, CATALOG, NAMESPACE, tables))
         == tables,
     }

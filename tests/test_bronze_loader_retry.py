@@ -19,21 +19,27 @@ from typing import Any
 
 import pytest
 
-from scripts.lakehouse import bronze, bronze_metadata, bronze_pin, dictionary, period_receipts, person_fields, session
+from scripts.lakehouse import bronze, bronze_metadata, bronze_pin, dictionary, glue_mirror, period_receipts, person_fields, session
+from scripts.lakehouse.run_glue_mirror_e2e import FakeGlue
 from tests import test_bronze_completion_records as f
 from tests import test_pin_tables as sql
 from tests.support import check
+from tests.test_bronze_glue_mirror_hook import Source
 
 
 class Expression:
+    def __init__(self, values: Any = ()) -> None:
+        self.values = values
+
     def isin(self, values: Any) -> Expression:
-        return self
+        return Expression(values)
 
 
 def harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> types.SimpleNamespace:
     """The real ``bronze.main`` over the reversion records with an inert Spark: ``run`` starts a load (``bootstrap`` with ``repair`` repairs that table),
-    ``state`` holds the published metadata rows, ``writes`` and ``loads`` what each run wrote and loaded, ``stamped`` the load generation each run gives
-    the copies it writes or counts."""
+    ``state`` holds the published metadata rows and the stored period rows (``periods``, None while the table does not exist)
+    with their newest snapshot (``period_snapshot``), ``glue`` the stand-in Glue catalog of the mirror, ``writes`` and ``loads``
+    what each run wrote and loaded, ``stamped`` the load generation each run gives the copies it writes or counts."""
     monkeypatch.setenv("HAI_READ_RAW_ROOT", "true")
     f.list_raw(tmp_path, f.COLLECTION)
     lake = f.Lake()
@@ -43,7 +49,7 @@ def harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> types.SimpleName
     inventory = bronze_pin.build_inventory(lake, f.BUCKET, config, f.BOTH)
     inventory_file = tmp_path / "inventory.json"
     inventory_file.write_bytes(bronze_pin.inventory_bytes(inventory))
-    state = {"rows": copy.deepcopy(previous)}
+    state: dict[str, Any] = {"rows": copy.deepcopy(previous), "periods": None, "period_snapshot": None, "printed": ""}
     writes: list[str] = []
     loads: list[int] = []
     metadata_target = f"bronze.{bronze_metadata.TABLE}"
@@ -59,6 +65,9 @@ def harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> types.SimpleName
             writes.append(self.target)
             if self.target == metadata_target:
                 state["rows"] = [dict(zip(bronze_metadata.FIELDS, row, strict=True)) for row in self.rows]
+            elif self.target == "bronze.file_periods":
+                state["periods"] = [row for row in state["periods"] if row[0] not in predicate.values] + self.rows
+                state["period_snapshot"] = (state["period_snapshot"] or 7) + 1
             elif self.rows:
                 state["copies"] = self.rows[0][bronze.copies_columns().index("generation")]
 
@@ -70,14 +79,24 @@ def harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> types.SimpleName
             return Writer(self.rows, target)
 
     class Spark:
+        def __init__(self) -> None:
+            self.catalog = types.SimpleNamespace(
+                tableExists=lambda name: name.startswith("bronze_dictionary.") or (name == "bronze.file_periods" and state["periods"] is not None)
+            )
+
         def sql(self, statement: str) -> None:
-            return None
+            if statement.startswith("CREATE TABLE IF NOT EXISTS bronze.file_periods ") and state["periods"] is None:
+                state["periods"], state["period_snapshot"] = [], None
 
         def createDataFrame(self, rows: list, schema: Any) -> Frame:
             return Frame(rows)
 
         def table(self, name: str) -> types.SimpleNamespace:
-            return types.SimpleNamespace(columns=list(bronze.COUNT_COLUMNS))
+            if name.endswith(".snapshots"):
+                snapshot = state["period_snapshot"] if name == "bronze.file_periods.snapshots" else 5
+                newest = types.SimpleNamespace(collect=lambda: [] if snapshot is None else [{"snapshot_id": snapshot}])
+                return types.SimpleNamespace(orderBy=lambda order: types.SimpleNamespace(limit=lambda count: newest))
+            return types.SimpleNamespace(columns=list(bronze.COUNT_COLUMNS), collect=lambda: list(state["periods"]))
 
         def stop(self) -> None:
             return None
@@ -87,7 +106,7 @@ def harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> types.SimpleName
         return {}
 
     functions = types.ModuleType("pyspark.sql.functions")
-    functions.__dict__.update(col=lambda name: Expression(), lit=lambda value: Expression())
+    functions.__dict__.update(col=lambda name: Expression(), lit=lambda value: Expression(), desc=lambda name: Expression())
     monkeypatch.setitem(sys.modules, "pyspark", types.ModuleType("pyspark"))
     monkeypatch.setitem(sys.modules, "pyspark.sql", types.ModuleType("pyspark.sql"))
     monkeypatch.setitem(sys.modules, "pyspark.sql.functions", functions)
@@ -121,6 +140,9 @@ def harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> types.SimpleName
     monkeypatch.setattr(bronze, "verify", lambda *args: {name: {"passed": passing["verify"]} for name in f.BOTH})
     monkeypatch.setattr(bronze, "table_snapshots", lambda spark, namespace, names: {name: 7 for name in names})
     monkeypatch.setattr(dictionary, "build", lambda *args, **kwargs: {})
+    glue = FakeGlue()
+    monkeypatch.setattr(glue_mirror, "glue_client", lambda: glue)
+    monkeypatch.setattr(glue_mirror, "SparkSource", lambda *args: Source())
 
     pinned: dict[str, Any] = {"on": True, "bucket": f.BUCKET}  # the inventory is pinned unless a fixture runs its own storage
     marks = {"listed": 0, "read": 0}  # the requests the lake had received when the load started: the pin's own are before it
@@ -135,6 +157,7 @@ def harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> types.SimpleName
         marks.update(listed=len(lake.listed), read=len(lake.read))
         with redirect_stdout(stdout), redirect_stderr(stderr):
             status = bronze.main([*arguments, "--bucket", pinned["bucket"], "--task-role", *pin])
+        state["printed"] = stdout.getvalue()
         return status, stderr.getvalue()
 
     def run(*repair: str, tables: list[str] = f.BOTH, bootstrap: bool = False, unsourced: tuple[str, ...] = ()) -> tuple[int, str]:
@@ -151,6 +174,7 @@ def harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> types.SimpleName
         inventory_file=inventory_file,
         pinned=pinned,
         state=state,
+        glue=glue,
         writes=writes,
         loads=loads,
         counted=counted,
@@ -211,7 +235,7 @@ def test_a_newer_record_that_leaves_a_requested_table_without_a_file_stops_the_l
     check(status == 1 and refusal in error, f"the load retires every observation of the table: {status} {error}")
     check(case.writes == [] and case.loads == [] and case.state["rows"] == published, f"nothing is written: {case.writes}")
     monkeypatch.setattr(period_receipts, "source", lambda: (case.lake, f.BUCKET, case.config, bronze.RetiredObjects()))
-    check(f.refused(lambda: period_receipts.loaded(f.BOTH, []), refusal), "a hand tool that reads the loaded files stops too")
+    check(f.refused(lambda: period_receipts.loaded(f.BOTH), refusal), "a hand tool that reads the loaded files stops too")
 
 
 @pytest.mark.parametrize("pinned", [True, False], ids=["with an inventory", "without an inventory"])

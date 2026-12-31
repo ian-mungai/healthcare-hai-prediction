@@ -543,7 +543,9 @@
       "grain": "member_sha256 (stored file)",
       "inputs": [
         "stg_bronze__file_copies",
-        "the file-period seeds",
+        "stg_bronze__geography_file_periods",
+        "stg_bronze__pos_file_periods",
+        "stg_bronze__ownership_release_periods",
         "stg_bronze__files"
       ],
       "package": "G2"

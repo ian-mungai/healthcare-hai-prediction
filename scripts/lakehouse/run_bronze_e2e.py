@@ -39,7 +39,7 @@ from unittest.mock import patch
 
 from scripts.acquisition import cms_owners_contract, completion_record
 from scripts.acquisition.raw_root import READ_RAW_VARIABLE
-from scripts.lakehouse import bronze, bronze_metadata, care_compare_tables, dictionary, file_readers, person_fields, source_objects_cases
+from scripts.lakehouse import bronze, bronze_metadata, care_compare_tables, dictionary, file_periods, file_readers, person_fields, source_objects_cases
 from scripts.lakehouse.session import spark_session
 
 REPORT_ROOT = Path("data/e2e/bronze")
@@ -1097,6 +1097,7 @@ def remaining_scenarios(spark: Any, root: Path, storage: FakeStorage, scratch: P
     results.update(copies_scenarios(spark, root, storage, scratch))
     results.update(supersession_scenarios(spark, root, storage, scratch))
     results.update(removed_table_scenarios(spark, root, storage, scratch))
+    results.update(file_period_scenarios(spark))
     results.update(atomic_metadata_scenarios(spark, root, storage))
     return results
 
@@ -1737,6 +1738,39 @@ def supersession_scenarios(spark: Any, root: Path, storage: FakeStorage, scratch
     return results
 
 
+def file_period_scenarios(spark: Any) -> dict[str, bool]:
+    """The period rows of the selected tables replace the stored ones in one commit, an equal set makes no snapshot and a removed table loses its rows."""
+    results: dict[str, bool] = {}
+    target = f"bronze.{file_periods.TABLE}"
+    basis = {"vintage": "2024", "period_start": "", "period_end": "", "period_basis": "publisher_file_name"}
+
+    def rows(table: str, *digests: str) -> list[dict[str, str]]:
+        return [{"bronze_table": table, "member_sha256": digest, "release_id": "R", "file_name": f"{digest}.csv", **basis} for digest in digests]
+
+    def store(names: list[str], *stored: dict[str, str]) -> int:
+        return file_periods.write(spark, "bronze", names, {"geography_file_periods": list(stored)})
+
+    def held() -> set[tuple[str, str]]:
+        return {(row["bronze_table"], row["member_sha256"]) for row in spark.table(target).collect()}
+
+    results["a_load_without_a_dated_table_makes_no_period_table"] = store(["copy_scores"]) == 0 and not spark.catalog.tableExists(target)
+    results["period_rows_are_stored"] = store(["svi", "sahie"], *rows("svi", "a", "b"), *rows("sahie", "c")) == 3 and held() == {
+        ("svi", "a"),
+        ("svi", "b"),
+        ("sahie", "c"),
+    }
+    first = spark.table(target).collect()[0]
+    results["a_missing_period_is_null"] = first["period_start"] is None and first["release_label"] is None
+    snapshot = bronze.latest_snapshot(spark, "bronze", file_periods.TABLE)
+    unchanged = store(["svi", "sahie"], *rows("sahie", "c"), *rows("svi", "b", "a"))
+    results["equal_period_rows_make_no_snapshot"] = unchanged == 0 and bronze.latest_snapshot(spark, "bronze", file_periods.TABLE) == snapshot
+    store(["svi"], *rows("svi", "d"))
+    results["only_the_rows_of_the_selected_table_are_replaced"] = held() == {("svi", "d"), ("sahie", "c")}
+    bronze.drop_removed(spark, ["svi"], "bronze")
+    results["a_removed_table_loses_its_period_rows"] = held() == {("sahie", "c")}
+    return results
+
+
 def removed_table_scenarios(spark: Any, root: Path, storage: FakeStorage, scratch: Path) -> dict[str, bool]:
     """A removed table is dropped with its dictionary and side rows; a table that left the scope is not. Nothing else changes [257] to [260]."""
     from scripts.lakehouse import dictionary
@@ -2048,7 +2082,7 @@ def metadata_commit_scenarios(spark: Any, original: list[dict], updated: list[di
 # The timed stages of a load that writes no preamble.
 REPAIR_STAGES = (
     *("download", "hash", "parse", "schema", "count", "commit_column_map", "commit_table", "table_counts", "commit_stored_copies"),
-    *("checks", "dictionaries", "commit_metadata"),
+    *("checks", "dictionaries", "commit_file_periods", "commit_metadata"),
 )
 
 

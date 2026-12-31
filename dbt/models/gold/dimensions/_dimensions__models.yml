@@ -165,9 +165,9 @@ models:
       - name: quarter_label
         description: USPS quarter (a four-digit year, the letter Q and the quarter number 1 to 4), for example 2021Q1, from the capture receipt.
       - name: quarter_start_date
-        description: "First day of the file's USPS quarter, from the geography_file_periods seed."
+        description: "First day of the file's USPS quarter, from the stg_bronze__geography_file_periods table."
       - name: quarter_end_date
-        description: "Last day of the file's USPS quarter, from the geography_file_periods seed."
+        description: "Last day of the file's USPS quarter, from the stg_bronze__geography_file_periods table."
       - name: zip_code
         description: USPS ZIP code as 5-character text.
       - name: county_fips
@@ -1235,9 +1235,9 @@ models:
       - name: download_run_ids
         description: All observed download-run identifiers, sorted.
       - name: period_start
-        description: First day of the period the file covers, from the file-period seeds; null when none covers it.
+        description: First day of the period the file covers, from the file period tables; null when none covers it.
       - name: period_end
-        description: Last day of the period the file covers, from the file-period seeds; null when none covers it.
+        description: Last day of the period the file covers, from the file period tables; null when none covers it.
     data_tests:
       - release_copy_consistency:
           config:

@@ -1,5 +1,5 @@
 -- One row per hospital enrollment and stored enrollment file (release), with the release label and catalog period from the
--- ownership_release_periods seed. The CCN is the published 6-character CCN or a 5-digit CCN padded to 6. A location
+-- stg_bronze__ownership_release_periods table. The CCN is the published 6-character CCN or a 5-digit CCN padded to 6. A location
 -- suffix, a lost leading zero or a unit letter maps to the parent CCN when POS lists exactly one such parent in the row's
 -- state; any other value gives a null CCN. The published value is kept and ccn_source names the route. A flag is true
 -- for Y and false for N; dates are typed; associate IDs that lost leading zeros are padded to 10 digits (failure modes 365,
@@ -15,7 +15,7 @@ periods as (
         release_label,
         period_start,
         period_end
-    from {{ ref('ownership_release_periods') }}
+    from {{ ref('stg_bronze__ownership_release_periods') }}
     where bronze_table = 'cms_hospital_enrollments'
 ),
 

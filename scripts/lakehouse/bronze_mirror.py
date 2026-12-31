@@ -17,11 +17,11 @@ error it raised. Every dictionary of a loaded table has exactly one outcome in t
 dictionaries: those not reached are ``failed: not attempted`` with the cause. No read and no registration starts after the deadline: every call checks it as
 its worker starts. A dictionary registration that fails is repaired by a rerun of the load, which registers every dictionary again.
 
-The mirrored set is what the load committed: the snapshot of each table the load names (a table that the load left out is simply not mirrored) and the
-snapshot of each loader side table that has one (``file_metadata``, ``stored_copies``, ``column_map`` and ``file_preambles``), read after the metadata
-generation is published. A side table is absent (the catalog has no such table yet, as ``file_preambles`` before the first object with a preamble: it is
-named as not mirrored and blocks nothing), waiting (the table exists and no commit wrote a row to it, as ``column_map`` after a first load of headerless
-formats: named as not mirrored yet, and it blocks nothing) or committed (mirrored).
+The mirrored set is what the load committed: the snapshot of each table the load names (a table that the load left out is simply not mirrored) and the snapshot
+of each loader side table that has one (``file_metadata``, ``stored_copies``, ``column_map``, ``file_preambles`` and ``file_periods``), read after the metadata
+generation is published. A side table is absent (the catalog has no such table yet, as ``file_preambles`` before the first object with a preamble: it is named
+as not mirrored and blocks nothing), waiting (the table exists and no commit wrote a row to it, as ``column_map`` after a first load of headerless formats:
+named as not mirrored yet, and it blocks nothing) or committed (mirrored).
 ``glue_mirror.bronze_table_set`` is the one function that names the set, and the by-hand ``register`` takes it from there too. A rerun of the load
 registers whatever is missing or stale.
 

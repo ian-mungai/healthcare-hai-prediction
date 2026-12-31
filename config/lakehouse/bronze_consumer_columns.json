@@ -4067,6 +4067,50 @@
     ]
    }
   },
+  "file_periods": {
+   "columns": {
+    "bronze_table": [
+     "source_bronze_not_null_bronze_file_periods_bronze_table",
+     "stg_bronze__geography_file_periods",
+     "stg_bronze__ownership_release_periods",
+     "stg_bronze__pos_file_periods"
+    ],
+    "file_name": [
+     "stg_bronze__geography_file_periods",
+     "stg_bronze__pos_file_periods"
+    ],
+    "member_sha256": [
+     "source_bronze_not_null_bronze_file_periods_member_sha256",
+     "stg_bronze__geography_file_periods",
+     "stg_bronze__ownership_release_periods",
+     "stg_bronze__pos_file_periods"
+    ],
+    "period_basis": [
+     "stg_bronze__geography_file_periods"
+    ],
+    "period_end": [
+     "stg_bronze__geography_file_periods",
+     "stg_bronze__ownership_release_periods",
+     "stg_bronze__pos_file_periods"
+    ],
+    "period_start": [
+     "stg_bronze__geography_file_periods",
+     "stg_bronze__ownership_release_periods",
+     "stg_bronze__pos_file_periods"
+    ],
+    "release_id": [
+     "stg_bronze__geography_file_periods",
+     "stg_bronze__ownership_release_periods",
+     "stg_bronze__pos_file_periods"
+    ],
+    "release_label": [
+     "stg_bronze__ownership_release_periods"
+    ],
+    "vintage": [
+     "stg_bronze__geography_file_periods"
+    ]
+   }
+  },
   "file_preambles": {
    "columns": {
     "_object_key": [

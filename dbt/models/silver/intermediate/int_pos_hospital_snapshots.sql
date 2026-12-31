@@ -16,7 +16,7 @@ periods as (
         member_sha256,
         period_start,
         period_end
-    from {{ ref('pos_file_periods') }}
+    from {{ ref('stg_bronze__pos_file_periods') }}
 ),
 
 hospitals as (

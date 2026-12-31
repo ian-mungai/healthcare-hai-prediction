@@ -12,7 +12,7 @@ periods as (
     select
         member_sha256,
         vintage
-    from {{ ref('geography_file_periods') }}
+    from {{ ref('stg_bronze__geography_file_periods') }}
     where bronze_table = 'hrsa_hpsa_detail'
 ),
 

@@ -14,7 +14,7 @@ periods as (
         member_sha256,
         bronze_table,
         vintage
-    from {{ ref('geography_file_periods') }}
+    from {{ ref('stg_bronze__geography_file_periods') }}
 ),
 
 variable_map as (

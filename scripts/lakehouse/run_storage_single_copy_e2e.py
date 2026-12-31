@@ -1016,6 +1016,7 @@ def fixture_generation(root: Path) -> bool:
         "fixture": staging.fixture_csv(staging.BASE),
         "copies": staging.copies_csv(staging.BASE),
         "column_map": staging.column_map_csv(staging.BASE),
+        "file_periods": staging.file_periods_csv(staging.BASE, frozenset()),
         "file_preambles": staging.file_preambles_csv(staging.BASE),
     }
     files.update({table: staging.wide_csv(staging.BASE, table) for table in staging.WIDE_COLUMNS})
@@ -1135,8 +1136,9 @@ def publication_date_parser() -> bool:
     rendered = Environment(autoescape=select_autoescape(default_for_string=False)).from_string(model).render(ref=lambda name: name)
     prefix = """with stg_bronze__file_copies(member_sha256, object_key, publication_release, publication_date) as (values {rows}),
     stg_bronze__files as (select member_sha256, []::DATE[] as publication_dates, []::VARCHAR[] as download_run_ids from stg_bronze__file_copies),
-    geography_file_periods as (select null::VARCHAR as member_sha256, null::DATE as period_start, null::DATE as period_end where false),
-    pos_file_periods as (select * from geography_file_periods), ownership_release_periods as (select * from geography_file_periods),
+    stg_bronze__geography_file_periods as (select null::VARCHAR as member_sha256, null::DATE as period_start, null::DATE as period_end where false),
+    stg_bronze__pos_file_periods as (select * from stg_bronze__geography_file_periods),
+    stg_bronze__ownership_release_periods as (select * from stg_bronze__geography_file_periods),
     rendered as ({model}) select member_sha256, release_date::VARCHAR as release_date from rendered where member_sha256 != '<unknown>'"""
     result = run_command(
         str(duckdb_binary()), [":memory:", "-json", "-init", "/dev/null", "-c", prefix.format(rows=",".join(rows), model=rendered)], timeout=30, check=True
@@ -1164,9 +1166,9 @@ def failed_attempt_publications(root: Path) -> dict[str, bool]:
         "null::VARCHAR as role, null::VARCHAR as identity_year where false)",
         "staging_label_holds as (select null::VARCHAR as bronze_table, null::VARCHAR as member_sha256, "
         "null::VARCHAR as issue, null::VARCHAR as reason where false)",
-        "geography_file_periods as (select null::VARCHAR as member_sha256, null::DATE as period_start, null::DATE as period_end where false)",
-        "pos_file_periods as (select * from geography_file_periods)",
-        "ownership_release_periods as (select * from geography_file_periods)",
+        "stg_bronze__geography_file_periods as (select null::VARCHAR as member_sha256, null::DATE as period_start, null::DATE as period_end where false)",
+        "stg_bronze__pos_file_periods as (select * from stg_bronze__geography_file_periods)",
+        "stg_bronze__ownership_release_periods as (select * from stg_bronze__geography_file_periods)",
     ]
     for name in ("stg_bronze__release_observations", "stg_bronze__physical_object_index", "stg_bronze__file_copies", "stg_bronze__files", "dim_release"):
         folder = "gold/dimensions" if name == "dim_release" else "silver/staging"
@@ -1402,16 +1404,17 @@ def label_reader_guards() -> dict[str, bool]:
         config=lambda **_kwargs: "", ref=lambda name: "observations" if name == "stg_bronze__release_observations" else "seed_labels"
     )
     setup = """create table seed_labels as select 'cms_ipps_text_lines' as bronze_table, 'original' as object_key,
-    'checksum' as member_sha256, 'names' as label_source, 'cmi' as family, 'data' as role, 2026 as rule_fiscal_year,
-    2024 as data_fiscal_year, 2024 as identity_year, 'final' as rule_stage;
+    'checksum' as member_sha256, 'FY2026_CMI.txt' as member_path, 'capture' as snapshot_id, 'names' as label_source,
+    'cmi' as family, 'data' as role, 2026 as rule_fiscal_year, 2024 as data_fiscal_year, 2024 as identity_year, 'final' as rule_stage;
     insert into seed_labels select * from seed_labels;
     create table observations as select 'observation-one' as observation_id, 'original' as copy_key,
     'cms_ipps_text_lines' as bronze_table, 'original' as object_key, 'checksum' as member_sha256,
-    'FY2026_CMI.txt' as file_name, 'ipps' as source_family;
-    insert into observations select 'observation-two', copy_key, bronze_table, object_key, member_sha256, file_name, source_family from observations;
+    'FY2026_CMI.txt' as member_path, 'FY2026_CMI.txt' as file_name, 'ipps' as source_family;
+    insert into observations select 'observation-two', copy_key, bronze_table, 'recaptured', member_sha256, member_path, file_name, source_family
+    from observations;
     """
     query = (
-        "{setup} select count(*) as labels, count(distinct observation_id) as identities from ({model}) as result "
+        "{setup} select count(label_source) as labels, count(distinct observation_id) as identities from ({model}) as result "
         "cross join ({guard}) as checked where checked.labels_are_unambiguous"
     )
     result = run_command(

@@ -8,7 +8,8 @@ Run from the repository root with read-only S3 access:
 Every loaded object in the five IPPS and occupational-mix bronze tables gets a role, a rule fiscal year, a data fiscal
 year for CMI files, an identity year and a rule stage. They are read from the file's own name, then its archive chain,
 then the container the S3 manifest says it was extracted from, never from capture time [178]. A name with no year
-stops the run unless a committed override covers it [179]. Twins are a text file and a workbook in one snapshot with
+stops the run unless a committed override covers it [179]. A label row without a snapshot and an object key is of a file
+that the publisher added after our captures: it stays until a stored file takes its place. Twins are a text file and a workbook in one snapshot with
 the same stem [183]. Failure modes: plans/staging_families_20261003/failure_modes.md.
 """
 
@@ -48,6 +49,7 @@ LABEL_COLUMNS = (
     "bronze_table",
     "object_key",
     "member_sha256",
+    "member_path",
     "snapshot_id",
     "label_source",
     "family",
@@ -156,7 +158,7 @@ def label(stored: Stored, overrides: dict[tuple[str, str], dict[str, Any]]) -> d
     """Return one object's labels, from its names or its committed override [178] [179]."""
     member = stored.member_chain[-1]
     chain = " ".join(stored.member_chain)
-    override = overrides.get((stored.snapshot_id, member))
+    override = overrides.get((stored.member_sha256, member))
     rule, data = cmi_years(member)
     year = rule or first_year(member) or first_year(chain) or first_year(stored.container)
     stage = stages(member) or stages(chain) or stages(stored.container)
@@ -169,6 +171,7 @@ def label(stored: Stored, overrides: dict[tuple[str, str], dict[str, Any]]) -> d
         "bronze_table": stored.bronze_table,
         "object_key": stored.object_key,
         "member_sha256": stored.member_sha256,
+        "member_path": "!".join(stored.member_chain),
         "snapshot_id": stored.snapshot_id,
         "label_source": source,
         "family": family(member),
@@ -246,9 +249,9 @@ def load_renamed(path: Path = OVERRIDES) -> list[tuple[str, str]]:
 
 
 def load_overrides(path: Path = OVERRIDES) -> dict[tuple[str, str], dict[str, Any]]:
-    """Return the committed overrides by snapshot and member name."""
+    """Return the committed overrides by the SHA-256 and the name of the file, which hold for any capture of it."""
     entries = json.loads(path.read_text())["overrides"]
-    return {(entry["snapshot_id"], entry["member"]): entry for entry in entries}
+    return {(entry["member_sha256"], entry["member"]): entry for entry in entries}
 
 
 def labels(objects: Iterable[Stored], overrides: dict[tuple[str, str], dict[str, Any]]) -> list[dict[str, str]]:
@@ -262,11 +265,29 @@ def labels(objects: Iterable[Stored], overrides: dict[tuple[str, str], dict[str,
             raise LabelError("one original object key maps to conflicting label rows")
         by_key[key] = row
     rows = [by_key[key] for key in sorted(by_key)]
-    used = {(stored.snapshot_id, stored.member_chain[-1]) for stored in items}
+    used = {(stored.member_sha256, stored.member_chain[-1]) for stored in items}
     stale = sorted(set(overrides) - used)
     if stale:
         raise LabelError(f"{stale[0]}: the override matches no stored object ({len(stale)} such overrides)")
     return rows
+
+
+def with_added(rows: list[dict[str, str]], added: Iterable[dict[str, str]]) -> list[dict[str, str]]:
+    """Return ``rows`` and each ``added`` row whose file is not stored; refuse one whose labels differ from the row of its stored file."""
+    kept = []
+    for extra in added:
+        stored = [row for row in rows if all(row[name] == extra[name] for name in ("bronze_table", "member_sha256", "member_path"))]
+        differing = sorted({name for row in stored for name in row if row[name] != extra[name]} - {"object_key", "snapshot_id"})
+        if differing:
+            raise LabelError(f"{extra['member_path']}: the committed row of the added file differs from its stored file in {', '.join(differing)}")
+        if not stored:
+            kept.append(extra)
+    return sorted([*rows, *kept], key=lambda row: (row["bronze_table"], row["object_key"]))
+
+
+def load_added(path: Path) -> list[dict[str, str]]:
+    """Return the committed label rows that name no snapshot: those of files that the publisher added after our captures."""
+    return [row for row in csv.DictReader(path.read_text().splitlines()) if not row["snapshot_id"]]
 
 
 def as_csv(rows: Iterable[dict[str, str]], columns: Sequence[str]) -> str:
@@ -309,6 +330,17 @@ def collect() -> list[Stored]:
     return objects
 
 
+def seeds(objects: Sequence[Stored]) -> tuple[str, str]:
+    """The text of the label seed and of the twin seed for the stored files."""
+    rows = with_added(labels(objects, load_overrides()), load_added(LABELS_SEED))
+    return as_csv(rows, LABEL_COLUMNS), as_csv(twins(objects, load_renamed()), TWIN_COLUMNS)
+
+
+def committed_seeds() -> tuple[str, str]:
+    """The committed text of the label seed and of the twin seed."""
+    return LABELS_SEED.read_text(), TWINS_SEED.read_text()
+
+
 def main() -> int:
     """Rebuild the labels and twin map from S3 and write or check the committed seeds."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -316,18 +348,17 @@ def main() -> int:
     args = parser.parse_args()
     objects = collect()
     try:
-        label_text = as_csv(labels(objects, load_overrides()), LABEL_COLUMNS)
-        twin_text = as_csv(twins(objects, load_renamed()), TWIN_COLUMNS)
+        label_text, twin_text = seeds(objects)
     except LabelError as error:
         sys.stderr.write(f"ipps file labels: {error}\n")
         return 1
     if args.check:
-        same = LABELS_SEED.read_text() == label_text and TWINS_SEED.read_text() == twin_text
+        same = committed_seeds() == (label_text, twin_text)
         sys.stdout.write(f"ipps file labels: {'committed seeds reproduced' if same else 'committed seeds differ from storage'}\n")
         return 0 if same else 1
     LABELS_SEED.write_text(label_text)
     TWINS_SEED.write_text(twin_text)
-    sys.stdout.write(f"ipps file labels: {label_text.count(chr(10)) - 1} objects labelled; {twin_text.count(chr(10)) - 1} twin pairs\n")
+    sys.stdout.write(f"ipps file labels: {label_text.count(chr(10)) - 1} label rows; {twin_text.count(chr(10)) - 1} twin pairs\n")
     return 0
 
 

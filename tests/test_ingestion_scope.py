@@ -229,7 +229,7 @@ def test_a_copied_table_whose_staging_model_is_deferred_stays_a_root() -> None:
     check(sorted(rows) == ["t_a", "t_b", "t_gone"], f"{sorted(rows)}")
     check(rows["t_gone"]["analytical_readers"] == [] and rows["t_gone"]["deferred_staging_model"] == "stg_t_gone", f"{rows['t_gone']}")
     check(rows["t_a"]["deferred_staging_model"] is None, "a table with a reader is marked deferred")
-    check(report["counts"]["silver_pins"] == 7, f"the deferred table is declared to silver and pinned: {report['counts']['silver_pins']}")
+    check(report["counts"]["silver_pins"] == 8, f"the deferred table is declared to silver and pinned: {report['counts']['silver_pins']}")
 
 
 def test_a_deferred_copy_table_that_the_copy_accounting_model_does_not_read_is_no_root() -> None:
@@ -428,7 +428,7 @@ def test_pins_lineage_and_mirror_names_derive_from_the_scope(real_scope: tuple[d
     scope_tables = roots | {entry["table"] for entry in report["dictionary"]}
     declared = roots | set(scope.LOADER_TABLES)
     pinned = pins.pinned_tables(scope_tables, declared)
-    check(len(pinned) == 78 == report["counts"]["silver_pins"], f"pins: {len(pinned)} against {report['counts']['silver_pins']}")
+    check(len(pinned) == 79 == report["counts"]["silver_pins"], f"pins: {len(pinned)} against {report['counts']['silver_pins']}")
     reduced = copy.deepcopy(bronze.load_table_map(TABLE_MAP))
     reduced["tables"] = [entry for entry in reduced["tables"] if entry["table"] in scope_tables]
     root = tmp_path / "root"
@@ -447,10 +447,10 @@ def test_pins_lineage_and_mirror_names_derive_from_the_scope(real_scope: tuple[d
     finally:
         patched.undo()
     check(
-        len(names) == 89 == report["counts"]["glue_mirror_bronze_names"], f"mirror names: {len(names)} against {report['counts']['glue_mirror_bronze_names']}"
+        len(names) == 90 == report["counts"]["glue_mirror_bronze_names"], f"mirror names: {len(names)} against {report['counts']['glue_mirror_bronze_names']}"
     )
-    check(report["counts"]["silver_declared_sources"] == 78 == report["silver_source_declaration"]["pins"]["current_yml_declared_sources"], "declared sources")
-    check(report["counts"]["silver_pins_if_dictionaries_declared"] == 89, "pins with the dictionaries declared")
+    check(report["counts"]["silver_declared_sources"] == 79 == report["silver_source_declaration"]["pins"]["current_yml_declared_sources"], "declared sources")
+    check(report["counts"]["silver_pins_if_dictionaries_declared"] == 90, "pins with the dictionaries declared")
 
 
 # 8. Equality.

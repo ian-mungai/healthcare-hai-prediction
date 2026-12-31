@@ -108,7 +108,7 @@ periods as (
         release_label,
         period_start,
         period_end
-    from {{ ref('ownership_release_periods') }}
+    from {{ ref('stg_bronze__ownership_release_periods') }}
     where bronze_table = 'cms_change_of_ownership'
 ),
 

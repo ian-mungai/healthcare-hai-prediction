@@ -1827,7 +1827,7 @@ def case_bronze_tables_are_the_listed_bronze_tables() -> Check:
     names = glue_mirror.layer_tables("bronze")
     return {
         "every_listed_table_and_silver_source": names == bronze_names() and len(names) == len(set(names)) and listed_bronze_names() <= set(names),
-        "the_four_bookkeeping_sources_are_in": {"column_map", "file_metadata", "file_preambles", "stored_copies"} <= set(names),
+        "the_five_bookkeeping_sources_are_in": {"column_map", "file_metadata", "file_periods", "file_preambles", "stored_copies"} <= set(names),
         "no_other_table_than_the_two_files_name": set(names) == listed_bronze_names() | silver_bronze_sources(),
         "every_name_is_plain": all(glue_mirror.TABLE_NAME.fullmatch(name) for name in names),
         "other_layers_still_follow_their_contract": glue_mirror.layer_tables("gold") == list(glue_mirror.layer_plan("gold").tables),
@@ -2235,7 +2235,8 @@ def case_every_silver_bronze_source_is_registered() -> Check:
     return {
         "silver_reads_bronze_tables": len(sources) > 50,
         "every_silver_bronze_source_is_in_the_registration_list": sources <= names,
-        "the_four_outside_the_table_list_are_named": sources - listed_bronze_names() == {"column_map", "file_metadata", "file_preambles", "stored_copies"},
+        "the_five_outside_the_table_list_are_named": sources - listed_bronze_names()
+        == {"column_map", "file_metadata", "file_periods", "file_preambles", "stored_copies"},
         "the_dictionary_namespace_is_not_in_the_list": not any(name.startswith("bronze_dictionary") for name in names),
         "every_name_is_plain": all(glue_mirror.TABLE_NAME.fullmatch(name) for name in names),
     }

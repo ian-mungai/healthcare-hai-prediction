@@ -94,7 +94,7 @@ PINS_FILE = "scripts/lakehouse/pins.py"
 FEATURE_SCHEMA_FILE = "data_contracts/features/feature_schema.json"
 ARCHIVE_PATHS = manifest_source.FILES
 # The pin code of the revision before the stored copies were pinned: it has no pin policy constant and always pins the file metadata table.
-LEGACY_UNPINNED = ("column_map", "file_preambles", "stored_copies")  # the loader tables that the legacy pin code did not pin
+LEGACY_UNPINNED = ("column_map", "file_periods", "file_preambles", "stored_copies")  # the loader tables that the legacy pin code did not pin
 LEGACY_PINS_CODE = 'def pinned_tables(mapped, declared):\n    return sorted((mapped & declared) | {"file_metadata"})\n'
 
 

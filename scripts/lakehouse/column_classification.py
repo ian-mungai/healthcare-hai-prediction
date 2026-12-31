@@ -79,7 +79,16 @@ import duckdb
 
 from scripts import pseudonym_core
 from scripts.acquisition.raw_root import RAW_ROOT, read_roots
-from scripts.lakehouse import bronze, bronze_consumer_columns, bronze_consumer_declare, dbt_package_archive, gold_checks, gold_publish, person_fields
+from scripts.lakehouse import (
+    bronze,
+    bronze_consumer_columns,
+    bronze_consumer_declare,
+    dbt_package_archive,
+    file_periods,
+    gold_checks,
+    gold_publish,
+    person_fields,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 CONTRACT = "config/lakehouse/column_classification.json"
@@ -115,6 +124,7 @@ STEPS_WITHOUT_TABLE = (
 BRONZE_OWN = {
     "column_map": bronze.COLUMN_MAP_SCHEMA,
     "file_metadata": "",
+    "file_periods": file_periods.SCHEMA,
     "file_preambles": bronze.PREAMBLE_SCHEMA,
     "stored_copies": bronze.COPIES_SCHEMA,
 }

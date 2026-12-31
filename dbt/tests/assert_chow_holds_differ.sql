@@ -19,7 +19,7 @@ periods as (
         member_sha256,
         release_id,
         period_end
-    from {{ ref('ownership_release_periods') }}
+    from {{ ref('stg_bronze__ownership_release_periods') }}
     where bronze_table = 'cms_change_of_ownership'
 ),
 

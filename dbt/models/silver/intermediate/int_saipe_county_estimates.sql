@@ -11,7 +11,7 @@ periods as (
         member_sha256,
         file_name,
         vintage
-    from {{ ref('geography_file_periods') }}
+    from {{ ref('stg_bronze__geography_file_periods') }}
     where bronze_table = 'saipe_text_lines'
 ),
 

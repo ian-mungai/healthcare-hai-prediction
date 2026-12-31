@@ -442,6 +442,7 @@ def worker_import_closure(subject: ModuleType, journal: ModuleType, out: Path) -
         "config/lakehouse/raw_read_collections.json",
         "config/lakehouse/removed_tables.json",
         "config/lakehouse/retired_objects.json",
+        "config/lakehouse/reviewed_file_vintages.json",
     }
     staged = definitions.get("stage_files", [])
     require(isinstance(staged, list) and all(isinstance(path, str) for path in staged), "worker stage list must contain file paths")

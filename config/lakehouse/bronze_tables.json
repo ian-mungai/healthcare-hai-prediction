@@ -177,6 +177,10 @@
         "class": "Public",
         "reason": "Bronze lineage table: file names, checksums and column labels. No publisher data rows."
       },
+      "file_periods": {
+        "class": "Public",
+        "reason": "Bronze lineage table: file names, checksums, release labels and the period or vintage of each file. No publisher data rows."
+      },
       "file_preambles": {
         "class": "Public",
         "reason": "Bronze lineage table: file names, checksums and note lines before the header row. No publisher data rows."
@@ -394,7 +398,6 @@
       "group": "hospital_structure_files",
       "collection": "cms/occupational_mix",
       "member_pattern": "(?i)^FY_2017_FR_(?:AHW_by_Provider_Area_Listing_072616ml|Deleted_S3_Data|OccMix_PUF|S3_Data_PUF|cbsaoccmix_nooccmix_06302016|provcbsaahw_06302016|provoccmix_06302016)\\.txt$",
-      "snapshot_pattern": "^CMS_OCCMIX__20260924T175937Z__c676a40964ce48d880862390e3dcc187$",
       "format": "text_lines",
       "encodings": [
         "utf-16"

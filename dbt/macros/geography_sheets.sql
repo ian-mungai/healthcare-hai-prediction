@@ -1,6 +1,6 @@
 {% macro geography_sheet_rows(table) %}
 {#- The data rows of the declared workbook sheets of one table: rows after the sheet's exact header row, with the file's
-    vintage from the period seed. A sheet without exactly one header row gives no rows and fails
+    vintage from stg_bronze__geography_file_periods. A sheet without exactly one header row gives no rows and fails
     assert_geography_layouts_known [412]. -#}
 with
 
@@ -22,7 +22,7 @@ files as (
         periods.vintage,
         declared.sheet_name,
         declared.header_cells
-    from {{ ref('geography_file_periods') }} as periods
+    from {{ ref('stg_bronze__geography_file_periods') }} as periods
     inner join declared on periods.file_name = declared.file_name
     where periods.bronze_table = '{{ table }}'
 ),

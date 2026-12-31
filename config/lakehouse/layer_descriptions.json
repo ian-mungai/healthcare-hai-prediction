@@ -245,8 +245,8 @@
     "provider_type_code_seller": "The seller's published provider type code; null when blank.",
     "provider_type_text_buyer": "The buyer's published provider type text; null when blank.",
     "provider_type_text_seller": "The seller's published provider type text; null when blank.",
-    "release_id": "The release ID of the kept row's file from the ownership_release_periods seed.",
-    "release_label": "The release label of the kept row's file from the ownership_release_periods seed.",
+    "release_id": "The release ID of the kept row's file from the stg_bronze__ownership_release_periods table.",
+    "release_label": "The release label of the kept row's file from the stg_bronze__ownership_release_periods table.",
     "releases_listed": "How many releases list the event.",
     "source_row_number": "Row position within the file, from 1."
    }
@@ -1038,8 +1038,8 @@
     "provider_type_text": "The published provider type text; null when blank.",
     "reh_conversion_date": "The published Rural Emergency Hospitals conversion date, read from M/D/YYYY; null for any other value.",
     "reh_conversion_flag": "True when the published Rural Emergency Hospitals conversion flag is Y, false when it is N; null otherwise.",
-    "release_id": "The release ID of the file from the ownership_release_periods seed.",
-    "release_label": "The release label of the file from the ownership_release_periods seed.",
+    "release_id": "The release ID of the file from the stg_bronze__ownership_release_periods table.",
+    "release_label": "The release label of the file from the stg_bronze__ownership_release_periods table.",
     "source_row_number": "Row position within the file, from 1.",
     "state": "The published state of the address in upper case; null when blank.",
     "subgroup_acute_care": "True when the published acute care subgroup flag is Y, false when it is N; null otherwise.",
@@ -1072,7 +1072,7 @@
    }
   },
   "int_hospital_owner_rows": {
-   "description": "One row per organisation owner row and owner file (release), with the release label and catalog period from the ownership_release_periods seed. A flag is true for Y and false for N; a blank flag, and every flag of a file in the layout before April 2025, is null; flags_published says whether the file has the private-equity column. Dates and shares are typed. Associate IDs that lost leading zeros are padded to 10 digits. Choosing a release for a hospital-year waits for the alignment step.",
+   "description": "One row per organisation owner row and owner file (release), with the release label and catalog period from the stg_bronze__ownership_release_periods table. A flag is true for Y and false for N; a blank flag, and every flag of a file in the layout before April 2025, is null; flags_published says whether the file has the private-equity column. Dates and shares are typed. Associate IDs that lost leading zeros are padded to 10 digits. Choosing a release for a hospital-year waits for the alignment step.",
    "columns": {
     "associate_id": "The hospital's 10-digit associate ID, padded to 10 digits when 1 to 9 digits are published; any other value stays as published.",
     "associate_id_owner": "The owner's 10-digit associate ID, padded to 10 digits when 1 to 9 digits are published; any other value stays as published.",
@@ -1106,8 +1106,8 @@
     "period_start": "First day of the release's catalog period.",
     "private_equity_company_owner": "True when the owner's published private equity company flag is Y, false when it is N; null when blank and in files of the layout before April 2025.",
     "reit_owner": "True when the owner's published REIT (real estate investment trust) flag is Y, false when it is N; null when blank and in files of the layout before April 2025.",
-    "release_id": "The release ID of the file from the ownership_release_periods seed.",
-    "release_label": "The release label of the file from the ownership_release_periods seed.",
+    "release_id": "The release ID of the file from the stg_bronze__ownership_release_periods table.",
+    "release_label": "The release label of the file from the stg_bronze__ownership_release_periods table.",
     "role_code": "Publisher owner role code; null when blank.",
     "role_text": "Publisher owner role label; null when blank.",
     "source_row_number": "Row position within the file, from 1.",
@@ -1118,7 +1118,7 @@
   "int_hpsa_components": {
    "description": "HRSA primary-care HPSA components as published at the capture, with score and dates typed and XXXXX county codes kept as tokens. Exact repeat rows are held as exact_repeat. Where the county is a token, a tract, subdivision or single-county ID in the published state gives its county, and a facility's postal code gives one through HUD. C249 and C250, conditional.",
    "columns": {
-    "capture_date": "The capture date from geography_file_periods; status and dates are as of this day.",
+    "capture_date": "The capture date from stg_bronze__geography_file_periods; status and dates are as of this day.",
     "component_type": "The published HPSA component type description; null when blank.",
     "county_code_published": "The state and county FIPS code as published, XXXXX and XXX included.",
     "county_fips": "County code as 5-character text; filled where the publisher prints XXXXX or XXX and a route applies.",
@@ -1195,9 +1195,9 @@
     "is_connecticut": "True for Connecticut, which stays out of county-level joins.",
     "member_sha256": "SHA-256 of the file the row comes from.",
     "oth_ratio": "Share of the ZIP code's other addresses in the county, as a number; null when blank or not a number.",
-    "quarter_end_date": "Last day of the file's USPS quarter, from the geography_file_periods seed.",
+    "quarter_end_date": "Last day of the file's USPS quarter, from the stg_bronze__geography_file_periods table.",
     "quarter_label": "USPS quarter (a four-digit year, the letter Q and the quarter number 1 to 4), for example 2021Q1, from the capture receipt.",
-    "quarter_start_date": "First day of the file's USPS quarter, from the geography_file_periods seed.",
+    "quarter_start_date": "First day of the file's USPS quarter, from the stg_bronze__geography_file_periods table.",
     "res_ratio": "Share of the ZIP code's residential addresses in the county; scientific notation is read as a number.",
     "source_row_number": "Row position within the file, from 1.",
     "tot_ratio": "The published total ratio (tot_ratio) as a number; null when blank or not a number.",
@@ -1339,7 +1339,7 @@
   "int_mua_components": {
    "description": "HRSA Medically Underserved Area and Population components as published at the capture, with IMU score and dates typed and XXXXX county codes kept as tokens. Exact repeat rows are held as exact_repeat. C251, conditional; MUA and MUP designations both kept with their type.",
    "columns": {
-    "capture_date": "The capture date from geography_file_periods; status and dates are as of this day.",
+    "capture_date": "The capture date from stg_bronze__geography_file_periods; status and dates are as of this day.",
     "component_name": "The published component geographic name, the tract number for a tract component; null when blank.",
     "component_type": "The published component geographic type description; null when blank.",
     "county_code_published": "The state and county FIPS code as published, XXXXX included.",
@@ -1601,7 +1601,7 @@
    }
   },
   "int_pos_hospital_snapshots": {
-   "description": "One Provider of Services hospital row (category 01) per CCN and snapshot, the snapshot dated by the catalog coverage in the pos_file_periods seed. Codes are left-padded, the county is 5-character FIPS from both padded parts, counts, switches and dates are typed; values that do not fit their kind are null and fail assert_pos_values_cast. Every hospital row stays; the population flags let later models filter.",
+   "description": "One Provider of Services hospital row (category 01) per CCN and snapshot, the snapshot dated by the catalog coverage in the stg_bronze__pos_file_periods table. Codes are left-padded, the county is 5-character FIPS from both padded parts, counts, switches and dates are typed; values that do not fit their kind are null and fail assert_pos_values_cast. Every hospital row stays; the population flags let later models filter.",
    "columns": {
     "acute_renal_dialysis_service_code": "The POS services code for acute renal dialysis, 1 digit; null when blank or not a digit.",
     "bed_count": "The POS bed count as an integer; null when blank or not a whole number.",
@@ -1712,7 +1712,7 @@
     "agecat": "Age Category code as published.",
     "county_fips": "County code as 5-character text.",
     "estimate_year": "Year as published in the row; must equal the file's year.",
-    "file_year": "The file's year from the geography_file_periods seed.",
+    "file_year": "The file's year from the stg_bronze__geography_file_periods table.",
     "iprcat": "Income Poverty Ratio Category code as published.",
     "is_all_groups": "Code 0 of every category, defined in each file's preamble as under 65, all races, both sexes and all incomes.",
     "is_connecticut": "True for Connecticut (state code 09), which stays out of county-level joins.",
@@ -2353,7 +2353,7 @@
    }
   },
   "stg_bronze__file_labels": {
-   "description": "One IPPS or occupational-mix manifest observation with its labels, including retired versions and aliases. The original object key maps each observation to the label seed and the checksum associates its canonical file.",
+   "description": "One IPPS or occupational-mix manifest observation with its labels, including retired versions and aliases. The checksum and the path of the file map each observation to the label seed, so a later capture of the same file has the same labels.",
    "columns": {
     "bronze_table": "The bronze table the copy belongs to.",
     "copy_key": "Compatibility alias for the manifest observation identity.",
@@ -2406,12 +2406,36 @@
     "source_family": "The source family the table belongs to."
    }
   },
+  "stg_bronze__geography_file_periods": {
+   "description": "Each loaded county-context file's vintage and period, from bronze.file_periods. HUD files take the publisher quarter their capture receipt records, service-area files the catalog coverage their receipt records, and RUCC, RUCA and adjacency files the vintage reviewed for their exact published file name and bytes. A vintage is a reference year, not a publication date.",
+   "columns": {
+    "bronze_table": "The bronze table that loads the file.",
+    "file_name": "The publisher file name.",
+    "member_sha256": "SHA-256 of the loaded file.",
+    "period_basis": "Where the vintage or period comes from.",
+    "period_end": "Last day of the period, null for a file that has a vintage only.",
+    "period_start": "First day of the period, null for a file that has a vintage only.",
+    "release_id": "The release ID of the capture the row was derived from.",
+    "vintage": "USPS quarter label (HUD), data year (service areas) or reviewed reference year (RUCC, RUCA, adjacency)."
+   }
+  },
   "stg_bronze__metadata": {
    "description": "One complete pinned metadata generation containing observations and physical object index rows.",
    "columns": {
     "generation": "SHA-256 of the complete metadata generation content.",
     "kind": "Which kind of metadata row this is, observation for one manifest entry or object for one canonical physical object.",
     "metadata_key": "Metadata kind and immutable observation identity."
+   }
+  },
+  "stg_bronze__ownership_release_periods": {
+   "description": "Each loaded owner, enrollment and change-of-ownership file's release label and period, the publisher-stated catalog period its capture receipt records, from bronze.file_periods. Names are never parsed.",
+   "columns": {
+    "bronze_table": "The bronze table the file loads into.",
+    "member_sha256": "SHA-256 of the file.",
+    "period_end": "Last day of the catalog period.",
+    "period_start": "First day of the catalog period.",
+    "release_id": "The capture release the period was recorded for.",
+    "release_label": "The publisher's release label as the catalog writes it, with the release date."
    }
   },
   "stg_bronze__physical_object_index": {
@@ -2422,6 +2446,16 @@
     "member_sha256": "SHA-256 of the file, one row per distinct value.",
     "s3_key": "S3 key of the canonical stored object.",
     "s3_version_id": "S3 version ID of the canonical stored object."
+   }
+  },
+  "stg_bronze__pos_file_periods": {
+   "description": "Each loaded Provider of Services file's period, the temporal coverage the data.cms.gov catalog gave it, as its capture receipt records it, from bronze.file_periods. Names are never parsed.",
+   "columns": {
+    "file_name": "The file name, for reading only.",
+    "member_sha256": "SHA-256 of the POS file.",
+    "period_end": "Last day of the catalog coverage; the snapshot date.",
+    "period_start": "First day of the catalog coverage.",
+    "release_id": "The capture release the coverage was recorded for."
    }
   },
   "stg_bronze__release_observations": {
@@ -2451,7 +2485,7 @@
    }
   },
   "stg_bronze__twin_comparison": {
-   "description": "One row per text/workbook twin pair (seed ipps_occmix_twins): the text layout, the workbook sheet that matches best, data rows on each side, matched rows, and the pair's status and preferred file (failure modes 183 to 190).",
+   "description": "One row per text/workbook twin pair (seed ipps_occmix_twins) whose two files are loaded: the text layout, the workbook sheet that matches best, data rows on each side, matched rows, and the pair's status and preferred file (failure modes 183 to 190).",
    "columns": {
     "compared_sheet": "The workbook sheet with the most rows matching the text file.",
     "matched_rows": "Data rows, aligned by position, whose fields all match.",
@@ -4289,9 +4323,9 @@
     "is_connecticut": "True for Connecticut, which stays out of county-level joins.",
     "member_sha256": "SHA-256 of the file the row comes from.",
     "oth_ratio": "Share of the ZIP code's other addresses in the county, as a number; null when blank or not a number.",
-    "quarter_end_date": "Last day of the file's USPS quarter, from the geography_file_periods seed.",
+    "quarter_end_date": "Last day of the file's USPS quarter, from the stg_bronze__geography_file_periods table.",
     "quarter_label": "USPS quarter (a four-digit year, the letter Q and the quarter number 1 to 4), for example 2021Q1, from the capture receipt.",
-    "quarter_start_date": "First day of the file's USPS quarter, from the geography_file_periods seed.",
+    "quarter_start_date": "First day of the file's USPS quarter, from the stg_bronze__geography_file_periods table.",
     "res_ratio": "Share of the ZIP code's residential addresses in the county; scientific notation is read as a number.",
     "source_row_number": "Row position within the file, from 1.",
     "tot_ratio": "The published total ratio (tot_ratio) as a number; null when blank or not a number.",
@@ -4471,8 +4505,8 @@
     "download_run_ids": "All observed download-run identifiers, sorted.",
     "member_sha256": "SHA-256 of the stored file. The unknown member holds '<unknown>'.",
     "object_key": "The immutable canonical object key selected during bootstrap.",
-    "period_end": "Last day of the period the file covers, from the file-period seeds; null when none covers it.",
-    "period_start": "First day of the period the file covers, from the file-period seeds; null when none covers it.",
+    "period_end": "Last day of the period the file covers, from the file period tables; null when none covers it.",
+    "period_start": "First day of the period the file covers, from the file period tables; null when none covers it.",
     "publication_dates": "Successful publication dates, sorted, including retired observations and excluding failed attempts.",
     "release_date": "The unchanged canonical observation date, null when its release text is not a date.",
     "release_sk": "Surrogate key: the md5 of the natural key's text. The unknown member's key is md5('<unknown>'), the value a fact takes for a null or unmatched natural key."
@@ -4799,8 +4833,8 @@
     "provider_type_text": "The published provider type text; null when blank.",
     "reh_conversion_date": "The published Rural Emergency Hospitals conversion date, read from M/D/YYYY; null for any other value.",
     "reh_conversion_flag": "True when the published Rural Emergency Hospitals conversion flag is Y, false when it is N; null otherwise.",
-    "release_id": "The release ID of the file from the ownership_release_periods seed.",
-    "release_label": "The release label of the file from the ownership_release_periods seed.",
+    "release_id": "The release ID of the file from the stg_bronze__ownership_release_periods table.",
+    "release_label": "The release label of the file from the stg_bronze__ownership_release_periods table.",
     "release_sk": "Key of dim_release for member_sha256; the unknown member when the natural key is null or unmatched.",
     "source_row_number": "Row position within the file, from 1.",
     "state": "The published state of the address in upper case; null when blank.",
@@ -5186,8 +5220,8 @@
     "period_start": "First day of the release's catalog period.",
     "private_equity_company_owner": "True when the owner's published private equity company flag is Y, false when it is N; null when blank and in files of the layout before April 2025.",
     "reit_owner": "True when the owner's published REIT (real estate investment trust) flag is Y, false when it is N; null when blank and in files of the layout before April 2025.",
-    "release_id": "The release ID of the file from the ownership_release_periods seed.",
-    "release_label": "The release label of the file from the ownership_release_periods seed.",
+    "release_id": "The release ID of the file from the stg_bronze__ownership_release_periods table.",
+    "release_label": "The release label of the file from the stg_bronze__ownership_release_periods table.",
     "release_sk": "Key of dim_release for member_sha256; the unknown member when the natural key is null or unmatched.",
     "role_code": "Publisher owner role code; null when blank.",
     "role_text": "Publisher owner role label; null when blank.",
@@ -5199,7 +5233,7 @@
   "fct_hpsa_component": {
    "description": "Business process: HRSA primary-care shortage area designations. Grain: one row per published designation component row of a stored HPSA file, where an exact repeat of an earlier row stays and carries hold_reason exact_repeat. Dimensions: dim_county, dim_release. Measures: hpsa_score. Every column of int_hpsa_components stays unchanged, every silver column unchanged, then the surrogate keys; the published text stays beside each number. This fact is a periodic snapshot.",
    "columns": {
-    "capture_date": "The capture date from geography_file_periods; status and dates are as of this day.",
+    "capture_date": "The capture date from stg_bronze__geography_file_periods; status and dates are as of this day.",
     "component_type": "The published HPSA component type description; null when blank.",
     "county_code_published": "The state and county FIPS code as published, XXXXX and XXX included.",
     "county_fips": "County code as 5-character text; filled where the publisher prints XXXXX or XXX and a route applies.",
@@ -5466,7 +5500,7 @@
   "fct_mua_component": {
    "description": "Business process: HRSA medically underserved area and population designations. Grain: one row per published designation component row of a stored MUA file, where an exact repeat of an earlier row stays and carries hold_reason exact_repeat. Dimensions: dim_county, dim_release. Measures: imu_score. Every column of int_mua_components stays unchanged, every silver column unchanged, then the surrogate keys; the published text stays beside each number. This fact is a periodic snapshot.",
    "columns": {
-    "capture_date": "The capture date from geography_file_periods; status and dates are as of this day.",
+    "capture_date": "The capture date from stg_bronze__geography_file_periods; status and dates are as of this day.",
     "component_name": "The published component geographic name, the tract number for a tract component; null when blank.",
     "component_type": "The published component geographic type description; null when blank.",
     "county_code_published": "The state and county FIPS code as published, XXXXX included.",
@@ -5642,8 +5676,8 @@
     "provider_type_code_seller": "The seller's published provider type code; null when blank.",
     "provider_type_text_buyer": "The buyer's published provider type text; null when blank.",
     "provider_type_text_seller": "The seller's published provider type text; null when blank.",
-    "release_id": "The release ID of the kept row's file from the ownership_release_periods seed.",
-    "release_label": "The release label of the kept row's file from the ownership_release_periods seed.",
+    "release_id": "The release ID of the kept row's file from the stg_bronze__ownership_release_periods table.",
+    "release_label": "The release label of the kept row's file from the stg_bronze__ownership_release_periods table.",
     "release_sk": "Key of dim_release for member_sha256; the unknown member when the natural key is null or unmatched.",
     "releases_listed": "How many releases list the event.",
     "source_row_number": "Row position within the file, from 1."
@@ -5809,7 +5843,7 @@
     "county_fips": "County code as 5-character text.",
     "county_sk": "Key of dim_county; the unknown member for a null or unmatched county_fips.",
     "estimate_year": "The silver column of the same name, unchanged.",
-    "file_year": "The file's year from the geography_file_periods seed.",
+    "file_year": "The file's year from the stg_bronze__geography_file_periods table.",
     "iprcat": "Income Poverty Ratio Category code as published.",
     "is_all_groups": "Code 0 of every category, defined in each file's preamble as under 65, all races, both sexes and all incomes.",
     "is_connecticut": "True for Connecticut (state code 09), which stays out of county-level joins.",
