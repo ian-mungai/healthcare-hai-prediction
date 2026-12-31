@@ -225,10 +225,6 @@ def service_changes(plan: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {change["index"]: change for change in plan["resource_changes"] if change["type"] == "aws_ecs_service" and change.get("index") in release.SERVICES}
 
 
-def plan_failure(text: str) -> list[str]:
-    return [f"the plan failed: {text.strip().splitlines()[-1][:160] if text.strip() else 'no output'}"]
-
-
 def replacement_problems(plan: dict[str, Any], keys: tuple[str, ...]) -> list[str]:
     """What is wrong with a plan that must replace the named services once and start them on the revision of the stack, and destroy nothing else."""
     found = []
@@ -339,7 +335,7 @@ def chain_problems(plan: dict[str, Any] | None) -> list[str]:
     A service that the plan leaves alone keeps its base revision. A service that the plan replaces or updates starts on the task definition of the release.
     """
     if plan is None:
-        return ["no plan to take the new revision from"]
+        return [release.PlanFailure("no plan to take the new revision from")]
     found = []
     shared = shared_redis_secret(plan)
     changes = service_changes(plan)
@@ -423,7 +419,7 @@ def checks(directory: Path, output: Path, label: str) -> dict[str, list[str]]:
     """Plan the stack in ``directory`` against the state before each apply, check each plan and run the release step on what the first apply leaves."""
     first, first_text = release.plan_json(directory, None)
     if first is None:
-        return {"plan": [f"the plan without a state failed: {first_text.strip().splitlines()[-1][:160]}"]}
+        return {"plan": release.plan_failure(first_text)}
     result: dict[str, list[str]] = {}
     for name, problems in STAGES.items():
         state = output / f"{label}_{name}.tfstate"
@@ -432,7 +428,7 @@ def checks(directory: Path, output: Path, label: str) -> dict[str, list[str]]:
         shutil.copyfile(state, work)
         plan, text = release.plan_json(directory, work)
         (output / f"{label}_{name}_plan.txt").write_text(text, encoding="utf-8")
-        result[name] = plan_failure(text) if plan is None else problems(plan)
+        result[name] = release.plan_failure(text) if plan is None else problems(plan)
         if name == "first_apply":
             result["release_step"] = chain_problems(plan)
     return result
@@ -453,7 +449,7 @@ def run(output: Path, plugin_directory: Path | None, source: Path = release.STAC
         shutil.copytree(base, planted, ignore=shutil.ignore_patterns("plan.bin"))
         (planted / file).write_text(mutate((planted / file).read_text(encoding="utf-8")), encoding="utf-8")
         found = checks(planted, output, f"defect_{len(report['defects'])}")
-        caught = {kind: items[:2] for kind, items in found.items() if items}
+        caught = release.caught_by(found)
         # Each copy holds the provider binary: keep one at a time, and only the copy of an uncaught defect stays as evidence.
         proof_copies.discard_copy(planted, keep=not caught)
         report["defects"].append({"defect": name, "caught": bool(caught), "caught_by": caught})

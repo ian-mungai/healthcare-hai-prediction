@@ -99,7 +99,7 @@ def rename_problems(plan: dict[str, Any] | None, text: str) -> list[str]:
     """What is wrong with the plan against the old-order state. Empty means each service is replaced for its name, each family is registered before the
     old one leaves the state with its revisions kept, and nothing else is destroyed."""
     if plan is None:
-        return [f"the plan failed: {text.strip().splitlines()[-1][:160] if text.strip() else 'no output'}"]
+        return release.plan_failure(text)
     found = []
     services = [change for change in ecs_changes(plan) if change["type"] == "aws_ecs_service"]
     definitions = [change for change in ecs_changes(plan) if change["type"] == "aws_ecs_task_definition"]
@@ -126,7 +126,7 @@ def checks(directory: Path, output: Path, label: str) -> dict[str, list[str]]:
     first, first_text = release.plan_json(directory, None)
     (output / f"{label}_first_plan.txt").write_text(first_text, encoding="utf-8")
     if first is None:
-        return {"plan": [f"the plan without a state failed: {first_text.strip().splitlines()[-1][:160]}"]}
+        return {"plan": release.plan_failure(first_text)}
     state = output / f"{label}_old_order.tfstate"
     state.write_text(json.dumps(old_state(first), indent=2) + "\n", encoding="utf-8")
     work = output / f"{label}_work.tfstate"
@@ -177,7 +177,7 @@ def run(output: Path, plugin_directory: Path | None, source: Path = release.STAC
         for file in files:
             (planted / file).write_text(mutate((planted / file).read_text(encoding="utf-8")), encoding="utf-8")
         found = checks(planted, output, f"defect_{len(report['defects'])}")
-        caught = {kind: items[:2] for kind, items in found.items() if items}
+        caught = release.caught_by(found)
         # Each copy holds the provider binary: keep one at a time, and only the copy of an uncaught defect stays as evidence.
         proof_copies.discard_copy(planted, keep=not caught)
         report["defects"].append({"defect": name, "caught": bool(caught), "caught_by": caught})

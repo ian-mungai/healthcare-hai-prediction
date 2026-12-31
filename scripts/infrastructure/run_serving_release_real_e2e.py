@@ -124,6 +124,21 @@ def plan_json(stack: Path, state: Path | None) -> tuple[dict[str, Any] | None, s
     return json.loads(shown), text
 
 
+class PlanFailure(str):
+    """A problem that only says that there is no plan to check."""
+
+
+def plan_failure(text: str) -> list[str]:
+    """The one problem of a stack that does not plan, with the last line of Terraform."""
+    return [PlanFailure(f"the plan failed: {text.strip().splitlines()[-1][:160] if text.strip() else 'no output'}")]
+
+
+def caught_by(found: Mapping[str, list[str]]) -> dict[str, list[str]]:
+    """The first problems of each check that a planted defect fails. A stack that does not plan proves nothing about the defect, so that problem is left out."""
+    seen = {kind: [item for item in items if not isinstance(item, PlanFailure)][:2] for kind, items in found.items()}
+    return {kind: items for kind, items in seen.items() if items}
+
+
 def fully_known(unknown: Any) -> bool:
     """Whether a value of ``after_unknown`` marks nothing unknown, however deep: a nested block with only known values has a dict or list of false flags."""
     if isinstance(unknown, dict):
@@ -313,8 +328,8 @@ def run(output: Path, plugin_directory: Path | None, source: Path = STACK) -> di
         write_variables(planted, change)
         definitions = plan_definitions(planted)
         if isinstance(definitions, str):
-            report["defects"].append({"defect": name, "caught": True, "detail": "the stack no longer plans"})
-            proof_copies.discard_copy(planted, keep=False)
+            report["defects"].append({"defect": name, "caught": False, "detail": plan_failure(definitions)[0]})
+            proof_copies.discard_copy(planted, keep=True)
             continue
         code, text = check(definitions["model_api"], "model_api")
         report["defects"].append({"defect": name, "caught": code == 1, "detail": text[-160:]})
