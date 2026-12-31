@@ -47,6 +47,7 @@ locals {
     code_version_listing      = "scripts/lakehouse/version_listing.py"
     code_process              = "scripts/process.py"
     code_data_key             = "scripts/data_key.py"
+    code_s3_listing           = "scripts/s3_listing.py"
   }
 
   airflow_launch_volumes = merge({ for name, path in local.airflow_launch_files : name => "${local.code_path}/${path}" }, { job_scratch = var.airflow_launch_scratch_path })

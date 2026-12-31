@@ -57,6 +57,16 @@ def test_the_module_imports_what_the_test_expects() -> None:
     check(third_party_imports(MODULE) == {"boto3", "botocore"}, f"the third-party imports changed: {sorted(third_party_imports(MODULE))}; review the image")
 
 
+def test_the_module_imports_no_other_file_of_the_checkout() -> None:
+    """Both tasks mount the ``monitoring`` folder alone, so an import from another folder fails when the task starts."""
+    imported = {
+        name.split(".")[0]
+        for node in ast.walk(ast.parse(MODULE.read_text(encoding="utf-8")))
+        for name in ([alias.name for alias in node.names] if isinstance(node, ast.Import) else [node.module or ""] if isinstance(node, ast.ImportFrom) else [])
+    }
+    check(not imported & (FIRST_PARTY - {"monitoring"}), f"{MODULE.name} imports from a folder that its tasks do not mount: {sorted(imported & FIRST_PARTY)}")
+
+
 def test_each_history_task_image_is_built_from_a_group_that_pins_every_import() -> None:
     needed = third_party_imports(MODULE)
     owners = packages_distributions()

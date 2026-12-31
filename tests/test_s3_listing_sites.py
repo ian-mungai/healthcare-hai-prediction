@@ -20,6 +20,7 @@ import io
 import json
 import sys
 import threading
+import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -615,6 +616,62 @@ def launch_refused(outcome: Any, missing: str) -> bool:
     return isinstance(outcome, HostSessionError) and missing in str(outcome)
 
 
+def family_seed(store: LoopbackS3) -> None:
+    for number in range(1, 6):
+        store.put(f"{LAUNCH_FAMILY}pipeline_{number:08x}.json", b"{}")
+
+
+def family_runs(store: LoopbackS3, _tmp: Path) -> Any:
+    from orchestration import ecs_launch
+
+    return ecs_launch.S3LaunchStore(store.client(), BUCKET, "lakehouse/launch_records").family_runs("drift")
+
+
+def family_refused(outcome: Any, missing: str) -> bool:
+    from orchestration.ecs_launch import LaunchRefused
+
+    return isinstance(outcome, LaunchRefused) and "family index of drift" in str(outcome) and missing in str(outcome)
+
+
+HISTORY_PREFIX, DEMO_PREFIX = "prometheus/blocks/", "drift_demo/"
+
+
+def history_listing(store: LoopbackS3, _tmp: Path) -> Any:
+    from monitoring import prometheus_history
+
+    return prometheus_history.listing(store.client(), BUCKET)
+
+
+def history_refused(outcome: Any, missing: str) -> bool:
+    from monitoring.prometheus_history import HistoryError
+
+    return isinstance(outcome, HistoryError) and missing in str(outcome)
+
+
+def report_listing(store: LoopbackS3, _tmp: Path) -> Any:
+    from orchestration import layer_report
+
+    versions, deleted = layer_report.list_versions(store.client(), BUCKET, 100_000, time.monotonic() + 60)
+    return [*versions, *deleted]
+
+
+def report_refused(outcome: Any, missing: str) -> bool:
+    from orchestration.layer_report import ReportError
+
+    return isinstance(outcome, ReportError) and missing in str(outcome)
+
+
+def demo_runs(store: LoopbackS3, _tmp: Path) -> Any:
+    """The stand-in pages the keys and does not fold them into folders, so a complete listing names no run here."""
+    from monitoring import live_restore
+
+    return live_restore.run_names(store.client(), BUCKET)
+
+
+def demo_refused(outcome: Any, missing: str) -> bool:
+    return type(outcome).__name__ == "IncompleteListing" and missing in str(outcome)
+
+
 def source_inventory(store: LoopbackS3, _tmp: Path) -> Any:
     from scripts.lakehouse import source_objects
 
@@ -954,6 +1011,10 @@ def keys_of(prefix: Callable[[], str] | str, versions: bool = False) -> Callable
 
 
 SITES = [
+    Site("ecs_launch_family_runs", LAUNCH_FAMILY, False, family_seed, family_runs, family_refused, keys_of(LAUNCH_FAMILY)),
+    Site("prometheus_history_listing", HISTORY_PREFIX, False, plain(5, HISTORY_PREFIX), history_listing, history_refused, keys_of(HISTORY_PREFIX)),
+    Site("layer_report_versions", "lakehouse/", True, versioned("lakehouse/silver/"), report_listing, report_refused, keys_of("lakehouse/", versions=True)),
+    Site("live_restore_run_names", DEMO_PREFIX, False, plain(5, DEMO_PREFIX), demo_runs, demo_refused, lambda outcome, _s: outcome == []),
     Site(
         "capture_mode_list_objects",
         "raw/ingestion_units/",

@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from monitoring import live_workspace
+from scripts import s3_listing
 
 PREFIX = "drift_demo/"
 MARKER = "_complete.json"
@@ -54,14 +55,13 @@ def read_object(client: Any, bucket: str, key: str) -> bytes | None:
 def run_names(client: Any, bucket: str) -> list[str]:
     """The names of the run folders directly under ``drift_demo/``, in order."""
     names: list[str] = []
-    token: str | None = None
-    while True:
-        arguments = {"Bucket": bucket, "Prefix": PREFIX, "Delimiter": "/", **({"ContinuationToken": token} if token else {})}
-        page = client.list_objects_v2(**arguments)
+    following: dict[str, str] | None = {}
+    seen: list[dict[str, str]] = []
+    while following is not None:
+        page = client.list_objects_v2(Bucket=bucket, Prefix=PREFIX, Delimiter="/", **following)
         names += [item["Prefix"][len(PREFIX) : -1] for item in page.get("CommonPrefixes", [])]
-        if not page.get("IsTruncated"):
-            return sorted(names)
-        token = page["NextContinuationToken"]
+        following = s3_listing.following(page, s3_listing.OBJECTS, seen=seen)
+    return sorted(names)
 
 
 def skipped(run: str, reason: str) -> dict[str, str]:

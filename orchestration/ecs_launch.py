@@ -106,7 +106,7 @@ from orchestration.ecs_adapter import (
 )
 from orchestration.training_contract import CODE_STAMP_RUN
 from orchestration.training_contract import RUN_ID as RUN_ID_PATTERN
-from scripts import data_key
+from scripts import data_key, s3_listing
 
 LOG = logging.getLogger(__name__)
 BOUND_FIELDS = ("code_digest", "request_hash", "input_run")
@@ -643,22 +643,18 @@ class S3LaunchStore:
     def family_runs(self, job: str) -> list[str]:
         prefix = self.family_prefix(job)
         runs: list[str] = []
-        token: str | None = None
-        seen: set[str] = set()
+        following: dict[str, str] | None = {}
+        seen: list[dict[str, str]] = []
         try:
-            while True:
-                page = self.client.list_objects_v2(Bucket=self.bucket, Prefix=prefix, **({"ContinuationToken": token} if token else {}))
+            while following is not None:
+                page = self.client.list_objects_v2(Bucket=self.bucket, Prefix=prefix, **following)
                 for item in page.get("Contents", []):
                     name = str(item["Key"])[len(prefix) :].removesuffix(".json")
                     if not (RUN_ID.fullmatch(name) or LEGACY_RUN_ID.fullmatch(name)):
                         raise LaunchRefused(f"the family index of {job} holds an unexpected key: {item['Key']}")
                     runs.append(name)
-                if not page.get("IsTruncated"):
-                    return runs
-                token = str(page["NextContinuationToken"])
-                if token in seen:
-                    raise LaunchRefused(f"the family index of {job} repeated a continuation token: the listing is not read to its end")
-                seen.add(token)
+                following = s3_listing.following(page, s3_listing.OBJECTS, lambda reason: LaunchRefused(f"the family index of {job}: {reason}"), seen)
+            return runs
         except ClientError as error:
             code = str(error.response.get("Error", {}).get("Code", ""))
             if code in DENIED_CODES:

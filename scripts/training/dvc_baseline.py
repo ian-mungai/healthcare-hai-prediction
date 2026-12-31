@@ -45,6 +45,8 @@ SNAPSHOT_TAG = "iceberg_snapshot."
 ABSENT_FROM_REMOTE = "Missing cache files"
 # The error code of the MLflow 3.18.0 client for an artifact that does not exist.
 ABSENT_FROM_RUN = "RESOURCE_DOES_NOT_EXIST"
+BUCKET_IN_URL = re.compile(r"s3://([a-z0-9][a-z0-9.-]+)")
+ARN = re.compile(r"arn:aws[^\s'\"<>]*")
 MD5_LINE = re.compile(r"^- md5: ([0-9a-f]{32})$", re.MULTILINE)
 
 
@@ -109,8 +111,17 @@ class Deadlines:
     pull: float = 1800
 
 
+def without_store_names(text: str, project: Path) -> str:
+    """The output of a DVC command without the name of an S3 bucket, of this project's remotes or in an address, and without ARNs."""
+    local = project / ".dvc/config.local"
+    settings = local.read_text() if local.is_file() else ""
+    for bucket in sorted(set(BUCKET_IN_URL.findall(settings + text)), key=len, reverse=True):
+        text = text.replace(bucket, "<bucket>")
+    return ARN.sub("<arn>", text)
+
+
 def run_dvc(arguments: list[str], project: Path, deadline: float) -> str:
-    """Run one DVC command in the project and return its output; a failure or a deadline is a BaselineError naming the step."""
+    """Run one DVC command in the project and return its output; a failure or a deadline is a BaselineError naming the step, not the bucket."""
     step = f"dvc {arguments[0]}"
     try:
         environment = {**os.environ, "LOGNAME": os.environ.get("LOGNAME") or USER_NAME, "DVC_SITE_CACHE_DIR": str(project.resolve() / SITE_CACHE)}
@@ -120,7 +131,7 @@ def run_dvc(arguments: list[str], project: Path, deadline: float) -> str:
     except (OSError, SubprocessError) as error:
         raise BaselineError(f"{step} could not start: {error}") from error
     if result.returncode:
-        raise BaselineError(f"{step} failed with exit {result.returncode}: {(result.stdout + result.stderr)[-1500:]}")
+        raise BaselineError(f"{step} failed with exit {result.returncode}: {without_store_names(result.stdout + result.stderr, project)[-1500:]}")
     return result.stdout
 
 

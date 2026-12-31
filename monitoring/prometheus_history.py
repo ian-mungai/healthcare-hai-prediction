@@ -129,21 +129,27 @@ def check_deadline(until: float | None, what: str) -> None:
 
 
 def listing(client: Any, bucket: str, prefix: str = PREFIX) -> dict[str, int]:
-    """Every key under ``prefix`` and its size."""
+    """Every key under ``prefix`` and its size. A page whose end cannot be told is refused, as ``scripts/s3_listing.py`` does. The tasks mount
+    this folder alone, so the module keeps its own copy and ``tests/test_s3_listing_sites.py`` holds both to the same cases."""
     found: dict[str, int] = {}
-    token: str | None = None
+    token = ""
+    seen: set[str] = set()
     while True:
-        call: dict[str, Any] = {"Bucket": bucket, "Prefix": prefix}
-        if token is not None:
-            call["ContinuationToken"] = token
         try:
-            page = client.list_objects_v2(**call)
+            page = client.list_objects_v2(Bucket=bucket, Prefix=prefix, **({"ContinuationToken": token} if token else {}))
         except Exception as problem:
             raise HistoryError(f"listing {prefix} failed: {problem}") from problem
         found.update({item["Key"]: int(item["Size"]) for item in page.get("Contents", [])})
-        token = page.get("NextContinuationToken")
-        if not page.get("IsTruncated") or not token:
+        token = page.get("NextContinuationToken") or ""
+        if not isinstance(page.get("IsTruncated"), bool):
+            raise HistoryError(f"listing {prefix}: a page does not say whether it is the last one (no IsTruncated)")
+        if page["IsTruncated"] != bool(token):
+            raise HistoryError(f"listing {prefix}: IsTruncated and NextContinuationToken of a page disagree")
+        if token in seen:
+            raise HistoryError(f"listing {prefix}: a page names a marker that an earlier page named")
+        if not token:
             return found
+        seen.add(token)
 
 
 def read_meta(block: Path) -> dict[str, Any] | None:

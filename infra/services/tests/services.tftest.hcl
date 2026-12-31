@@ -1286,11 +1286,11 @@ run "container_definitions_match_the_approved_versions" {
 
   assert {
     condition = output.execution_digests == {
-      "airflow_apiserver/airflow_apiserver"         = "e79bd5bfde379d0744eebe6ed52f4455a41fa4b2d668ab0f3fda9796894f9650"
+      "airflow_apiserver/airflow_apiserver"         = "eae5f057b06ebbc18a8955f2ab5a31b3f8545c4f4bd4056390446a553b38539e"
       "airflow_apiserver/airflow_migrate"           = "32e271a2080bfeab725cac504dc44fd4f8d4eaf79a5fa4d4ddbd0fb1cfcdd47c"
-      "airflow_dag_processor/airflow_dag_processor" = "eea70712f173c2910ea6577a21b215b7bc8d5a4b11597e17cd012387608507ae"
-      "airflow_scheduler/airflow_scheduler"         = "77381cbdd8cfd9a2eeb18972d415302b5de0c043f6fd9a8b3ece51445d401fea"
-      "airflow_triggerer/airflow_triggerer"         = "a40d37afce7aaed2b4f449ded9bcbbd0e171c436d21eec5acf38f50143edab08"
+      "airflow_dag_processor/airflow_dag_processor" = "71e40a984a0cbbb0683f3ef1a3f61ee6f925d2484afe515c194bb55543eb86c2"
+      "airflow_scheduler/airflow_scheduler"         = "2459471267357062d6311a6b441e1e2a39cd6ad7a1ed106d10e366ae9cacab1e"
+      "airflow_triggerer/airflow_triggerer"         = "6cf48ab3fbfa71e6b577437e96d66386485e5ed974438b498720bd3931768dc5"
       "host_prepare/host_prepare"                   = "2429e837019e419107a3b87c3df556c09d82643c94c98c4ce0640ee04f285c2f"
       "polaris/polaris"                             = "313dcd43710a25f90d64389be4ac93ca6a2fdda5d4335ff4db92cf6adaa865c8"
       "polaris_bootstrap/polaris_bootstrap"         = "04b507146928d2ff715597bac458162038e76f8b825dba11e122433255346425"
@@ -2658,6 +2658,8 @@ run "launch_mounts_are_always_present" {
           "/opt/hai/scripts/lakehouse/pins.py",
           "/opt/hai/scripts/lakehouse/version_listing.py",
           "/opt/hai/scripts/process.py",
+          "/opt/hai/scripts/data_key.py",
+          "/opt/hai/scripts/s3_listing.py",
           "/opt/hai/job_scratch",
         ] : strcontains(aws_ecs_task_definition.service[key].container_definitions, path)
       ])

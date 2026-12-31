@@ -19,7 +19,7 @@ from pathlib import Path
 from scripts.orchestration.ecs_adapter_cases import require
 from scripts.process import run_command
 from scripts.quality.container_imports import Container, Entry, ImportGraph, locations, modules_at
-from scripts.quality.container_mounts import Declarations, inventory
+from scripts.quality.container_mounts import Bind, Declarations, inventory
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECK_COMPOSE = "services/orchestration/docker-compose.orchestration.yaml"
@@ -53,6 +53,10 @@ MOUNT = re.compile(r'containerPath\s*=\s*"/opt/hai/orchestration/([A-Za-z0-9_]+\
 GENERATED_MOUNT = re.compile(r'^\s+code_[a-z0-9_]+\s*=\s*"orchestration/([A-Za-z0-9_]+\.py)"', re.MULTILINE)
 # The same list also mounts the config and contract files that the modules read when a DAG imports (the host table names the training slots).
 MOUNTED_DATA = re.compile(r'^\s+code_[a-z0-9_]+\s*=\s*"((?:config|data_contracts)/[A-Za-z0-9_./-]+\.json)"', re.MULTILINE)
+
+
+# Every file and folder of the checkout that the stack mounts in an Airflow container: the generated list and the volumes that a task definition names itself.
+LAUNCH_FILE = re.compile(r'^\s+code_[a-z0-9_]+\s*=\s*"([a-z_]+/[A-Za-z0-9_./-]+)"', re.MULTILINE)
 
 
 def mounted_modules() -> list[str]:
@@ -113,8 +117,26 @@ def the_real_image_run_imports_only_mounted_files() -> None:
     require(not found, "the in-image DAG run imports a file that the airflow-check service does not mount")
 
 
+def library_imports(leave_out: str = "") -> list[str]:
+    """The first-party imports of the launch library that no file mounted by the services stack holds, with ``leave_out`` taken off the mount list."""
+    text = (ROOT / "infra/services/airflow.tf").read_text()
+    files = sorted({*LAUNCH_FILE.findall(text), *(f"orchestration/{name}" for name in mounted_modules())} - {leave_out})
+    binds = tuple(Bind(name, f"/opt/hai/{name}") for name in files)
+    python = Declarations(ROOT, inventory(ROOT)).python
+    container = Container("infra/services/airflow.tf", binds, ("/opt/hai",), Entry("orchestration.airflow_steps"), "infra/services/airflow.tf")
+    return sorted({f"{item.path} {item.name}" for item in ImportGraph(ROOT, python, container, {"orchestration", "scripts"}, {}).check()})
+
+
+def the_launch_library_imports_only_mounted_files() -> None:
+    """A step imports the launch library when it runs, not when its DAG is read, so the import of the DAGs does not show a file that is not mounted."""
+    found = library_imports()
+    require(not found, f"the launch library imports a file that the services stack does not mount: {found}")
+    require("orchestration/ecs_launch.py scripts.data_key" in library_imports("scripts/data_key.py"), "a file taken off the mount list is not named")
+
+
 CASES: dict[str, Callable[[], None]] = {
     "every_dag_imports_against_the_mounted_modules": every_dag_imports_against_the_mounted_modules,
     "a_missing_module_is_found": a_missing_module_is_found,
     "the_real_image_run_imports_only_mounted_files": the_real_image_run_imports_only_mounted_files,
+    "the_launch_library_imports_only_mounted_files": the_launch_library_imports_only_mounted_files,
 }

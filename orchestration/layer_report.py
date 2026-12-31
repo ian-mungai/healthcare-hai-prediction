@@ -49,12 +49,12 @@ from orchestration.ecs_adapter import (
 )
 from orchestration.ecs_launch import S3LaunchStore, launch_record_prefix
 from orchestration.ecs_preflight import CODE_RUN
+from scripts import s3_listing
 from scripts.lakehouse import layer_acceptance as acceptance
 
 LAYERS = ("silver", "gold")
 DEFAULT_DIRECTORY = Path("/opt/airflow/logs/layer_reports")
 LISTING_PREFIX = "lakehouse/"
-VERSION_MARKERS = (("KeyMarker", "NextKeyMarker"), ("VersionIdMarker", "NextVersionIdMarker"))  # each request argument and the member that names it
 LISTING_LIMIT = acceptance.LIMIT
 ARCHIVE_LIMIT = acceptance.ARCHIVE_LIMIT
 DEADLINE_SECONDS = 720.0  # the evidence task stops at 15 minutes
@@ -147,14 +147,15 @@ def list_versions(s3: Any, bucket: str, limit: int, deadline: float) -> tuple[li
     """Every version and delete marker under ``lakehouse/``, in the order S3 pages them. The size is bounded and the walk has a deadline."""
     versions: list[dict[str, Any]] = []
     deleted: list[dict[str, Any]] = []
-    markers: dict[str, str] = {}
+    markers: dict[str, str] | None = {}
+    seen: list[dict[str, str]] = []
     size = 0
     what = "the lakehouse version listing"
-    while True:
+    while markers is not None:
         reply = asked(what, s3.list_object_versions, Bucket=bucket, Prefix=LISTING_PREFIX, **markers)
         with answered(what):
-            truncated = member(reply, "IsTruncated", bool)
-            # S3 leaves out a list that would be empty, and names the next markers on a truncated page only.
+            member(reply, "IsTruncated", bool)
+            # S3 leaves out a list that would be empty.
             for item in members(reply, "Versions", dict) if "Versions" in reply else []:
                 key, version, etag = (member(item, name, str) for name in ("Key", "VersionId", "ETag"))
                 versions.append({"key": key, "version": version, "etag": etag, "bytes": member(item, "Size", int)})
@@ -163,15 +164,12 @@ def list_versions(s3: Any, bucket: str, limit: int, deadline: float) -> tuple[li
                 key, version = (member(item, name, str) for name in ("Key", "VersionId"))
                 deleted.append({"key": key, "version": version})
                 size += 48 + len(key) + len(version)
-            markers = {argument: optional_member(reply, name, str) or "" for argument, name in VERSION_MARKERS}
         if size > limit:
             raise ReportError("the lakehouse version listing is larger than the report limit")
         if time.monotonic() > deadline:
             raise ReportError("the lakehouse version listing did not finish before its deadline")
-        if any(markers.values()) != truncated or all(markers.values()) != truncated:
-            raise ReportError(f"{what} does not say whether a page is the last one")
-        if not truncated:
-            return versions, deleted
+        markers = s3_listing.following(reply, s3_listing.VERSIONS, lambda reason: ReportError(f"{what}: {reason}"), seen)
+    return versions, deleted
 
 
 def listing_document(layer: str, run: str, listed: tuple[list[dict[str, Any]], list[dict[str, Any]]]) -> dict[str, Any]:

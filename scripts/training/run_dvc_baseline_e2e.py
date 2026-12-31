@@ -5,8 +5,8 @@ pinned DVC in a throwaway Git checkout in a temporary folder (the tracked ``.dvc
 ``data/`` and the matrix under ``data/``, as in the repository), a local folder as the DVC remote and a local stand-in for the MLflow run store that keeps the
 MLflow file store layout (``<run>/artifacts/<path>`` and ``<run>/tags/<key>``) and the call shapes the helper uses. The matrix is a real Parquet file written
 by DuckDB. Planted defects must fail visibly: a missing matrix, empty snapshot IDs, a wrong hash tag, a missing metafile, a missing baseline, an unwritable
-remote, a deadline, a replaced remote object, a site cache folder that cannot be written, a project with no remote (the loader takes it from DVC_REMOTE_URL or
-refuses by name) and a rerun that must change nothing.
+remote, a store that denies the write or does not answer, a deadline, a replaced remote object, a site cache folder that cannot be written, a project with no
+remote (the loader takes it from DVC_REMOTE_URL or refuses by name) and a rerun that must change nothing.
 Results go to ``data/e2e/dvc_baseline/<UTC>/report.json``.
 """
 
@@ -18,8 +18,11 @@ import os
 import shutil
 import sys
 import tempfile
-from collections.abc import Callable, Mapping
+import threading
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from datetime import UTC, datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -35,6 +38,11 @@ ROOT = Path(__file__).resolve().parents[2]
 DVC = str(ROOT / ".tools/dvc/bin/dvc")
 SNAPSHOTS = {"gold.hai_features": "4021883701233", "silver.claims": "88120045511"}
 Problems = list[str]
+BUCKET, ACCOUNT = "bucket-for-tests", "111122223333"
+DENIED_MESSAGE = (
+    f"User: arn:aws:sts::{ACCOUNT}:assumed-role/trainer/run is not authorized to perform: kms:GenerateDataKey "
+    f"on resource: arn:aws:kms:us-west-2:{ACCOUNT}:key/synthetic because no policy allows it"
+)
 
 
 class LocalRunStore:
@@ -206,6 +214,59 @@ def push_failure(top: Path) -> Problems:
     return problems
 
 
+@contextmanager
+def denying_store() -> Iterator[str]:
+    """The address of a stand-in for S3 that holds no object and denies every write. Its message names the caller and the key by ARN, as S3 does."""
+
+    class Denied(BaseHTTPRequestHandler):
+        def answer(self) -> None:
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            body = f"<Error><Code>AccessDenied</Code><Message>{DENIED_MESSAGE}</Message></Error>".encode()
+            self.send_response(404 if self.command == "HEAD" else 403)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+
+        def log_message(self, *_: Any) -> None:
+            return
+
+    for command in ("GET", "HEAD", "PUT", "POST"):
+        setattr(Denied, f"do_{command}", Denied.answer)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Denied)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=10)
+
+
+def failed_store_names_no_bucket_and_no_account(top: Path) -> Problems:
+    """DVC prints the address of an object and the text of the store when a call fails. The error keeps the cause without the bucket or an ARN."""
+    work = Workspace(top)
+    (top / "aws").write_text("")
+    environment = {"AWS_CONFIG_FILE": str(top / "aws"), "AWS_SHARED_CREDENTIALS_FILE": str(top / "aws"), "AWS_ACCESS_KEY_ID": "synthetic"}
+    environment |= {"AWS_SECRET_ACCESS_KEY": "synthetic", "AWS_DEFAULT_REGION": "us-west-2", "AWS_MAX_ATTEMPTS": "1", "AWS_EC2_METADATA_DISABLED": "true"}
+    problems: Problems = []
+    with mock.patch.dict(os.environ, environment), denying_store() as denying:
+        dvc_baseline.run_dvc(["remote", "add", "--local", "--force", "--default", "store", f"s3://{BUCKET}/dvc/"], work.project, 120)
+        for name, address, cause in (("denied", denying, "not authorized"), ("nothing listens", "http://127.0.0.1:9", "Could not connect")):
+            dvc_baseline.run_dvc(["remote", "modify", "--local", "store", "endpointurl", address], work.project, 120)
+            try:
+                work.record()
+            except BaselineError as error:
+                text = str(error)
+            else:
+                problems.append(f"{name}: no BaselineError")
+                continue
+            problems += [f"{name}: the error does not say {need!r}: {text[-300:]}" for need in ("dvc push failed", cause) if need not in text]
+            problems += [f"{name}: the error names the {label}" for label, value in (("bucket", BUCKET), ("account", ACCOUNT)) if value in text]
+    return problems
+
+
 def deadline(top: Path) -> Problems:
     work = Workspace(top)
     problems = expect_error(lambda: work.record(deadlines=Deadlines(add=0.05)), "deadline")
@@ -326,6 +387,7 @@ def main() -> int:
         missing_matrix,
         empty_snapshots,
         push_failure,
+        failed_store_names_no_bucket_and_no_account,
         deadline,
         replaced_remote_object,
         unwritable_site_cache,
