@@ -1,4 +1,4 @@
-# Streamlit page image: the thin client of the model API. Build from the repository root, for Apple silicon:
+# Streamlit page image: the thin client of the model API and of Prometheus. Build from the repository root, for Apple silicon:
 #   docker build --platform linux/arm64 -f services/streamlit/Dockerfile .
 # services/streamlit/requirements.txt is generated from the lock before each build: .venv/bin/python -m scripts.quality.lock_env images (the streamlit group of uv.lock; Git ignores the file).
 # The base image is pinned by digest and the wheels by hash; nothing is fetched at run time. The image holds only the files the page imports: no model, no feature
@@ -13,7 +13,8 @@ RUN python -m venv /opt/venv \
 RUN install -d -o 10020 -g 10020 /opt/streamlit_home
 WORKDIR /app
 
-COPY --chmod=0444 scripts/streamlit_app/__init__.py scripts/streamlit_app/app.py scripts/streamlit_app/client.py scripts/streamlit_app/view.py /app/scripts/streamlit_app/
+COPY --chmod=0444 scripts/streamlit_app/__init__.py scripts/streamlit_app/app.py scripts/streamlit_app/client.py scripts/streamlit_app/ops.py scripts/streamlit_app/view.py /app/scripts/streamlit_app/
+COPY --chmod=0444 scripts/metrics_push.py /app/scripts/
 COPY --chmod=0444 services/streamlit/config.toml /app/.streamlit/config.toml
 
 # COPY --chmod=0444 also gives the folders it creates mode 0444 (seen with Docker 29), which a non-root user cannot enter: make every folder under /app readable and enterable.

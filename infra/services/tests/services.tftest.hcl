@@ -2147,6 +2147,16 @@ run "streamlit_without_the_model_api_is_refused" {
   expect_failures = [var.streamlit_enabled]
 }
 
+run "streamlit_operations_without_monitoring_are_refused" {
+  command = plan
+
+  variables {
+    streamlit_operations_enabled = true
+  }
+
+  expect_failures = [var.streamlit_operations_enabled]
+}
+
 run "streamlit_without_a_role_is_refused" {
   command = plan
 

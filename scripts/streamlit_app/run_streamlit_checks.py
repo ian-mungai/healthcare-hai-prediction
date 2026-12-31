@@ -1,8 +1,9 @@
 """Run the synthetic E2E cases of the Streamlit page and save a repeatable local report.
 
-The client cases always run. The page cases run when Streamlit's own test harness is installed. Without it the page is unchecked: the report's verdict is
-``incomplete`` instead of ``pass`` and the runner says so on both output streams. It still exits zero so that a host without Streamlit can run the client
-cases, and ``--require-app`` turns the missing harness into a failure, which is how the heavy run in the page image must call it.
+The client cases and the cases of the operational state always run. The page cases run when Streamlit's own test harness is installed. Without it the page is
+unchecked: the report's verdict is ``incomplete`` instead of ``pass`` and the runner says so on both output streams. It still exits zero so that a host without
+Streamlit can run the other cases, and ``--require-app`` turns the missing harness into a failure, which is how the heavy run in the page image must call it.
+The case that compares the page's names with the modules that own them runs only without the harness, because the page image does not hold what it imports.
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from scripts.features.feast_harness import run_cases
-from scripts.streamlit_app import client_cases
+from scripts.streamlit_app import client_cases, ops_cases
 
 
 def harness_available() -> bool:
@@ -42,13 +43,15 @@ def main() -> int:
         )
         + "\n"
     )
-    cases = dict(client_cases.CASES)
+    cases = client_cases.CASES | ops_cases.CASES
     app_state = "blocked: streamlit is not installed in this environment"
     if harness_available():
         from scripts.streamlit_app import app_cases
 
         cases |= app_cases.CASES
         app_state = "ran"
+    else:
+        cases |= ops_cases.REPOSITORY_CASES
     report = run_cases(cases, args.case)
     page_run = app_state == "ran"
     report |= {

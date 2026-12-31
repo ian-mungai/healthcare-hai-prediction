@@ -1,7 +1,8 @@
 """A stand-in for the model API that speaks real HTTP on the loopback address, for the cases of the Streamlit page.
 
 It checks the key header the way the real API does (a wrong or missing key answers 401 first) and then plays a scripted behavior, or answers a fixed
-prediction. It records every request it saw. It is a stand-in: it proves how the page reacts to each answer the API documents, not how the real API behaves.
+prediction. It records every request it saw. With ``key=None`` it checks no key: it then stands in for Prometheus, whose answers the cases script. It is a
+stand-in: it proves how the page reacts to each documented answer, not how the real API or a real Prometheus behaves.
 """
 
 from __future__ import annotations
@@ -22,13 +23,15 @@ SENT = "<sent>"
 
 @dataclass
 class Behavior:
-    """One scripted answer. ``delay`` waits before the answer, ``drip`` sends the answer one byte at a time with that pause between bytes."""
+    """One scripted answer. ``delay`` waits before the answer, ``drip`` sends the answer one byte at a time with that pause between bytes, after
+    the whole head when ``head_first`` is set."""
 
     status: int = 200
     headers: dict[str, str] = field(default_factory=dict)
     body: bytes | dict[str, Any] | None = None
     delay: float = 0.0
     drip: float = 0.0
+    head_first: bool = False
     hang: bool = False
 
 
@@ -58,7 +61,7 @@ def good_answer(payload: dict[str, Any], request_id: str) -> dict[str, Any]:
 class StandInApi:
     """Start with ``with StandInApi() as api``; queue behaviors with ``api.script(...)``; read ``api.seen`` afterwards."""
 
-    def __init__(self, key: str = KEY) -> None:
+    def __init__(self, key: str | None = KEY) -> None:
         self.key = key
         self.seen: list[Seen] = []
         self._script: deque[Behavior] = deque()
@@ -111,7 +114,7 @@ class StandInApi:
         with self._lock:
             self.seen.append(Seen(handler.command, handler.path, headers, raw))
             behavior = self._script.popleft() if self._script else None
-        if headers.get("x-api-key") != self.key:
+        if self.key is not None and headers.get("x-api-key") != self.key:
             self.send(handler, Behavior(status=401, body={"error": "unauthorized"}))
             return
         if behavior is None:
@@ -129,15 +132,15 @@ class StandInApi:
         if behavior.delay:
             time.sleep(behavior.delay)
         body = behavior.body
-        if isinstance(body, dict) and body.get("request_id") == SENT:
-            body = body | {"request_id": sent_id}
-        raw = body if isinstance(body, bytes) else json.dumps(body if body is not None else {}).encode()
+        raw = (body if isinstance(body, bytes) else json.dumps(body if body is not None else {}).encode()).replace(SENT.encode(), sent_id.encode())
         head = f"HTTP/1.1 {behavior.status} Stand-in\r\nContent-Type: application/json\r\nContent-Length: {len(raw)}\r\nConnection: close\r\n"
         head += "".join(f"{name}: {value}\r\n" for name, value in behavior.headers.items()) + "\r\n"
         data = head.encode() + raw
         try:
             if behavior.drip:
-                for index in range(len(data)):
+                sent = len(head) if behavior.head_first else 0
+                handler.wfile.write(data[:sent])
+                for index in range(sent, len(data)):
                     if self._release.is_set():
                         break
                     handler.wfile.write(data[index : index + 1])

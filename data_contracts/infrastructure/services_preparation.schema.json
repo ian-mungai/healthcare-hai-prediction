@@ -89,6 +89,9 @@
         "streamlit_enabled": {
           "type": "boolean"
         },
+        "streamlit_operations_enabled": {
+          "type": "boolean"
+        },
         "evidently_ui_enabled": {
           "type": "boolean"
         },

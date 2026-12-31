@@ -7,7 +7,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from scripts.streamlit_app.client import CCN_PATTERN, YEAR_MAX, YEAR_MIN, Failure, Prediction
+from scripts.streamlit_app.client import CCN_PATTERN, MAX_WAIT_SECONDS, YEAR_MAX, YEAR_MIN, Failure, Prediction
+from scripts.streamlit_app.ops import Reading, Row, utc
 
 TITLE = "HAI prediction demonstration"
 
@@ -23,6 +24,8 @@ INTRO = (
     "The page does not show how well the model performs. It shows only what the API returns for the hospital-window you enter."
 )
 
+TABS = ("Prediction", "Operations")
+
 CCN_HELP = "Enter the six character CMS Certification Number (CCN) of the hospital, letters and digits only."
 
 
@@ -34,11 +37,14 @@ class Notice:
 
 
 def seconds(value: float) -> str:
-    return f"{value:g} second" + ("" if value == 1 else "s")
+    return f"{str(value).removesuffix('.0')} second" + ("" if value == 1 else "s")
 
 
 def retry_hint(wait: float | None) -> str:
-    return f"Try again in {seconds(wait)}." if wait is not None else "Try again later."
+    """The wait that the API asked for. The client cuts it to the longest wait, so that one is a lower limit."""
+    if wait is None:
+        return "Try again later."
+    return f"Try again in {'at least ' if wait >= MAX_WAIT_SECONDS else ''}{seconds(wait)}."
 
 
 def notice(failure: Failure) -> Notice:
@@ -70,12 +76,13 @@ def notice(failure: Failure) -> Notice:
         "timeout": (
             "error",
             "The API did not answer in time",
-            f"The API did not answer within {seconds(failure.deadline_seconds)}. Nothing was predicted. Try again later.",
+            f"The API did not answer within {seconds(failure.deadline_seconds)}. The page shows no prediction. Try again later.",
         ),
         "unreachable": (
             "error",
-            "The API could not be reached",
-            "The page could not open a connection to the model API, or the connection broke. Check that the API service is running. Nothing was predicted.",
+            "No usable connection to the API",
+            "The page could not open a connection to the model API, or the connection gave no usable answer. Check that the API service is running. "
+            "The page shows no prediction.",
         ),
         "not_found": (
             "warning",
@@ -93,12 +100,18 @@ def notice(failure: Failure) -> Notice:
             "The API answered, but not in the documented form, so the page shows nothing from it.",
         ),
     }
-    level, title, text = kinds.get(failure.kind, ("error", "Unexpected answer from the API", f"The API answered with status {status}. Nothing was predicted."))
+    level, title, text = kinds.get(
+        failure.kind, ("error", "Unexpected answer from the API", f"The API answered with status {status}. The page shows no prediction.")
+    )
     return Notice(level, title, text + reference)
 
 
 def value_text(prediction: Prediction) -> str:
-    return f"{prediction.value:.3f}"
+    """The ratio to three decimals, with words that say so. A ratio that is not zero but would read as zero is given by its bounds."""
+    rounded = f"{prediction.value:z.3f}"
+    if prediction.value and rounded == "0.000":
+        return "above 0, under 0.001" if prediction.value > 0 else "under 0, above -0.001"
+    return f"{rounded} (rounded to three decimals)"
 
 
 def prediction_lines(prediction: Prediction) -> list[str]:
@@ -110,7 +123,7 @@ def prediction_lines(prediction: Prediction) -> list[str]:
         answered,
         f"HAI type: {prediction.hai_type}, hospital (CCN): {prediction.ccn}, window year: {prediction.window_year}",
         f"Features as of: {prediction.features_as_of}",
-        f"Feature schema hash: {prediction.feature_schema_sha256[:12]}",
+        f"Feature schema hash (first 12 characters): {prediction.feature_schema_sha256[:12]}",
         f"Request id: {prediction.request_id}",
     ]
 
@@ -122,3 +135,15 @@ def input_problem(ccn: str, window_year: int) -> str | None:
     if not YEAR_MIN <= window_year <= YEAR_MAX:
         return f"The window year must be from {YEAR_MIN} to {YEAR_MAX}."
     return None
+
+
+def reading_line(reading: Reading) -> str:
+    """The line above the operational state: when it was read and how to read it."""
+    return (
+        f"Read at {utc(reading.at)}. The source is Prometheus. A value that is missing, old or unreadable is unknown. "
+        "Shares, sizes, seconds and times are cut, not rounded up. This list gives no overall verdict."
+    )
+
+
+def table(rows: tuple[Row, ...]) -> list[dict[str, str]]:
+    return [{"Name": row.name, "State": row.state, "Detail": row.detail} for row in rows]

@@ -123,3 +123,57 @@ run "the_defaults_are_the_live_settings" {
     error_message = "A host job gets 21616 MiB beside the services of the defaults, which reserve 8576 MiB."
   }
 }
+
+run "the_page_has_no_metrics_address_by_default" {
+  command = plan
+
+  assert {
+    condition = jsonencode({
+      for entry in jsondecode(aws_ecs_task_definition.service["streamlit"].container_definitions)[0].environment : entry.name => entry.value
+      }) == jsonencode({
+      HOME                                 = "/tmp"
+      MODEL_API_URL                        = "http://127.0.0.1:8000"
+      PYTHONDONTWRITEBYTECODE              = "1"
+      STREAMLIT_BROWSER_GATHER_USAGE_STATS = "false"
+      STREAMLIT_HAI_TYPES                  = "HAI_1"
+      STREAMLIT_SERVER_ADDRESS             = "127.0.0.1"
+      STREAMLIT_SERVER_FILE_WATCHER_TYPE   = "none"
+      STREAMLIT_SERVER_PORT                = "8501"
+      TMPDIR                               = "/tmp"
+    })
+    error_message = "With streamlit_operations_enabled off, the environment of the page is exactly the one it had before the switch existed."
+  }
+}
+
+run "the_operations_switch_adds_only_the_metrics_address" {
+  command = plan
+
+  variables {
+    streamlit_operations_enabled = true
+  }
+
+  assert {
+    condition = jsonencode({
+      for entry in jsondecode(aws_ecs_task_definition.service["streamlit"].container_definitions)[0].environment : entry.name => entry.value
+      }) == jsonencode(merge({
+        HOME                                 = "/tmp"
+        MODEL_API_URL                        = "http://127.0.0.1:8000"
+        PYTHONDONTWRITEBYTECODE              = "1"
+        STREAMLIT_BROWSER_GATHER_USAGE_STATS = "false"
+        STREAMLIT_HAI_TYPES                  = "HAI_1"
+        STREAMLIT_SERVER_ADDRESS             = "127.0.0.1"
+        STREAMLIT_SERVER_FILE_WATCHER_TYPE   = "none"
+        STREAMLIT_SERVER_PORT                = "8501"
+        TMPDIR                               = "/tmp"
+    }, { PROMETHEUS_URL = "http://127.0.0.1:9090" }))
+    error_message = "The switch adds the loopback address of Prometheus to the environment of the page and changes nothing else in it."
+  }
+
+  assert {
+    condition = alltrue([
+      for container in jsondecode(aws_ecs_task_definition.service["streamlit"].container_definitions) :
+      length(container.secrets) == 1 && container.secrets[0].name == "MODEL_API_KEY" && container.memory == 512 && container.memoryReservation == 256 && length(container.portMappings) == 1
+    ])
+    error_message = "The switch adds no secret, no memory and no port to the page."
+  }
+}

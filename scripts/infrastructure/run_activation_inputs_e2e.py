@@ -204,6 +204,7 @@ ROWS: list[Row] = [
         "services",
         "model_api_enabled",
         "streamlit_enabled",
+        "streamlit_operations_enabled",
         "mlflow_enabled",
         "monitoring_enabled",
         "openmetadata_persistent_enabled",

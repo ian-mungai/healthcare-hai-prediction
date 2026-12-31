@@ -15,12 +15,14 @@ import logging
 import math
 import re
 import socket
+import sys
 import threading
 import time
 import urllib.parse
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from decimal import Decimal
 from typing import Any, NoReturn
 
 LOG = logging.getLogger("streamlit_app.client")
@@ -42,6 +44,10 @@ AS_OF_PATTERN = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 SCHEMA_HASH_PATTERN = re.compile(r"[0-9a-f]{64}")
 CCN_PATTERN = re.compile(r"[A-Za-z0-9]{6}")
 YEAR_MIN, YEAR_MAX = 1990, 2100
+# Prometheus and the model API write a 64-bit float in the shortest text that gives it back, which always fits this form.
+NUMBER_PATTERN = re.compile(r"-?[0-9]{1,21}(\.[0-9]{1,22})?(e[+-][0-9]{1,3})?")
+WAIT_PATTERN = re.compile(r"[0-9]{1,9}")
+GREATEST = Decimal(sys.float_info.max)
 
 
 class ConfigError(ValueError):
@@ -82,7 +88,7 @@ class Prediction:
     hai_type: str
     ccn: str
     window_year: int
-    value: float
+    value: Decimal
     model_version: str
     served_by: str
     fallback: bool
@@ -135,14 +141,9 @@ def load_settings(env: Mapping[str, str]) -> Settings:
 
 
 def parse_wait(value: str | None) -> float | None:
-    """The seconds a Retry-After header asks for, or None when it is absent, negative, not finite or not a number of seconds."""
-    if value is None:
-        return None
-    try:
-        seconds = float(value.strip())
-    except ValueError:
-        return None
-    return min(seconds, MAX_WAIT_SECONDS) if math.isfinite(seconds) and seconds >= 0 else None
+    """The whole seconds a Retry-After header asks for, up to the longest wait, or None when it is absent or has another form."""
+    text = (value or "").strip()
+    return min(int(text), MAX_WAIT_SECONDS) if WAIT_PATTERN.fullmatch(text) else None
 
 
 STATUS_KINDS = {
@@ -160,6 +161,13 @@ def refuse_constant(name: str) -> NoReturn:
     raise ValueError("not a finite JSON number")
 
 
+def exact_number(text: str) -> Decimal:
+    """The number that ``text`` writes, with every digit. Another form is a ValueError, so a long text or a great exponent costs no time."""
+    if not NUMBER_PATTERN.fullmatch(text):
+        raise ValueError("not a number in the form of a 64-bit float")
+    return Decimal(text)
+
+
 def read_answer(raw: bytes, hai_type: str, ccn: str, window_year: int, request_id: str, key: str) -> Prediction | None:
     """The prediction in a 200 answer, or None when the answer is not what the API documents. Nothing in a refused answer reaches the page.
 
@@ -169,7 +177,7 @@ def read_answer(raw: bytes, hai_type: str, ccn: str, window_year: int, request_i
     if len(raw) > MAX_ANSWER_BYTES:
         return None
     try:
-        data: Any = json.loads(raw, parse_constant=refuse_constant)
+        data: Any = json.loads(raw, parse_float=exact_number, parse_constant=refuse_constant)
     except (ValueError, RecursionError):
         return None
     if not isinstance(data, dict):
@@ -183,15 +191,16 @@ def read_answer(raw: bytes, hai_type: str, ccn: str, window_year: int, request_i
         return None
     if any(key in shown for shown in (answered_id, answered_hai, answered_ccn, model_version, served_by, as_of, schema)):
         return None
-    if isinstance(value, bool) or not isinstance(value, int | float):
+    if isinstance(value, bool) or not isinstance(value, int | Decimal):
         return None
-    try:
-        number = float(value)
-    except OverflowError:
+    number = Decimal(value)
+    if number.copy_abs() > GREATEST or not isinstance(year, int) or year != window_year or answered_hai != hai_type or answered_ccn.upper() != ccn.upper():
         return None
-    if not math.isfinite(number) or isinstance(year, bool) or year != window_year or answered_hai != hai_type or answered_ccn.upper() != ccn.upper():
-        return None
-    if served_by not in ("stable", "canary") or answered_id != request_id or not REQUEST_ID_PATTERN.fullmatch(answered_id):
+    if (
+        (served_by, fallback) not in (("stable", False), ("stable", True), ("canary", False))
+        or answered_id != request_id
+        or not REQUEST_ID_PATTERN.fullmatch(answered_id)
+    ):
         return None
     if not MODEL_VERSION_PATTERN.fullmatch(model_version) or not SCHEMA_HASH_PATTERN.fullmatch(schema) or not AS_OF_PATTERN.fullmatch(as_of):
         return None
@@ -202,47 +211,62 @@ def read_answer(raw: bytes, hai_type: str, ccn: str, window_year: int, request_i
     return Prediction(answered_id, hai_type, ccn, window_year, number, model_version, served_by, fallback, as_of, schema)
 
 
-def exchange(connection: http.client.HTTPConnection, payload: bytes, headers: dict[str, str], abandoned: threading.Event, box: dict[str, Any]) -> None:
+def exchange(
+    connection: http.client.HTTPConnection,
+    payload: bytes,
+    headers: dict[str, str],
+    abandoned: threading.Event,
+    box: dict[str, Any],
+    method: str = "POST",
+    path: str = PREDICT_PATH,
+    limit: int = MAX_ANSWER_BYTES,
+) -> None:
     """The whole exchange, run in a worker thread so the caller can stop waiting at the deadline in any phase, name lookup included."""
     try:
         connection.connect()
+        box["sock"] = connection.sock
         if abandoned.is_set():
             connection.close()
             return
-        connection.request("POST", PREDICT_PATH, body=payload, headers=headers)
+        connection.request(method, path, body=payload, headers=headers)
         response = connection.getresponse()
         box["status"] = response.status
         box["wait"] = parse_wait(response.getheader("Retry-After"))
         if response.status == 200:
-            box["raw"] = response.read(MAX_ANSWER_BYTES + 1)
+            box["raw"] = response.read(limit + 1)
     except (OSError, http.client.HTTPException) as error:
         box["error_at"] = time.monotonic()
         box["error"] = error
 
 
-def predict(settings: Settings, hai_type: str, ccn: str, window_year: int) -> Prediction | Failure:
-    """Ask the API for one prediction. Every outcome returns: a prediction or a failure that names its cause.
+@dataclass(frozen=True)
+class Reply:
+    """What one bounded request gave. ``kind`` is empty when the exchange ended, else ``timeout`` or ``unreachable``. ``raw`` is the body of a 200 answer."""
 
-    One absolute deadline covers name lookup, connection, send, headers and body. At the deadline the caller returns a timeout, closes the socket if one exists
-    and tells the worker not to send if it has not yet connected.
+    kind: str
+    status: int | None
+    wait: float | None
+    raw: bytes
+
+
+def ask_within(connection: http.client.HTTPConnection, payload: bytes, headers: dict[str, str], seconds: float, **route: Any) -> Reply:
+    """Send one request and wait for its answer until one absolute deadline, which covers name lookup, connection, send, headers and body.
+
+    At the deadline the caller gets a timeout, the socket is closed if one exists and the worker is told not to send if it has not yet connected. A worker that
+    waits for a name lookup ends only with that lookup, but on the host the page asks 127.0.0.1 alone, so no name is looked up.
+    ``route`` holds the method, the path and the size limit of ``exchange`` when they differ from those of a prediction.
     """
-    request_id = uuid.uuid4().hex
-    parts = urllib.parse.urlsplit(settings.api_url)
-    connection_class = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
-    connection = connection_class(parts.hostname or "", parts.port, timeout=settings.deadline_seconds)
-    payload = json.dumps({"hai_type": hai_type, "ccn": ccn, "window_year": window_year}).encode()
-    headers = {"Content-Type": "application/json", KEY_HEADER: settings.api_key.reveal(), REQUEST_HEADER: request_id}
     abandoned = threading.Event()
     box: dict[str, Any] = {}
-    started = time.monotonic()
-    worker = threading.Thread(target=exchange, args=(connection, payload, headers, abandoned, box), daemon=True)
+    cutoff = time.monotonic() + seconds
+    worker = threading.Thread(target=exchange, args=(connection, payload, headers, abandoned, box), kwargs=route, daemon=True)
     worker.start()
-    cutoff = started + settings.deadline_seconds
-    worker.join(settings.deadline_seconds)
+    worker.join(seconds)
     kind = ""
     if worker.is_alive():
         abandoned.set()
-        sock = connection.sock
+        # http.client gives up its socket when the answer says that the connection closes, while the worker still reads the body from it.
+        sock = box.get("sock") or connection.sock
         if sock is not None:
             with contextlib.suppress(OSError):
                 sock.shutdown(socket.SHUT_RDWR)
@@ -253,16 +277,29 @@ def predict(settings: Settings, hai_type: str, ccn: str, window_year: int) -> Pr
     # After a timeout, only an error the worker recorded before the deadline counts. A later one comes from the shutdown above.
     if error is not None and kind == "timeout" and not (isinstance(error_at, float) and error_at <= cutoff):
         error = None
-    status: int | None = box.get("status")
     if error is not None:
         kind = "timeout" if isinstance(error, TimeoutError) else "unreachable"
+    return Reply(kind, box.get("status"), box.get("wait"), box.get("raw", b""))
+
+
+def predict(settings: Settings, hai_type: str, ccn: str, window_year: int) -> Prediction | Failure:
+    """Ask the API for one prediction, under the one deadline of ``ask_within``. Every outcome returns: a prediction or a failure that names its cause."""
+    request_id = uuid.uuid4().hex
+    parts = urllib.parse.urlsplit(settings.api_url)
+    connection_class = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
+    connection = connection_class(parts.hostname or "", parts.port, timeout=settings.deadline_seconds)
+    payload = json.dumps({"hai_type": hai_type, "ccn": ccn, "window_year": window_year}).encode()
+    headers = {"Content-Type": "application/json", KEY_HEADER: settings.api_key.reveal(), REQUEST_HEADER: request_id}
+    started = time.monotonic()
+    reply = ask_within(connection, payload, headers, settings.deadline_seconds)
+    kind, status = reply.kind, reply.status
     outcome: Prediction | Failure
     if not kind and status == 200:
-        answer = read_answer(box.get("raw", b""), hai_type, ccn, window_year, request_id, settings.api_key.reveal())
+        answer = read_answer(reply.raw, hai_type, ccn, window_year, request_id, settings.api_key.reveal())
         outcome = answer if answer is not None else Failure("bad_answer", status, None, request_id, settings.deadline_seconds)
     else:
         kind = kind or STATUS_KINDS.get(status or 0, "unexpected_status")
-        wait = box.get("wait") if kind in ("rate_limited", "unavailable") else None
+        wait = reply.wait if kind in ("rate_limited", "unavailable") else None
         outcome = Failure(kind, None if kind in ("timeout", "unreachable") else status, wait, request_id, settings.deadline_seconds)
     LOG.info(
         "model API call finished: outcome=%s status=%s request_id=%s ms=%d",

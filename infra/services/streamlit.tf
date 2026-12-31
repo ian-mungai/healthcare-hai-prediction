@@ -30,6 +30,18 @@ variable "streamlit_task_role_arn" {
   }
 }
 
+variable "streamlit_operations_enabled" {
+  description = "Give the Streamlit page the loopback address of Prometheus, so its second tab lists the state of the services and jobs. Prometheus asks for no sign-in there, so the page gets no new secret, port or permission. Off until the panel is proven on the host: without the address every value on the tab reads unknown."
+  type        = bool
+  default     = false
+  nullable    = false
+
+  validation {
+    condition     = !var.streamlit_operations_enabled || var.monitoring_enabled
+    error_message = "The operational state comes from Prometheus. Set monitoring_enabled to true, or streamlit_operations_enabled to false."
+  }
+}
+
 variable "streamlit_hai_types" {
   description = "Comma separated HAI types the page offers, each once. When the page is on, each must be one the model API serves."
   type        = string
@@ -67,7 +79,7 @@ locals {
 
   streamlit_secret_names = var.streamlit_enabled ? { streamlit_api_key = var.streamlit_api_key_name } : {}
 
-  streamlit_environment = {
+  streamlit_environment = merge({
     HOME                                 = "/tmp"
     MODEL_API_URL                        = "http://127.0.0.1:${local.model_api_port}"
     PYTHONDONTWRITEBYTECODE              = "1"
@@ -77,7 +89,7 @@ locals {
     STREAMLIT_SERVER_PORT                = tostring(local.streamlit_port)
     STREAMLIT_SERVER_FILE_WATCHER_TYPE   = "none"
     TMPDIR                               = "/tmp"
-  }
+  }, var.streamlit_operations_enabled ? { PROMETHEUS_URL = "http://127.0.0.1:9090" } : {})
 
   # The memory limits are assumptions, not measurements: an idle Streamlit server with its data libraries is expected well under the reservation. Measure the
   # resident memory with a page open, then adjust.

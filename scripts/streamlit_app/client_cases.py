@@ -15,7 +15,9 @@ import re
 import socket
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from decimal import Decimal
 from typing import Any
 from unittest import mock
 
@@ -124,12 +126,26 @@ def case_statuses(c: Checker) -> None:
     c.check("the 401 notice is an error that points at the app's key", refusal is not None and refusal.level == "error" and "key" in refusal.text.lower())
 
 
+# A wait over the longest one is cut to it, so the page gives that as a lower limit.
+HINTS = {
+    "0": "Try again in 0 seconds.",
+    "1": "Try again in 1 second.",
+    "7": "Try again in 7 seconds.",
+    "3599": "Try again in 3599 seconds.",
+    "3600": "Try again in at least 3600 seconds.",
+    "99999": "Try again in at least 3600 seconds.",
+}
+
+
 def case_retry_after(c: Checker) -> None:
     table = [
         ("7", 7.0),
         ("0", 0.0),
-        ("2.5", 2.5),
+        ("1", 1.0),
+        ("3599", 3599.0),
+        ("3600", 3600.0),
         ("99999", client.MAX_WAIT_SECONDS),
+        *((text, None) for text in ("2.5", "0.9999999999999999999", "1e-999", "1e1", "1_0", "+7", "9" * 10, "9" * 5000)),
         ("-5", None),
         ("nan", None),
         ("inf", None),
@@ -141,15 +157,37 @@ def case_retry_after(c: Checker) -> None:
         with StandInApi() as api:
             api.script(Behavior(status=429, headers={"Retry-After": value}, body={"error": "rate"}))
             out = ask(api)
-        c.check(f"Retry-After {value!r} gives {wait}", isinstance(out, client.Failure) and out.retry_after == wait)
+        c.check(f"Retry-After {value[:30]!r} gives {wait}", isinstance(out, client.Failure) and out.retry_after == wait)
+        hint = HINTS.get(value, "Try again later.")
+        c.check(
+            f"Retry-After {value[:30]!r}: the notice says {hint}",
+            isinstance(out, client.Failure) and f"request rate. {hint} Request id" in view.notice(out).text,
+        )
+
+
+@contextmanager
+def watched_worker() -> Iterator[threading.Event]:
+    """An event that is set when the real worker of the next call has ended."""
+    ended = threading.Event()
+    real = client.exchange
+
+    def watched(*arguments: Any, **route: Any) -> None:
+        try:
+            real(*arguments, **route)
+        finally:
+            ended.set()
+
+    with mock.patch.object(client, "exchange", watched):
+        yield ended
 
 
 def timed(c: Checker, name: str, behavior: Behavior, deadline: str, limit: float) -> None:
-    with StandInApi() as api:
+    with StandInApi() as api, watched_worker() as ended:
         api.script(behavior)
         started = time.monotonic()
         out = ask(api, MODEL_API_DEADLINE_SECONDS=deadline)
         elapsed = time.monotonic() - started
+        c.check(f"{name}: the worker has ended while the server still holds the connection", ended.wait(1.0))
     c.check(f"{name}: a timeout failure", isinstance(out, client.Failure) and out.kind == "timeout")
     c.check(f"{name}: back inside {limit} seconds (took {elapsed:.2f})", elapsed < limit)
     if isinstance(out, client.Failure):
@@ -160,6 +198,7 @@ def case_deadlines(c: Checker) -> None:
     timed(c, "a late answer", Behavior(delay=4.0, body=answer()), "0.6", 2.5)
     timed(c, "an API that never answers", Behavior(hang=True), "0.6", 2.5)
     timed(c, "an answer dripped one byte at a time", Behavior(drip=0.1, body=answer()), "0.8", 2.5)
+    timed(c, "a body dripped after its whole head", Behavior(drip=0.05, head_first=True, body=answer()), "0.8", 2.5)
     port = stand_in_api.closed_port()
     started = time.monotonic()
     out = client.predict(client.load_settings({"MODEL_API_URL": f"http://127.0.0.1:{port}", "MODEL_API_KEY": KEY}), "HAI_1", CCN, YEAR)
@@ -220,6 +259,50 @@ def case_early_error_kept(c: Checker) -> None:
     c.check("an error recorded before the deadline stays unreachable", isinstance(out, client.Failure) and out.kind == "unreachable")
 
 
+def with_prediction(text: str) -> bytes:
+    """A good answer whose prediction is the number ``text``, as it is written."""
+    return json.dumps(answer(prediction="@")).replace('"@"', text).encode()
+
+
+UNUSABLE_NUMBERS = ("1e999", "1e+309", "-1.8e+308", "Infinity", "1e-9999999999", "1e+999999999", "0." + "0" * 5000 + "1", "1" + "0" * 400)
+ROUNDED = " (rounded to three decimals)"
+ABOVE, BELOW = "above 0, under 0.001", "under 0, above -0.001"
+# The number of an answer and the text that the page shows: the number to three decimals with words that say so, or its bounds when it would read as zero.
+SHOWN_NUMBERS = (
+    ("1.25", "1.250" + ROUNDED),
+    ("-0.25", "-0.250" + ROUNDED),
+    ("0", "0.000" + ROUNDED),
+    ("0.0", "0.000" + ROUNDED),
+    ("-0.0", "0.000" + ROUNDED),
+    ("0.0004", ABOVE),
+    ("0.0005", ABOVE),
+    ("0.00050001", "0.001" + ROUNDED),
+    ("-0.0004", BELOW),
+    ("-0.0005", BELOW),
+    ("-0.00050001", "-0.001" + ROUNDED),
+    ("0.9995", "1.000" + ROUNDED),
+    ("0.123456789", "0.123" + ROUNDED),
+    ("1e-05", ABOVE),
+    ("-1e-05", BELOW),
+    ("5e-324", ABOVE),
+    ("0.00012345678901234567", ABOVE),
+    ("-1.7976931348623157e+308", "-17976931348623157" + "0" * 292 + ".000" + ROUNDED),
+    ("9007199254740993", "9007199254740993.000" + ROUNDED),
+    ("1e+23", "1" + "0" * 23 + ".000" + ROUNDED),
+    ("1.7976931348623157e+308", "17976931348623157" + "0" * 292 + ".000" + ROUNDED),
+)
+
+
+def case_numbers(c: Checker) -> None:
+    for text, shown in SHOWN_NUMBERS:
+        with StandInApi() as api:
+            api.script(Behavior(body=with_prediction(text)))
+            out = ask(api)
+        c.check(f"the prediction {text} reads {shown[:60]}", isinstance(out, client.Prediction) and view.value_text(out) == shown)
+        line = f"Predicted standardized infection ratio: {shown}"
+        c.check(f"the prediction {text}: its line has the same words", isinstance(out, client.Prediction) and view.prediction_lines(out)[0] == line)
+
+
 def case_bad_answers(c: Checker) -> None:
     big = json.dumps(answer(extra="x" * 200_000)).encode()
     table: list[tuple[str, bytes | dict[str, Any]]] = [
@@ -227,12 +310,14 @@ def case_bad_answers(c: Checker) -> None:
         ("a JSON list", b"[1, 2]"),
         ("a missing field", {key: value for key, value in answer().items() if key != "model_version"}),
         ("NaN", json.dumps(answer(prediction=float("nan"))).encode()),
-        ("infinity", b'{"prediction": 1e999}'),
+        *((f"the prediction {text[:20]} of {len(text)} characters", with_prediction(text)) for text in UNUSABLE_NUMBERS),
         ("a text number", answer(prediction="1.2")),
         ("a boolean number", answer(prediction=True)),
         ("another hospital", answer(ccn="999999")),
         ("another HAI type", answer(hai_type="HAI_2")),
         ("another year", answer(window_year=YEAR - 1)),
+        ("a year that is no whole number", answer(window_year=float(YEAR))),
+        ("a canary answer that fell back from the canary", answer(served_by="canary", fallback=True)),
         ("a model version with a line break", answer(model_version="7\n# injected")),
         ("an empty model version", answer(model_version="")),
         ("an unknown served_by", answer(served_by="other")),
@@ -444,6 +529,19 @@ def case_words(c: Checker) -> None:
     texts += [view.INTRO.lower()]
     for word in FORBIDDEN_WORDS:
         c.check(f"no page text claims {word!r}", not any(re.search(rf"\b{word}\b", text) for text in texts))
+    for kind in ("timeout", "unreachable", "unexpected_status"):
+        text = view.notice(client.Failure(kind, 500, None, "r", 30.0)).text
+        c.check(f"{kind}: the notice claims nothing about what the API did", "The page shows no prediction." in text and "Nothing was predicted" not in text)
+    for deadline, words in ((30.0, "30 seconds"), (1.0, "1 second"), (0.6, "0.6 seconds"), (12.3456789, "12.3456789 seconds")):
+        text = view.notice(client.Failure("timeout", None, None, "r", deadline)).text
+        c.check(f"a deadline of {deadline} is shown whole", f"did not answer within {words}." in text)
+    broken = view.notice(client.Failure("unreachable", None, None, "r", 30.0))
+    c.check(
+        "the notice of a failed connection fits a refused and a broken one",
+        broken.title == "No usable connection to the API" and "gave no usable answer" in broken.text,
+    )
+    hashed = "Feature schema hash (first 12 characters): abababababab"
+    c.check("the page says that it shows a part of the schema hash", hashed in view.prediction_lines(sample_prediction()))
     c.check("every failure kind has its own notice", len({view.notice(failure).title for failure in failures}) == len(KINDS))
     c.check("the page says it does not show model performance", "does not show how well the model performs" in view.INTRO)
     table = [
@@ -480,7 +578,7 @@ def sample_prediction() -> client.Prediction:
         hai_type="HAI_1",
         ccn=CCN,
         window_year=YEAR,
-        value=1.25,
+        value=Decimal("1.25"),
         model_version="7",
         served_by="stable",
         fallback=False,
@@ -496,6 +594,7 @@ CASES: dict[str, tuple[Callable[[Checker], None], str]] = {
     "client_deadlines": (case_deadlines, "timeout network"),
     "client_timeout_not_masked": (case_timeout_not_masked, "timeout network"),
     "client_early_error_kept": (case_early_error_kept, "timeout network"),
+    "client_numbers": (case_numbers, "api boundary"),
     "client_bad_answers": (case_bad_answers, "api malformed"),
     "client_key_stays_private": (case_key_stays_private, "secret logging"),
     "client_key_echo": (case_key_echo, "secret malformed"),
