@@ -56,12 +56,14 @@ def valid_exposition(body: str) -> bool:
 
 class StandIn:
     """A loopback Pushgateway. ``put_status`` and ``delete_status`` refuse every request of that method; ``delay`` slows every answer; ``drop`` closes the
-    socket."""
+    socket. While ``open`` is cleared, a push of a running group waits after its arrival, and ``arrived`` tells the case that it is there."""
 
     def __init__(self, *, put_status: int = 200, delete_status: int = 202, delay: float = 0.0, drop: bool = False) -> None:
         self.groups: dict[Key, str] = {}
         self.requests: list[tuple[str, str]] = []
         self.put_status, self.delete_status, self.delay, self.drop = put_status, delete_status, delay, drop
+        self.open, self.arrived = threading.Event(), threading.Event()
+        self.open.set()
         stand_in = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -83,6 +85,9 @@ class StandIn:
                 length = int(self.headers.get("Content-Length", "0"))
                 body = self.rfile.read(length).decode("utf-8", "replace") if length else ""
                 stand_in.requests.append((method, self.path))
+                if method == "PUT" and "/outcome/running" in self.path and not stand_in.open.is_set():
+                    stand_in.arrived.set()
+                    stand_in.open.wait(timeout=8)
                 if stand_in.delay:
                     time.sleep(stand_in.delay)
                 if stand_in.drop:
@@ -602,7 +607,8 @@ def phase_table_matches_the_code_and_terraform(root: Path) -> dict[str, bool]:
         "train and promote phases are in the training entry module": (set(table["train"]) | set(table["promote"]))
         <= set(literal("scripts/training/aws_run.py", "PHASES")),
         "every phase is a short lowercase word": all(re.fullmatch(r"[a-z_]{1,24}", phase) for phases in table.values() for phase in phases),
-        "the outcome set is closed": metrics_push.OUTCOMES == ("running", "succeeded", "failed", "interrupted"),
+        "the outcome set is closed": metrics_push.OUTCOMES == ("running", "succeeded", "failed", "interrupted", "unknown"),
+        "a job never ends with an unknown outcome": metrics_push.FINAL_OUTCOMES == ("succeeded", "failed", "interrupted"),
     }
 
 

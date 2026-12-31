@@ -104,3 +104,7 @@ groups:
     expr: ((hai_drift_triggered == bool 1) and on (job, phase, model_set, job_type, outcome) (hai_job_finish_timestamp_seconds == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (hai_job_finish_timestamp_seconds))) > 0
     labels:
       severity: warning
+  - alert: SparkTasksFailed
+    expr: ((max by (job, phase, model_set, job_type, outcome) (hai_spark_tasks_failed) > bool 0) and on (job, phase, model_set, job_type, outcome) (hai_spark_poll_timestamp_seconds == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (hai_spark_poll_timestamp_seconds))) > 0
+    labels:
+      severity: warning

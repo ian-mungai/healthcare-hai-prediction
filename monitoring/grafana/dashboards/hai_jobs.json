@@ -407,7 +407,7 @@
       "id": 15,
       "type": "timeseries",
       "title": "Spark tasks completed and failed in the latest bronze load",
-      "description": "From the Spark status tracker of the bronze session, read by the session itself.",
+      "description": "From the Spark status tracker of the bronze session, read by the session itself. Blank when the last read of the latest load gave no answer, so its outcome is unknown.",
       "datasource": {
         "type": "prometheus",
         "uid": "hai_prometheus"
@@ -449,7 +449,7 @@
       "id": 16,
       "type": "timeseries",
       "title": "Spark jobs completed and failed in the latest bronze load",
-      "description": "Spark jobs of the session, by final status.",
+      "description": "Spark jobs of the session, by final status. Blank when the last read of the latest load gave no answer, so its outcome is unknown.",
       "datasource": {
         "type": "prometheus",
         "uid": "hai_prometheus"
@@ -509,7 +509,7 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "hai_spark_tasks_running{outcome=\"running\"}",
+          "expr": "hai_spark_tasks_running{outcome=\"running\"} and on (job, phase, model_set, job_type, outcome) (hai_spark_poll_timestamp_seconds == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (hai_spark_poll_timestamp_seconds))",
           "legendFormat": "tasks"
         },
         {
@@ -518,7 +518,7 @@
             "type": "prometheus",
             "uid": "hai_prometheus"
           },
-          "expr": "hai_spark_stages_active{outcome=\"running\"}",
+          "expr": "hai_spark_stages_active{outcome=\"running\"} and on (job, phase, model_set, job_type, outcome) (hai_spark_poll_timestamp_seconds == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (hai_spark_poll_timestamp_seconds))",
           "legendFormat": "stages"
         }
       ],

@@ -332,6 +332,7 @@ RULE_ALERT_TITLES = (
     "PromotionRolledBack",
     "DriftTriggered",
     "CounterEventsNotRecorded",
+    "SparkTasksFailed",
 )
 # The time lines of a failure counter. The task and DAG run rules share the test of each name, and the lineage rule has its own with the prefix lineage_.
 FAILURE_TIME_LINES = (
@@ -373,6 +374,8 @@ RULE_ALERT_SCENARIOS = (
     "one_server_error_of_the_model_api_in_a_hundred_requests",
     "old_server_errors_and_a_restart_of_the_model_api",
     "every_counter_of_an_answering_target_is_recorded",
+    "failed_spark_task_of_the_newest_load",
+    "unknown_spark_outcome_raises_no_failure",
 )
 POLARIS_TERRAFORM = "infra/services/polaris.tf"
 POLARIS_BUCKET = "http_server_requests_seconds_bucket"

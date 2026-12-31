@@ -3,7 +3,11 @@
 ``scripts.lakehouse.bronze`` runs as a child process of the bronze task phase, so the heartbeat of that phase cannot see its Spark session. This module
 starts one more thread inside the child, right after ``scripts.lakehouse.session.spark_session`` builds the session. Every ``HEARTBEAT_SECONDS`` it reads
 Spark's status tracker (public methods of ``SparkContext.statusTracker()``, which work with ``spark.ui.enabled`` off) and pushes the group ``{job=bronze,
-phase=spark, outcome=running}``; at exit it pushes the totals as ``succeeded`` (no Spark job failed) or ``failed`` and deletes the running group.
+phase=spark, outcome=running}``; when the session stops it pushes the totals as ``succeeded`` (no Spark job failed) or ``failed`` and deletes the running group.
+
+The final outcome comes from one last read, which this thread makes before the session stops, because Spark empties its status store then. A last read that
+fails or does not end in time gives the outcome ``unknown`` with the time only: the counts of an older read could hide a failure. The bronze job's own result
+is the group that the job pushes, never this one.
 
 The tracker gives the active stages, the tasks of each stage and the status of each job. Totals add up the largest task counts seen per stage, and a job that
 reached a final status is read once, so a total never falls when Spark forgets old jobs. The tracker has no heap reading: the driver heap needs the private
@@ -23,7 +27,7 @@ from scripts import metrics_push
 
 JOB = "bronze"
 PHASE = "spark"
-JOIN_SHARE = 0.3
+READ_SHARE = 0.4
 FINAL_STATUSES = ("SUCCEEDED", "FAILED")
 
 
@@ -72,38 +76,50 @@ class Progress:
 
 
 class Reporter(threading.Thread):
-    """Poll and push every ``interval`` seconds until stopped, then push the final group."""
+    """Poll and push every ``interval`` seconds until stopped, then read once more for ``stop``, which pushes the final group.
+
+    Only this thread reads the tracker. ``stop`` waits ``READ_SHARE`` of the push budget for the last read, then for a push of the running group that is in
+    flight: that request has its own shorter deadline, so there is still time to replace the group. A gateway that applies the request after that deadline makes
+    the running group again; its poll time is older than the final one, so the panels of the running load leave it blank."""
 
     def __init__(self, pusher: metrics_push.Pusher, progress: Progress, interval: float | None = None) -> None:
         super().__init__(name="spark_progress", daemon=True)
         self.pusher, self.progress = pusher, progress
         self.interval = metrics_push.HEARTBEAT_SECONDS if interval is None else interval
         self.stopped = threading.Event()
+        self.pushing = threading.Lock()
         self.finished = False
         self.read_failed = False
-        self.last: list[metrics_push.Sample] = []
+        self.final: list[metrics_push.Sample] | None = None
+        self.final_problem = "the last read of the status tracker did not end in time"
 
-    def step(self) -> list[metrics_push.Sample] | None:
+    def step(self) -> None:
         """One poll and one push of the running group. A failed read is named once and pushes nothing, so no stale value looks current."""
         try:
             samples = self.progress.poll()
         except Exception as error:
-            if not self.read_failed:
+            if not self.read_failed and not self.stopped.is_set():
                 metrics_push.line("spark_progress_failed", reason=f"{type(error).__name__}: {error}")
             self.read_failed = True
-            return None
+            return
         self.read_failed = False
-        self.last = samples
-        self.pusher.push_samples("running", samples)
-        return samples
+        with self.pushing:
+            if not self.stopped.is_set():
+                self.pusher.push_samples("running", samples)
 
     def run(self) -> None:
         while not self.stopped.is_set():
             self.step()
             self.stopped.wait(self.interval)
+        try:
+            self.final = self.progress.poll()
+        except Exception as error:
+            self.final_problem = f"{type(error).__name__}: {error}"
 
     def stop(self) -> None:
-        """End the thread, push the totals under the final outcome and delete the running group. Safe to call again and never raises."""
+        """Push the totals of the last read under the final outcome and delete the running group, inside the push budget. Safe to call again and never raises.
+
+        A read that is still blocked stays in this daemon thread. It publishes nothing when it ends."""
         if self.finished:
             return
         self.finished = True
@@ -111,21 +127,26 @@ class Reporter(threading.Thread):
         try:
             self.stopped.set()
             if self.is_alive():
-                self.join(timeout=self.pusher.budget() * JOIN_SHARE)
-            try:
-                samples = self.progress.poll()
-            except Exception:
-                samples = self.last
-            if samples:
-                failed = next((sample.value for sample in samples if sample.name == "hai_spark_jobs_failed"), 0)
-                self.pusher.push_samples("failed" if failed else "succeeded", samples, within=ends - time.monotonic())
-                self.pusher.delete_group("running", within=ends - time.monotonic())
+                self.join(timeout=self.pusher.budget() * READ_SHARE)
+            if self.pushing.acquire(timeout=max(0.0, ends - time.monotonic())):
+                self.pushing.release()
+            samples = self.final
+            if samples is None:
+                metrics_push.line("spark_progress_unknown", reason=self.final_problem)
+                outcome, samples = "unknown", [metrics_push.Sample("hai_spark_poll_timestamp_seconds", time.time())]
+            else:
+                outcome = "failed" if any(sample.name == "hai_spark_jobs_failed" and sample.value for sample in samples) else "succeeded"
+            self.pusher.push_samples(outcome, samples, within=ends - time.monotonic())
+            self.pusher.delete_group("running", within=ends - time.monotonic())
         except Exception as error:
             metrics_push.line("spark_progress_failed", reason=f"{type(error).__name__}: {error}")
 
 
 def maybe_start(spark: Any, environ: Mapping[str, str] | None = None, interval: float | None = None) -> Reporter | None:
-    """Start the reporter for a bronze session when the push address is set; any other job, a missing address or a session without a tracker starts none."""
+    """Start the reporter for a bronze session when the push address is set; any other job, a missing address or a session without a tracker starts none.
+
+    From then on ``spark.stop`` ends the reporter first and stops the session, and a later call does nothing. A process that never stops its session ends the
+    reporter at exit."""
     environ = os.environ if environ is None else environ
     if environ.get(metrics_push.URL_VARIABLE, "") == "" or environ.get(metrics_push.JOB_VARIABLE, "") != JOB:
         return None
@@ -138,4 +159,16 @@ def maybe_start(spark: Any, environ: Mapping[str, str] | None = None, interval: 
     reporter = Reporter(pusher, Progress(tracker), interval)
     reporter.start()
     atexit.register(reporter.stop)
+    session_stops = [spark.stop]
+
+    def stop() -> None:
+        if not session_stops:
+            return
+        stop_session = session_stops.pop()
+        try:
+            reporter.stop()
+        finally:
+            stop_session()
+
+    spark.stop = stop
     return reporter

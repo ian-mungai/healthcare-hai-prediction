@@ -283,3 +283,71 @@ tests:
       value: 1
     - labels: '{feature_set="m2", result="failed"}'
       value: 1
+- name: jobs_spark_tasks_are_blank_when_the_newest_outcome_is_unknown
+  interval: 30s
+  input_series:
+  - series: hai_spark_tasks_completed{job="bronze",phase="spark",outcome="succeeded"}
+    values: 9+0x10
+  - series: hai_spark_tasks_failed{job="bronze",phase="spark",outcome="succeeded"}
+    values: 0+0x10
+  - series: hai_spark_poll_timestamp_seconds{job="bronze",phase="spark",outcome="succeeded"}
+    values: 100+0x10
+  - series: hai_spark_poll_timestamp_seconds{job="bronze",phase="spark",outcome="unknown"}
+    values: 200+0x10
+  promql_expr_test:
+  - expr: max(hai_spark_tasks_completed{outcome!="running"} and on (job, phase, model_set, job_type, outcome) (hai_spark_poll_timestamp_seconds{outcome!="running"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (hai_spark_poll_timestamp_seconds{outcome!="running"})))
+    eval_time: 2m
+  - expr: max(hai_spark_tasks_failed{outcome!="running"} and on (job, phase, model_set, job_type, outcome) (hai_spark_poll_timestamp_seconds{outcome!="running"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (hai_spark_poll_timestamp_seconds{outcome!="running"})))
+    eval_time: 2m
+- name: jobs_spark_jobs_of_a_load_after_an_unknown_outcome_show
+  interval: 30s
+  input_series:
+  - series: hai_spark_poll_timestamp_seconds{job="bronze",phase="spark",outcome="unknown"}
+    values: 200+0x10
+  - series: hai_spark_jobs_completed{job="bronze",phase="spark",outcome="failed"}
+    values: 4+0x10
+  - series: hai_spark_jobs_failed{job="bronze",phase="spark",outcome="failed"}
+    values: 1+0x10
+  - series: hai_spark_poll_timestamp_seconds{job="bronze",phase="spark",outcome="failed"}
+    values: 300+0x10
+  promql_expr_test:
+  - expr: max(hai_spark_jobs_completed{outcome!="running"} and on (job, phase, model_set, job_type, outcome) (hai_spark_poll_timestamp_seconds{outcome!="running"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (hai_spark_poll_timestamp_seconds{outcome!="running"})))
+    eval_time: 2m
+    exp_samples:
+    - labels: '{}'
+      value: 4
+  - expr: max(hai_spark_jobs_failed{outcome!="running"} and on (job, phase, model_set, job_type, outcome) (hai_spark_poll_timestamp_seconds{outcome!="running"} == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (hai_spark_poll_timestamp_seconds{outcome!="running"})))
+    eval_time: 2m
+    exp_samples:
+    - labels: '{}'
+      value: 1
+- name: jobs_spark_running_group_shows_only_while_its_poll_is_the_newest
+  interval: 30s
+  input_series:
+  - series: hai_spark_tasks_running{job="bronze",phase="spark",job_type="present",outcome="running"}
+    values: 3+0x10
+  - series: hai_spark_stages_active{job="bronze",phase="spark",job_type="present",outcome="running"}
+    values: 1+0x10
+  - series: hai_spark_poll_timestamp_seconds{job="bronze",phase="spark",job_type="present",outcome="running"}
+    values: 300+0x10
+  - series: hai_spark_poll_timestamp_seconds{job="bronze",phase="spark",job_type="present",outcome="succeeded"}
+    values: 200+0x10
+  - series: hai_spark_tasks_running{job="bronze",phase="spark",job_type="ended",outcome="running"}
+    values: 3+0x10
+  - series: hai_spark_stages_active{job="bronze",phase="spark",job_type="ended",outcome="running"}
+    values: 1+0x10
+  - series: hai_spark_poll_timestamp_seconds{job="bronze",phase="spark",job_type="ended",outcome="running"}
+    values: 100+0x10
+  - series: hai_spark_poll_timestamp_seconds{job="bronze",phase="spark",job_type="ended",outcome="succeeded"}
+    values: 200+0x10
+  promql_expr_test:
+  - expr: hai_spark_tasks_running{outcome="running"} and on (job, phase, model_set, job_type, outcome) (hai_spark_poll_timestamp_seconds == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (hai_spark_poll_timestamp_seconds))
+    eval_time: 2m
+    exp_samples:
+    - labels: 'hai_spark_tasks_running{job="bronze",phase="spark",job_type="present",outcome="running"}'
+      value: 3
+  - expr: hai_spark_stages_active{outcome="running"} and on (job, phase, model_set, job_type, outcome) (hai_spark_poll_timestamp_seconds == on (job, phase, model_set, job_type) group_left () max by (job, phase, model_set, job_type) (hai_spark_poll_timestamp_seconds))
+    eval_time: 2m
+    exp_samples:
+    - labels: 'hai_spark_stages_active{job="bronze",phase="spark",job_type="present",outcome="running"}'
+      value: 1

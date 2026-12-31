@@ -2304,3 +2304,41 @@ tests:
   alert_rule_test:
   - eval_time: 15m
     alertname: DriftTriggered
+- name: failed_spark_task_of_the_newest_load
+  interval: 30s
+  input_series:
+  - series: hai_spark_tasks_failed{job="bronze",phase="spark",outcome="succeeded"}
+    values: 0+0x30
+  - series: hai_spark_poll_timestamp_seconds{job="bronze",phase="spark",outcome="succeeded"}
+    values: 100+0x30
+  - series: hai_spark_poll_timestamp_seconds{job="bronze",phase="spark",outcome="unknown"}
+    values: 200+0x30
+  - series: hai_spark_tasks_failed{job="bronze",phase="spark",outcome="failed"}
+    values: 1+0x30
+  - series: hai_spark_poll_timestamp_seconds{job="bronze",phase="spark",outcome="failed"}
+    values: 300+0x30
+  alert_rule_test:
+  - eval_time: 15m
+    alertname: SparkTasksFailed
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        job: bronze
+        phase: spark
+        outcome: failed
+- name: unknown_spark_outcome_raises_no_failure
+  interval: 30s
+  input_series:
+  - series: hai_spark_tasks_failed{job="bronze",phase="spark",outcome="failed"}
+    values: 1+0x30
+  - series: hai_spark_poll_timestamp_seconds{job="bronze",phase="spark",outcome="failed"}
+    values: 100+0x30
+  - series: hai_spark_tasks_failed{job="bronze",phase="spark",outcome="running"}
+    values: 1+0x30
+  - series: hai_spark_poll_timestamp_seconds{job="bronze",phase="spark",outcome="running"}
+    values: 200+0x30
+  - series: hai_spark_poll_timestamp_seconds{job="bronze",phase="spark",outcome="unknown"}
+    values: 300+0x30
+  alert_rule_test:
+  - eval_time: 15m
+    alertname: SparkTasksFailed

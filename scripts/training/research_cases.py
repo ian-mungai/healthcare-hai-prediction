@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import contextlib
+import io
 import json
+import runpy
 import shutil
+import sys
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
@@ -13,6 +16,8 @@ from typing import Any
 from unittest import mock
 
 from orchestration import training_contract
+from scripts import metrics_push
+from scripts.infrastructure.metrics_push_cases import StandIn
 from scripts.training import aws_run_cases, job, job_inputs, promote_receipt, research_tests, run_tracking
 from scripts.training import research as research_action
 from scripts.training.job_action_cases import (
@@ -722,6 +727,40 @@ def research_cases(cases: Any, folder: Path) -> None:
         require(conflict[0] != 0 and "record_conflict" in conflict[2], f"another stored record was accepted: {conflict}")
         require(len(tracking.parents()) == 3, "the phase changed the model runs")
 
+    def command_pushes_its_results() -> None:
+        _, fixtures = finished_models(folder / "pushed")
+        bucket = aws_run_cases.ListingBucket(aws_run_cases.BUCKET, "research/")
+        work = folder / "pushed_work"
+        work.mkdir(parents=True)
+        _, sha = aws_run_cases.code_archive(work)
+        output, code = io.StringIO(), None
+        with StandIn() as gateway, contextlib.ExitStack() as stack:
+            stack.enter_context(standins(fixtures["m2"]))
+            stack.enter_context(mock.patch.object(promote_receipt, "s3_client", return_value=bucket))
+            settings = {metrics_push.URL_VARIABLE: gateway.url, metrics_push.JOB_VARIABLE: "train"}
+            stack.enter_context(aws_run_cases.environment(CODE_SHA256=sha, TRAINING_PARAMETERS=json.dumps(PARAMETERS | {"mlflow": "aws"}), **settings))
+            stack.enter_context(mock.patch.object(sys, "argv", ["aws_run.py", "research", "--run", RESEARCH_RUN, "--mode", "real", "--work", str(work)]))
+            stack.enter_context(contextlib.redirect_stdout(output))
+            stack.enter_context(contextlib.redirect_stderr(output))
+            try:
+                runpy.run_module("scripts.training.aws_run", run_name="__main__")
+            except SystemExit as stop:
+                code = stop.code
+        require(code == 0, f"the research command failed: {code} {output.getvalue()}")
+        group = ("train", "research", "succeeded")
+        require(set(gateway.groups) == {group}, f"the pushed groups: {sorted(gateway.groups)}")
+        promotion = json.loads(bucket.objects[f"research/{RESEARCH_RUN}/research_{HAI_TYPE}.json"])["promotion"]
+        kind = f'hai_type="{HAI_TYPE}"'
+        wanted = {("hai_research_candidate_rmse", f'{{{kind},model="{item["model"]}"}}'): item["rmse"] for item in promotion["candidates"]}
+        wanted |= {
+            ("hai_research_eligible_candidates", f"{{{kind}}}"): sum(item["eligible"] for item in promotion["candidates"]),
+            ("hai_research_challenger", f"{{{kind}}}"): 1,
+            ("hai_research_challenger_model", f'{{{kind},model="{promotion["challenger"]["model"]}"}}'): 1,
+        }
+        pushed = {(name, labels): gateway.value(group, name, labels) for name, labels in wanted}
+        require(len(wanted) == 6 and pushed == wanted, f"the pushed research results: {pushed}, not {wanted}")
+
+    cases.check("research_command_pushes_its_results_to_the_metrics_gateway", command_pushes_its_results)
     cases.check("research_compares_two_models_and_chooses_one_challenger_per_type", compares_and_chooses)
     cases.check("research_reads_run_artifacts_through_the_tracking_server", reads_run_artifacts_through_the_tracking_server)
     cases.check("research_records_the_seen_only_comparison_of_the_six_models", records_the_seen_only_comparison_of_the_six_models)

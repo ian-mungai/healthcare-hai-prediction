@@ -11,6 +11,8 @@ deletes the running group. A job killed hard never reaches its exit push: its ru
   an on-demand live check takes ``job_type`` too (``LIVE_HAI_TYPE``), so it never replaces a scheduled check. A value outside its closed set adds no key.
 - The grouping keys come from closed sets: ``job`` (``JOB_PHASES``), ``phase`` (the phase word of the command line) and ``outcome`` (``OUTCOMES``). A run ID,
   a hospital or a key is never a label: a sample whose metric or label is not in ``CATALOG`` is dropped and named on standard error.
+- The outcome ``unknown`` belongs to the Spark reporter (``scripts/lakehouse/spark_progress.py``), whose last read can stay without an answer. A job always
+  knows its own result, so it never ends with it.
 - Every request has one absolute deadline, enforced through the connect, the send and every read of the answer (an inactivity timeout alone lets a slow peer
   that keeps sending bytes hold the job), and the exit push has a total deadline over its requests. A failure writes one ``event=metrics_push_failed`` line
   and returns False. The address is an IP address, so no name lookup waits.
@@ -49,8 +51,8 @@ REQUEST_TIMEOUT = 3.0
 TOTAL_TIMEOUT = 5.0
 STATUS_LINE_LIMIT = 8192
 HEARTBEAT_SECONDS = 30.0
-OUTCOMES = ("running", "succeeded", "failed", "interrupted")
-FINAL_OUTCOMES = OUTCOMES[1:]
+FINAL_OUTCOMES = ("succeeded", "failed", "interrupted")
+OUTCOMES = ("running", *FINAL_OUTCOMES, "unknown")
 JOB_PHASES: dict[str, tuple[str, ...]] = {
     "bronze": ("pin", "load", "check", "inventory", "spark", "stage"),
     "catalog_setup": ("catalog", "principal", "check", "inspect"),

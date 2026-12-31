@@ -1,7 +1,8 @@
 """Cases for the Spark progress pushes of the bronze job: a fake status tracker stands in for Spark's, and a loopback Pushgateway receives the pushes.
 
 The real tracker is checked in the lakehouse image by the evidence run in data/local_keep (a local session, one failing job, the same reporter). These cases
-cover the counting, the closed labels and the rule that a read or push failure never reaches the job. No AWS service is contacted and every thread ends.
+cover the counting, the closed labels, the end of the reporter with a slow tracker or a slow gateway, and the rule that a read or push failure never reaches
+the job. No AWS service is contacted and every thread ends.
 """
 
 from __future__ import annotations
@@ -20,6 +21,9 @@ from scripts.lakehouse import spark_progress
 RUNNING = ("bronze", "spark", "running")
 SUCCEEDED = ("bronze", "spark", "succeeded")
 FAILED = ("bronze", "spark", "failed")
+UNKNOWN = ("bronze", "spark", "unknown")
+BUDGET = 2.0
+MARGIN = 0.4
 NAMES = (
     "hai_spark_stages_active",
     "hai_spark_tasks_running",
@@ -52,8 +56,16 @@ class FakeTracker:
     stages: dict[int, Stage] = field(default_factory=dict)
     fail: bool = False
     stage_reads: list[int] = field(default_factory=list)
+    answers: threading.Event = field(default_factory=threading.Event)
+    waiting: threading.Event = field(default_factory=threading.Event)
+
+    def __post_init__(self) -> None:
+        self.answers.set()
 
     def getJobIdsForGroup(self, jobGroup: str | None = None) -> list[int]:
+        if not self.answers.is_set():
+            self.waiting.set()
+            self.answers.wait(timeout=8)
         if self.fail:
             raise RuntimeError("py4j gone")
         return sorted(self.jobs)
@@ -77,6 +89,30 @@ def scenario() -> FakeTracker:
         jobs={0: Job("SUCCEEDED", [0]), 1: Job("FAILED", [1]), 2: Job("RUNNING", [2, 3])},
         stages={0: Stage(4, 0, 4, 0), 1: Stage(2, 0, 1, 1), 2: Stage(8, 3, 4, 0), 3: Stage(8)},
     )
+
+
+def succeeding() -> FakeTracker:
+    return FakeTracker(jobs={0: Job("SUCCEEDED", [0])}, stages={0: Stage(4, 0, 4, 0)})
+
+
+def until(condition: Callable[[], bool], seconds: float = 5.0) -> bool:
+    deadline = time.monotonic() + seconds
+    while not condition() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return condition()
+
+
+def reporter_for(url: str, tracker: FakeTracker, interval: float = 0.05, request: float = BUDGET) -> spark_progress.Reporter:
+    return spark_progress.Reporter(
+        metrics_push.Pusher(url, "bronze", "spark", request_timeout=request, total_timeout=BUDGET), spark_progress.Progress(tracker), interval=interval
+    )
+
+
+def timed_stop(reporter: spark_progress.Reporter) -> tuple[float, str]:
+    """The seconds that ``stop`` took and what it wrote to standard error."""
+    started = time.monotonic()
+    _, text = quiet(reporter.stop)
+    return time.monotonic() - started, text
 
 
 def values(samples: list[metrics_push.Sample]) -> dict[str, float]:
@@ -160,7 +196,7 @@ def reporter_pushes_the_running_group_then_the_final_one(root: Path) -> dict[str
 
 
 def a_run_without_failures_ends_succeeded(root: Path) -> dict[str, bool]:
-    tracker = FakeTracker(jobs={0: Job("SUCCEEDED", [0])}, stages={0: Stage(4, 0, 4, 0)})
+    tracker = succeeding()
     with StandIn() as stand_in:
         reporter = spark_progress.Reporter(metrics_push.Pusher(stand_in.url, "bronze", "spark"), spark_progress.Progress(tracker), interval=0.05)
         reporter.start()
@@ -228,7 +264,7 @@ def a_failing_tracker_is_logged_once_and_the_reporter_goes_on(root: Path) -> dic
 
 
 def start_only_for_bronze_with_an_address(root: Path) -> dict[str, bool]:
-    spark = SimpleNamespace(sparkContext=SimpleNamespace(statusTracker=scenario))
+    spark = SimpleNamespace(sparkContext=SimpleNamespace(statusTracker=scenario), stop=lambda: None)
     no_tracker_spark = SimpleNamespace(sparkContext=SimpleNamespace())
 
     with StandIn() as stand_in:
@@ -264,6 +300,197 @@ def the_final_push_of_a_session_ends_within_the_budget(root: Path) -> dict[str, 
     }
 
 
+def a_slow_final_read_ends_in_an_unknown_outcome(root: Path) -> dict[str, bool]:
+    tracker = succeeding()
+    with StandIn() as stand_in:
+        reporter = reporter_for(stand_in.url, tracker, interval=30.0)
+        reporter.start()
+        succeeded_before = until(lambda: RUNNING in stand_in.groups) and stand_in.value(RUNNING, "hai_spark_jobs_completed") == 1.0
+        tracker.answers.clear()
+        elapsed, text = timed_stop(reporter)
+        groups, requests, blocked = dict(stand_in.groups), list(stand_in.requests), reporter.is_alive()
+        tracker.answers.set()
+        ended = until(lambda: not reporter.is_alive())
+        later = (dict(stand_in.groups), list(stand_in.requests))
+    return {
+        "an earlier read saw only success": succeeded_before,
+        "stop ends inside the push budget": elapsed < BUDGET + MARGIN,
+        "the outcome is unknown and never succeeded": set(groups) == {UNKNOWN},
+        "the unknown group holds the time of the attempt and no count of an older read": stand_in.names(UNKNOWN) == {"hai_spark_poll_timestamp_seconds"},
+        "the reason is named": text.count("event=spark_progress_unknown") == 1 and "did not end in time" in text,
+        "the reader that is still blocked is a daemon thread": blocked and reporter.daemon,
+        "the read that ends later publishes nothing": ended and later == (groups, requests),
+    }
+
+
+def a_slow_periodic_read_that_ends_after_stop_publishes_nothing(root: Path) -> dict[str, bool]:
+    tracker = succeeding()
+    with StandIn() as stand_in:
+        reporter = reporter_for(stand_in.url, tracker)
+        reporter.start()
+        ran = until(lambda: RUNNING in stand_in.groups)
+        tracker.answers.clear()
+        blocked = tracker.waiting.wait(timeout=5)
+        elapsed, _ = timed_stop(reporter)
+        groups, requests = dict(stand_in.groups), list(stand_in.requests)
+        tracker.answers.set()
+        ended = until(lambda: not reporter.is_alive())
+        later = (dict(stand_in.groups), list(stand_in.requests))
+    return {
+        "a periodic read was in progress when stop was called": ran and blocked,
+        "stop ends inside the push budget": elapsed < BUDGET + MARGIN,
+        "the outcome is unknown": set(groups) == {UNKNOWN},
+        "the periodic read that ends later does not make the running group again": ended and later == (groups, requests),
+    }
+
+
+def a_late_periodic_read_that_fails_writes_nothing(root: Path) -> dict[str, bool]:
+    tracker = succeeding()
+    with StandIn() as stand_in:
+        reporter = reporter_for(stand_in.url, tracker)
+        reporter.start()
+        ran = until(lambda: RUNNING in stand_in.groups)
+        tracker.answers.clear()
+        blocked = tracker.waiting.wait(timeout=5)
+        quiet(reporter.stop)
+        tracker.fail = True
+
+        def release() -> bool:
+            tracker.answers.set()
+            return until(lambda: not reporter.is_alive())
+
+        ended, text = quiet(release)
+    return {
+        "a periodic read was in progress when stop was called": ran and blocked,
+        "the read that fails after stop writes no line while the process ends": ended and text == "",
+    }
+
+
+def a_periodic_push_in_flight_at_stop_leaves_no_running_group(root: Path) -> dict[str, bool]:
+    with StandIn() as stand_in:
+        stand_in.open.clear()
+        reporter = reporter_for(stand_in.url, succeeding(), interval=30.0)
+        reporter.start()
+        in_flight = stand_in.arrived.wait(timeout=5) and stand_in.groups == {}
+
+        def let_it_pass() -> None:
+            reporter.stopped.wait(timeout=5)
+            until(lambda: len(stand_in.requests) > 2, seconds=BUDGET * 0.6)
+            stand_in.open.set()
+
+        release = threading.Thread(target=let_it_pass)
+        release.start()
+        elapsed, _ = timed_stop(reporter)
+        release.join(timeout=5)
+        ended = until(lambda: not reporter.is_alive())
+    return {
+        "the gateway held a push of the running group when stop was called": in_flight,
+        "stop ends inside the push budget": elapsed < BUDGET + MARGIN,
+        "the push and the reporter end": ended and not release.is_alive(),
+        "the running group does not come back": RUNNING not in stand_in.groups and len(stand_in.groups) == 1,
+    }
+
+
+def a_push_that_the_gateway_applies_after_its_deadline_is_older_than_the_final_group(root: Path) -> dict[str, bool]:
+    """No client can take back a request that the gateway still holds. The panels of the running load compare the poll times, so such a group stays blank."""
+    with StandIn() as stand_in:
+        stand_in.open.clear()
+        reporter = reporter_for(stand_in.url, succeeding(), interval=30.0, request=BUDGET * 0.2)
+        reporter.start()
+        held = stand_in.arrived.wait(timeout=5) and until(lambda: not reporter.pushing.locked())
+        elapsed, _ = timed_stop(reporter)
+        before = set(stand_in.groups)
+        stand_in.open.set()
+        late = until(lambda: RUNNING in stand_in.groups)
+        poll = "hai_spark_poll_timestamp_seconds"
+        last = next((stand_in.value(key, poll) for key in stand_in.groups if key != RUNNING), None)
+        stale = stand_in.value(RUNNING, poll)
+    return {
+        "the gateway held a push of the running group past the end of stop": held and before == {SUCCEEDED} and elapsed < BUDGET + MARGIN,
+        "that push made the running group again": late,
+        "its poll time is older than the one of the final group": last is not None and stale is not None and stale < last,
+    }
+
+
+def a_final_read_that_fails_ends_in_an_unknown_outcome(root: Path) -> dict[str, bool]:
+    tracker = succeeding()
+    with StandIn() as stand_in:
+        reporter = reporter_for(stand_in.url, tracker, interval=30.0)
+        reporter.start()
+        ran = until(lambda: RUNNING in stand_in.groups)
+        tracker.fail = True
+        elapsed, text = timed_stop(reporter)
+    return {
+        "an earlier read saw only success": ran,
+        "stop does not wait for a tracker that raises": elapsed < BUDGET * 0.4,
+        "the outcome is unknown and never succeeded": set(stand_in.groups) == {UNKNOWN},
+        "the reason is named once": text.count("event=spark_progress_unknown") == 1 and "py4j gone" in text,
+    }
+
+
+def a_second_stop_sends_nothing(root: Path) -> dict[str, bool]:
+    with StandIn() as stand_in:
+        reporter = reporter_for(stand_in.url, succeeding())
+        reporter.start()
+        ran = until(lambda: RUNNING in stand_in.groups)
+        quiet(reporter.stop)
+        groups, requests = dict(stand_in.groups), list(stand_in.requests)
+        elapsed, text = timed_stop(reporter)
+    return {
+        "the first stop ends the run as succeeded": ran and set(groups) == {SUCCEEDED},
+        "the second stop returns at once, writes nothing and sends nothing": elapsed < MARGIN
+        and text == ""
+        and (dict(stand_in.groups), list(stand_in.requests)) == (groups, requests),
+    }
+
+
+def the_final_read_comes_before_the_session_stops(root: Path) -> dict[str, bool]:
+    """Spark empties its status store when the session stops, so a read after that sees no job that ended since the last periodic read."""
+    tracker = succeeding()
+    order: list[str] = []
+
+    def stop_session() -> None:
+        order.append("session stopped")
+        tracker.jobs.clear()
+        tracker.stages.clear()
+
+    spark = SimpleNamespace(sparkContext=SimpleNamespace(statusTracker=lambda: tracker), stop=stop_session)
+    with StandIn() as stand_in:
+        reporter = spark_progress.maybe_start(spark, {"PUSHGATEWAY_URL": stand_in.url, "HAI_JOB": "bronze"}, interval=30.0)
+        ran = until(lambda: RUNNING in stand_in.groups)
+        tracker.jobs[1] = Job("FAILED", [1])
+        tracker.stages[1] = Stage(2, 0, 1, 1)
+        saved = spark.stop
+        quiet(saved)
+        quiet(saved)
+        quiet(spark.stop)
+        if reporter is not None:
+            quiet(reporter.stop)
+    return {
+        "an earlier read saw only success": ran,
+        "a Spark job that failed after the last periodic read makes the outcome failed": set(stand_in.groups) == {FAILED}
+        and stand_in.value(FAILED, "hai_spark_jobs_failed") == 1.0,
+        "three stops of the session, two of them through a saved reference, and the exit of the process stop it once": order == ["session stopped"],
+    }
+
+
+def an_unreachable_gateway_still_stops_the_session(root: Path) -> dict[str, bool]:
+    with StandIn() as stand_in:
+        url = stand_in.url
+    order: list[str] = []
+    spark = SimpleNamespace(sparkContext=SimpleNamespace(statusTracker=succeeding), stop=lambda: order.append("session stopped"))
+
+    def session() -> None:
+        spark_progress.maybe_start(spark, {"PUSHGATEWAY_URL": url, "HAI_JOB": "bronze"}, interval=30.0)
+        spark.stop()
+
+    _, text = quiet(session)
+    return {
+        "the failed push is named": "event=metrics_push_failed" in text,
+        "the session is stopped and nothing is raised into the job": order == ["session stopped"],
+    }
+
+
 def catalog_and_phase_table_know_the_spark_group(root: Path) -> dict[str, bool]:
     return {
         "every metric is in the push catalog with no label": all(name in metrics_push.CATALOG and metrics_push.CATALOG[name][1] == () for name in NAMES),
@@ -283,5 +510,14 @@ CASES: dict[str, Callable[[Path], dict[str, bool]]] = {
     "spark_a_failing_tracker_is_logged_once_and_the_reporter_goes_on": a_failing_tracker_is_logged_once_and_the_reporter_goes_on,
     "spark_start_only_for_bronze_with_an_address": start_only_for_bronze_with_an_address,
     "spark_the_final_push_of_a_session_ends_within_the_budget": the_final_push_of_a_session_ends_within_the_budget,
+    "spark_a_slow_final_read_ends_in_an_unknown_outcome": a_slow_final_read_ends_in_an_unknown_outcome,
+    "spark_a_slow_periodic_read_that_ends_after_stop_publishes_nothing": a_slow_periodic_read_that_ends_after_stop_publishes_nothing,
+    "spark_a_late_periodic_read_that_fails_writes_nothing": a_late_periodic_read_that_fails_writes_nothing,
+    "spark_a_periodic_push_in_flight_at_stop_leaves_no_running_group": a_periodic_push_in_flight_at_stop_leaves_no_running_group,
+    "spark_a_push_applied_after_its_deadline_is_older_than_the_final_group": (a_push_that_the_gateway_applies_after_its_deadline_is_older_than_the_final_group),
+    "spark_a_final_read_that_fails_ends_in_an_unknown_outcome": a_final_read_that_fails_ends_in_an_unknown_outcome,
+    "spark_a_second_stop_sends_nothing": a_second_stop_sends_nothing,
+    "spark_the_final_read_comes_before_the_session_stops": the_final_read_comes_before_the_session_stops,
+    "spark_an_unreachable_gateway_still_stops_the_session": an_unreachable_gateway_still_stops_the_session,
     "spark_catalog_and_phase_table_know_the_spark_group": catalog_and_phase_table_know_the_spark_group,
 }

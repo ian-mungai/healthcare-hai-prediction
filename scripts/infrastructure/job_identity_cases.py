@@ -172,6 +172,12 @@ VERSION, CANARY, EXECUTED, NOTICE = (
     "Executed promotions and rollbacks, by HAI type",
     "Owner notice verdict, by HAI type",
 )
+JOBS, SPARK_TASKS, SPARK_JOBS, SPARK_NOW = (
+    "hai_jobs.json",
+    "Spark tasks completed and failed in the latest bronze load",
+    "Spark jobs completed and failed in the latest bronze load",
+    "Spark tasks and stages running now",
+)
 FIXTURE_TARGETS = {
     "feature_store_online_mode_reads_the_newest_group_that_reports_it": [(FEATURE, "Online mode of the latest publish, by feature set", "A")],
     "models_holdout_rmse_reads_one_group_and_breaks_no_tie_by_guessing": [(MODELS, HOLDOUT, "A")],
@@ -182,6 +188,9 @@ FIXTURE_TARGETS = {
     "models_failed_promotion_attempt_labels_the_older_action_and_version": [(MODELS, EXECUTED, ref) for ref in "ABCDE"],
     "models_owner_notice_reads_the_newest_group": [(MODELS, NOTICE, ref) for ref in "ACD"],
     "feature_store_host_start_reload_keeps_each_set_when_another_set_fails": [(FEATURE, "Result of the reload at host start, by feature set", "A")],
+    "jobs_spark_tasks_are_blank_when_the_newest_outcome_is_unknown": [(JOBS, SPARK_TASKS, ref) for ref in "AB"],
+    "jobs_spark_jobs_of_a_load_after_an_unknown_outcome_show": [(JOBS, SPARK_JOBS, ref) for ref in "AB"],
+    "jobs_spark_running_group_shows_only_while_its_poll_is_the_newest": [(JOBS, SPARK_NOW, ref) for ref in "AB"],
 }
 
 
