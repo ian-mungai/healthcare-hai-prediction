@@ -386,6 +386,7 @@ models:
   - name: int_cmi_hospital_rows
     description: >
       One row per CCN in each selected case-mix index file and each rule year and stage its copies are labelled with.
+      Under a label of more than one stage, each sheet carries its stage from the ipps_sheet_stages seed.
       The CMI is the unadjusted one; the transfer-adjusted CMI and cases are separate columns
       and are never substituted. The data fiscal year comes only from the file's name, otherwise null.
     meta:
@@ -403,7 +404,14 @@ models:
       - name: data_fiscal_year
         description: The discharge fiscal year of the CMI data, when the file name states it.
       - name: rule_stage
-        description: correction, final, proposed or unspecified, from the generated label.
+        description: >
+          correction, final, interim, proposed, notice or unspecified, from the generated label, or from the ipps_sheet_stages seed when the label names
+          more than one stage.
+        data_tests:
+          - accepted_values:
+              name: int_cmi_hospital_rows_one_rule_stage
+              arguments:
+                values: [correction, final, interim, proposed, notice, unspecified]
       - name: cmi
         description: The unadjusted case-mix index at source precision.
       - name: cmi_source_value

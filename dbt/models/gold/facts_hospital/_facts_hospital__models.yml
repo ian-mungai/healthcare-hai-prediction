@@ -65,7 +65,9 @@ models:
       - name: data_fiscal_year
         description: The discharge fiscal year of the CMI data, when the file name states it.
       - name: rule_stage
-        description: correction, final, proposed or unspecified, from the generated label.
+        description: >
+          correction, final, interim, proposed, notice or unspecified, from the generated label, or from the ipps_sheet_stages seed when the label names
+          more than one stage.
       - name: ccn
         description: The CCN, 6 characters; a 5-digit workbook value is left-padded.
       - name: cmi_source_value

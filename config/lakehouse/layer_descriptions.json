@@ -282,7 +282,7 @@
    }
   },
   "int_cmi_hospital_rows": {
-   "description": "One row per CCN in each selected case-mix index file and each rule year and stage its copies are labelled with. The CMI is the unadjusted one; the transfer-adjusted CMI and cases are separate columns and are never substituted. The data fiscal year comes only from the file's name, otherwise null.",
+   "description": "One row per CCN in each selected case-mix index file and each rule year and stage its copies are labelled with. Under a label of more than one stage, each sheet carries its stage from the ipps_sheet_stages seed. The CMI is the unadjusted one; the transfer-adjusted CMI and cases are separate columns and are never substituted. The data fiscal year comes only from the file's name, otherwise null.",
    "columns": {
     "bronze_table": "Bronze text-line or worksheet-row table that supplies the source row.",
     "cases": "The published cases as a number; null when the text is not a number.",
@@ -298,7 +298,7 @@
     "relative_weights": "The published relative weights as a number; null when the text is not a number.",
     "relative_weights_text": "The published relative weights text that relative_weights is cast from.",
     "rule_fiscal_year": "The payment-rule fiscal year the file was published with.",
-    "rule_stage": "correction, final, proposed or unspecified, from the generated label.",
+    "rule_stage": "correction, final, interim, proposed, notice or unspecified, from the generated label, or from the ipps_sheet_stages seed when the label names more than one stage.",
     "sheet_name": "Worksheet name, or an empty string for a text file.",
     "transfer_adjusted_cases": "The transfer-adjusted cases where the file publishes them, as a number; null otherwise.",
     "transfer_adjusted_cases_text": "The published transfer-adjusted cases text that transfer_adjusted_cases is cast from.",
@@ -4595,7 +4595,7 @@
     "relative_weights_text": "The published relative weights text that relative_weights is cast from.",
     "release_sk": "Key of dim_release for member_sha256; the unknown member when the natural key is null or unmatched.",
     "rule_fiscal_year": "The payment-rule fiscal year the file was published with.",
-    "rule_stage": "correction, final, proposed or unspecified, from the generated label.",
+    "rule_stage": "correction, final, interim, proposed, notice or unspecified, from the generated label, or from the ipps_sheet_stages seed when the label names more than one stage.",
     "sheet_name": "Worksheet name, or an empty string for a text file.",
     "transfer_adjusted_cases": "The silver column of the same name, unchanged.",
     "transfer_adjusted_cases_text": "The published transfer-adjusted cases text that transfer_adjusted_cases is cast from.",

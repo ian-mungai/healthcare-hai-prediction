@@ -15,6 +15,8 @@ The failing cases must fail one named dbt test each: a name clash under
 one release, copies with different row counts, a stale label hold, an object with two checksums, an unheld label
 conflict, an unlabelled copy, a POS file without a period, a POS value that does not cast, a CCN twice in one POS file,
 an unreviewed CMI family, an unknown CMI layout, a CMI that disagrees with its relative weights, a CMI out of range, a
+workbook of two rule stages with a sheet that has no stage of its own, a sheet stage for a sheet that is not read, for a stage that one of the workbook's
+combined labels lacks or for a workbook whose labels name one stage each, a
 Hospital General Information value that does not cast, a cost report in the wrong file year, a cost-report amount that
 does not cast, a geography file without its period, a HUD ratio that is not a number, a ZIP code whose residential ratios
 do not sum to 0 or 1, a one-way adjacency edge, a changed RUCC header, an unknown RUCA code, a service-area count that
@@ -1335,6 +1337,19 @@ OWNERSHIP_PERIODS = {
     "xw3": ("Hospital Change of Ownership : 2022-12-31", "2022-10-01", "2022-12-31"),
 }
 CMI_HEADER = "Provider No.\tCase Mix Index (CMI)\tTotal Cases\tTotal Relative Weights"
+CMI_SHEET_HEADER = "Provider No.|Case Mix Index (CMI)|Total Cases|Total Relative Weights"
+CN_SHEET, FR_SHEET = "MPR CMIs (CN)", "MPR CMIs (FR)"
+COMBINED_WORKBOOK, OTHER_COMBINED_WORKBOOK, ONE_STAGE_WORKBOOK = sha("t2_workbook"), sha("t3_workbook"), sha("t6_workbook")
+COMBINED_ROWS = (
+    f"{CN_SHEET}:{CMI_SHEET_HEADER}",
+    f"{CN_SHEET}:010001|1.8688|4524.0|8454.4376",
+    f"{CN_SHEET}:010005|1.5|1000.0|1500.0",
+    f"{CN_SHEET}:010006|1.7|2000.0|3400.0",
+    f"{FR_SHEET}:{CMI_SHEET_HEADER}",
+    f"{FR_SHEET}:010001|1.8688|4524.0|8454.4376",
+    f"{FR_SHEET}:010005|1.4|1000.0|1400.0",
+)
+ONE_SHEET_ROWS = (f"{FR_SHEET}:{CMI_SHEET_HEADER}", f"{FR_SHEET}:010001|1.6|1000.0|1600.0")
 CMI_HEADER_2007 = "Provider Number\tSum of Relative Weights\tTransfer Adjusted Cases\tTransfer Adjusted CMI\tUnadjusted Cases\tUnadjusted CMI"
 CMI_HEADER_2011 = "Provider ID\tCases\tTotal Case Mix\tCMI\tTransfer Adjusted Cases\tTransfer Adjusted Case Mix\tTransfer Adjusted CMI"
 GROUP_A = (
@@ -1538,6 +1553,50 @@ GROUP_A = (
         3,
         "main-cmi-ipps__s3",
         content=(CMI_HEADER, '010001\t1.9837\t"6,752"\t"13,394.11"', "010006\t1.7000\t5000\t8500.00"),
+    ),
+    # A correction text beside one workbook that holds the correction and the final data, one per sheet: the correction
+    # sheet has one more hospital and one changed CMI.
+    Stored(
+        "cms_ipps_text_lines",
+        "t1",
+        "main-cmi-ipps__t1",
+        "FY25 CMIs - V42 Billed DRGs (CN 2027).txt",
+        sha("t1_cn_text"),
+        4,
+        "main-cmi-ipps__t1",
+        content=(CMI_HEADER, '010001\t1.8688\t"4,524"\t"8,454.4376"', "010005\t1.5000\t1000\t1500.0000", "010006\t1.7000\t2000\t3400.0000"),
+    ),
+    Stored(
+        "cms_ipps_sheet_rows",
+        "t2",
+        "main-cmi-ipps__t1",
+        "FY25 CMIs V42 Billed DRGs FR and CN 2027.xls",
+        COMBINED_WORKBOOK,
+        7,
+        "main-cmi-ipps__t1",
+        content=COMBINED_ROWS,
+    ),
+    # Another workbook of two stages has a sheet of the same name with another stage.
+    Stored(
+        "cms_ipps_sheet_rows",
+        "t3",
+        "main-cmi-ipps__t3",
+        "FY24 CMIs V41 Billed DRGs FR and PR 2026.xls",
+        OTHER_COMBINED_WORKBOOK,
+        2,
+        "main-cmi-ipps__t3",
+        content=ONE_SHEET_ROWS,
+    ),
+    # The workbook of two stages published again for another year under a name of one stage, which its rows keep.
+    Stored(
+        "cms_ipps_sheet_rows",
+        "t4",
+        "main-cmi-ipps__t4",
+        "FY25 CMIs - V42 Billed DRGs (PR 2026).xls",
+        COMBINED_WORKBOOK,
+        7,
+        "main-cmi-ipps__t4",
+        content=COMBINED_ROWS,
     ),
 )
 
@@ -3998,6 +4057,7 @@ STATE_UNREPORTED_HOLDS = [
     ("illinois_report_card_csv", "period_reversed", "1"),
     ("illinois_report_card_csv", "value_not_a_number", "2"),
 ]
+CMI_STAGE_TEST, SHEET_STAGE_TEST = "int_cmi_hospital_rows_one_rule_stage", "assert_sheet_stages_name_read_sheets"
 # Each failing case changes the base fixture, or drops label and period rows, and names the one dbt test that must catch it.
 FAILING: dict[str, tuple[str, tuple[Stored, ...], frozenset[str]]] = {
     "occmix_uncast_value": (
@@ -4082,6 +4142,58 @@ FAILING: dict[str, tuple[str, tuple[Stored, ...], frozenset[str]]] = {
     "cmi_transfer_adjusted": ("assert_cmi_matches_relative_weights", (*BASE, cmi_case((CMI_HEADER, "010001\t1.6735\t8178\t13823.43"))), frozenset()),
     # A CMI outside the plausible range.
     "cmi_out_of_range": ("assert_cmi_values_plausible", (*BASE, cmi_case((CMI_HEADER, "010001\t12.5\t\t"))), frozenset()),
+    # A workbook of two stages with a reviewed stage for only one of its sheets.
+    "cmi_sheet_without_stage": (CMI_STAGE_TEST, BASE, frozenset()),
+    # A sheet stage for a sheet that the workbook does not hold; another workbook has a sheet of that name.
+    "sheet_stage_names_no_sheet": (SHEET_STAGE_TEST, BASE, frozenset()),
+    # A sheet stage that the workbook's name of two stages lacks, although its name of one stage for another year has it.
+    "sheet_stage_not_in_label": (SHEET_STAGE_TEST, BASE, frozenset()),
+    # The workbook of two stages published again under a name of two stages, of which one is no stage of its sheets.
+    "sheet_stage_not_in_every_label": (
+        SHEET_STAGE_TEST,
+        (
+            *BASE,
+            Stored(
+                "cms_ipps_sheet_rows",
+                "t5",
+                "main-cmi-ipps__t5",
+                "FY25 CMIs V42 Billed DRGs FR and PR 2028.xls",
+                COMBINED_WORKBOOK,
+                7,
+                "main-cmi-ipps__t5",
+                content=COMBINED_ROWS,
+            ),
+        ),
+        frozenset(),
+    ),
+    # A sheet stage that changes nothing: the case-mix models read the workbook under a name of one stage. Its name of two stages is in a capture they skip.
+    "sheet_stage_changes_nothing": (
+        SHEET_STAGE_TEST,
+        (
+            *BASE,
+            Stored(
+                "cms_ipps_sheet_rows",
+                "t6",
+                "main-cmi-ipps__t6",
+                "FY23 CMIs - V40 Billed DRGs (FR 2025).xls",
+                ONE_STAGE_WORKBOOK,
+                2,
+                "main-cmi-ipps__t6",
+                content=ONE_SHEET_ROWS,
+            ),
+            Stored(
+                "cms_ipps_sheet_rows",
+                "t7",
+                "CMS_IPPS__t7",
+                "FY23 CMIs V40 Billed DRGs FR and PR 2025.xls",
+                ONE_STAGE_WORKBOOK,
+                2,
+                "CMS_IPPS__t7",
+                content=ONE_SHEET_ROWS,
+            ),
+        ),
+        frozenset(),
+    ),
     # A cost report whose period starts in another fiscal year than its file.
     "cost_report_wrong_year": (
         "assert_cost_report_fiscal_years",
@@ -4529,9 +4641,25 @@ GLOBAL_CHECKS: dict[str, tuple[str, str]] = {
 # A file whose recorded row count differs from the rows its staging view holds (a copy counted twice, or a lost row). The case patches the row count of the
 # files model by one in the copy of the dbt project, so only the rows-against-files test sees the difference.
 COUNT_OFF_BY_ONE = "staging_rows_differ_from_file_rows"
+# The reviewed sheet stages of the fixture project; the committed seed holds the header only until a workbook of two stages is loaded.
+SHEET_STAGES_SEED = "seeds/ipps_sheet_stages.csv"
+CN_STAGE = f"cms_ipps_sheet_rows,{COMBINED_WORKBOOK},{CN_SHEET},correction,synthetic fixture sheet\n"
+FR_STAGE = f"cms_ipps_sheet_rows,{COMBINED_WORKBOOK},{FR_SHEET},final,synthetic fixture sheet\n"
+OTHER_STAGE = f"cms_ipps_sheet_rows,{OTHER_COMBINED_WORKBOOK},{FR_SHEET},proposed,synthetic fixture sheet\n"
+SHEET_STAGES = "bronze_table,member_sha256,sheet_name,rule_stage,evidence\n" + CN_STAGE + FR_STAGE + OTHER_STAGE
 PROJECT_PATCHES: dict[str, tuple[str, str, str]] = {
     COUNT_OFF_BY_ONE: ("models/silver/staging/stg_bronze__files.sql", "max(copies.row_count) as row_count", "max(copies.row_count) + 1 as row_count"),
+    "cmi_sheet_without_stage": (SHEET_STAGES_SEED, FR_STAGE, ""),
+    "sheet_stage_names_no_sheet": (SHEET_STAGES_SEED, FR_STAGE, FR_STAGE + FR_STAGE.replace(FR_SHEET, "MPR CMIs")),
+    "sheet_stage_not_in_label": (SHEET_STAGES_SEED, FR_STAGE, FR_STAGE.replace(",final,", ",proposed,")),
+    "sheet_stage_changes_nothing": (
+        SHEET_STAGES_SEED,
+        FR_STAGE,
+        FR_STAGE + FR_STAGE.replace(COMBINED_WORKBOOK, ONE_STAGE_WORKBOOK),
+    ),
 }
+# The refusals of a sheet stage: the named test must be the one failure of the build.
+SHEET_STAGE_CASES = frozenset(case for case, (test, _objects, _unlabelled) in FAILING.items() if test in (CMI_STAGE_TEST, SHEET_STAGE_TEST))
 COUNTY_CODE_REUSED = tuple(
     with_record(
         with_record(item, adjacent("Skagway Municipality, AK", "02230", "Hoonah-Angoon Census Area, AK", "02105")),
@@ -5088,6 +5216,14 @@ CMI_ROWS_SQL = (
     "SELECT member_sha256, rule_fiscal_year::VARCHAR, coalesce(data_fiscal_year::VARCHAR, ''), rule_stage, ccn, cmi::VARCHAR, "
     "coalesce(cases::VARCHAR, ''), coalesce(relative_weights::VARCHAR, ''), coalesce(transfer_adjusted_cmi::VARCHAR, ''), has_header::VARCHAR "
     "FROM int_cmi_hospital_rows ORDER BY ALL;"
+)
+CMI_KEYS_SQL = "SELECT count(*)::VARCHAR FROM int_cmi_hospital_rows WHERE NOT ends_with(cmi_row_key, ':' || rule_fiscal_year || ':' || rule_stage);"
+# The files t1 and t2, the capture that holds the workbook of two stages, with each sheet staging gives them.
+CMI_CAPTURE_SQL = (
+    "SELECT files.canonical_object_key, coalesce(sheets.sheet_name, ''), selection.is_selected::VARCHAR, coalesce(sheets.sheet_status, ''), "
+    "coalesce(sheets.is_selected::VARCHAR, '') FROM stg_bronze__files AS files "
+    "INNER JOIN stg_bronze__file_selection AS selection USING (bronze_table, member_sha256) "
+    "LEFT JOIN stg_bronze__sheet_selection AS sheets USING (bronze_table, member_sha256) WHERE files.canonical_object_key IN ('t1', 't2') ORDER BY ALL;"
 )
 OWNER_PADDED_SQL = "SELECT associate_id_owner, period_end::VARCHAR FROM int_hospital_owner_rows WHERE associate_ids_padded ORDER BY ALL;"
 TE_SQL = (
@@ -5866,6 +6002,7 @@ def fixture_project(source: Path, case_dir: Path, objects: tuple[Stored, ...], u
     (project / "seeds/geography_file_periods.csv").write_text(geography_periods_csv(objects, unlabelled))
     (project / "seeds/acs_variable_map.csv").write_text(acs_map_csv(FIXTURE_ACS_MAP))
     (project / "seeds/state_facility_ccn_matches.csv").write_text(STATE_CCN_MATCHES)
+    (project / SHEET_STAGES_SEED).write_text(SHEET_STAGES)
 
 
 FIXTURE_LOAD = "fixture_load_generation"
@@ -6016,6 +6153,8 @@ def read_models(case: str) -> dict[str, Any]:
         "holds": [tuple(row) for row in duckdb_csv(database, HOLDS_SQL)],
         "pos": [tuple(row) for row in duckdb_csv(database, POS_SQL)],
         "cmi_rows": [tuple(row) for row in duckdb_csv(database, CMI_ROWS_SQL)],
+        "cmi_keys_off": [tuple(row) for row in duckdb_csv(database, CMI_KEYS_SQL)],
+        "cmi_capture": [tuple(row) for row in duckdb_csv(database, CMI_CAPTURE_SQL)],
         "owner_padded": [tuple(row) for row in duckdb_csv(database, OWNER_PADDED_SQL)],
         "timely": [tuple(row) for row in duckdb_csv(database, TE_SQL)],
         "maternal": [tuple(row) for row in duckdb_csv(database, MATERNAL_SQL)],
@@ -7238,8 +7377,28 @@ def _hospital_snapshot_checks(base: dict[str, Any]) -> dict[str, bool]:
             (sha("s2"), "2023", "2021", "final", "010001", "2.0375", "4837.0", "9855.42", "", "true"),
             (sha("s3"), "2022", "2019", "final", "010001", "1.9837", "6752.0", "13394.11", "", "true"),
             (sha("s3"), "2022", "2019", "final", "010006", "1.7", "5000.0", "8500.0", "", "true"),
+            (sha("t1_cn_text"), "2027", "2025", "correction", "010001", "1.8688", "4524.0", "8454.4376", "", "true"),
+            (sha("t1_cn_text"), "2027", "2025", "correction", "010005", "1.5", "1000.0", "1500.0", "", "true"),
+            (sha("t1_cn_text"), "2027", "2025", "correction", "010006", "1.7", "2000.0", "3400.0", "", "true"),
+            (COMBINED_WORKBOOK, "2027", "2025", "correction", "010001", "1.8688", "4524.0", "8454.4376", "", "true"),
+            (COMBINED_WORKBOOK, "2027", "2025", "correction", "010005", "1.5", "1000.0", "1500.0", "", "true"),
+            (COMBINED_WORKBOOK, "2027", "2025", "correction", "010006", "1.7", "2000.0", "3400.0", "", "true"),
+            (COMBINED_WORKBOOK, "2027", "2025", "final", "010001", "1.8688", "4524.0", "8454.4376", "", "true"),
+            (COMBINED_WORKBOOK, "2027", "2025", "final", "010005", "1.4", "1000.0", "1400.0", "", "true"),
+            (COMBINED_WORKBOOK, "2026", "2025", "proposed", "010001", "1.8688", "4524.0", "8454.4376", "", "true"),
+            (COMBINED_WORKBOOK, "2026", "2025", "proposed", "010001", "1.8688", "4524.0", "8454.4376", "", "true"),
+            (COMBINED_WORKBOOK, "2026", "2025", "proposed", "010005", "1.4", "1000.0", "1400.0", "", "true"),
+            (COMBINED_WORKBOOK, "2026", "2025", "proposed", "010005", "1.5", "1000.0", "1500.0", "", "true"),
+            (COMBINED_WORKBOOK, "2026", "2025", "proposed", "010006", "1.7", "2000.0", "3400.0", "", "true"),
+            (OTHER_COMBINED_WORKBOOK, "2026", "2024", "proposed", "010001", "1.6", "1000.0", "1600.0", "", "true"),
         ]
     )
+    checks["cmi_keys_name_the_stage_of_their_row"] = base.get("cmi_keys_off") == [("0",)]
+    checks["combined_workbook_and_its_correction_text_are_selected"] = base.get("cmi_capture") == [
+        ("t1", "", "true", "", ""),
+        ("t2", CN_SHEET, "true", "file_selected", "true"),
+        ("t2", FR_SHEET, "true", "file_selected", "true"),
+    ]
     return checks
 
 
@@ -7521,10 +7680,21 @@ def _rebuild_checks(results: FixtureResults, base: dict[str, Any]) -> dict[str, 
     return checks
 
 
+def fails_only(result: tuple[int, dict[str, str]] | BaseException, test: str) -> bool:
+    """Return whether a build failed and the named test is its one failure; dbt skips the nodes behind that test."""
+    if isinstance(result, BaseException):
+        return False
+    code, statuses = result
+    return code != 0 and {name: status for name, status in statuses.items() if status != "skipped" and not node_passes(name, status)} == {test: "fail"}
+
+
 def _failure_checks(results: FixtureResults) -> dict[str, bool]:
     checks: dict[str, bool] = {}
     for case, (test, _objects, _unlabelled) in FAILING.items():
         result = results[case]
+        if case in SHEET_STAGE_CASES:
+            checks[f"{case}_fails_only_{test}"] = fails_only(result, test)
+            continue
         checks[f"{case}_fails_{test}"] = not isinstance(result, BaseException) and result[0] != 0 and result[1].get(test) == "fail"
     # dbt disables a test whose ref names a missing model. It writes only a warning and no skipped result.
     base_manifest = case_manifest("base")

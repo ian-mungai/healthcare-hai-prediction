@@ -90,6 +90,49 @@ seeds:
       - name: stem
         description: The shared name stem.
 
+  - name: ipps_sheet_stages
+    description: >
+      The reviewed rule stage of each sheet of a case-mix workbook that holds more than one stage, for example the correction notice on one sheet and
+      the final rule on another. int_cmi_hospital_rows reads it: under a label that names more than one stage, a named sheet carries this stage. Under
+      every other label its rows keep the stage of the label. Such a workbook needs a row for every sheet with data, otherwise the silver build fails.
+      The committed file holds the header only until such a workbook is loaded.
+    config:
+      column_types:
+        bronze_table: varchar
+        member_sha256: varchar
+        sheet_name: varchar
+        rule_stage: varchar
+        evidence: varchar
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          name: ipps_sheet_stages_unique_sheet
+          arguments:
+            combination_of_columns: [bronze_table, member_sha256, sheet_name]
+    columns:
+      - name: bronze_table
+        description: The bronze table that holds the workbook's rows.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [cms_ipps_sheet_rows]
+      - name: member_sha256
+        description: SHA-256 of the workbook.
+        data_tests: [not_null]
+      - name: sheet_name
+        description: The sheet's name as published.
+        data_tests: [not_null]
+      - name: rule_stage
+        description: The rule stage of the sheet's data, which every label of more than one stage of the workbook names.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [correction, final, interim, proposed, notice]
+      - name: evidence
+        description: Why the stage is right.
+        data_tests: [not_null]
+
   # Gold control bridge seeds (one per retired registry-map seed) and the two reference seeds their tests read.
   - name: registry_measure_sources_bridge
     description: >

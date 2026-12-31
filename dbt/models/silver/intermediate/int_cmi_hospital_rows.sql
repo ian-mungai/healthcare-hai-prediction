@@ -1,23 +1,24 @@
 -- One row per hospital (CCN) in each selected case-mix index file, for each rule year and stage the file's copies are
--- labelled with: the unadjusted CMI, cases and relative weights, and the transfer-adjusted CMI and cases in their own
--- columns, never substituted (failure modes 293 to 304). Each of the four numbers keeps the cleaned published text it is cast
--- from beside it (silver section 5; failure mode 794).
+-- labelled with (the reviewed stage of the row's sheet where a label names several): the unadjusted CMI, cases and relative
+-- weights, and the transfer-adjusted CMI and cases in their own columns, never substituted (failure modes 293 to 304). Each of
+-- the four numbers keeps the cleaned published text it is cast from beside it (silver section 5; failure mode 794).
 {{ config(materialized='table') }}
 
 with
 
 labels as (
     -- A file labelled for several rule years or stages gives one row set per label [300].
-    select distinct
+    {{ cmi_labels() }}
+),
+
+sheet_stages as (
+    -- The sheets of a workbook that holds more than one rule stage.
+    select
         bronze_table,
         member_sha256,
-        rule_fiscal_year,
-        data_fiscal_year,
+        sheet_name,
         rule_stage
-    from ({{ cmi_snapshot_files() }}) as snapshot_files
-    where
-        is_selected
-        and family in {{ quoted_list('cmi_families') }}
+    from {{ ref('ipps_sheet_stages') }}
 ),
 
 file_rows as (
@@ -94,7 +95,6 @@ keyed as (
         typed.line_number,
         labels.rule_fiscal_year,
         labels.data_fiscal_year,
-        labels.rule_stage,
         typed.ccn,
         typed.cmi,
         typed.cmi_source_value,
@@ -107,13 +107,20 @@ keyed as (
         typed.relative_weights_text,
         typed.transfer_adjusted_cmi_text,
         typed.transfer_adjusted_cases_text,
+        coalesce(sheet_stages.rule_stage, labels.rule_stage) as rule_stage,
         typed.bronze_table || ':' || typed.member_sha256 || ':' || typed.sheet_name || ':' || typed.line_number || ':'
-        || labels.rule_fiscal_year || ':' || labels.rule_stage as cmi_row_key
+        || labels.rule_fiscal_year || ':' || coalesce(sheet_stages.rule_stage, labels.rule_stage) as cmi_row_key
     from typed
     inner join labels
         on
             typed.bronze_table = labels.bronze_table
             and typed.member_sha256 = labels.member_sha256
+    left join sheet_stages
+        on
+            typed.bronze_table = sheet_stages.bronze_table
+            and typed.member_sha256 = sheet_stages.member_sha256
+            and typed.sheet_name = sheet_stages.sheet_name
+            and list_contains(labels.combined_stages, sheet_stages.rule_stage)
     where typed.ccn is not null
 )
 
