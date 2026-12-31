@@ -3010,7 +3010,7 @@ run "launch_role_without_the_host_address_is_refused" {
   expect_failures = [var.airflow_launch_task_role_arn]
 }
 
-# Round 2 review H3: coalesce(null, "") is an error in Terraform, so without a launch role and a launch bucket the plan must still succeed, with the bucket
+# coalesce(null, "") is an error in Terraform, so without a launch role and a launch bucket the plan must still succeed, with the bucket
 # setting empty and the scheduler on the control-plane role.
 run "no_launch_role_and_no_launch_bucket_plan_with_an_empty_bucket_setting" {
   command = plan

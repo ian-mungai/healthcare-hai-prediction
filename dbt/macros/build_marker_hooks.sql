@@ -19,7 +19,7 @@
     {%- do run_query('drop table if exists ' ~ adapter.quote(target.schema) ~ '.' ~ adapter.quote('int_silver_build_marker')) -%}
 {% endmacro %}
 
-{#- The commands that run no model SQL and must leave the marker as it is, also when dbt runs the hooks for them (review delta 1, finding 3). -#}
+{#- The commands that run no model SQL and must leave the marker as it is, also when dbt runs the hooks for them. -#}
 {% macro hai_marker_untouched_commands() %}
     {{ return(['compile', 'debug', 'ls', 'parse']) }}
 {% endmacro %}

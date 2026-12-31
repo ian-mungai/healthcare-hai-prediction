@@ -114,6 +114,7 @@ run "prepared_role_reads_catalog_metadata_only" {
               "arn:aws:s3:::example-project-ci-bucket/lakehouse/layer_runs/silver/*/publish/dictionary.json",
               "arn:aws:s3:::example-project-ci-bucket/lakehouse/layer_runs/gold/*/publish/dictionary.json",
               "arn:aws:s3:::example-project-ci-bucket/lakehouse/layer_runs/silver/*/layer_run.json",
+              "arn:aws:s3:::example-project-ci-bucket/lakehouse/layer_runs/silver/*/silver_carry.json",
               "arn:aws:s3:::example-project-ci-bucket/lakehouse/run_stage/*/inputs/code.tar.gz",
               "arn:aws:s3:::example-project-ci-bucket/raw/ingestion_units/*",
             ]

@@ -2149,7 +2149,7 @@ def registry_reread_on_change(env: Env) -> dict[str, bool]:
 
 @case("registry_reread_inplace", timings={"compact_every": 1_000_000_000.0, "history_retain": 3600.0, "poll_patience": 1.0, "create_timeout": 3.0})
 def registry_reread_inplace(env: Env) -> dict[str, bool]:
-    """Round 4 finding 8 (failure modes RS1 to RS4): an outside write that keeps the file's inode, size and modification time (an in-place edit
+    """Failure modes RS1 to RS4: an outside write that keeps the file's inode, size and modification time (an in-place edit
     of equal length, with the time restored) still changes what maintenance retries. Each edit is read once on the next tick; an idle registry
     is not read; an atomic replacement is still read."""
     env.registry_id()
@@ -2245,7 +2245,7 @@ def registry_reread_inplace(env: Env) -> dict[str, bool]:
     timings={"compact_every": 1_000_000_000.0, "compact_threshold": 1_000_000_000.0, "history_retain": 3600.0, "poll_patience": 1.0},
 )
 def registry_snapshot_identity(env: Env) -> dict[str, bool]:
-    """Round 5 finding 15 (failure modes SN1, SN2 and SN5): the change indicator and the cached open operations describe one snapshot of the
+    """Failure modes SN1, SN2 and SN5: the change indicator and the cached open operations describe one snapshot of the
     file. An outside atomic replacement (state B) lands right after the file was hashed; state A comes back before the next tick, so the
     signature taken from A must not certify a cache that holds B. Without the restore the next tick reads B once. A half-written file is
     refused without storing its signature."""
@@ -2506,7 +2506,7 @@ def registry_snapshot_validation(env: Env) -> dict[str, bool]:
 
 @case("client_loss_wording")
 def client_loss_wording(env: Env) -> dict[str, bool]:
-    """Round 5 choice 8 (failure modes WD1 to WD3): the package fixture and the staging runner describe a lost connection to the launcher as
+    """Failure modes WD1 to WD3: the package fixture and the staging runner describe a lost connection to the launcher as
     one the launcher did not answer, with its code, and keep the word refused for a refusal."""
     from scripts.lakehouse import package_fixture
     from scripts.lakehouse import run_staging_e2e as staging
@@ -2553,7 +2553,7 @@ def client_loss_wording(env: Env) -> dict[str, bool]:
 
 @case("query_cli")
 def query_cli(env: Env) -> dict[str, bool]:
-    """A115 item 8 and round 2 finding 5: the documented one-query form ``query -c "..." -csv`` passes its arguments to DuckDB, ``query`` runs with no
+    """The documented one-query form ``query -c "..." -csv`` passes its arguments to DuckDB, ``query`` runs with no
     terminal (stdin closed), ``query --help`` prints the supported arguments and exits 0 before any catalog start or allocation, every supported flag
     reaches the DuckDB command and an unsupported one is refused with nothing held; ``run --template query_reader`` takes the reader registration
     its template needs and gives it back."""
@@ -2642,7 +2642,7 @@ raise SystemExit(code)
 
 @case("query_stdin_large")
 def query_stdin_large(env: Env) -> dict[str, bool]:
-    """Round 2 finding 2 (failure modes SR1 to SR7): ``query`` with a standard input that cannot be watched (a regular file) sends it in bounded
+    """Failure modes SR1 to SR7: ``query`` with a standard input that cannot be watched (a regular file) sends it in bounded
     chunks and drains the output in the same loop. A multi-megabyte file reaches the container byte for byte and every echoed byte comes back,
     the client's peak memory stays near that of a small file, the launcher answers pings meanwhile and the same file through a pipe (the duplex
     control) and through the platform's own selector behaves the same. The unwatched mode refuses the standard input in the selector, as Linux does
@@ -11159,7 +11159,7 @@ def client_slow_exchange_log(env: Env) -> dict[str, bool]:
 
 @case("staging_preflight", timings={"poll_patience": 12.0, "history_retain": 3600.0})
 def staging_preflight(env: Env) -> dict[str, bool]:
-    """A161 fix 3 and round 4 finding 10 (failure modes PF1 to PF6): the staging runner decides on one ping before it starts anything. A slow
+    """Failure modes PF1 to PF6: the staging runner decides on one ping before it starts anything. A slow
     first exchange is refused even when a second one would be fast; a launcher that does not answer within the limit is refused; a fast launcher
     passes; a launcher that is not running is refused with its own message and is not started, so no attempt is created; the check changes no
     state; the runner exits 2 on a refusal."""
@@ -11248,7 +11248,7 @@ def client_log_lines() -> Iterator[list[str]]:
 
 @case("client_cleanup_after_stuck", timings=CLEANUP_TIMINGS)
 def client_cleanup_after_stuck(env: Env) -> dict[str, bool]:
-    """Round 4 finding 9 (failure modes CU1 to CU5, CU11 and CU14): a caller that releases its allocation after ``run_attempt`` failed
+    """Failure modes CU1 to CU5, CU11 and CU14: a caller that releases its allocation after ``run_attempt`` failed
     ``unresponsive`` is not held by the stuck loop. Cleanup is bounded by ``cleanup_budget``. It replays the ambiguous submit, cancels the attempt
     it finds, waits for its end and releases the allocation; it drops the submit as refused only after the launcher refused the replay; when the
     loop stays blocked it retains the allocation and the original error reaches the caller. Another worker's attempt on the same client is
@@ -11341,7 +11341,7 @@ def client_cleanup_after_stuck(env: Env) -> dict[str, bool]:
 
 @case("client_cleanup_shared_success", timings=CLEANUP_TIMINGS)
 def client_cleanup_shared_success(env: Env) -> dict[str, bool]:
-    """Round 5 finding 13 (failure modes SC1 to SC4): the cleanup a failed worker still owes is not erased by a successful exchange of another
+    """Failure modes SC1 to SC4: the cleanup a failed worker still owes is not erased by a successful exchange of another
     worker on the same client. One worker's ``run_attempt`` fails ``unresponsive`` with its submit ambiguous; the submit is then persisted and
     a sibling completes a status exchange before the worker's ``finally`` releases the allocation. The sibling shares the allocation's principal
     in one scenario and exchanges with no principal in another. The release still replays the submit, cancels its attempt and releases. In the last
@@ -11569,7 +11569,7 @@ def client_cleanup_propagation(env: Env) -> dict[str, bool]:
 
 @case("client_release_outcome", timings=CLEANUP_TIMINGS)
 def client_release_outcome(env: Env) -> dict[str, bool]:
-    """Round 5 finding 14 (failure modes RO1 to RO3): ``release_allocation`` tells released, retained and unresolved apart and the silver runner's
+    """Failure modes RO1 to RO3: ``release_allocation`` tells released, retained and unresolved apart and the silver runner's
     cleanup report shows which. The real ``fixture_stage`` and ``Run.settle`` run with a fixture attempt that blocks the launcher's submit
     handling past the cleanup budget (retained), with no failure (released) and, in a third scenario, with a release request the launcher does
     not answer after the work was settled (unresolved). The original ``unresponsive`` error reaches the caller in the failing scenarios."""
@@ -11676,7 +11676,7 @@ def command_exit(argv: list[str]) -> tuple[int, str, float]:
 
 @case("client_cleanup_cli", timings=CLEANUP_TIMINGS)
 def client_cleanup_cli(env: Env) -> dict[str, bool]:
-    """Round 4 finding 9 (failure modes CU6 to CU8, CU10 and CU12): the command line ends a liveness failure in the degraded exit 5 and bounds
+    """Failure modes CU6 to CU8, CU10 and CU12: the command line ends a liveness failure in the degraded exit 5 and bounds
     its cleanup. ``run`` and ``dbt deps`` run through ``main`` against a launcher whose loop is blocked. The other paths are checked at the
     exit boundary with the client calls recorded: ``unavailable`` and ``unresponsive`` exit 5 and clean up with bounded calls, a refusal exits
     3 and cleans up with the ordinary calls, a real dbt launch marks its run failed_retained with a bounded call and never finalizes it,
@@ -11796,7 +11796,7 @@ def attempt_started(env: Env, prefix: str) -> bool:
 
 @case("client_cleanup_wrappers", timings=CLEANUP_TIMINGS)
 def client_cleanup_wrappers(env: Env) -> dict[str, bool]:
-    """Round 4 finding 9 (failure modes CU9): the catalog job and the silver validation, against a launcher whose loop is blocked, end within the
+    """Failure mode CU9: the catalog job and the silver validation, against a launcher whose loop is blocked, end within the
     detection time plus the cleanup bound, say that the launcher did not answer (not that it refused) with the code, and keep the allocation."""
     from scripts.lakehouse import catalog, silver
 
@@ -12072,7 +12072,7 @@ def dbt_archive_fetch_publication(env: Env) -> dict[str, bool]:
 
 @case("dbt_archive_fetch_races")
 def dbt_archive_fetch_races(env: Env) -> dict[str, bool]:
-    """916 (CI fix review deltas 1 and 2): a swapped root ancestor, staging file or final name never publishes outside and never deletes a file."""
+    """916: a swapped root ancestor, staging file or final name never publishes outside and never deletes a file."""
     from scripts.lakehouse import dbt_package_archive
 
     checkout, _, archive, record = synthetic_archive(env.work)

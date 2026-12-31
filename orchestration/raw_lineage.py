@@ -37,7 +37,18 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
-from orchestration.ecs_lineage import EVENT_SCHEMA, JOB_NAMESPACE, PRODUCER, LineageRefused, canonical, timestamp_text, validators, version_facet
+from orchestration.ecs_lineage import (
+    EVENT_SCHEMA,
+    JOB_NAMESPACE,
+    PRODUCER,
+    LineageRefused,
+    broken_rule,
+    canonical,
+    plain,
+    timestamp_text,
+    validators,
+    version_facet,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 RECEIPT_FACET_FILE = Path("data_contracts/orchestration/raw_file_receipt_facet.schema.json")
@@ -52,16 +63,16 @@ URL = re.compile(r"https?://[^\s]{1,2040}")
 def raw_file(bucket: str, key: str) -> dict[str, str]:
     """The dataset of a raw file in S3: namespace ``s3://<bucket>``, name the object key."""
     if not isinstance(bucket, str) or not BUCKET.fullmatch(bucket):
-        raise LineageRefused(f"{bucket!r} is not an S3 bucket name")
+        raise LineageRefused(f"{plain(bucket)} is not an S3 bucket name")
     if not isinstance(key, str) or not KEY.fullmatch(key) or key.startswith("/") or ".." in key.split("/"):
-        raise LineageRefused(f"{key!r} is not a plain S3 object key")
+        raise LineageRefused(f"{plain(key)} is not a plain S3 object key")
     return {"namespace": f"s3://{bucket}", "name": key}
 
 
 def versioned_file(stored: Mapping[str, Any], where: str) -> dict[str, Any]:
     version = stored.get("version_id")
     if not isinstance(version, str) or not version or version == "null":
-        raise LineageRefused(f"{where}: {stored.get('key')!r} has no object version")
+        raise LineageRefused(f"{where}: {plain(stored.get('key'))} has no object version")
     return {**raw_file(stored.get("bucket", ""), stored.get("key", "")), "facets": version_facet({"id": version})}
 
 
@@ -96,7 +107,7 @@ def loaded_objects(record: Any, key: str, run_id: str) -> tuple[list[dict[str, A
     if not isinstance(record, dict) or not BRONZE_RECORD_KEYS <= set(record) <= BRONZE_RECORD_KEYS | BRONZE_OPTIONAL_KEYS or record["schema_version"] != 1:
         raise LineageRefused(f"{key}: does not have exactly the keys {sorted(BRONZE_RECORD_KEYS)} of schema version 1")
     if record["run_id"] != run_id:
-        raise LineageRefused(f"{key}: belongs to another run ({record['run_id']})")
+        raise LineageRefused(f"{key}: belongs to another run ({plain(record['run_id'])})")
     if record["target"] != "real" or record["namespaces"] != BRONZE_NAMESPACES:
         raise LineageRefused(f"{key}: is not a real target record of the namespaces {BRONZE_NAMESPACES}")
     skipped = record["skipped_tables"]
@@ -122,9 +133,9 @@ def loaded_objects(record: Any, key: str, run_id: str) -> tuple[list[dict[str, A
         if not isinstance(item, dict) or set(item) != BRONZE_OBJECT_KEYS:
             raise LineageRefused(f"{key}: an object does not have exactly the fields {sorted(BRONZE_OBJECT_KEYS)}")
         if item["table"] not in tables:
-            raise LineageRefused(f"{key}: an object belongs to {item['table']!r}, not a requested table")
+            raise LineageRefused(f"{key}: an object belongs to {plain(item['table'])}, not a requested table")
         if not isinstance(item["sha256"], str) or not SHA256.fullmatch(item["sha256"]) or type(item["byte_count"]) is not int or item["byte_count"] < 0:
-            raise LineageRefused(f"{key}: object {item['key']!r} has no valid SHA-256 or size")
+            raise LineageRefused(f"{key}: object {plain(item['key'])} has no valid SHA-256 or size")
     return objects, snapshots
 
 
@@ -132,9 +143,9 @@ def read_json(path: Path, where: str) -> Any:
     try:
         return json.loads(path.read_text())
     except FileNotFoundError:
-        raise LineageRefused(f"{where}: {path.name} is missing") from None
+        raise LineageRefused(f"{where}: {plain(path.name)} is missing") from None
     except (OSError, ValueError):
-        raise LineageRefused(f"{where}: {path.name} is unreadable or not JSON") from None
+        raise LineageRefused(f"{where}: {plain(path.name)} is unreadable or not JSON") from None
 
 
 def publisher_address(receipt: Mapping[str, Any], where: str) -> tuple[str, str]:
@@ -165,14 +176,14 @@ def acquisition_events(state_root: Path, job_id: str) -> list[dict[str, Any]]:
     for entry in record.get("objects", []):
         stored = entry.get("object") or {}
         if stored.get("verification") != VERIFIED:
-            raise LineageRefused(f"{where}: {stored.get('key')!r} is not verified by version, SHA-256 and size")
+            raise LineageRefused(f"{where}: {plain(stored.get('key'))} is not verified by version, SHA-256 and size")
         artifact = artifacts.get(entry.get("artifact_id"))
         if (
             artifact is not None
             and not entry.get("member_chain")
             and (artifact.get("sha256"), artifact.get("byte_count")) != (stored.get("sha256"), stored.get("byte_count"))
         ):
-            raise LineageRefused(f"{where}: {stored.get('key')!r} differs from its receipt artifact")
+            raise LineageRefused(f"{where}: {plain(stored.get('key'))} differs from its receipt artifact")
         item = versioned_file(stored, where)
         item["facets"]["haiReceipt"] = {
             "_producer": PRODUCER,
@@ -218,11 +229,11 @@ def receipt_check() -> Draft202012Validator:
 
 def check_event(event: Mapping[str, Any]) -> None:
     """Refuse an event that is not an OpenLineage 2-0-2 RunEvent or whose ``haiReceipt`` facets break their closed schema."""
-    problems = [error.message for error in validators()[0].iter_errors(dict(event))]
+    problems = [broken_rule(error) for error in validators()[0].iter_errors(dict(event))]
     for item in event.get("outputs", []):
         facet = item.get("facets", {}).get("haiReceipt")
         if facet is not None:
-            problems += [f"{item['name']} haiReceipt: {error.message}" for error in receipt_check().iter_errors(facet)]
+            problems += [f"{plain(item['name'])} haiReceipt: {broken_rule(error)}" for error in receipt_check().iter_errors(facet)]
     if problems:
         raise LineageRefused(f"event {event.get('eventType')} is not valid: {problems[:3]}")
 

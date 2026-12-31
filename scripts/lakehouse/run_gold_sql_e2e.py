@@ -329,7 +329,7 @@ def probes(rendered: dict[str, str]) -> list[Probe]:
 
 
 def round2_probes(rendered: dict[str, str]) -> list[Probe]:
-    """Round 1 reviewer counterexamples and controls, recorded before the root fixes."""
+    """Counterexamples and controls, recorded before the root fixes."""
     expr = ("expression_functions",)
     cases: list[Probe] = []
     hospital = "with q as (select entity_id as ccn, min(window_start) as first_seen from main.int_hai_hospital_windows group by entity_id) "
@@ -432,7 +432,7 @@ def round2_probes(rendered: dict[str, str]) -> list[Probe]:
             )
         for name, changed in mutations.items():
             if changed == sql:
-                raise ValueError(f"Round 2 mutation did not change {name}/{model}")
+                raise ValueError(f"The mutation did not change {name}/{model}")
             cases.append(Probe(f"R2_a48_{name}_{model}", model, changed, expr, "A48"))
     for scope, control_name, cause in [
         ("value_space", "R2_a43_good_key", "length"),
@@ -1212,7 +1212,7 @@ def round4_review_probes() -> list[Probe]:
 
 
 def round5_probes() -> list[Probe]:
-    """GX round 5 (amendment A90): a sampled FROM reference restricts a selection, so it may not keep its domain; a null natural
+    """A sampled FROM reference restricts a selection, so it may not keep its domain; a null natural
     key beside the unknown-member hash is accepted only where the contract exempts it (dim_measure key parts, dim_date)."""
     originals = {probe.name.removeprefix("R4_review_"): probe.sql for probe in round4_review_probes()}
     bad_domain, good_domain = originals["domain_except_selected"], originals["domain_except_subset"]

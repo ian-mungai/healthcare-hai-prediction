@@ -417,6 +417,15 @@ def baseline_refuses_an_artifact_that_is_not_an_object(folder: Path) -> Problems
     return refuses("artifact_invalid", 2, lambda top: baseline)(folder)
 
 
+def baseline_refuses_a_feature_list_with_a_repeated_key(folder: Path) -> Problems:
+    """A plain JSON reading would keep the second ``columns`` and monitor a feature set that the first one does not name."""
+    baseline = Baseline(folder)
+    path = folder / "feature_list.json"
+    path.write_text('{"columns": ["other_feature"], ' + json.dumps(feature_document(baseline.columns)).removeprefix("{") + "\n")
+    baseline.work.store.log_artifact("run1", str(path), "bundle")
+    return refuses("artifact_invalid", 2, lambda top: baseline)(folder)
+
+
 def baseline_round_trip(folder: Path) -> Problems:
     baseline = Baseline(folder)
     result = baseline.fetch()
@@ -739,6 +748,7 @@ def cases() -> list[tuple[str, Callable[[Path], Problems]]]:
         ("baseline_changed_schema_needs_no_other_read", baseline_changed_schema_needs_no_other_read),
         ("baseline_deadline_is_not_a_missing_artifact", baseline_deadline_is_not_a_missing_artifact),
         ("baseline_refuses_an_artifact_that_is_not_an_object", baseline_refuses_an_artifact_that_is_not_an_object),
+        ("baseline_refuses_a_feature_list_with_a_repeated_key", baseline_refuses_a_feature_list_with_a_repeated_key),
         (
             "baseline_refuses_a_manifest_of_another_type",
             refuses("manifest_invalid", 2, lambda top: Baseline(top, manifest=manifest_document(hai_type="HAI_2"))),

@@ -317,6 +317,16 @@ def research_cases(cases: Any, folder: Path) -> None:
         require(code == job.EXIT_FAILED and failure_of(error) == "research_rows_differ" and "tuning grid" in error, f"{code} {error}")
         require(listing(output) == [] and not tracking.models[NAME]["aliases"], "a refused research wrote output or an alias")
 
+    def refuses_a_side_file_with_a_repeated_key() -> None:
+        tracking, fixtures = finished_models(folder / "repeated_side")
+        run_id = next(run_id for run_id, run in tracking.parents().items() if run["tags"]["model"] == "m2")
+        side = tracking.root / run_id / "bundle/rq4_side.json"
+        name, value = next(iter(json.loads(side.read_text()).items()))
+        side.write_text(side.read_text().rstrip().removesuffix("}") + f",{json.dumps(name)}:{json.dumps(value)}}}\n")
+        code, _, error, output = research(folder / "repeated_side_research", fixtures["m2"])
+        require(code == job.EXIT_FAILED and failure_of(error) == "research_side_missing", f"{code} {error}")
+        require(listing(output) == [] and not tracking.models[NAME]["aliases"], "a refused research wrote output or an alias")
+
     def strip_regularized_sides(tracking: FileTracking, *names: str) -> None:
         """Drop the named sides from the m2 run's side file, the way a run finished before the regularized sides existed leaves it."""
         run_id = next(run_id for run_id, run in tracking.parents().items() if run["tags"]["model"] == "m2")
@@ -770,6 +780,7 @@ def research_cases(cases: Any, folder: Path) -> None:
     cases.check("research_names_a_table_the_tracking_server_cannot_send_without_its_detail", names_a_table_the_tracking_server_cannot_send_without_its_detail)
     cases.check("research_records_a_labeled_regularized_rq4_beside_the_planned_one", records_a_labeled_regularized_rq4_beside_the_planned_one)
     cases.check("research_refuses_a_regularized_side_with_another_grid", refuses_a_regularized_side_with_another_grid)
+    cases.check("research_refuses_a_side_file_with_a_repeated_key", refuses_a_side_file_with_a_repeated_key)
     cases.check("research_records_a_legacy_run_without_regularized_sides_as_not_run", records_a_legacy_run_without_regularized_sides_as_not_run)
     cases.check("research_records_the_main_test_of_rq1_and_rq4", records_the_main_test_of_rq1_and_rq4)
     cases.check("research_records_the_joint_h3_test", records_the_joint_h3_test)

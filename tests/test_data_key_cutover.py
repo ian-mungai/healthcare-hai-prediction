@@ -190,7 +190,7 @@ def check_logging_plan(root: Path, plan: dict[str, Any], capsys: pytest.CaptureF
     return code, captured.out + captured.err
 
 
-# --- finding 1: the logging migration belongs to the stage key and changes exactly what was approved ---
+# --- the logging migration belongs to the stage key and changes exactly what was approved ---
 
 
 @pytest.mark.parametrize("actions", [MOVE, {**MOVE, LOGGING: ["create"]}], ids=["from-the-old-logging-bucket", "where-the-logs-were-off"])
@@ -340,7 +340,7 @@ def test_the_logging_migration_is_refused_outside_the_stage_key(checkout: Path, 
     check(code == 2 and "data key cutover" in output and "stage" in output, f"the recorded stage decides: exit {code}: {output}")
 
 
-# --- finding 1: the apply wrapper's check of every storage plan, and the two recorded stages ---
+# --- the apply wrapper's check of every storage plan, and the two recorded stages ---
 
 
 def cutover(root: Path, arguments: list[str], capsys: pytest.CaptureFixture[str]) -> tuple[int, str]:
@@ -979,7 +979,7 @@ def test_the_review_of_a_key_plan_compares_every_field(checkout: Path, capsys: p
     check(not (checkout / PLAN_RECORD).exists(), "a refused plan is not recorded as reviewed")
 
 
-# --- finding 3: the backend step of the cutover as the guide gives it ---
+# --- the backend step of the cutover as the guide gives it ---
 
 
 def test_the_guide_gives_a_backend_invocation_that_each_stack_accepts(checkout: Path) -> None:

@@ -59,9 +59,11 @@ SCOPES: dict[str, tuple[str, ...] | None] = {
     "scripts/lakehouse/pipeline_build.py": ("dbt_variables",),
     "scripts/lakehouse/provenance.py": ("recorded",),  # the provenance values of a dbt admission, bound to the manifest the launcher passes
     "scripts/lakehouse/silver_publish.py": ("frozen_plan",),  # the local silver producer's plan is the manifest's frozen settings
-    # The metadata job's acceptance of the silver dictionaries judges a record by the declaration its caller read from the run's staged manifest; ``run`` and
-    # ``declaration`` stay outside and read the bronze and gold declarations from files.
+    # The metadata job's acceptance of the silver dictionaries judges a record by the declaration its caller read from the run's staged manifest; ``run`` stays
+    # outside: it takes the bronze and gold declarations, which are read from files, from ``openmetadata_lineage_check.declaration``.
     "scripts/infrastructure/openmetadata_dictionary_edges.py": ("publish_problem", "evidence_problem", "layer_problem"),
+    # The metadata job's lineage check judges each inputs record by the declaration of its own run: a silver run's is its staged manifest's.
+    "scripts/infrastructure/openmetadata_lineage_check.py": ("run_inputs", "silver_in_use"),
     "orchestration/launcher.py": (
         "new_attempt",
         "freeze_manifest",
@@ -87,6 +89,7 @@ ALLOWED: dict[tuple[str, str], frozenset[str]] = {
     ("orchestration/ecs_lineage.py", "declared_lineage"): frozenset({"local_declarations", "declared_lineage"}),
     ("orchestration/ecs_lineage.py", "replay"): frozenset({"declared_lineage"}),
     ("orchestration/job_lineage.py", "table_lines"): frozenset({"declared_lineage"}),
+    ("scripts/infrastructure/openmetadata_lineage_check.py", "declaration"): frozenset({"declared_lineage"}),
     # dbt admission reads the silver sources of the run's own snapshot copy (frozen at submit), never a checkout, and binds them to the manifest's bytes
     ("orchestration/launcher.py", "admitted_manifest"): frozenset({"SNAPSHOT_SOURCES"}),
 }

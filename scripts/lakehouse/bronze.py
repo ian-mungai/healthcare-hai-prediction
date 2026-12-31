@@ -9,8 +9,11 @@ Run from the repository root; the catalog script starts it inside the Spark cont
 name pattern that select its files, the file format and any expected counts. For each table the loader lists every
 ``manifest.json`` under the collection's ``manifests/`` prefix, reads each by exact version and selects its ``data``
 objects. Each object is downloaded by key and version into a scratch folder, checked against the manifest's SHA-256
-and size, validated as strict UTF-8 CSV in one streaming pass and read by Spark with an all-text schema, so every
-value stays exactly as published. The files of a table load in batches (``BATCH_FILES``, ``BATCH_BYTES``, ``BATCH_ROWS_BYTES``). When every file
+and size and parsed by the strict reader of its table's format (``FORMATS``): CSV, text lines, the rows of a workbook,
+a SAS file, a PDF or a Word document, or a JSON list of variables. Text is decoded with the encodings that the table
+declares: UTF-8 unless it declares others, which are UTF-8 followed by Windows-1252 or UTF-16 alone. The first one that
+decodes the whole file is used and recorded. Spark reads the rows with an all-text schema, so every value stays exactly
+as published. The files of a table load in batches (``BATCH_FILES``, ``BATCH_BYTES``, ``BATCH_ROWS_BYTES``). When every file
 of a batch has passed its checks, one Iceberg commit replaces the partitions of its objects; a bad file commits nothing of
 its batch. A later file whose rows do not fit the batch is put off: it starts the next batch and is downloaded and parsed a second time, at most once for each
 filled batch. The rows carry lineage back to the manifest and the stored file; ``bronze.column_map`` records each published

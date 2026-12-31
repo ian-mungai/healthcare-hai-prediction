@@ -151,6 +151,7 @@ SNAPSHOT_ID = re.compile(r"[1-9][0-9]{0,18}")
 MODE = "real"
 EVIDENCE_BYTES = 2 * 1024**2
 IDENTIFIER = re.compile(r"[a-z][a-z0-9_]{0,127}")
+PLAIN_NAME = re.compile(r"[A-Za-z0-9_.:/+-]{1,256}")  # a name, a time or an object key
 RUN_ID = re.compile(RUN_ID_PATTERN)
 STORED_RUN = re.compile(STORED_RUN_PATTERN)  # the input run that a stored pin names, the stamp form of before the run ID redesign too
 BRONZE_JOB = "bronze"  # the one job whose lineage comes from its run record (raw_lineage.bronze_run_events)
@@ -247,7 +248,7 @@ def dataset(schema: str, table: str) -> dict[str, str]:
     """The OpenLineage dataset of a lakehouse table: namespace ``iceberg://<service>`` and name ``<database>.<Glue database>.<table>``. A table is in the Glue
     database of its layer in ``config/lakehouse/athena_mirror.json``, bronze included, by the name that this set gives it (``glue_name``)."""
     if not IDENTIFIER.fullmatch(schema) or not IDENTIFIER.fullmatch(table):
-        raise LineageRefused(f"{schema}.{table} is not a plain catalog identifier")
+        raise LineageRefused(f"{plain(schema)}.{plain(table)} is not a plain catalog identifier")
     found = connector()
     glue_database = found.schemas.get(schema)
     if glue_database is None:
@@ -352,9 +353,10 @@ def run_declared(job: str, evidence: S3Evidence, facts: LaunchFacts) -> dict[str
 
 def manifest_declared(evidence: S3Evidence, run_id: str, code_digest: str) -> dict[str, list[dict[str, str]]]:
     """The declaration of the succeeded silver run ``run_id``: the run manifest of its own staged code archive, which must hash to ``code_digest`` (the code
-    digest of its launch claim), never a checkout. ``run_declared`` judges the run's lineage by it and the metadata job the dictionaries the run rebuilt
-    (``scripts/infrastructure/openmetadata_dictionary_edges.py``), so both give the same refusals. The identity record (the job's ``layer_run.json``) names
-    the run, the silver layer, the real mode, the code run that staged the archive, the claim's digest and the revision the manifest names, or it is refused."""
+    digest of its launch claim), never a checkout. ``run_declared`` judges the run's lineage by it, and the metadata job the dictionaries the run rebuilt and
+    the inputs it recorded (``scripts/infrastructure/openmetadata_lineage_check.py`` ``declaration``), so all give the same refusals. The identity record (the
+    job's ``layer_run.json``) names the run, the silver layer, the real mode, the code run that staged the archive, the claim's digest and the revision the
+    manifest names, or it is refused."""
     key = f"{EVIDENCE_PREFIX}/silver/{run_id}/layer_run.json"
     record = evidence.read(key)
     if not isinstance(record, dict):
@@ -412,7 +414,7 @@ def job_times(evidence: S3Evidence, layer: str, run_id: str, *, complete: bool) 
     if not isinstance(record, dict) or not {"schema", "run_id", "started_at"} <= set(record) <= TIMES_KEYS or record["schema"] != 1:
         raise LineageRefused(f"{key}: does not have the keys schema, run_id and started_at, and completed_at when the upload began")
     if record["run_id"] != run_id:
-        raise LineageRefused(f"{key}: belongs to another run ({record['run_id']})")
+        raise LineageRefused(f"{key}: belongs to another run ({plain(record['run_id'])})")
     started = timestamp_text(record["started_at"], f"{key} started_at")
     if "completed_at" not in record:
         if complete:
@@ -429,7 +431,7 @@ def timestamp_text(value: Any, where: str) -> str:
         parsed = None
     offset = None if parsed is None else parsed.utcoffset()
     if offset is None or offset.total_seconds() != 0:
-        raise LineageRefused(f"{where}: {value!r} is not a UTC time")
+        raise LineageRefused(f"{where}: {plain(value)} is not a UTC time")
     return str(value)
 
 
@@ -455,19 +457,30 @@ def utc_time(value: str) -> str:
     return moment.isoformat(timespec="seconds").removesuffix("+00:00") + fraction + "Z"
 
 
+def plain(value: Any) -> str:
+    """A value of a record as a diagnostic may show it: a short plain name, or a fixed text for anything else, so no record can write a line of its own."""
+    return value if isinstance(value, str) and PLAIN_NAME.fullmatch(value) else "<not a plain name>"
+
+
 def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     result: dict[str, Any] = {}
     for key, value in pairs:
         if key in result:
-            raise LineageRefused(f"duplicate key {key}")
+            raise LineageRefused(f"duplicate key {plain(key)}")
         result[key] = value
     return result
 
 
-def parse_record(key: str, body: bytes) -> Any:
-    """An evidence record of at most ``EVIDENCE_BYTES`` bytes as JSON with no duplicate key; anything else is refused with its key."""
+def whole_body(key: str, body: bytes) -> bytes:
+    """The body of an object of at most ``EVIDENCE_BYTES`` bytes. A larger one is refused with its key and never cut."""
     if len(body) > EVIDENCE_BYTES:
         raise LineageRefused(f"{key}: larger than {EVIDENCE_BYTES} bytes")
+    return body
+
+
+def parse_record(key: str, body: bytes) -> Any:
+    """An evidence record of at most ``EVIDENCE_BYTES`` bytes as JSON with no duplicate key; anything else is refused with its key."""
+    whole_body(key, body)
     try:
         record = json.loads(body, object_pairs_hook=unique_object)
     except LineageRefused as error:
@@ -486,7 +499,8 @@ class S3Evidence:
         self.client = client
         self.bucket = bucket
 
-    def read(self, key: str) -> Any:
+    def stored(self, key: str) -> bytes | None:
+        """The bytes of a whole object of at most ``EVIDENCE_BYTES`` bytes, whose body is closed on every exit."""
         try:
             reply = self.client.get_object(Bucket=self.bucket, Key=key)
             try:
@@ -498,7 +512,11 @@ class S3Evidence:
             if refusal_code(error) == "NoSuchKey":
                 return None
             raise unread(key, error) from None
-        return parse_record(key, body)
+        return whole_body(key, body)
+
+    def read(self, key: str) -> Any:
+        body = self.stored(key)
+        return None if body is None else parse_record(key, body)
 
 
 @dataclass(frozen=True)
@@ -563,7 +581,7 @@ def snapshot_items(schema: str, snapshots: Any, where: str) -> list[dict[str, An
     items = []
     for table, snapshot in snapshots.items():
         if not IDENTIFIER.fullmatch(str(table)):
-            raise LineageRefused(f"{where}: table {table!r} is not a plain catalog identifier")
+            raise LineageRefused(f"{where}: table {plain(table)} is not a plain catalog identifier")
         items.append({**dataset(schema, table), "snapshot": {"kind": "iceberg_snapshot", "id": str(snapshot)}})
     return sorted(items, key=lambda item: (item["namespace"], item["name"]))
 
@@ -575,11 +593,11 @@ def require_record(record: Any, where: str, run_id: str, schema: str | None, key
     if not isinstance(record, dict) or not keys <= set(record) <= keys | optional:
         raise LineageRefused(f"{where}: does not have exactly the keys {sorted(keys)}")
     if record["run_id"] != run_id:
-        raise LineageRefused(f"{where}: belongs to another run ({record['run_id']})")
+        raise LineageRefused(f"{where}: belongs to another run ({plain(record['run_id'])})")
     if "mode" in keys and record["mode"] != MODE:
-        raise LineageRefused(f"{where}: is not a real mode record ({record['mode']})")
+        raise LineageRefused(f"{where}: is not a real mode record ({plain(record['mode'])})")
     if schema is not None and "namespace" in keys and record["namespace"] != schema:
-        raise LineageRefused(f"{where}: names namespace {record['namespace']}, not {schema}")
+        raise LineageRefused(f"{where}: names namespace {plain(record['namespace'])}, not {schema}")
     return record
 
 
@@ -611,12 +629,12 @@ def output_set(
     if layer.output.endswith("commit.json"):
         record = require_record(record, key, run_id, None, COMMIT_KEYS)
         if record["state"] != "committed":
-            raise LineageRefused(f"{key}: the publish is not committed ({record['state']})")
+            raise LineageRefused(f"{key}: the publish is not committed ({plain(record['state'])})")
     else:
         record = require_record(record, key, run_id, layer.output_schema, SNAPSHOT_KEYS, SET_KEYS if layer_name == "features" else frozenset())
         for field, value in (expect or {}).items():
             if record.get(field) != value:
-                raise LineageRefused(f"{key}: names {field} {record.get(field)!r}, not {value!r}")
+                raise LineageRefused(f"{key}: names {field} {plain(record.get(field))}, not {value}")
     return snapshot_items(layer.output_schema, record["snapshot_set"], key), key
 
 
@@ -635,7 +653,7 @@ def base_row(evidence: S3Evidence, source: str) -> dict[str, Any]:
     snapshot_key, apply_key = f"{folder}/{LAYERS['features'].output}", f"{folder}/{APPLY_RECORD}"
     snapshot = require_record(evidence.read(snapshot_key), snapshot_key, source, "features", SNAPSHOT_KEYS, SET_KEYS)
     if snapshot.get("feature_set") not in (None, "base"):
-        raise LineageRefused(f"{snapshot_key}: is the record of set {snapshot['feature_set']}, not of a base run")
+        raise LineageRefused(f"{snapshot_key}: is the record of set {plain(snapshot['feature_set'])}, not of a base run")
     snapshots = snapshot["snapshot_set"]
     applied = evidence.read(apply_key)
     if applied is None:
@@ -676,7 +694,7 @@ def input_pins(
         raise LineageRefused(f"{key}: the digest of the base run's ledger row is not a SHA-256")
     source = record["source_run_id"]
     if not isinstance(source, str) or not STORED_RUN.fullmatch(source):
-        raise LineageRefused(f"{key}: the input run {source!r} is not a run ID")
+        raise LineageRefused(f"{key}: the input run {plain(source)} is not a run ID")
     if facts.input_run != "latest" and source != facts.input_run:
         raise LineageRefused(f"{key}: pins run {source}, not the input run {facts.input_run} bound at launch")
     pins = snapshot_items(layer.input_schema, record["snapshot_set"], key)
@@ -738,35 +756,53 @@ def job_lineage(
     )
 
 
-def table_inputs(evidence: S3Evidence, layer: str, run_id: str, declared: Mapping[str, Any]) -> dict[str, list[dict[str, str]]]:
+def recorded_inputs(key: str, record: Any, layer: str, run_id: str) -> dict[str, list[dict[str, str]]]:
+    """The tables that an inputs record names, each with the layer and the table of each input. A record of another shape, run or layer, an input that is no
+    lakehouse table and a table that reads itself are refused by key."""
+    if not isinstance(record, dict) or set(record) != INPUTS_KEYS or record["schema"] != 1:
+        raise LineageRefused(f"{key}: does not have exactly the keys {sorted(INPUTS_KEYS)} of schema version 1")
+    if record["run_id"] != run_id:
+        raise LineageRefused(f"{key}: belongs to another run ({plain(record['run_id'])})")
+    if record["layer"] != layer:
+        raise LineageRefused(f"{key}: names layer {plain(record['layer'])}, not {layer}")
+    tables = record["tables"]
+    if not isinstance(tables, dict):
+        raise LineageRefused(f"{key}: the tables are not an object")
+    for table, reads in tables.items():
+        if not IDENTIFIER.fullmatch(table):
+            raise LineageRefused(f"{key}: the table {plain(table)} is not a plain catalog identifier")
+        shaped = isinstance(reads, list) and all(isinstance(item, dict) and set(item) == {"layer", "table"} for item in reads)
+        if not shaped or not all(isinstance(value, str) and IDENTIFIER.fullmatch(value) for item in reads for value in item.values()):
+            raise LineageRefused(f"{key}: the inputs of {table} are not a list of layer and table")
+        for item in reads:
+            if item["layer"] not in connector().schemas:
+                raise LineageRefused(f"{key}: {item['layer']} is not a lakehouse namespace of the Glue mirror")
+            if (item["layer"], item["table"]) == (layer, table):
+                raise LineageRefused(f"{key}: {table} reads itself")
+    return tables
+
+
+def table_inputs(
+    evidence: S3Evidence, layer: str, run_id: str, declared: Mapping[str, Any] | Callable[[], Mapping[str, Any]]
+) -> dict[str, list[dict[str, str]]]:
     """The tables a layer run published, each with the tables its own model reads, from the run's record beside its dbt copy. A record that is missing, names
-    another run or layer, names a table the job did not publish or an input it neither pinned nor published, or has a table read itself, is refused by key."""
+    another run or layer, names a table the job did not publish or an input it neither pinned nor published, or breaks a rule of ``recorded_inputs``, is refused
+    by key. ``declared`` is the declaration of the run, or a function that gives it, which is called once the record itself is good."""
     key = INPUTS_KEY.format(layer=layer, run=run_id)
     record = evidence.read(key)
     if record is None:
         raise LineageRefused(f"{key}: missing from the evidence of a succeeded job")
-    if not isinstance(record, dict) or set(record) != INPUTS_KEYS or record["schema"] != 1:
-        raise LineageRefused(f"{key}: does not have exactly the keys {sorted(INPUTS_KEYS)} of schema version 1")
-    if record["run_id"] != run_id:
-        raise LineageRefused(f"{key}: belongs to another run ({record['run_id']})")
-    if record["layer"] != layer:
-        raise LineageRefused(f"{key}: names layer {record['layer']}, not {layer}")
-    tables = record["tables"]
-    if not isinstance(tables, dict):
-        raise LineageRefused(f"{key}: the tables are not an object")
+    tables = recorded_inputs(key, record, layer, run_id)
+    declared = declared() if callable(declared) else declared
     published = {item["name"] for item in declared["outputs"]}
     allowed = {(item["namespace"], item["name"]) for item in [*declared["inputs"], *declared["outputs"]]}
     found: dict[str, list[dict[str, str]]] = {}
     for table, reads in tables.items():
-        if not IDENTIFIER.fullmatch(str(table)) or dataset(layer, table)["name"] not in published:
-            raise LineageRefused(f"{key}: {table!r} is not a published table of the {layer} job")
-        if not isinstance(reads, list) or not all(isinstance(item, dict) and set(item) == {"layer", "table"} for item in reads):
-            raise LineageRefused(f"{key}: the inputs of {table} are not a list of layer and table")
+        if dataset(layer, table)["name"] not in published:
+            raise LineageRefused(f"{key}: {table} is not a published table of the {layer} job")
         items = []
         for item in reads:
-            if (item["layer"], item["table"]) == (layer, table):
-                raise LineageRefused(f"{key}: {table} reads itself")
-            read = dataset(str(item["layer"]), str(item["table"]))
+            read = dataset(item["layer"], item["table"])
             if (read["namespace"], read["name"]) not in allowed:
                 raise LineageRefused(f"{key}: {table} reads {read['name']}, which the job neither pinned nor published (not declared)")
             items.append(read)
@@ -801,7 +837,7 @@ def dictionary_edges(layer: str, run_id: str, record: Any, declared: Mapping[str
         return []
     space = f"{layer}_dictionary"
     if record.get("namespace") != space:
-        raise LineageRefused(f"{key}: names namespace {record.get('namespace')!r}, not {space}")
+        raise LineageRefused(f"{key}: names namespace {plain(record.get('namespace'))}, not {space}")
     lineage = record["lineage"]
     if not isinstance(lineage, dict) or set(lineage) != DICTIONARY_LINEAGE_KEYS or not isinstance(lineage["tables"], dict):
         raise LineageRefused(f"{key}: the lineage does not have exactly the keys {sorted(DICTIONARY_LINEAGE_KEYS)}")
@@ -809,14 +845,14 @@ def dictionary_edges(layer: str, run_id: str, record: Any, declared: Mapping[str
 
     def versioned(schema: str, table: str, snapshot: Any) -> dict[str, Any]:
         if not isinstance(snapshot, str) or not SNAPSHOT_ID.fullmatch(snapshot):
-            raise LineageRefused(f"{key}: {schema}.{table} has the snapshot {snapshot!r}, which is not a snapshot ID")
+            raise LineageRefused(f"{key}: {schema}.{table} has the snapshot {plain(snapshot)}, which is not a snapshot ID")
         return {**dataset(schema, table), "facets": version_facet({"id": snapshot})}
 
     published = {item["name"] for item in declared["outputs"]}
     found = []
     for table, edge in sorted(lineage["tables"].items()):
         if not IDENTIFIER.fullmatch(str(table)) or dataset(layer, table)["name"] not in published:
-            raise LineageRefused(f"{key}: {table!r} is not a published table of the {layer} job")
+            raise LineageRefused(f"{key}: {plain(table)} is not a published table of the {layer} job")
         if not isinstance(edge, dict) or set(edge) != DICTIONARY_EDGE_KEYS:
             raise LineageRefused(f"{key}: the entry of {table} does not have exactly the keys {sorted(DICTIONARY_EDGE_KEYS)}")
         uses = edge["glossary"]
@@ -1003,11 +1039,16 @@ def validators() -> tuple[Any, Any]:
     return Draft202012Validator({"$ref": EVENT_SCHEMA}, registry=registry), Draft202012Validator(json.loads((ROOT / FACET_FILE).read_text()))
 
 
+def broken_rule(error: Any) -> str:
+    """Where a document breaks which rule of its schema, without the value: the text of the error itself repeats it."""
+    return f"{error.json_path} breaks the rule {error.validator}"
+
+
 def check_event(event: Mapping[str, Any]) -> None:
     """Refuse an event that is not an OpenLineage 2-0-2 RunEvent or whose ``haiLaunch`` facet breaks its closed schema."""
     event_check, facet_check = validators()
-    problems = [error.message for error in event_check.iter_errors(dict(event))]
-    problems += [f"haiLaunch: {error.message}" for error in facet_check.iter_errors(event.get("run", {}).get("facets", {}).get("haiLaunch"))]
+    problems = [broken_rule(error) for error in event_check.iter_errors(dict(event))]
+    problems += [f"haiLaunch: {broken_rule(error)}" for error in facet_check.iter_errors(event.get("run", {}).get("facets", {}).get("haiLaunch"))]
     if problems:
         raise LineageRefused(f"event {event.get('eventType')} is not valid: {problems[:3]}")
 

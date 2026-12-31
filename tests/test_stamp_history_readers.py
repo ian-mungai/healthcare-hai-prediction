@@ -6,6 +6,7 @@ in the same case, so a case fails for the run's form and nothing else. A stored 
 
 from __future__ import annotations
 
+import io
 import json
 import re
 from pathlib import Path
@@ -428,13 +429,13 @@ def test_the_pin_source_and_launch_claim_input_run_of_the_openmetadata_chain_are
 
     for run in (STAMP, NEW):
         pin = {"schema": 1, "run_id": "gold_abcdef02", "mode": "real", "namespace": "silver", "source_run_id": run, "snapshot_set": {"t1": 5}}
-        s3 = SimpleNamespace(get_object=lambda Bucket, Key, pin=pin: {"Body": SimpleNamespace(read=lambda limit, pin=pin: json.dumps(pin).encode())})
+        s3 = SimpleNamespace(get_object=lambda Bucket, Key, pin=pin: {"Body": io.BytesIO(json.dumps(pin).encode())})
         check(chain.source_run(s3, "bucket", "gold", "gold_abcdef02", "silver_pins.json", "silver") == run, f"the source {run} is not read")
         claim = {"event": "claim", "run_id": "silver_abcdef03", "job": "silver", "bound": {"code_digest": "a" * 64, "input_run": run}}
-        s3 = SimpleNamespace(get_object=lambda Bucket, Key, claim=claim: {"Body": SimpleNamespace(read=lambda limit, claim=claim: json.dumps(claim).encode())})
+        s3 = SimpleNamespace(get_object=lambda Bucket, Key, claim=claim: {"Body": io.BytesIO(json.dumps(claim).encode())})
         check(chain.bronze_run(s3, "bucket", "silver_abcdef03") == run, f"the input run {run} of a claim is not read")
     pin["source_run_id"] = "silver_abcdef0"
-    s3 = SimpleNamespace(get_object=lambda Bucket, Key: {"Body": SimpleNamespace(read=lambda limit: json.dumps(pin).encode())})
+    s3 = SimpleNamespace(get_object=lambda Bucket, Key: {"Body": io.BytesIO(json.dumps(pin).encode())})
     refused(lambda: chain.source_run(s3, "bucket", "gold", "gold_abcdef02", "silver_pins.json", "silver"), "ChainError")
 
 

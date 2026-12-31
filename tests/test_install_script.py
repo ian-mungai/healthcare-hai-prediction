@@ -743,7 +743,7 @@ def test_a_failure_at_any_step_leaves_the_old_link_and_folder_byte_for_byte(tmp_
 
 
 def test_the_switch_uses_neither_mv_nor_ln_so_no_platform_flag_can_break_it(tmp_path: Path) -> None:
-    """Register finding 1: ``mv -h`` is BSD only. Stand-ins that fail whatever they are given (GNU's ``mv`` has no ``-h``) and a ``ln`` that fails too:
+    """``mv -h`` is BSD only. Stand-ins that fail whatever they are given (GNU's ``mv`` has no ``-h``) and a ``ln`` that fails too:
     the first install and a switch of an existing link still succeed, because one Python helper makes the link."""
     checkout = Checkout(tmp_path)
     for name in ("mv", "ln"):
@@ -766,7 +766,7 @@ def old_and_new_after(tmp_path: Path, fail_on: str = "", kill_on: str = "", inte
 
 
 def test_a_failure_after_the_switch_puts_the_old_link_back_and_removes_only_the_new_folder(tmp_path: Path) -> None:
-    """Register M5 / b949687 finding 1: a lint-tool step that fails after the switch rolls back .venv via its journal, keeps the old folder intact and
+    """A lint-tool step that fails after the switch rolls back .venv via its journal, keeps the old folder intact and
     removes only the unconfirmed new folder, so the next whole run succeeds and builds beside the old folder."""
     checkout, old, new, result = old_and_new_after(tmp_path, fail_on="scripts.quality.install_lint_tools")
     output = result.stdout + result.stderr
@@ -785,7 +785,7 @@ def test_a_failure_after_the_switch_puts_the_old_link_back_and_removes_only_the_
 
 
 def test_an_interrupt_after_the_switch_restores_the_old_link_and_a_kill_leaves_both_folders_whole(tmp_path: Path) -> None:
-    """Register M5 / b949687 finding 1: SIGINT after the rename rolls back .venv to the old folder and removes only the unconfirmed new folder. An end by
+    """SIGINT after the rename rolls back .venv to the old folder and removes only the unconfirmed new folder. An end by
     KILL runs no handler: .venv stays on the new folder, which is whole, and the old folder is in place."""
     marker = "-m scripts.quality.install_markdownlint"
     for number, how in enumerate(("interrupt", "kill")):
@@ -811,7 +811,7 @@ def test_an_interrupt_before_the_switch_removes_the_new_folder_and_keeps_the_old
 
 
 def test_a_locked_package_missing_from_the_linked_environment_is_rebuilt_in_a_new_folder(tmp_path: Path) -> None:
-    """Register finding 5: a rerun whose linked environment lacks a locked package (or holds another version, or an extra package) is not current: it
+    """A rerun whose linked environment lacks a locked package (or holds another version, or an extra package) is not current: it
     builds the next generation of the same key, switches to it and, when the run is whole, removes the old one. Nothing wrong and a pip of its own change
     nothing."""
     checkout = Checkout(tmp_path)
@@ -858,7 +858,7 @@ def owner_state(owner: Checkout) -> dict[str, bytes | str]:
 
 
 def test_a_linked_worktree_builds_switches_and_removes_nothing_and_uses_the_owner_environment_read_only(tmp_path: Path) -> None:
-    """Register finding 4: from a linked worktree the install builds nothing, switches nothing, removes nothing and installs no tool in the owner
+    """From a linked worktree the install builds nothing, switches nothing, removes nothing and installs no tool in the owner
     checkout's .venv, .venvs or .tools; a current environment is used (the installers that read it run), and a missing or not current one stops with
     a named error and no step after it."""
     owner = Checkout(tmp_path, "owner")
@@ -883,7 +883,7 @@ def test_a_linked_worktree_builds_switches_and_removes_nothing_and_uses_the_owne
 
 
 def test_a_linked_worktree_keeps_the_pre_commit_cache_inside_the_worktree(tmp_path: Path) -> None:
-    """Register finding 4: pre-commit's store (PRE_COMMIT_HOME) is made by the hook step. In a linked worktree it is a folder of the worktree, resolved to
+    """Pre-commit's store (PRE_COMMIT_HOME) is made by the hook step. In a linked worktree it is a folder of the worktree, resolved to
     its real path before use; the owner checkout's ``.tools`` (which the worktree's ``.tools`` links to) never receives it."""
     owner = Checkout(tmp_path, "owner")
     check(owner.run().returncode == 0, "the owner installs first")
@@ -928,7 +928,7 @@ def git(folder: Path, *arguments: str) -> None:
 
 
 def test_the_real_pre_commit_store_of_a_linked_worktree_install_is_never_made_in_the_owner_tools_folder(tmp_path: Path) -> None:
-    """Register finding 4, exercised for real: the owner is a Git repository, the worktree a ``git worktree``, the hook step runs the project's real
+    """Exercised for real: the owner is a Git repository, the worktree a ``git worktree``, the hook step runs the project's real
     pre-commit with the PRE_COMMIT_HOME the script gives it, and the owner's ``.tools`` holds no store afterward."""
     owner = Checkout(tmp_path, "owner")
     check(owner.run().returncode == 0, "the owner installs first")
@@ -950,7 +950,7 @@ def test_the_real_pre_commit_store_of_a_linked_worktree_install_is_never_made_in
 
 
 def test_a_builder_alias_through_an_environment_folder_is_refused_before_any_change(tmp_path: Path) -> None:
-    """Register finding 3: an absolute alias outside the store that reaches the real interpreter through a link inside an environment folder is refused,
+    """An absolute alias outside the store that reaches the real interpreter through a link inside an environment folder is refused,
     because the next switch removes that link (every hop of the chain is checked, not only the first and the last)."""
     checkout = Checkout(tmp_path)
     check(checkout.run().returncode == 0, "the first install must succeed")
@@ -1075,7 +1075,7 @@ def test_the_switch_checks_the_new_environment_again_after_its_install(tmp_path:
 
 @pytest.mark.parametrize("alias", [False, True])
 def test_sigterm_right_after_switch_restores_link_and_resolves_alias(tmp_path: Path, alias: bool) -> None:
-    """Register b949687 finding 1 (check_switch_signal): SIGTERM after --switch exits 0 restores .venv, keeps prior folder, and resolves aliases."""
+    """SIGTERM after --switch exits 0 restores .venv, keeps prior folder, and resolves aliases."""
     fixture = Checkout(tmp_path)
     first = fixture.run()
     check(first.returncode == 0, first.stderr)
@@ -1109,7 +1109,7 @@ def test_sigterm_right_after_switch_restores_link_and_resolves_alias(tmp_path: P
 
 @pytest.mark.parametrize("shape", ["local", "symlink", "hardlink"])
 def test_worktree_pre_commit_cache_shapes_never_write_to_owner_store(tmp_path: Path, shape: str) -> None:
-    """Register b949687 finding 4 (check_worktree): hardlinked and symlinked worktree cache db.db are refused before pre-commit Store runs."""
+    """Hardlinked and symlinked worktree cache db.db are refused before pre-commit Store runs."""
     owner = Checkout(tmp_path, "owner")
     check(owner.run().returncode == 0, "owner install succeeds")
     shutil.rmtree(owner.root / ".tools" / "pre_commit_cache")

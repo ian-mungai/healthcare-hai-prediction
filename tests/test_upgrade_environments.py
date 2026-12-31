@@ -1,4 +1,4 @@
-"""The one upgrade script that moves a checkout from folder environments to linked ones (register finding 6, Python 3.13 design 2, round 1).
+"""The one upgrade script that moves a checkout from folder environments to linked ones.
 
 Every case copies the layout into a scratch folder: ``.venv`` and some ``.tools/<tool>`` as real folders (as before the upgrade), some already links, and
 folders the script must never touch. The script runs with ``--root`` on that copy; nothing in the repository's own ``.venv`` or ``.tools`` is read.

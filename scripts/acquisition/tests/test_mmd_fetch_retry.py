@@ -382,7 +382,7 @@ def test_a_unit_that_stalls_on_all_three_tries_fails_and_pauses_the_source_as_be
     check(flaky.calls == 3, f"exactly three tries: {flaky.calls}")
 
 
-# Round 2: the capture boundary, the byte cap, the open response, the peer hold and the durable attempt budget.
+# The capture boundary, the byte cap, the open response, the peer hold and the durable attempt budget.
 
 
 # A whole chunked answer: the 2-byte list [] in two chunks, with the framing around them.
@@ -625,7 +625,7 @@ def test_two_slots_hold_two_requests_open_and_the_third_waits_until_one_returns(
     second.release()
 
 
-# Round 5 (owner rule 16): a read a timeout cut off charges a fixed reserve against the cap; the recorded bytes and the ledger stay body bytes.
+# A read a timeout cut off charges a fixed reserve against the cap; the recorded bytes and the ledger stay body bytes.
 
 RESERVE = 8192
 
@@ -767,7 +767,7 @@ def test_a_protocol_error_raised_outside_the_fetch_is_not_translated(tmp_path: P
         mode.adapt_mmd(unit, spec, tmp_path, cast(mode.CaptureRun, run), None)
 
 
-# Round 6: chunk framing is not body, and a cut read keeps the body bytes of every earlier part.
+# Chunk framing is not body, and a cut read keeps the body bytes of every earlier part.
 
 # A chunked answer whose body [] arrived whole and whose connection dropped after the first byte of the separator behind it.
 FRAMING_CUT_ANSWER = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n[]\r"
@@ -832,7 +832,7 @@ def test_a_file_read_cut_inside_one_long_chunk_keeps_the_body_bytes_of_its_whole
     check(found.path.read_bytes() == FILE_BODY[:RESERVE], f"the partial file keeps that part's body bytes: {len(found.path.read_bytes())}")
 
 
-# Round 7 (board card N7T-U): the slot of a Connection: close answer, a short body with a length header and the pair of cache files.
+# The slot of a Connection: close answer, a short body with a length header and the pair of cache files.
 
 # A whole answer that closes its connection: ``getresponse`` hands the connection to the response and closes the connection before the body is read.
 CLOSE_ANSWER = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: 2\r\n\r\n[]"

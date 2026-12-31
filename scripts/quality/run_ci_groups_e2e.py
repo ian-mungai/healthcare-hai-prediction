@@ -1901,7 +1901,7 @@ LAUNCHER_INSIDE_PATTERNS = (
 )
 # The reviewer's reproduction: an exact read added beside the reviewed mount comparison of ROOT / "config" in the suite's docker_calls_check case.
 LAUNCHER_EXACT_READ = ("    from scripts.quality import docker_calls\n", '    json.loads((ROOT / "config/quality/temporary_code.json").read_text())\n')
-# The recheck's reproductions: inventories whose root the round 1 scan did not read (a wrapped root, a keyword argument, a listing program by path).
+# Inventories whose root an earlier scan did not read (a wrapped root, a keyword argument, a listing program by path).
 LAUNCHER_INVENTORY_READS = {
     "wrapped_rglob": '    for path in Path(ROOT).rglob("*.json"):\n        if path.is_file():\n            json.loads(path.read_text())\n',
     "walk_keyword": "    for _folder, _names, files in os.walk(top=ROOT):\n        json.dumps(files)\n",

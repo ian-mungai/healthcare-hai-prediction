@@ -214,7 +214,7 @@ def failed_copy(name: str) -> dict[str, Any]:
 
 
 def test_a_table_with_failed_capture_observations_keeps_them_in_the_generation_and_cannot_be_left_out() -> None:
-    """Review round 2 (Medium): a table with no loadable object can still hold rejected or retired observations that the generation must keep."""
+    """A table with no loadable object can still hold rejected or retired observations that the generation must keep."""
     names = ["first", "second", "third"]
     complete = bronze_metadata.build(names, [item("first"), item("second")], [failed_copy("third")], [], DECLARED)
     kept = [row for row in complete if row["table_name"] == "third"]
@@ -233,7 +233,7 @@ def test_the_loader_guard_refuses_a_table_whose_stored_objects_have_only_rejecte
 
 
 def test_a_partial_reload_after_a_generation_that_skipped_a_table_needs_the_absence_named_and_keeps_every_other_table() -> None:
-    """Review round 2 (Medium): generation N skipped ``third``; a partial reload of ``first`` expects observations for the whole map again."""
+    """Generation N skipped ``third``; a partial reload of ``first`` expects observations for the whole map again."""
     before = generation(["first", "second"], earlier(), unsourced=["third"])
     with pytest.raises(bronze_metadata.MetadataError, match="missing a committed bronze table"):
         generation(["first"], before)

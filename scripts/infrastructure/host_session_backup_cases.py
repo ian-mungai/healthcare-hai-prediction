@@ -141,6 +141,20 @@ def older_final_backup_scripts_take_no_dump_and_the_host_still_stops() -> dict[s
     }
 
 
+def a_final_backup_definition_that_repeats_a_container_takes_no_dump() -> dict[str, bool]:
+    host, session, lines = build({"final_scripts_twice"})
+    count = len(host.log)
+    message = refresh.failure(session.stop)
+    return {
+        "stop does not raise": message is None,
+        "the dump is reported as not taken and names the repeated container": (session.final_backup_outcome or "").startswith("failed:")
+        and "more than once" in (session.final_backup_outcome or "")
+        and "final_backup_failed" in step_names(lines),
+        "nothing was launched": not final_runs(refresh.after(host, count)),
+        "the host is off and verified": host.desired == 0 and host.instance_up_at is None,
+    }
+
+
 def the_final_backup_launch_carries_a_new_task_id_in_both_containers() -> dict[str, bool]:
     containers = refresh.module().FINAL_BACKUP_CONTAINERS
     found: list[set[str]] = []
@@ -698,6 +712,7 @@ CASES: dict[str, Callable[[], dict[str, bool]]] = {
     "final_dump_follows_the_job_tasks_and_precedes_the_host_stop": final_dump_follows_the_job_tasks_and_precedes_the_host_stop,
     "the_final_launch_names_the_task_definition_revision_that_was_checked": the_final_launch_names_the_task_definition_revision_that_was_checked,
     "older_final_backup_scripts_take_no_dump_and_the_host_still_stops": older_final_backup_scripts_take_no_dump_and_the_host_still_stops,
+    "a_final_backup_definition_that_repeats_a_container_takes_no_dump": a_final_backup_definition_that_repeats_a_container_takes_no_dump,
     "the_final_backup_launch_carries_a_new_task_id_in_both_containers": the_final_backup_launch_carries_a_new_task_id_in_both_containers,
     "a_stopped_reply_for_only_one_container_is_not_a_taken_dump": a_stopped_reply_for_only_one_container_is_not_a_taken_dump,
     "a_final_backup_task_of_an_earlier_stop_is_awaited_then_a_new_one_runs": a_final_backup_task_of_an_earlier_stop_is_awaited_then_a_new_one_runs,

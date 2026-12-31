@@ -64,7 +64,7 @@ class Bucket:
         return {"ETag": held[0], "Body": io.BytesIO(held[1])}
 
 
-# --- finding 1: the Airflow launch records and the owner's CLI adapter ---
+# --- the Airflow launch records and the owner's CLI adapter ---
 
 
 def launch_store(client: Bucket) -> Any:
@@ -221,7 +221,7 @@ def test_the_catalog_setup_task_holds_the_key() -> None:
     check('{ name = "DATA_KEY_ARN", value = coalesce(var.data_key_arn, "-") }' in text, "the catalog setup task carries DATA_KEY_ARN")
 
 
-# --- finding 3: the Feast registry and the DVC remotes ---
+# --- the Feast registry and the DVC remotes ---
 
 
 def feast_store(monkeypatch: pytest.MonkeyPatch, client: Bucket) -> Any:
@@ -322,7 +322,7 @@ def test_the_owner_dvc_configuration_names_the_data_key() -> None:
     check("    sse = aws:kms\n" in text and f"    sse_kms_key_id = {KEY}\n" in text, f"the owner's remote names the key: {text}")
 
 
-# --- finding 4: a keyed backend is never initialized again without its key ---
+# --- a keyed backend is never initialized again without its key ---
 
 
 def backend_case(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, cached: str | None, given: str, written: str | None) -> tuple[Any, list[list[str]]]:
@@ -374,7 +374,7 @@ def test_an_init_that_leaves_the_expected_configuration_is_accepted(monkeypatch:
     check(terraform.init(remote=True, path_style=False) is True and len(calls) == 1, "the init is accepted")
 
 
-# --- finding 5: the services render needs the key once the key exists ---
+# --- the services render needs the key once the key exists ---
 
 
 def services_render(monkeypatch: pytest.MonkeyPatch, *, output: str | None, pre_key: bool) -> dict[str, Any]:
@@ -415,7 +415,7 @@ def test_the_services_render_is_keyless_only_before_the_key(monkeypatch: pytest.
     check("data_key_arn" not in services_render(monkeypatch, output=None, pre_key=True), "a verified pre-key state renders without the key")
 
 
-# --- finding 2: the access logging guard and read-back for logging into the project bucket ---
+# --- the access logging guard and read-back for logging into the project bucket ---
 
 
 BUCKET_NAME = "example-project-data"

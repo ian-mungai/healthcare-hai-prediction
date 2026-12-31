@@ -82,8 +82,10 @@ def silver_claim(s3: Any, bucket: str, silver_run: str) -> tuple[str | None, str
         body = body_bytes(s3.get_object(Bucket=bucket, Key=key), PIN_BYTES + 1)
     except Exception as error:
         raise ChainError(f"{key}: {'missing' if refusal_code(error) == 'NoSuchKey' else error_code(error)}") from None
+    if len(body) > PIN_BYTES:
+        raise ChainError(f"{key}: larger than {PIN_BYTES} bytes")
     try:
-        claim = json.loads(body, object_pairs_hook=duplicate_free) if len(body) <= PIN_BYTES else None
+        claim = json.loads(body, object_pairs_hook=duplicate_free)
     except (ValueError, RecursionError):
         raise ChainError(f"{key}: is not JSON") from None
     if not isinstance(claim, dict) or claim.get("event") != "claim" or not isinstance(claim.get("bound"), dict):

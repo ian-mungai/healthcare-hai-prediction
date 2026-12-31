@@ -35,7 +35,7 @@ from unittest import mock
 from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 
-from orchestration import archive_reader, ecs_lineage, run_manifest
+from orchestration import archive_reader, ecs_lineage, job_lineage, run_manifest
 from orchestration.ecs_launch import JobSpec, S3LaunchStore
 from orchestration.ecs_launch_operator import LaunchGuarantees
 from scripts.lakehouse import manifest_source
@@ -545,6 +545,7 @@ def table_inputs_record_refusals() -> None:
         ("an extra key", change(lambda d: d.update(extra=1)), "keys"),
         ("a duplicate key", lambda b: put(b, key, b'{"schema": 1, "schema": 1}'), "duplicate"),
         ("not JSON", lambda b: put(b, key, b"[nope"), "not JSON"),
+        ("more than the limit", lambda b: put(b, key, b.objects[key].ljust(ecs_lineage.EVIDENCE_BYTES) + b"!"), "larger than"),
         ("an input that reads itself", change(lambda d: d["tables"].update(g1=[{"layer": "gold", "table": "g1"}])), "itself"),
     ]
     for label, edit, phrase in cases:
@@ -562,6 +563,8 @@ def table_inputs_record_refusals() -> None:
         lambda: ecs_lineage.layer_table_events(ecs_lineage.S3Evidence(bucket, BUCKET), DECLARED["gold"], invocation("gold"), facts("gold")),
     )
     require(key in str(error) and "AccessDenied" in str(error), f"an unreadable record is never read as missing: {error}")
+    error = refuses(ecs_lineage.LineageRefused, lambda: ecs_lineage.parse_record(key, b"{}".ljust(ecs_lineage.EVIDENCE_BYTES + 1)))
+    require("larger than" in str(error), f"a record that the job itself holds is limited too: {error}")
 
 
 def mutated(change: Callable[[Any], None]) -> Any:
@@ -624,6 +627,91 @@ def refused_records() -> None:
     facet = complete["run"]["facets"]["haiLaunch"]
     require(facet["snapshotState"] == "missing" and facet["missingOutputs"] == DECLARED["silver"]["outputs"], f"a missing output record: {facet}")
     require(all("facets" not in item for item in complete["outputs"]), "no output version without its record")
+
+
+ODD = "a\nreplay refused: \u2028\x1b[2J" + "b" * 5000  # a value that would write lines of its own into a diagnostic
+NOT_PLAIN = "<not a plain name>"
+
+
+def a_refusal_shows_no_text_that_can_write_a_line() -> None:
+    """Every refusal that shows a value of a record shows a plain name as it is and a fixed text for anything else, so a record writes no line of a log."""
+    layer = "lakehouse/layer_runs"
+    silver, gold = RUN_OF["silver"], RUN_OF["gold"]
+    silver_out, gold_pin, commit = (
+        f"{layer}/silver/{silver}/silver_snapshot.json",
+        f"{layer}/gold/{gold}/silver_pins.json",
+        f"{layer}/gold/{gold}/publish/commit.json",
+    )
+    times = f"{layer}/gold/{gold}/{ecs_lineage.TIMES_FILE}"
+    stamped = {"schema": 1, "run_id": gold, "started_at": START, "completed_at": END}
+
+    def said(call: Callable[[], Any]) -> str:
+        return str(refuses(ecs_lineage.LineageRefused, call))
+
+    def job(name: str, key: str, value: Any, *path: str) -> str:
+        """The refusal of the job ``name`` when the record at ``key`` holds ``value`` at ``path``."""
+
+        def change(document: dict[str, Any]) -> None:
+            for part in path[:-1]:
+                document = document[part]
+            document[path[-1]] = value
+
+        bucket = mutated(lambda b: edit(b, key, change))
+        return said(lambda: ecs_lineage.layer_table_events(ecs_lineage.S3Evidence(bucket, BUCKET), DECLARED[name], invocation(name), facts(name)))
+
+    def model(key: str, field: str, value: str) -> str:
+        bucket, declared, found = model_set_evidence()
+        edit(bucket, key, lambda document: document.update({field: value}))
+        return said(lambda: ecs_lineage.job_lineage("features", invocation("features"), declared, ecs_lineage.S3Evidence(bucket, BUCKET), found))
+
+    def dictionary(value: str, name: str) -> str:
+        entry = {"describes": "21", "snapshot": "81", "glossary": False}
+        part = {"glossary_snapshot": "99", "tables": {value if name == "table" else "s1": {**entry, "snapshot": value} if name == "snapshot" else entry}}
+        bucket = evidence_bucket()
+        put_dictionaries(bucket, "silver", {}, lineage=part, **({"namespace": value} if name == "namespace" else {}))
+        return layer_events_over("silver", bucket)[1].removesuffix("\n")
+
+    def timed(value: str) -> str:
+        bucket = evidence_bucket()
+        put(bucket, times, {**stamped, "started_at": value})
+        return said(lambda: ecs_lineage.job_times(ecs_lineage.S3Evidence(bucket, BUCKET), "gold", gold, complete=True))
+
+    def task(value: str) -> str:
+        fields = {**dict.fromkeys(ecs_lineage.INVOCATION_FIELDS, "gold_build"), "attempt": 1, "input_run": "latest", "deadline_epoch": 1}
+        return said(lambda: job_lineage.parse_invocation(json.dumps({**fields, "task_id": value})))
+
+    features = f"{layer}/features"
+    values: dict[str, Callable[[str], str]] = {
+        "the namespace of an output record": lambda value: job("silver", silver_out, value, "namespace"),
+        "the state of a commit record": lambda value: job("gold", commit, value, "state"),
+        "the feature set of a model set's record": lambda value: model(f"{features}/{MODEL_RUN}/features_snapshot.json", "feature_set", value),
+        "the base run of a model set's record": lambda value: model(f"{features}/{MODEL_RUN}/features_snapshot.json", "base_run", value),
+        "the feature set of a base run's record": lambda value: model(f"{features}/{RUN_OF['features']}/features_snapshot.json", "feature_set", value),
+        "a table of a snapshot set": lambda value: job("silver", silver_out, 1, "snapshot_set", value),
+        "the input run of a pin": lambda value: job("gold", gold_pin, value, "source_run_id"),
+        "the namespace of a dictionary record": lambda value: dictionary(value, "namespace"),
+        "a table of a dictionary record": lambda value: dictionary(value, "table"),
+        "a snapshot of a dictionary record": lambda value: dictionary(value, "snapshot"),
+        "a time of the times record": timed,
+        "the task of a launch identity": task,
+        "a table of a dataset": lambda value: said(lambda: ecs_lineage.dataset("gold", value)),
+    }
+    for label, refusal in values.items():
+        odd = refusal(ODD)
+        require(NOT_PLAIN in odd and odd.isprintable() and len(odd) < 500, f"{label}: a value with a line break is shown: {odd[:300]!r}")
+        shown = refusal("Known-name")
+        require("Known-name" in shown and NOT_PLAIN not in shown, f"{label}: a plain name is still shown: {shown}")
+    longest = "a/" * 128
+    require([ecs_lineage.plain(longest), ecs_lineage.plain(f"{longest}a")] == [longest, NOT_PLAIN], "a name of at most 256 characters is shown")
+    event = ecs_lineage.events(ecs_lineage.JobLineage([], []), invocation("gold"), facts("gold"))[0]
+    broken = said(lambda: ecs_lineage.check_event({**event, "eventTime": ODD, "run": {**event["run"], "runId": 5}}))
+    require("$.run.runId" in broken and broken.isprintable() and "replay refused" not in broken, f"an event that is not valid: {broken[:300]!r}")
+    facets = {**event["run"]["facets"], "haiLaunch": {ODD: 1}}
+    broken = said(lambda: ecs_lineage.check_event({**event, "run": {**event["run"], "facets": facets}}))
+    require("haiLaunch" in broken and broken.isprintable() and "replay refused" not in broken, f"a launch facet that is not valid: {broken[:300]!r}")
+    repeated_key = json.dumps({"x": 1, ODD: 1})[:-1] + f", {json.dumps(ODD)}: 2}}"
+    manifest = str(refuses(run_manifest.ManifestError, lambda: run_manifest.parse(repeated_key.encode())))
+    require(NOT_PLAIN in manifest and manifest.isprintable(), f"a repeated key of a run manifest: {manifest[:300]!r}")
 
 
 def operator(rig: Rig, lineage: Callable[[bool], Any] | None) -> Any:
@@ -1743,6 +1831,7 @@ CASES: dict[str, Callable[[], None]] = {
     "layer_task_event_names_no_dataset": layer_task_event_names_no_dataset,
     "table_inputs_record_refusals": table_inputs_record_refusals,
     "refused_records": refused_records,
+    "a_refusal_shows_no_text_that_can_write_a_line": a_refusal_shows_no_text_that_can_write_a_line,
     "operator_returns_the_facets": operator_returns_the_facets,
     "unreadable_output_record": unreadable_output_record,
     "receiver_gets_the_bearer_and_the_timeout": receiver_gets_the_bearer_and_the_timeout,

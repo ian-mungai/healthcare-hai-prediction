@@ -284,7 +284,7 @@ def test_the_run_id_must_be_a_bronze_run_id(tmp_path: Path) -> None:
         run_main(tmp_path, extra=["--run-id", "silver_0a1b2c3d"])
 
 
-# Review round 2: the side tables that a load commits beside the mapped tables.
+# The side tables that a load commits beside the mapped tables.
 
 SIDE_SNAPSHOTS = {"column_map": 71, "file_metadata": 72, "file_periods": 75, "file_preambles": 73, "stored_copies": 74}
 

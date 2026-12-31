@@ -203,7 +203,7 @@ def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     found: dict[str, Any] = {}
     for key, value in pairs:
         if key in found:
-            raise ManifestError(f"the run manifest repeats the key {key}")
+            raise ManifestError(f"the run manifest repeats the key {key if IDENTIFIER.fullmatch(key) else '<not a plain name>'}")
         found[key] = value
     return found
 

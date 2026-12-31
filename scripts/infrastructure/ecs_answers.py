@@ -106,6 +106,15 @@ def validated(reply: object, shape: str, refuse: Refuse) -> dict[str, Any]:
     return reply
 
 
+def by_name(items: Iterable[dict[str, Any]], what: str, refuse: Refuse) -> dict[str, dict[str, Any]]:
+    """The items by their name. A name that comes twice is refused, because the second item would hide the first."""
+    listed = list(items)
+    found = {str(item.get("name")): item for item in listed}
+    if len(found) != len(listed):
+        raise refuse(f"{what} name one more than once")
+    return found
+
+
 def service_of(reply: object, refuse: Refuse) -> dict[str, Any]:
     """One service with its deployments, each in its shape."""
     service = validated(reply, "service", refuse)
@@ -154,9 +163,7 @@ def tasks_answer(reply: object, asked: Sequence[str], refuse: Refuse) -> list[di
     if set(tasks) != set(asked) or len(described["tasks"]) != len(asked):
         raise refuse("the tasks are not each asked task once")
     for task in tasks.values():
-        names = [validated(container, "container", refuse)["name"] for container in task["containers"]]
-        if len(set(names)) != len(names):
-            raise refuse("the containers of a task name one more than once")
+        by_name([validated(container, "container", refuse) for container in task["containers"]], "the containers of a task", refuse)
     return [tasks[arn] for arn in asked]
 
 

@@ -32,15 +32,25 @@ The rules (a rule that fails fails the task by its name):
   edge must come from one of its inputs (a table listed with no input has no counted edge); otherwise any upstream edge counts.
   Bronze is the exception the design makes: bronze tables read only raw S3 files,
   which the catalog does not resolve (``orchestration/ecs_lineage.py``), so the edge of a bronze table is the one to silver. Its rule asks for a
-  downstream edge to a table of the silver schema (to one of the silver tables that the silver run record says read it, where the record names them);
+  downstream edge to a table of the silver schema (to one of the silver tables that the silver run record says read it, where the record names them).
+  The report's ``silver_in_use`` names the run whose silver tables are in use. A carried silver run records no table and an inputs record can be missing, so
+  the carry record then says whether the run was carried and from which run, or built the tables itself. The inputs of the run in use decide which bronze
+  tables are sampled, which edges count and which bronze tables the catalog must list. When a run built the tables and its inputs record cannot be read, one
+  line says so and any edge to silver counts. When no record says whose tables are in use, one line says why, no edge counts and this rule fails;
+- ``silver_carry``: the carry records of the silver runs form a loop or name more than ``CARRY_STEPS`` carried runs in a row. No other rule is judged then;
 - ``pipelines_exist``: the catalog lists at least one pipeline;
 - ``model_feature_edge:<model>``: the model has an upstream edge from the table of its own model set, which the registry's newest version tags name
   (``openmetadata_mlmodel_edges.existing_models``, read with the registry login of the task, whose address must pass ``registry_address_is_valid``). Every model
   the registry holds is judged: one that the catalog has no MlModel of fails its rule. No registered model yet is reported and is not a failure;
 - ``model_sets``: the features run is not a base run, so no model set belongs to it. No other rule is judged then;
 - ``catalog_read`` and ``deadline``: a request failed, timed out or answered unexpectedly, or the check passed its deadline, also while its last request
-  was running. Each request gets the budget that remains as its total time, to the last byte of its body, and an object body is read in chunks with the deadline
-  checked between them. No other rule is judged then.
+  was running. Each request gets the budget that remains as its total time, to the last byte of its body. No other rule is judged then.
+
+An inputs record is judged by the job lineage's own function (``ecs_lineage.table_inputs``), so the check uses no record that the job lineage refuses. The
+tables it may name are those of the run's declaration: for gold and features the files of the code in use, for a silver run the run manifest of the staged code
+that its launch claim bound, also for the runs that a carried run leads to. A record that cannot be used, or whose run has no proved declaration, fails no rule
+by itself: it is copied best effort and another record can give the tables. Each one is named with its reason on one line and in ``unusable_inputs`` of the
+report, also when the check passes. No object over ``ecs_lineage.EVIDENCE_BYTES`` is used.
 
 The full result is written as JSON to ``lakehouse/metadata_checks/lineage/<features run>/report.json`` in the data bucket, which the project user can read, and
 a one-line JSON summary goes to standard output. A refused write is the rule ``report_write``. Exit codes: 0 every rule passed and the report is written, 1 a
@@ -51,7 +61,7 @@ from __future__ import annotations
 
 import base64
 import json
-import math
+import sys
 import threading
 import time
 import urllib.parse
@@ -62,25 +72,29 @@ from typing import Any, Protocol
 
 from orchestration import ecs_lineage, training_contract
 from scripts import data_key, s3_listing
+from scripts.infrastructure import openmetadata_bootstrap as bootstrap
+from scripts.infrastructure import openmetadata_chain as chain
 from scripts.infrastructure import openmetadata_mlmodel_edges as mlmodel_edges
-from scripts.infrastructure.aws_answers import MalformedAnswer, error_code, mapping, refused
-from scripts.infrastructure.openmetadata_raw_files import TIMEOUT_SECONDS, WriteFailed, http_request
+from scripts.infrastructure.aws_answers import error_code, mapping, refused
+from scripts.infrastructure.openmetadata_raw_files import TIMEOUT_SECONDS, WriteFailed
+from scripts.lakehouse import silver_carry
 
 LAYERS = ("bronze", "silver", "gold", "features")
 RUN_LAYERS = ("silver", "gold", "features")  # the layers whose runs the chain records
+LINE_SHOWN = 4000  # the most characters of one line for the operator
 SAMPLE_LIMIT = 25  # sampled tables per layer
 PAGE_LIMIT = 1000  # the largest page of the catalog's lists
-MAX_PAGES = 20
 DEADLINE_SECONDS = 300.0  # the whole check: at most about 140 requests of at most 20 seconds each, and a typical answer takes milliseconds
 REPORT_KEY = "lakehouse/metadata_checks/lineage/{run}/report.json"  # readable by the project user (lakehouse/*), the one prefix the task role may write
 MIRROR_KEY = "metadata/dbt/{layer}/{run}/mirror.json"  # the copy of a layer run's mirror record (scripts/lakehouse/layer_run.py upload_mirror_record)
 RUN_FOLDER = "metadata/dbt/{layer}/{run}/"  # what the upload of a layer run copies for the catalog
+CARRY_KEY = "lakehouse/layer_runs/silver/{run}/" + silver_carry.RECORD
+CARRY_STEPS = 100  # the most carried runs in a row that are followed to the run whose silver tables are in use
+UNREAD_KINDS = {"AccessDenied": "denied", "403": "denied", "NoSuchKey": "missing", "404": "missing"}
 MIRRORED = ("ok", "unchanged")  # the statuses of a mirror that registered every table
 REGISTERED = frozenset({"created", "updated", "unchanged"})  # the outcomes of a registration that stands (glue_mirror.register)
 NOT_COMPARED = "every table it names was registered; the run's inputs record names no published table to compare"
 LEFT_BRONZE_FILE = "config/lakehouse/bronze_leaving_scope.json"
-RECORD_BYTES = 2 * 1024**2
-CHUNK_BYTES = 64 * 1024
 REPORT_SECONDS = 5.0  # the allowance of the one report write, which runs when the check's own budget may be spent
 PIPELINE_NAMES_SHOWN = 50
 MISSING_SHOWN = 50
@@ -162,18 +176,18 @@ class Client:
         return self.send("GET", url, self.headers, None)
 
     def pages(self, url: str, what: str) -> list[dict[str, Any]]:
-        """Every item of a catalog list, page by page (at most ``MAX_PAGES`` pages)."""
-        items: list[dict[str, Any]] = []
-        after = ""
-        for _ in range(MAX_PAGES):
-            status, page = self.get(f"{url}{'&' if '?' in url else '?'}limit={PAGE_LIMIT}{f'&after={urllib.parse.quote(after)}' if after else ''}")
-            if status != 200 or not isinstance(page, dict) or not isinstance(page.get("data"), list):
+        """Every item of a catalog list, by the shared rules of a whole list (``openmetadata_bootstrap.whole_list``)."""
+
+        def page_at(cursor: str) -> Any:
+            status, page = self.get(f"{url}{'&' if '?' in url else '?'}limit={PAGE_LIMIT}{cursor}")
+            if status != 200:
                 raise CheckFailed(f"the catalog answered HTTP {status} when {what} were listed")
-            items.extend(item for item in page["data"] if isinstance(item, dict))
-            after = str((page.get("paging") or {}).get("after") or "")
-            if not after:
-                return items
-        raise CheckFailed(f"more than {MAX_PAGES} pages of {what}")
+            return page
+
+        try:
+            return bootstrap.whole_list(page_at, f"the list of {what}")
+        except bootstrap.ListFailed as error:
+            raise CheckFailed(str(error)) from None
 
 
 def layer_database(layer: str) -> str:
@@ -186,59 +200,134 @@ def table_name(layer: str, table: str) -> str:
     return ecs_lineage.connector_fqn(ecs_lineage.dataset(layer, table))
 
 
-def read_bounded(client: Client, body: Any) -> bytes:
-    """An object body in chunks, at most ``RECORD_BYTES``, with the deadline checked between chunks, so a slow body ends the check by its deadline."""
-    chunks: list[bytes] = []
-    size = 0
-    while size <= RECORD_BYTES:
-        client.remaining()
-        chunk = body.read(CHUNK_BYTES)
-        if not isinstance(chunk, bytes):
-            raise MalformedAnswer("the answer holds no valid Body")
-        if not chunk:
-            break
-        chunks.append(chunk)
-        size += len(chunk)
-    return b"".join(chunks)[:RECORD_BYTES]
-
-
 class Unread(Exception):
     """An object cannot be read. The text is the error code of the answer or the class of another failure."""
 
 
-def read_record(client: Client, s3: Any, bucket: str, key: str) -> Any:
-    """The JSON document of an object, read within the budget."""
-    client.remaining()
-    try:
-        body = client.run(lambda: read_bounded(client, mapping(s3.get_object(Bucket=bucket, Key=key)).get("Body")))
-    except CheckFailed:
-        raise
-    except Exception as error:
-        raise Unread(error_code(error)) from None
-    finally:
-        client.remaining()
-    return json.loads(body)
+class Undeclared(ValueError):
+    """The declaration of a run is not proved, so nothing says which tables its inputs record may name. The text is the reason."""
 
 
-def published_inputs(client: Client, s3: Any, bucket: str, layers: Mapping[str, str]) -> dict[str, dict[str, list[tuple[str, str]]]]:
-    """For each layer run of the chain whose ``table_inputs.json`` can be read: each published table with the (layer, table) pairs its model reads. A layer
-    whose record is missing, unreadable or of another run is left out, and its sample then comes from the table listing."""
-    found: dict[str, dict[str, list[tuple[str, str]]]] = {}
-    if s3 is None:
-        return found
-    for layer in RUN_LAYERS:
-        run = layers.get(layer)
-        if run is None:
-            continue
+class Records(ecs_lineage.S3Evidence):
+    """The evidence reader of the job lineage, for the records that this check judges: one that is missing, denied or unread is ``Unread`` by its code."""
+
+    def stored(self, key: str) -> bytes:
         try:
-            record = read_record(client, s3, bucket, ecs_lineage.INPUTS_KEY.format(layer=layer, run=run))
-            tables = record["tables"]
-            if record["layer"] != layer or record["run_id"] != run or not isinstance(tables, dict):
-                continue
-            found[layer] = {str(name): [(str(item["layer"]), str(item["table"])) for item in reads] for name, reads in tables.items()}
-        except (Unread, ValueError, KeyError, TypeError, RecursionError):
-            continue
-    return found
+            found = super().stored(key)
+        except ecs_lineage.EvidenceUnavailable as error:
+            raise Unread(str(error).removeprefix(f"{key}: ")) from None
+        if found is None:
+            raise Unread("NoSuchKey")
+        return found
+
+
+def claimed_digest(evidence: ecs_lineage.S3Evidence, run: str) -> str:
+    """The code digest that the launch claim of a silver run bound."""
+    try:
+        return str(chain.silver_claim(evidence.client, evidence.bucket, run)[1])
+    except chain.ChainError as error:
+        raise ecs_lineage.LineageRefused(str(error)) from None
+
+
+def declaration(client: Client, evidence: ecs_lineage.S3Evidence, layer: str, run_id: str, silver_digest: str | None) -> Callable[[], Mapping[str, Any]]:
+    """How the declaration of one layer run is read: a silver run's from the run manifest of the staged code its launch claim bound, within the check's budget,
+    and that of a run of another layer from files (the recorded limit of ``orchestration/ecs_lineage.py``)."""
+    if layer != "silver":
+        return lambda: ecs_lineage.declared_lineage(layer)
+
+    def manifest() -> Mapping[str, Any]:
+        if silver_digest is None or not ecs_lineage.DIGEST.fullmatch(silver_digest):
+            raise ecs_lineage.LineageRefused(f"the silver launch claim of run {run_id} names no code digest, so its staged code is not known")
+        return client.run(lambda: ecs_lineage.manifest_declared(evidence, run_id, silver_digest))
+
+    return manifest
+
+
+Reads = dict[str, list[tuple[str, str]]]  # each table of a run with the (layer, table) pairs that its model reads
+
+
+def run_inputs(client: Client, s3: Any, bucket: str, layer: str, run: str, silver_digest: str | None) -> Reads:
+    """The tables that the ``table_inputs.json`` of a run names, by the rules of the job lineage (``ecs_lineage.table_inputs``) and against the declaration of
+    that run. The digest of a silver run's code is ``silver_digest`` or, without one, that of its own launch claim, which this task may read for every silver
+    run. Raises ``Unread`` for a record that cannot be read, ``Undeclared`` for a run whose declaration is not proved and ``LineageRefused`` for a record that
+    the job lineage refuses too."""
+    evidence = ecs_lineage.S3Evidence(s3, bucket)
+
+    def declared() -> Mapping[str, Any]:
+        try:
+            digest = claimed_digest(evidence, run) if layer == "silver" and silver_digest is None else silver_digest
+            return declaration(client, evidence, layer, run, digest)()
+        except (ecs_lineage.LineageRefused, ecs_lineage.EvidenceUnavailable) as error:
+            raise Undeclared(str(error)) from None
+
+    tables = client.run(lambda: ecs_lineage.table_inputs(Records(s3, bucket), layer, run, declared))
+    layers = {database: name for name, database in ecs_lineage.connector().schemas.items()}
+    return {table: [(layers[database], name) for _, database, name in (item["name"].split(".") for item in reads)] for table, reads in tables.items()}
+
+
+def say(text: str) -> None:
+    """One line for the operator, at most ``LINE_SHOWN`` characters with its prefix and its line end. Text of a record or of the catalog can hold line breaks
+    and control characters, so each of them becomes a space."""
+    plain = " ".join("".join(mark if mark.isprintable() else " " for mark in text).split())
+    sys.stderr.write(f"openmetadata_lineage_check: {plain}"[: LINE_SHOWN - 1] + "\n")
+
+
+def read_problem(error: Exception) -> str:
+    """Why a record of a run cannot be used: it is missing, denied or unread, its run has no proved declaration, or it was read and is invalid."""
+    if isinstance(error, Undeclared):
+        return f"the declaration of its run is not proved ({error})"
+    return f"{UNREAD_KINDS.get(str(error), 'unread')} ({error})" if isinstance(error, Unread) else f"invalid ({error})"
+
+
+def read_inputs(client: Client, s3: Any, bucket: str, layer: str, run: str, silver_digest: str | None, unusable: dict[str, str]) -> tuple[Reads | None, str]:
+    """``run_inputs``, or None and the reason when the record cannot be used. An empty answer is a proven one: the run recorded that it published no table.
+    The reason is also kept in ``unusable`` under the layer and the run, because another record can give the tables and the check can still pass."""
+    try:
+        return run_inputs(client, s3, bucket, layer, run, silver_digest), ""
+    except (Unread, ValueError) as error:
+        problem = unusable[f"{layer} {run}"] = read_problem(error)
+        return None, problem
+
+
+def carried_from(record: bytes, run: str) -> str | None:
+    """The run that the carry record of ``run`` names as its source, or None for a built run. Raises ``CarryError`` for another record."""
+    try:
+        found, _ = silver_carry.parse_record(record)
+    except RecursionError:
+        raise silver_carry.CarryError("it is nested too deeply") from None
+    if found["run_id"] != run:
+        raise silver_carry.CarryError("it is the record of another run")
+    return str(found["source_run"]) if found["shape"] == silver_carry.CARRIED else None
+
+
+def silver_in_use(
+    client: Client, s3: Any, bucket: str, run: str, reads: Reads | None, problem: str, unusable: dict[str, str]
+) -> tuple[Reads | None, dict[str, str | None]]:
+    """What the silver tables in use read, and the run that wrote them. ``reads`` and ``problem`` are what ``read_inputs`` gave for ``run``.
+
+    A run that recorded tables wrote them. Otherwise its carry record is followed to its source, which can be carried too, or says that the run built its
+    tables. Three answers: the tables with their run; None with the run when its inputs record cannot be used, so what its tables read is not known; no table
+    without a run when no record says whose tables are in use. ``problem`` of the answer gives the reason. A loop, or more than ``CARRY_STEPS`` carried runs in
+    a row, raises ``CheckFailed`` by ``silver_carry``."""
+    followed = [run]
+    while not reads:
+        current = followed[-1]
+        inputs = f"the inputs record of {current} is {problem}" if reads is None else f"the inputs record of {current} names no table"
+        try:
+            source = carried_from(client.run(partial(Records(s3, bucket).stored, CARRY_KEY.format(run=current))), current)
+        except (Unread, silver_carry.CarryError, ecs_lineage.LineageRefused) as error:
+            return {}, {"run": None, "problem": f"{inputs} and its carry record is {read_problem(error)}"}
+        if source is None and reads is None:
+            return None, {"run": current, "problem": inputs}
+        if source is None:
+            return {}, {"run": None, "problem": f"{inputs} and its carry record says that it built them"}
+        if source in followed:
+            raise CheckFailed(f"the carry records of the silver runs name {source} twice, so they lead to no built run", "silver_carry")
+        if len(followed) > CARRY_STEPS:
+            raise CheckFailed(f"more than {CARRY_STEPS} silver runs in a row are carried, from {run} on", "silver_carry")
+        followed.append(source)
+        reads, problem = read_inputs(client, s3, bucket, "silver", source, None, unusable)
+    return reads, {"run": followed[-1], "problem": ""}
 
 
 def mirror_is_on() -> bool:
@@ -262,16 +351,16 @@ def mirror_problem(record: Any, run: str, expected: Iterable[str]) -> str:
     return f"it has no outcome for {len(absent)} published tables: {', '.join(absent[:MISSING_SHOWN])}" if absent else ""
 
 
-def read_mirror(client: Client, s3: Any, bucket: str, layer: str, run: str | None, expected: Iterable[str]) -> dict[str, Any]:
+def read_mirror(client: Client, s3: Any, bucket: str, layer: str, run: str, expected: Iterable[str]) -> dict[str, Any]:
     """The mirror record of one layer run: its key, why it does not prove the registrations of the ``expected`` tables (empty when it does), the tables it
     names and whether there were ``expected`` names to compare."""
     compared = bool(expected)
-    if run is None or s3 is None:
-        return {"key": None, "problem": f"the chain names no {layer} run, or the check has no S3 client", "tables": [], "names_compared": compared}
+    if s3 is None:
+        return {"key": None, "problem": "the check has no S3 client", "tables": [], "names_compared": compared}
     key = MIRROR_KEY.format(layer=layer, run=run)
     try:
-        record = read_record(client, s3, bucket, key)
-    except (Unread, ValueError, RecursionError) as error:
+        record = client.run(partial(Records(s3, bucket).read, key))
+    except (Unread, ecs_lineage.LineageRefused) as error:
         return {"key": key, "problem": f"it cannot be read: {error_name(error)}", "tables": [], "names_compared": compared}
     tables = record.get("tables") if isinstance(record, dict) and record.get("run_id") == run else None
     return {
@@ -283,8 +372,8 @@ def read_mirror(client: Client, s3: Any, bucket: str, layer: str, run: str | Non
 
 
 def error_name(error: Exception) -> str:
-    """The code of an S3 answer, or the class of another failure."""
-    return str(error) if isinstance(error, Unread) else error_code(error)
+    """The code of an S3 answer, the reason of a refused record, or the class of another failure."""
+    return str(error) if isinstance(error, (Unread, ecs_lineage.LineageRefused)) else error_code(error)
 
 
 def read_sets(client: Client, s3: Any, bucket: str, base_run: str) -> list[dict[str, Any]]:
@@ -418,7 +507,7 @@ def model_tables(client: Client, environment: Mapping[str, str]) -> dict[str, st
             "the model sets cannot be read: MLFLOW_TRACKING_URI must be http://<private IPv4 address>:5100, with a 10., 172.16 to 172.31 or 192.168. address"
         )
     login = base64.b64encode(f"{environment[mlmodel_edges.TRACKING_LOGIN[0]]}:{environment[mlmodel_edges.TRACKING_LOGIN[1]]}".encode()).decode()
-    registry = mlmodel_edges.Client(client.send, math.inf)  # the budget is enforced by ``send``
+    registry = mlmodel_edges.Client(client.send)  # the budget is enforced by ``send``
     try:
         sets = mlmodel_edges.existing_models(registry, environment["MLFLOW_TRACKING_URI"], {"Authorization": f"Basic {login}"})
     except mlmodel_edges.StepFailed as error:
@@ -534,39 +623,38 @@ def write_report(s3: Any, bucket: str, key: str, result: Mapping[str, Any]) -> s
     return None
 
 
-def run(
-    api: str,
-    token: str,
-    environment: Mapping[str, str],
-    http: TimedHttp = http_request,
-    s3: Any = None,
-    layers: Mapping[str, str] | None = None,
-) -> int:
-    """The check against the catalog at ``api`` for the chain of ``FEATURES_RUN``. ``layers`` maps silver, gold and features to the chain's run IDs."""
-    import sys
-
+def run(api: str, token: str, environment: Mapping[str, str], http: TimedHttp, s3: Any, layers: Mapping[str, str], silver_digest: str | None = None) -> int:
+    """The check against the catalog at ``api`` for the chain of ``FEATURES_RUN``. ``layers`` maps silver, gold and features to the chain's run IDs and
+    ``silver_digest`` is the code digest that the silver run's launch claim bound, when the caller has read it."""
     features_run = environment.get("FEATURES_RUN", "")
     bucket = environment.get("DATA_BUCKET_NAME", "")
     client = Client(http, {"Authorization": f"Bearer {token}", "Accept": "application/json"}, time.monotonic() + DEADLINE_SECONDS)
+    unusable: dict[str, str] = {}
     result: dict[str, Any] = {
         "schema": SCHEMA_VERSION,
         "checked_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "features_run": features_run,
-        "chain_runs": dict(layers or {}),
+        "chain_runs": dict(layers),
+        "unusable_inputs": unusable,
         "layers": {},
         "model_sets": [],
         "pipelines": {},
         "models": [],
     }
     try:
-        published = published_inputs(client, s3, bucket, layers or {})
+        recorded = {layer: read_inputs(client, s3, bucket, layer, layers[layer], silver_digest, unusable) for layer in RUN_LAYERS}
+        published = {layer: reads for layer, (reads, _) in recorded.items() if reads is not None}
+        in_use, result["silver_in_use"] = silver_in_use(client, s3, bucket, layers["silver"], *recorded["silver"], unusable)
+        read_by_silver = {layer: reads for layer, reads in {**published, "silver": in_use}.items() if reads is not None}
+        if problem := result["silver_in_use"]["problem"]:
+            unknown = "what the silver tables in use read" if in_use is None else "the silver run whose tables are in use"
+            say(f"{unknown} is not known for {layers['silver']}: {problem}")
         judged = RUN_LAYERS if mirror_is_on() else ()
         for layer in LAYERS:
-            mirror = read_mirror(client, s3, bucket, layer, (layers or {}).get(layer), published.get(layer, {})) if layer in judged else None
-            result["layers"][layer] = read_layer(client, api, layer, published, mirror)
-        base_run = (layers or {}).get("features")
-        if judged and base_run is not None and s3 is not None:
-            result["model_sets"] = read_sets(client, s3, bucket, base_run)
+            mirror = read_mirror(client, s3, bucket, layer, layers[layer], published.get(layer, {})) if layer in judged else None
+            result["layers"][layer] = read_layer(client, api, layer, read_by_silver if layer == "bronze" else published, mirror)
+        if judged and s3 is not None:
+            result["model_sets"] = read_sets(client, s3, bucket, layers["features"])
         result["pipelines"] = read_pipelines(client, api)
         result["models"] = read_models(client, api, environment)
         client.remaining()
@@ -574,6 +662,8 @@ def run(
     except CheckFailed as error:
         result["error"] = str(error)
         result["rules"] = [{"rule": error.rule, "verdict": "fail", "detail": str(error)}]
+    for name, problem in unusable.items():
+        say(f"the inputs record of {name} cannot be used: {problem}")
     result["requests"] = client.requests
     result["passed"] = all(item["verdict"] == "pass" for item in result["rules"])
     key = REPORT_KEY.format(run=features_run)
@@ -582,12 +672,12 @@ def run(
     if refusal is not None:
         failed.append("report_write")
         outcome = "is unconfirmed" if refusal.startswith(UNCONFIRMED) else "was not written"
-        sys.stderr.write(f"openmetadata_lineage_check: report_write: the report {key} {outcome} ({refusal})\n")
+        say(f"report_write: the report {key} {outcome} ({refusal})")
     line = summary(result, key if refusal is None else None)
     line["failed"] = failed
     line["passed"] = not failed
     sys.stdout.write(json.dumps(line, sort_keys=True, separators=(",", ":")) + "\n")
     for item in result["rules"]:
         if item["verdict"] == "fail":
-            sys.stderr.write(f"openmetadata_lineage_check: {item['rule']}: {item['detail']}\n")
+            say(f"{item['rule']}: {item['detail']}")
     return 1 if failed else 0

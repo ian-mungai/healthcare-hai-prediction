@@ -338,7 +338,7 @@ def accepted(entry: str, io: reg.RegistrationIO, fixture: Fixture) -> None:
 
 
 def an_unsourced_table_that_exists_in_the_source_catalog_is_refused() -> None:
-    """Review round 2 (High): a record that skips a table is no evidence when the source catalog holds a table of that name."""
+    """A record that skips a table is no evidence when the source catalog holds a table of that name."""
     fixture = Fixture()
     fixture.source.tables[GHOST] = copy.deepcopy(fixture.source.tables[("bronze", "source_table")])
     refused(fixture, routed(fixture, FakeSources()), "a table in the source catalog", "exists in the source catalog")
@@ -371,7 +371,7 @@ def source_presence_cases() -> None:
 
 
 def version_history_cases() -> None:
-    """Review round 5: the route's own version listing (the real ``S3Storage`` adapter over a versioned client) counts a manifest whose current version is a
+    """The route's own version listing (the real ``S3Storage`` adapter over a versioned client) counts a manifest whose current version is a
     delete marker, a payload with a delete marker, both, and an orphan payload with a delete marker, under both read roots. A source that never existed is the
     control, and a failed version listing refuses for its own cause."""
     fixture = Fixture()
@@ -400,7 +400,7 @@ def version_history_cases() -> None:
 
 
 def an_omission_needs_the_routes_own_source_listing_and_finds_no_object_or_history() -> None:
-    """Review rounds 3 and 4: a record alone never authorizes an omission. Source presence refuses for the evidence itself;
+    """A record alone never authorizes an omission. Source presence refuses for the evidence itself;
     the empty collection is the control."""
     source_presence_cases()
     version_history_cases()
@@ -410,7 +410,7 @@ def an_omission_needs_the_routes_own_source_listing_and_finds_no_object_or_histo
 
 
 def a_malformed_table_map_and_a_failed_read_are_refused_for_their_own_cause() -> None:
-    """Review round 4, L1: a map the real loader did not normalize, and a listing that fails, each refuse with a message of their own, so neither can pass as
+    """A map the real loader did not normalize, and a listing that fails, each refuse with a message of their own, so neither can pass as
     the evidence case."""
     fixture = Fixture()
     sourced = FakeSources()
@@ -429,7 +429,7 @@ def a_malformed_table_map_and_a_failed_read_are_refused_for_their_own_cause() ->
 
 
 def the_source_cases_fail_when_the_evidence_is_discarded() -> None:
-    """Review round 4, L1: the planted defect (real discovery runs, its answer is thrown away) must fail the source-presence cases."""
+    """The planted defect (real discovery runs, its answer is thrown away) must fail the source-presence cases."""
     real = bronze_unsourced.source_evidence
 
     def discarding(*arguments: Any, **keywords: Any) -> frozenset[str]:

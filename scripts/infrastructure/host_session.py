@@ -60,7 +60,7 @@ from scripts import data_key
 from scripts.acquisition.cli_tools import run_argv
 from scripts.acquisition.s3_store import AwsCli, StorageError
 from scripts.command_flags import Once
-from scripts.infrastructure.ecs_answers import SETUP_CLOSING_LINE, closing_value, services_answer, task_page, tasks_answer, update_answer, validated
+from scripts.infrastructure.ecs_answers import SETUP_CLOSING_LINE, by_name, closing_value, services_answer, task_page, tasks_answer, update_answer, validated
 from scripts.infrastructure.render_platform_config import PLATFORM_DIRECTORY, made_up_empty_state, state_exists, terraform_document
 from scripts.infrastructure.render_project_config import REPO_ROOT, ConfigurationError, load_configuration, project_data_key, storage_data_key_arn
 from scripts.process import CompletedProcess
@@ -373,15 +373,11 @@ def complete_result(document: dict[str, Any]) -> bool:
 
 
 def code_environment(overrides: dict[str, Any] | None, container: str) -> dict[str, str]:
-    """The code environment variables (CODE_RUN_ID, CODE_SHA256) that the container overrides of a RunTask call or a described task set for ``container``."""
-    containers = (overrides or {}).get("containerOverrides", [])
-    return {
-        item["name"]: item["value"]
-        for entry in containers
-        if entry.get("name") == container
-        for item in entry.get("environment", [])
-        if item.get("name") in CODE_ENVIRONMENT
-    }
+    """The code environment variables (CODE_RUN_ID, CODE_SHA256) that the container overrides of a RunTask call or a described task set for ``container``.
+    Overrides that name a container or one of its variables twice are refused: they do not say which code the task runs."""
+    containers = by_name((overrides or {}).get("containerOverrides", []), "the container overrides of a code task", WrongAnswer)
+    variables = by_name(containers.get(container, {}).get("environment", []), "the variables of a code task", WrongAnswer)
+    return {name: variables[name]["value"] for name in CODE_ENVIRONMENT if name in variables}
 
 
 def code_command(overrides: dict[str, Any] | None, container: str) -> str | None:
@@ -1225,8 +1221,9 @@ class Session:
             raise HostSessionError(
                 "ECS did not name the revision of the final backup task definition, so its scripts cannot be tied to the launch; no dump was taken"
             )
-        embedded = {str(item.get("name")): item.get("command") for item in definition.get("containerDefinitions", []) if isinstance(item, dict)}
-        stale = [name for name, path in FINAL_BACKUP_SCRIPTS.items() if embedded.get(name) != [self.script_text(path)]]
+        listed = [item for item in definition.get("containerDefinitions", []) if isinstance(item, dict)]
+        embedded = by_name(listed, "the containers of the final backup task definition", lambda problem: HostSessionError(f"{problem}; no dump was taken"))
+        stale = [name for name, path in FINAL_BACKUP_SCRIPTS.items() if embedded.get(name, {}).get("command") != [self.script_text(path)]]
         if stale:
             raise HostSessionError(
                 f"the registered final backup task definition runs other scripts than this checkout for {', '.join(stale)}: "

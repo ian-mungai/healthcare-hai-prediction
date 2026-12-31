@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -31,14 +32,6 @@ SOURCES: dict[str, Any] = {
 }
 
 
-class Body:
-    def __init__(self, data: bytes) -> None:
-        self.data = data
-
-    def read(self, limit: int | None = None) -> bytes:
-        return self.data if limit is None else self.data[:limit]
-
-
 class Store:
     """A bucket that keeps what is put and refuses a second write of a key that carries ``IfNoneMatch``."""
 
@@ -60,7 +53,7 @@ class Store:
             raise ClientError(
                 {"Error": {"Code": "AccessDenied", "Message": "the role cannot list the bucket, so S3 answers 403 for a missing key"}}, "GetObject"
             )
-        return {"Body": Body(self.objects[arguments["Key"]])}
+        return {"Body": io.BytesIO(self.objects[arguments["Key"]])}
 
 
 class Setup:
@@ -339,7 +332,7 @@ def test_the_load_phase_keeps_the_engine_floor(monkeypatch: pytest.MonkeyPatch, 
 
 
 def test_a_table_with_stored_objects_but_only_rejected_or_retired_observations_is_not_left_out_and_nothing_is_staged(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Review round 2 (Medium): such a table has no loadable object, but its failure observations belong in the generation, so the stage refuses by name."""
+    """Such a table has no loadable object, but its failure observations belong in the generation, so the stage refuses by name."""
     store = Store()
     Setup(monkeypatch, store)
     monkeypatch.setattr(bronze_pin, "build_inventory", lambda *arguments: ONE_TABLE)

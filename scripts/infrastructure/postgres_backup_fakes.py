@@ -36,7 +36,8 @@ if database in os.environ.get("FAKE_FAIL_DUMP", "").split():
     sys.exit(f'pg_dump: error: connection to database "{database}" failed')
 if database not in state["databases"]:
     sys.exit(f'pg_dump: error: database "{database}" does not exist')
-body = json.dumps({"tables": state["databases"][database]["tables"]}).encode()
+held = state["databases"][database]
+body = json.dumps({key: held[key] for key in ("tables", "public_tables") if key in held}).encode()
 if database in os.environ.get("FAKE_TRUNCATE_DUMP", "").split():
     body = body[: len(body) // 2]
 open(target, "wb").write(b"PGDMP" + body)
@@ -52,21 +53,23 @@ import json, os, sys
 args = sys.argv[1:]
 path = args[-1]
 raw = open(path, "rb").read()
-def tables():
+def archive():
     if not raw.startswith(b"PGDMP"):
         sys.exit("pg_restore: error: input file does not appear to be a valid archive")
     try:
-        return json.loads(raw[5:])["tables"]
+        return json.loads(raw[5:])
     except ValueError:
         sys.exit("pg_restore: error: unexpected end of file")
 if "--list" in args:
-    for index in range(tables()):
-        print(f"{200 + index}; 1259 {16400 + index} TABLE public t{index} owner")
-        print(f"{300 + index}; 0 {16400 + index} TABLE DATA public t{index} owner")
+    held = archive()
+    own = "polaris_schema" if os.path.basename(path) == "polaris.dump" else "public"
+    for index, schema in enumerate([own] * held["tables"] + ["public"] * held.get("public_tables", 0)):
+        print(f"{200 + index}; 1259 {16400 + index} TABLE {schema} t{index} owner")
+        print(f"{300 + index}; 0 {16400 + index} TABLE DATA {schema} t{index} owner")
     print("; Archive created at fake")
     sys.exit(0)
 if any(a.startswith("--file=") for a in args):
-    tables()
+    archive()
     sys.exit(0)
 database = next(a.split("=", 1)[1] for a in args if a.startswith("--dbname="))
 for flag in ("--single-transaction", "--exit-on-error", "--no-password"):
@@ -79,10 +82,11 @@ if database.removesuffix("__restore") in os.environ.get("FAKE_FAIL_RESTORE", "")
     sys.exit(f'pg_restore: error: could not execute query in "{database}"')
 if database not in state["databases"]:
     sys.exit(f'pg_restore: error: database "{database}" does not exist')
-count = tables()
+held = archive()
+count = held["tables"]
 if database.removesuffix("__restore") in os.environ.get("FAKE_SHORT_RESTORE", "").split():
     count -= 1
-state["databases"][database]["tables"] = count
+state["databases"][database].update(held, tables=count)
 json.dump(state, open(os.environ["FAKE_SERVER"], "w"))
 """
 
@@ -156,7 +160,9 @@ elif "FROM pg_class" in statement:
         sys.exit(f'psql: error: connection to database "{database}" failed')
     if database not in state["databases"]:
         sys.exit(f'psql: error: database "{database}" does not exist')
-    print(state["databases"][database]["tables"] + state["databases"][database].get("other", 0))
+    held = state["databases"][database]
+    others = 0 if "n.nspname = 'polaris_schema'" in statement else held.get("public_tables", 0) + held.get("other", 0)
+    print(held["tables"] + others)
 elif statement.startswith("DROP DATABASE IF EXISTS"):
     state["databases"].pop(name_of(statement, r'"([^"]+)"'), None)
     save()
@@ -307,9 +313,10 @@ def upload(
         return int(script.run(backups, BUCKET, client, expected, clock, only=only))
 
 
-def fake_dump(tables: int) -> bytes:
-    """The bytes the fake ``pg_dump`` writes for a database of ``tables`` tables."""
-    return MAGIC + json.dumps({"tables": tables}).encode()
+def fake_dump(tables: int, public_tables: int = 0) -> bytes:
+    """The bytes the fake ``pg_dump`` writes for a database of ``tables`` tables in its own schema (``polaris_schema`` for polaris, else ``public``). A
+    database with ``public_tables`` holds that many more in ``public``."""
+    return MAGIC + json.dumps({"tables": tables, **({"public_tables": public_tables} if public_tables else {})}).encode()
 
 
 def install_fakes(folder: Path) -> Path:

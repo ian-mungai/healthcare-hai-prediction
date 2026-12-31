@@ -4,15 +4,15 @@ Live finding of Nov 18 2026: the bronze load leaves ``hcai_util_workbook_sheet_r
 ``register_aws_catalog.required_tables`` and ``glue_mirror register --layer bronze`` listed every table of ``config/lakehouse/bronze_tables.json`` and would
 refuse for the absent table.
 
-Review round 2 (Codex, High): a record the reader accepted was not bound to anything. The rule is now:
+A record that the reader accepts must be bound to what it claims:
 
 - a record is a complete bronze run record (the shape ``raw_lineage.loaded_objects`` checks) whose run ID is the one in its key and whose skipped reasons are
   the stage's reason; a key that is not a run's record key is not evidence, and any other defect refuses the read (nothing is guessed);
 - a table is unsourced when some record skips it and no record loaded it, whatever the order of the records, the write times or the argument order;
 - a table that has Iceberg metadata in S3, a registration in Glue or a table in the source catalog is never left out, whatever a record says.
 
-Review round 3 (Codex, two Mediums): a complete record alone still authorized an omission, and an existing Glue entry without S3 metadata was left out.
-The routes now reconcile every candidate omission themselves: the table map's own source collection and selectors (both read roots, excluded observation
+A complete record alone does not authorize an omission, and an existing Glue entry without S3 metadata is never left out.
+The routes reconcile every candidate omission themselves: the table map's own source collection and selectors (both read roots, excluded observation
 history included) must show no source object, and Glue must answer table-not-found; a listing or Glue call that fails fails the layer.
 
 Failure modes: a body with missing fields; a record under a wrong key or whose body names another run; a skipped reason that is not the stage's; a table that
@@ -287,7 +287,7 @@ def test_the_bronze_register_leaves_out_the_unsourced_table_only_when_its_own_ch
 def test_a_complete_record_alone_never_authorizes_an_omission_when_the_source_collection_holds_an_object_or_its_history(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Review round 3, M1: a complete record for a table whose collection holds a matching object, with no metadata and no Glue entry."""
+    """A complete record for a table whose collection holds a matching object, with no metadata and no Glue entry."""
     for found, history in ((["gamma"], []), ([], ["gamma"])):
         registered = Registered(monkeypatch, found=found, history=history)
         code, out, _ = run_register(skipping("gamma"), capsys)
@@ -303,7 +303,7 @@ def test_a_listing_that_fails_fails_the_layer_and_registers_nothing(monkeypatch:
 
 
 def test_an_existing_glue_entry_stays_required_even_without_s3_metadata(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    """Review round 3, M2: the entry points at metadata that is gone. It must flow to normal metadata resolution, which fails clearly, and never be left out."""
+    """The entry points at metadata that is gone. It must flow to normal metadata resolution, which fails clearly, and never be left out."""
     registered = Registered(monkeypatch)
     code, out, _ = run_register(skipping("gamma"), capsys, Glue({"gamma"}))
     check(code == 0 and registered.tables == [["alpha", "beta", "gamma"]], f"an existing Glue entry was left out: {registered.tables}")
@@ -396,7 +396,7 @@ def sourced_collection(root: str, correct: bool) -> tuple[Any, dict[str, Any]]:
 
 @pytest.mark.parametrize("root", ["", "raw/"])
 def test_a_superseded_copy_whose_role_a_correction_changed_still_counts_as_source_history_under_each_read_root(root: str) -> None:
-    """Review round 4, M1: ordinary discovery drops a superseded copy that no earlier generation published, so the omission evidence must count it itself."""
+    """Ordinary discovery drops a superseded copy that no earlier generation published, so the omission evidence must count it itself."""
     from scripts.lakehouse import bronze
 
     for correct in (False, True):
@@ -410,7 +410,7 @@ def test_a_superseded_copy_whose_role_a_correction_changed_still_counts_as_sourc
 
 
 def test_the_evidence_refuses_a_table_map_the_loader_did_not_normalize_and_a_table_the_map_lacks() -> None:
-    """Review round 4, L1: a map without the loader's defaults used to fail inside discovery with a bare ``KeyError`` that the callers reported as a refusal."""
+    """A map without the loader's defaults used to fail inside discovery with a bare ``KeyError`` that the callers reported as a refusal."""
     sources, config = sourced_collection("", False)
     entry = {key: value for key, value in config["tables"][0].items() if key not in {"roles", "encodings"}}
     bad_maps: list[dict[str, Any]] = [{"tables": [entry]}, {"tables": []}, {"tables": [{**entry, "roles": ["data"]}]}]
@@ -432,7 +432,7 @@ def test_a_failed_read_propagates_and_is_never_counted_as_evidence_or_absence() 
 
 
 def test_a_rejected_capture_that_a_correction_also_supersedes_counts_and_a_file_the_selector_does_not_match_does_not() -> None:
-    """Other kinds of history the omission evidence must keep (round 4 search): rejected then superseded counts, a stored file that the table's selector
+    """Other kinds of history the omission evidence must keep: rejected then superseded counts, a stored file that the table's selector
     does not match is not this table's source, and a correction the loader cannot validate fails the read instead of counting as absence."""
     from scripts.lakehouse import bronze
     from scripts.lakehouse import run_glue_mirror_e2e as stand_in
@@ -476,7 +476,7 @@ def versioned(root: str, *, manifests: bool, payloads: bool) -> tuple[Any, Any, 
 def test_a_delete_marker_on_the_manifest_or_the_payload_leaves_source_history_that_the_omission_evidence_counts(
     root: str, manifests: bool, payloads: bool
 ) -> None:
-    """Review round 5: the loader's listing keeps current versions only, so a delete marker hid the manifest (and its table) from the omission evidence."""
+    """The loader's listing keeps current versions only, so a delete marker hid the manifest (and its table) from the omission evidence."""
     reader, _, config = versioned(root, manifests=manifests, payloads=payloads)
     check(
         bronze_unsourced.source_evidence(reader, BUCKET, config, [TABLE], bronze_unsourced.READ_ROOTS) == {TABLE},
@@ -542,7 +542,7 @@ def test_a_dataset_id_table_counts_a_deleted_payload_under_its_dataset_folder_an
 
 
 def test_a_source_reader_that_lists_current_objects_only_cannot_prove_absence() -> None:
-    """Review round 5: a reader without ``list_history`` could not see a delete marker, so the evidence refuses it instead of reporting an empty collection."""
+    """A reader without ``list_history`` could not see a delete marker, so the evidence refuses it instead of reporting an empty collection."""
 
     class CurrentOnly:
         def list_keys(self, bucket: str, prefix: str) -> list[tuple[str, str]]:

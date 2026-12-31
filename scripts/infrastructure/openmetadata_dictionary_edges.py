@@ -335,22 +335,6 @@ def layer_problem(
     return True, f"{len(rebuilt)} dictionaries of run {run_id} have their edges"
 
 
-def declaration(
-    client: lineage_check.Client, evidence: ecs_lineage.S3Evidence, layer: str, run_id: str, silver_digest: str | None
-) -> Callable[[], Mapping[str, Any]]:
-    """How the declaration of one layer run is read: a silver run's from the run manifest of the staged code its launch claim bound, within the check's budget,
-    and a bronze or gold run's from files (the recorded limit of ``orchestration/ecs_lineage.py``)."""
-    if layer != "silver":
-        return lambda: ecs_lineage.declared_lineage(layer)
-
-    def manifest() -> Mapping[str, Any]:
-        if silver_digest is None or not ecs_lineage.DIGEST.fullmatch(silver_digest):
-            raise ecs_lineage.LineageRefused(f"the silver launch claim of run {run_id} names no code digest, so its staged code is not known")
-        return client.run(lambda: ecs_lineage.manifest_declared(evidence, run_id, silver_digest))
-
-    return manifest
-
-
 def run(
     api: str,
     token: str,
@@ -377,7 +361,8 @@ def run(
             if run_id is None:
                 passed, detail = layer == "bronze", f"the chain names no {layer} run, so no {layer} dictionary was checked"
             else:
-                passed, detail = layer_problem(client, api, token, post, evidence, layer, run_id, declaration(client, evidence, layer, run_id, silver_digest))
+                declare = lineage_check.declaration(client, evidence, layer, run_id, silver_digest)
+                passed, detail = layer_problem(client, api, token, post, evidence, layer, run_id, declare)
             rules.append({"rule": f"dictionary_edges:{layer}", "verdict": "pass" if passed else "fail", "detail": detail})
     except lineage_check.CheckFailed as error:
         rules = [

@@ -18,7 +18,7 @@ Fix round 6 (unreported cleanup failures): an unconfirmed deadline stop that ove
 interrupt without a pool, a stop that raises, a caller that swallows the timeout, a pool step with an unconfirmed deadline stop and an alarm during the listing,
 with six plants. Fix round 7 (the recheck of round 6): an alarm that raises ``SystemExit`` during the stop, a failed session listing in the CI worker's
 own session, a member left after a normal end (also in the credential-process shape) and a finalization that cannot be confirmed, with four plants.
-Review round 2: a TERM handler that forks into a new session cannot escape, because a session stop sends KILL to frozen members; the remaining limit (a
+A TERM handler that forks into a new session cannot escape, because a session stop sends KILL to frozen members; the remaining limit (a
 descendant whose parent ended before the stop began) is documented in scripts/process.py and not tested here.
 The report goes to data/e2e/process/<UTC>_<pid>/report.json with the revision and the SHA-256 of the files under test.
 """
@@ -738,7 +738,7 @@ def second_interrupt(base: Path) -> dict[str, Any]:
         sent: list[str] = []
         real_stop = process.stop_launch
 
-        # A session stop KILLs its frozen members at once (review round 2, finding 1), so the cleanup no longer lasts a grace period: the stop is held
+        # A session stop KILLs its frozen members at once, so the cleanup no longer lasts a grace period: the stop is held
         # open until the second interrupt has been sent, which keeps that interrupt inside the deferred window without a timing race.
         def observed_stop(leader_pid: int, leader: Any = None, grace_seconds: float | None = None, session: bool = False) -> StopOutcome:
             cleaning.set()
@@ -831,8 +831,8 @@ def member_leaves_before_signal(base: Path) -> dict[str, Any]:
             escaper = int((scratch.folder / "escaper.pid").read_text())
             return {
                 "member_left_after_the_listing": bool(synchronized) and (scratch.folder / "escaped").exists(),
-                # Review finding 1: a member that left the session is still a descendant of the launch: it is signalled and it is gone.
-                # Review round 2, finding 1: frozen members get KILL, not TERM, so its TERM handler never runs; the endless member is gone only by our KILL.
+                # A member that left the session is still a descendant of the launch: it is signalled and it is gone.
+                # Frozen members get KILL, not TERM, so its TERM handler never runs; the endless member is gone only by our KILL.
                 "escaped_member_was_killed_not_termed": not (scratch.folder / "term_session").exists(),
                 "escaped_member_is_gone": gone_within(escaper),
                 "stop_confirmed": not survived,
@@ -847,7 +847,7 @@ def member_leaves_before_signal(base: Path) -> dict[str, Any]:
     return case("member_that_leaves_the_session_before_the_signal_is_still_stopped", base, body)
 
 
-# Review finding 1: a descendant that starts a session of its own (setsid) while its parent is alive. The child ignores TERM and has a child of its own in
+# A descendant that starts a session of its own (setsid) while its parent is alive. The child ignores TERM and has a child of its own in
 # the new session. argv: the case folder.
 ESCAPING_DESCENDANT = """
 import os, signal, sys, time
@@ -901,7 +901,7 @@ def recorded_group_signals() -> tuple[list[tuple[int, int]], Callable[[int, int]
 
 def unproven_group_spared(base: Path) -> dict[str, Any]:
     def body(scratch: Scratch) -> dict[str, Any]:
-        # Review finding 3: the leader of the session has been reaped, so its pid is only a session id and another process may use it now. The decoy plays that
+        # The leader of the session has been reaped, so its pid is only a session id and another process may use it now. The decoy plays that
         # process: it leads a group under the id that the stop is given. A failed listing must not turn that id into a signal.
         decoy = process.start([sys.executable, "-B", "-c", "import time; time.sleep(60)"], ROOT, None, new_session=True)
         reaped = process.start([sys.executable, "-B", "-c", "pass"], ROOT, None, new_session=True)
@@ -1182,7 +1182,7 @@ def plant_patches(plant: str) -> list[Any]:
         "pool_ignores_unconfirmed": [mock.patch.object(process.LaunchPool, "unconfirmed_problems", lambda self: [])],
         # The record of an unconfirmed stop is not kept (a caller that drops the exception drops the outcome).
         "no_record": [mock.patch("scripts.process.record_unconfirmed", lambda *_arguments, **_keywords: None)],
-        # Cancelled queued futures are waited for as if they ran, and their waiters are never told (review round 2, finding 3, made the count alone harmless).
+        # Cancelled queued futures are waited for as if they ran, and their waiters are never told (the count alone is harmless).
         "cancelled_futures_counted": [
             mock.patch.object(process.LaunchPool, "live_jobs", lambda self: list(self.jobs)),
             mock.patch.object(process.LaunchPool, "notify_cancelled", lambda self: None, create=True),
@@ -1193,7 +1193,7 @@ def plant_patches(plant: str) -> list[Any]:
         "interrupt_drops_the_outcome": [mock.patch("scripts.process.named_failure", lambda _outcome, _command, cause: cause)],
         # Fix round 7: the fallback of a failed listing signals the caller's own group again.
         "own_group_signalled": [mock.patch("scripts.process.caller_group", lambda: -1)],
-        # Finding 2: recording an unconfirmed stop only lists it; the pool keeps admitting work.
+        # Recording an unconfirmed stop only lists it; the pool keeps admitting work.
         "admits_after_unconfirmed": [
             mock.patch.object(process.Cancellation, "record", lambda self, session, text: self.unconfirmed.append((session, text)), create=True)
         ],
@@ -1327,7 +1327,7 @@ except BaseException as error:
 """
 )
 
-# Finding 2 of the review: the real ``LaunchPool`` with one worker. The first job's launch ends with a stop that is not confirmed (a member is left); the job
+# The real ``LaunchPool`` with one worker. The first job's launch ends with a stop that is not confirmed (a member is left); the job
 # swallows the error and tries another launch. A second job is queued behind it. Recording the failure must block admission at once: the queued job never
 # starts, the running job's next launch is refused, and the pool still ends with LaunchesNotStopped.
 POOL_ADMISSION_RUNNER = (
@@ -1369,7 +1369,7 @@ result["later_launch_ran"] = later.exists()
 (folder / "result.json").write_text(json.dumps(result))
 """
 )
-# Finding 2, the serial runner of the model metadata E2E: its first case ends with a stop that is not confirmed. The loop must stop, report the cases it did not
+# The serial runner of the model metadata E2E: its first case ends with a stop that is not confirmed. The loop must stop, report the cases it did not
 # run, and keep the scratch folder of the case (its survivors' files) instead of deleting it.
 SERIAL_STOP_RUNNER = (
     ROUND6_PREFIX
@@ -1412,7 +1412,7 @@ kept["exists"] = Path(kept.get("root", "/nonexistent")).exists()
 """
 )
 
-# Review finding 4: the body of a LaunchPool block ends with a SystemExit (what an alarm handler raises) while a job hangs for 25 s. The pool must cancel its
+# The body of a LaunchPool block ends with a SystemExit (what an alarm handler raises) while a job hangs for 25 s. The pool must cancel its
 # jobs, wait for them only for CANCEL_WAIT_SECONDS (set to 2 here) and raise LaunchesNotStopped, which names the unfinished job and chains the SystemExit.
 POOL_EXIT_RUNNER = (
     ROUND6_PREFIX
@@ -1440,7 +1440,7 @@ release.set()
 )
 
 
-# Review round 2, finding 2: the block ends normally while a job hangs for 25 s and an alarm handler raises SystemExit during the pool's own
+# The block ends normally while a job hangs for 25 s and an alarm handler raises SystemExit during the pool's own
 # shutdown(wait=True). The pool must still cancel its jobs, drain them within CANCEL_WAIT_SECONDS (2 here) and raise LaunchesNotStopped chained from it.
 POOL_SHUTDOWN_ALARM_RUNNER = (
     ROUND6_PREFIX
@@ -1471,7 +1471,7 @@ release.set()
 """
 )
 
-# Review round 2, finding 3: an unconfirmed stop cancels the queued jobs. A caller that iterates as_completed over every future must see the cancelled
+# An unconfirmed stop cancels the queued jobs. A caller that iterates as_completed over every future must see the cancelled
 # ones too, instead of waiting forever after the finished head. The iteration gets a 5 s timeout here so a stranded iterator fails visibly.
 POOL_CANCELLED_COMPLETION_RUNNER = (
     ROUND6_PREFIX
@@ -1504,7 +1504,7 @@ except BaseException as error:
 """
 )
 
-# Review round 2, finding 4: a run_case whose launch raises LaunchesNotStopped (a normal end whose finalization finds a survivor) keeps its scratch folder.
+# A run_case whose launch raises LaunchesNotStopped (a normal end whose finalization finds a survivor) keeps its scratch folder.
 SCRATCH_ON_NOT_STOPPED_RUNNER = (
     ROUND6_PREFIX
     + """
@@ -1528,7 +1528,7 @@ kept["exists"] = Path(kept.get("root", "/nonexistent")).exists()
 )
 
 
-# Review round 2, finding 1: the program forks a child into a new session from its TERM handler and exits at once, before the next listing. A stop
+# The program forks a child into a new session from its TERM handler and exits at once, before the next listing. A stop
 # that resumes frozen members lets that handler run, so the child escapes while the stop reports success. The stop must leave no such child alive.
 TERM_FORK_SUBJECT = (
     "import os, signal, sys, time\n"

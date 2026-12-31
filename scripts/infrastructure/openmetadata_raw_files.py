@@ -38,6 +38,7 @@ from typing import Any
 from orchestration.training_contract import RUN_ID as RUN_ID_PATTERN
 from scripts import s3_listing
 from scripts.acquisition.raw_root import RAW_ROOT
+from scripts.http_answers import answer_bytes
 from scripts.infrastructure import openmetadata_host_ingest as host_ingest
 from scripts.infrastructure.aws_answers import MalformedAnswer, body_bytes, error_code, mapping, member, members, refusal_code
 from scripts.lakehouse.dbt_catalog_artifacts import mirror_schemas
@@ -48,6 +49,7 @@ MAX_FILES = 50
 MAX_UNITS = 20  # acquisition lines of one table; more are counted
 MAX_RECORDS = 20_000  # unit completion records read for one run
 RECORD_BYTES = 2 * 1024**2
+ANSWER_BYTES = 8 * 1024**2  # the most bytes of one answer of the catalog or of the registry
 CAPTURE_ROOTS = (RAW_ROOT,)  # the deployed capture root (infra/jobs/publisher.tf capture_root): the only place this writer looks for completion records
 SERVICE, DATABASE = "glue_mirror", "hai_lakehouse"
 SCHEMA = mirror_schemas()["bronze"]  # the Glue database of the bronze layer in config/lakehouse/athena_mirror.json
@@ -211,18 +213,20 @@ def run_blocks(s3: Any, bucket: str, run: str) -> dict[str, str]:
 
 def http_request(method: str, url: str, headers: Mapping[str, str], body: bytes | None, timeout: float = TIMEOUT_SECONDS) -> tuple[int, Any]:
     """One bounded request: ``timeout`` seconds is the socket's inactivity bound, not a total (a caller that needs a total runs the request in a worker, as the
-    lineage check does). A status answer is returned with its JSON body (None when there is none); a refused connection or a timeout is raised as
-    ``WriteFailed`` by its class only."""
+    lineage check does). A status answer is returned with its JSON body (None when there is none); a refused connection, a timeout, an answer that
+    ended early or one of more than ``ANSWER_BYTES`` is raised as ``WriteFailed``, by its class or its limit only."""
     parts = urllib.parse.urlsplit(url)
     connection = http.client.HTTPConnection(parts.hostname or "", parts.port, timeout=max(0.001, timeout))
     try:
         connection.request(method, parts.path + (f"?{parts.query}" if parts.query else ""), body=body, headers=dict(headers))
         response = connection.getresponse()
-        data = response.read(8 * 1024**2)
+        data = answer_bytes(response, ANSWER_BYTES)
     except (OSError, http.client.HTTPException) as error:
         raise WriteFailed(f"the catalog did not answer: {type(error).__name__}") from None
     finally:
         connection.close()
+    if len(data) > ANSWER_BYTES:
+        raise WriteFailed(f"the catalog answered with more than {ANSWER_BYTES} bytes")
     try:
         return response.status, json.loads(data) if data else None
     except (ValueError, RecursionError):

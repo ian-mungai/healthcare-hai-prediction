@@ -25,7 +25,6 @@ import json
 import os
 import re
 import sys
-import time
 import urllib.parse
 from collections.abc import Mapping
 from pathlib import Path
@@ -33,6 +32,7 @@ from typing import Any
 
 from scripts.infrastructure import secret_store
 from scripts.infrastructure.aws_answers import error_code, refusal_code
+from scripts.infrastructure.openmetadata_bootstrap import Deadline
 from scripts.infrastructure.openmetadata_mlmodel_edges import (
     DEADLINE_SECONDS,
     ELEVATED_LEVELS,
@@ -41,6 +41,7 @@ from scripts.infrastructure.openmetadata_mlmodel_edges import (
     READER,
     Client,
     StepFailed,
+    permission_row,
     reader_problem,
     server_problem,
 )
@@ -79,11 +80,6 @@ def stored_reader_login(ssm: Any, name: str, project: str, writer: Any = None) -
         return secret_store.SecretStore(ssm, writable=(name,), writer=writer, project=project).ensure(name, secret_store.new_password)
     except secret_store.SecretStoreError as error:
         raise StepFailed(str(error)) from None
-
-
-def permission_row(row: Any) -> bool:
-    """A row of the permissions of a login as the registry sends it: the level, the resource type and the name pattern are text."""
-    return isinstance(row, dict) and all(isinstance(row.get(field), str) for field in ("permission", "resource_type", "resource_pattern"))
 
 
 def reader_permissions(client: Client, registry: str, reader: Mapping[str, str]) -> Mapping[str, Any]:
@@ -305,7 +301,7 @@ def main(argv: list[str], env: Mapping[str, str] | None = None, http: Http = htt
 
         ssm = boto3.client("ssm", region_name=environment.get("AWS_REGION"), config=secret_store.client_config())
         writer = boto3.client("ssm", region_name=environment.get("AWS_REGION"), config=secret_store.write_config())
-    client = Client(http, time.monotonic() + DEADLINE_SECONDS)
+    client = Client(http, Deadline(DEADLINE_SECONDS))
     changed: list[str] = []
     try:
         project = rendered_project(root)

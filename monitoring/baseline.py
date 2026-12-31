@@ -86,9 +86,9 @@ def artifact(store: Any, run_id: str, path: str, scratch: Path) -> dict[str, Any
     with reading(f"{path} of run {run_id}", "artifact_missing"):
         body = dvc_baseline.fetch_artifact(store, run_id, path, scratch).read_bytes()
     try:
-        document = json.loads(body)
-    except ValueError as error:
-        raise CheckError("artifact_invalid", f"{path} of run {run_id} is not valid JSON: {type(error).__name__}") from None
+        document = model_code.parse_json(body, f"{path} of run {run_id}")
+    except model_code.DataRuleError as error:
+        raise CheckError("artifact_invalid", str(error)) from None
     if not isinstance(document, dict):
         raise CheckError("artifact_invalid", f"{path} of run {run_id} must hold a JSON object")
     return document

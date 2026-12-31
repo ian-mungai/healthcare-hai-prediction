@@ -420,14 +420,24 @@ def next_token(answer: Any) -> str | None:
 
 
 def body_bytes(answer: Any, limit: int | None = None) -> bytes:
-    """The body of a ``GetObject`` answer, at most ``limit`` bytes of it. The read is a part of the call: it raises what the client raises."""
+    """The whole body of a ``GetObject`` answer, or its first ``limit`` bytes when it is longer. A caller that needs the whole object asks for one byte more
+    than it accepts and refuses an answer of that length. One read with a size can give fewer bytes than it was asked for, also when the connection ended
+    early, so the reads go on until one gives none or ``limit`` bytes are held. They are a part of the call: they raise what the client raises."""
     body = mapping(answer).get("Body")
     if body is None or not hasattr(body, "read"):
         raise MalformedAnswer("the answer holds no valid Body")
-    data = body.read() if limit is None else body.read(limit)
-    if not isinstance(data, bytes):
-        raise MalformedAnswer("the answer holds no valid Body")
-    return data
+    pieces: list[bytes] = []
+    held = 0
+    while limit is None or held < limit:
+        piece = body.read() if limit is None else body.read(limit - held)
+        if not isinstance(piece, bytes):
+            raise MalformedAnswer("the answer holds no valid Body")
+        if piece:
+            pieces.append(piece)
+            held += len(piece)
+        if limit is None or not piece:
+            break
+    return b"".join(pieces)
 
 
 def refused(error: Exception) -> bool:

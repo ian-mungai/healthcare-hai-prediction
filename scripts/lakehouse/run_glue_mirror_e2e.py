@@ -2068,7 +2068,7 @@ def case_bronze_register_leaves_out_the_table_the_committed_run_skipped() -> Che
 
 
 def case_bronze_register_never_leaves_out_a_table_that_has_metadata_or_trusts_a_forged_record() -> Check:
-    """Review round 2 (High). Valid metadata for every table, then a record that skips one of them: first a complete record, then the reviewer's forged body."""
+    """Valid metadata for every table, then a record that skips one of them: first a complete record, then a forged body."""
     names = glue_mirror.layer_tables("bronze")
     control = FakeGlue()
     s3 = bronze_bucket()
@@ -2107,8 +2107,8 @@ def bronze_table_entry() -> dict[str, Any]:
 
 
 def case_bronze_register_never_trusts_a_complete_record_over_the_source_collection() -> Check:
-    """Review round 3, M1. A complete record skips ``ABSENT`` and no run loaded it, but the table's own collection holds an object its member pattern selects
-    (the reviewer's reproduction), or only a rejected capture of it. The route lists the collection itself and keeps the table required, so the command fails
+    """A complete record skips ``ABSENT`` and no run loaded it, but the table's own collection holds an object its member pattern selects
+    or only a rejected capture of it. The route lists the collection itself and keeps the table required, so the command fails
     clearly for the table (it has no metadata) instead of reporting success with the table left out. A genuinely empty collection is the positive control."""
     names = glue_mirror.layer_tables("bronze")
     collection = bronze_table_entry()["collection"]
@@ -2136,7 +2136,7 @@ def case_bronze_register_never_trusts_a_complete_record_over_the_source_collecti
 
 
 def case_bronze_register_keeps_a_table_required_when_a_correction_superseded_its_source_manifest() -> Check:
-    """Review round 4, M1. A valid correction manifest supersedes the manifest of a matching object and changes the object's role from data to reference. Both
+    """A valid correction manifest supersedes the manifest of a matching object and changes the object's role from data to reference. Both
     stay stored, no earlier generation published the superseded copy, and the table has no metadata and no Glue entry. The route must still count the
     superseded copy: under the bucket root and under ``raw/``, the table stays required."""
     names = glue_mirror.layer_tables("bronze")
@@ -2159,7 +2159,7 @@ def case_bronze_register_keeps_a_table_required_when_a_correction_superseded_its
 
 
 def case_bronze_register_keeps_a_table_required_when_its_source_has_only_version_history() -> Check:
-    """Review round 5. The route's own version listing (the real ``S3Storage`` adapter over a versioned client) must count a manifest whose current version is a
+    """The route's own version listing (the real ``S3Storage`` adapter over a versioned client) must count a manifest whose current version is a
     delete marker and a payload with a delete marker, under both read roots. The genuinely never-existing source is the control and a failed version listing
     fails the layer."""
     names = glue_mirror.layer_tables("bronze")
@@ -2192,7 +2192,7 @@ def case_bronze_register_keeps_a_table_required_when_its_source_has_only_version
 
 
 def case_the_glue_source_cases_fail_when_the_evidence_is_discarded() -> Check:
-    """Review round 4, L1 for the Glue route: real discovery runs and its answer is thrown away. The source-presence cases must notice."""
+    """The Glue route: real discovery runs and its answer is thrown away. The source-presence cases must notice."""
     from scripts.lakehouse import bronze_source_history
 
     real = bronze_source_history.source_evidence
@@ -2211,7 +2211,7 @@ def case_the_glue_source_cases_fail_when_the_evidence_is_discarded() -> Check:
 
 
 def case_bronze_register_keeps_an_existing_glue_entry_required_even_without_s3_metadata() -> Check:
-    """Review round 3, M2. An Iceberg entry for ``ABSENT`` already exists in Glue and points at metadata that is gone from S3. A complete record skips the
+    """An Iceberg entry for ``ABSENT`` already exists in Glue and points at metadata that is gone from S3. A complete record skips the
     table. It stays required and fails clearly in normal metadata resolution; a real table-not-found response is the control; any other Glue
     failure fails the layer."""
     names = glue_mirror.layer_tables("bronze")

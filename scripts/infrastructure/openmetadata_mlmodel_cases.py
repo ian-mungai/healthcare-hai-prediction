@@ -14,6 +14,7 @@ import base64
 import json
 import re
 import tempfile
+import time
 import urllib.parse
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -183,11 +184,14 @@ class World:
                 "edit": [item("registered_model", "EDIT"), *wildcard[1:]],
                 "manage_named": [*wildcard, item("experiment", "MANAGE", "1")],
                 "admin": [],
+                "no_row": [*wildcard, "EDIT on experiment *"],
+                "level_in_a_list": [*wildcard, {**item("experiment"), "permission": ["EDIT"]}],
+                "unknown_level": [*wildcard, item("experiment", "OWNER")],
             }[self.grants]
             return 200, {"is_admin": self.grants == "admin", "permissions": grants}
         if method == "GET" and path == "/api/3.0/mlflow/users/permissions/get":
             kind = query["resource_type"][0]
-            granted = {"registered_model", "experiment", "logged_model"} if self.grants in ("reader", "use", "edit", "manage_named", "workspace_use") else set()
+            granted = {"registered_model", "experiment", "logged_model"} if self.grants not in ("none", "model_only", "no_experiment", "admin") else set()
             floor = self.default_permission
             level = "READ" if kind in granted and PRIORITY[floor] <= PRIORITY["READ"] else floor
             return 200, {"allowed": PRIORITY[level] >= PRIORITY["USE"], "permission": level}
@@ -472,6 +476,7 @@ def a_reader_without_the_wildcard_grants_or_with_write_privilege_fails_visibly()
         ("admin", "administrator"),
         ("use", "USE on registered_model *"),
         ("workspace_use", "USE on workspace *"),
+        *((grants, "holds a row that is not a known permission") for grants in ("no_row", "level_in_a_list", "unknown_level")),
     ):
         elevated = World(models=("hai_model_HAI_1",), grants=grants)
         elevated.catalog_all_tables()
@@ -574,6 +579,30 @@ def a_refused_edge_or_a_missing_read_back_fails_without_secrets() -> None:
     quiet_world.hide_edges = True
     code, out, err = run(quiet_world)
     require(code == 1 and "read back" in err, f"an edge that the lineage read does not show is a failure: {(code, err)}")
+
+
+def a_request_that_outlasts_the_deadline_is_cut_and_fails_the_step() -> None:
+    """The last request of a good run starts within the deadline and does not end there."""
+    require = base().require
+    world = World(models=("hai_model_HAI_1",))
+    world.catalog_all_tables()
+    require(run(world)[0] == 0, "the step passes on this catalog")
+    last = len(world.calls)
+    slow = World(models=("hai_model_HAI_1",))
+    slow.catalog_all_tables()
+
+    def request(method: str, url: str, headers: Mapping[str, str], body: bytes | None) -> tuple[int, Any]:
+        answer = slow(method, url, headers, body)
+        if len(slow.calls) == last:
+            time.sleep(3)
+        return answer
+
+    started = time.monotonic()
+    with mock.patch.object(edges(), "DEADLINE_SECONDS", 1.0):
+        code, out, err = run(request)
+    elapsed = time.monotonic() - started
+    require(code == 1 and "passed its 1 second deadline" in err and "drawn" not in out, f"a success after the deadline is no success: {code} {out} {err}")
+    require(len(slow.calls) == last and elapsed < 2.5, f"the request must end at the deadline: {len(slow.calls)} calls in {elapsed:.1f} s")
 
 
 def the_catalog_and_registry_addresses_are_checked_before_any_call() -> None:
@@ -1506,6 +1535,39 @@ def a_reply_that_cannot_be_decoded_after_a_write_says_what_was_changed() -> None
     require("synthetic diagnostic marker" not in out + err, f"the raw exception text is not printed: {err}")
 
 
+def a_registry_answer_that_is_not_whole_stops_the_setup_and_the_edges_by_name() -> None:
+    """The reader setup and the model edges with the real transport. An answer that ended early or is over the limit is a lost answer: before a write nothing is
+    changed; after one the setup names what it had changed and a rerun finishes the work. An answer in pieces or without a length is read whole."""
+    require = base().require
+    create = "/mlflow/users/create"
+    cut, long = "the catalog did not answer: IncompleteRead", f"the catalog answered with more than {base().ANSWER_LIMIT} bytes"
+    for shape in ("pieces", "no_length"):
+        registry, ssm = Registry(), FakeParameters()
+        with base().over_the_wire(registry, shape) as http:
+            code, out, err = run_setup(http, ssm)
+        require(code == 0 and "user created" in out, (shape, code, out, err))
+        with base().over_the_wire(World(), shape) as http:
+            code, out, err = run(http)
+        require(code == 0, (shape, code, out, err))
+    for shape, said in (("dropped_late", cut), ("dropped_early", cut), ("over_the_limit", long)):
+        registry, ssm = Registry(), FakeParameters()
+        with base().over_the_wire(registry, shape) as http:
+            code, out, err = run_setup(http, ssm)
+        require((code, err) == (1, f"mlflow_reader_setup: {said}. Nothing was changed\n") and not writes(registry) and not ssm.puts, (shape, code, out, err))
+        with base().over_the_wire(registry, shape, create) as http:
+            code, out, err = run_setup(http, ssm)
+        done = f"The setup stopped part way and had already changed: parameter {READER_PARAMETER} created"
+        require((code, err) == (1, f"mlflow_reader_setup: {said}. {done}\n"), (f"a create {shape}", code, out, err))
+        values_absent(ssm, out, err)
+        code, out, err = run_setup(registry, ssm)
+        require(code == 0 and "user created" not in out and len([call for call in writes(registry) if create in call[1]]) == 1, (shape, code, out, err))
+        world = World()
+        with base().over_the_wire(world, shape) as http:
+            code, out, err = run(http)
+        require(code == 1 and said in err, (shape, code, out, err))
+        secrets_absent(out, err)
+
+
 def an_out_of_range_local_port_is_refused_as_an_address() -> None:
     """A port outside 1 to 65535 matches the shape of a local address but is no address: the existing address refusal (exit 2) applies before any read."""
     require = base().require
@@ -1547,6 +1609,7 @@ CASES = [
     no_registered_model_yet_is_reported_and_draws_nothing,
     a_table_the_catalog_lacks_stops_the_run_before_any_edge,
     a_refused_edge_or_a_missing_read_back_fails_without_secrets,
+    a_request_that_outlasts_the_deadline_is_cut_and_fails_the_step,
     the_catalog_and_registry_addresses_are_checked_before_any_call,
     the_mlflow_source_config_is_metadata_only_and_holds_no_login,
     the_host_ingest_runs_the_mlflow_source_and_then_the_edges,
@@ -1573,6 +1636,7 @@ CASES = [
     the_holder_lookup_asks_for_the_role_id_and_not_the_user_id,
     an_unknown_effective_permission_is_never_printed,
     a_reply_that_cannot_be_decoded_after_a_write_says_what_was_changed,
+    a_registry_answer_that_is_not_whole_stops_the_setup_and_the_edges_by_name,
     an_out_of_range_local_port_is_refused_as_an_address,
     the_setup_refuses_a_default_permission_above_read_and_a_registry_that_lets_any_login_create,
 ]

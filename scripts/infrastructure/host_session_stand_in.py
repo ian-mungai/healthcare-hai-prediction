@@ -754,17 +754,16 @@ class StandInHost:
 
     def ecs_describe_task_definition(self, options: dict[str, list[str]]) -> dict[str, Any]:
         """The registered final backup definition at revision ``CHECKED_REVISION`` with the dump and upload scripts of this checkout embedded, or, with the
-        fault ``old_final_scripts``, the scripts of an earlier release. ``ecs_run_task`` resolves a family name to the later ``LATEST_REVISION``."""
+        fault ``old_final_scripts``, the scripts of an earlier release. With ``final_scripts_twice`` each container of an earlier release stands before the
+        current one of the same name. ``ecs_run_task`` resolves a family name to the later ``LATEST_REVISION``."""
         from scripts.infrastructure.host_session import FINAL_BACKUP_SCRIPTS  # host_session does not import this module
 
         family = options["--task-definition"][0]
         if family != self.families.get("postgres_final_backup"):
             raise StandInError("ClientException")
-        old = "old_final_scripts" in self.faults
-        containers = [
-            {"name": name, "command": ["# the script of an earlier release\n"] if old else [path.read_text(encoding="utf-8")]}
-            for name, path in FINAL_BACKUP_SCRIPTS.items()
-        ]
+        earlier = [{"name": name, "command": ["# the script of an earlier release\n"]} for name in FINAL_BACKUP_SCRIPTS]
+        current = [{"name": name, "command": [path.read_text(encoding="utf-8")]} for name, path in FINAL_BACKUP_SCRIPTS.items()]
+        containers = earlier if "old_final_scripts" in self.faults else [*earlier, *current] if "final_scripts_twice" in self.faults else current
         return {"taskDefinition": {"taskDefinitionArn": f"{ACCOUNT_MARK}task-definition/{family}:{CHECKED_REVISION}", "containerDefinitions": containers}}
 
     def final_backup_snapshot(self) -> dict[str, Any]:

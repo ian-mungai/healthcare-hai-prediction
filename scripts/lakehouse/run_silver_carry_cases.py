@@ -405,6 +405,11 @@ def edited(document: Mapping[str, Any], value: Any, *path: str) -> dict[str, Any
     return found
 
 
+def repeated(body: bytes, key: str, value: Any) -> bytes:
+    """A JSON object with ``key`` a second time, before its own: a plain reading keeps the later value and hides this one."""
+    return b"{" + json.dumps(key).encode() + b": " + json.dumps(value).encode() + b", " + body.lstrip().removeprefix(b"{")
+
+
 def damaged_predecessors() -> dict[str, dict[str, Any]]:
     """Every damage of the predecessor's records or of the head that must give Built: each is one keyword set of ``decide``."""
     silver_carry = carry_module()
@@ -423,6 +428,7 @@ def damaged_predecessors() -> dict[str, dict[str, Any]]:
         "the record is absent": {"record": None},
         "the record is not JSON": {"record": b"{not json"},
         "the record is not an object": as_record([record]),
+        "the record names two runs": {"record": repeated(record_bytes, "run_id", RUN_B)},
         "the record names another run": as_record(edited(record, RUN_B, "run_id")),
         "the record has another schema": as_record(edited(record, 2, "schema")),
         "the record has an extra field": as_record(record | {"plan": {}}),
@@ -558,6 +564,7 @@ def case_shape_is_derived_again_from_the_folder(work: Path) -> None:
         damaged: dict[str, Callable[[], object]] = {
             "absent record": lambda: (folder / silver_carry.RECORD).unlink(),
             "unreadable record": lambda: (folder / silver_carry.RECORD).write_text("{"),
+            "a second source": lambda: (folder / silver_carry.RECORD).write_bytes(repeated((folder / silver_carry.RECORD).read_bytes(), "source_run", RUN_C)),
             "absent inputs": lambda: (folder / silver_carry.RECORD).write_text(json.dumps(without(record, "inputs"))),
             "a built record": lambda: (folder / silver_carry.RECORD).write_text(
                 json.dumps(silver_carry.carry_record(RUN_B, silver_carry.Built("x"), silver_carry.inputs_of(folder, NAMESPACE)))

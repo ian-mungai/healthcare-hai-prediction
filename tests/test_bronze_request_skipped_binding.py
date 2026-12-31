@@ -228,7 +228,7 @@ def test_the_owner_staging_of_a_full_request_skips_nothing_and_reads_no_other_ta
 def test_the_owner_staging_of_a_partial_run_names_the_unrequested_tables_with_no_source_object_and_writes_the_stage_report(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Review round 2 (Medium): the owner command could not carry an accepted absence, so a partial reload after a skipped generation was refused."""
+    """The owner command could not carry an accepted absence, so a partial reload after a skipped generation was refused."""
     seen = owner_stage(monkeypatch, tmp_path, "alpha_data", "real", found=["beta_data"])
     out = tmp_path / "out"
     request = json.loads((out / bronze_run.REQUEST_FILE).read_text())

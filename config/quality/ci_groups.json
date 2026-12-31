@@ -220,6 +220,7 @@
     ],
     "configuration_checks": [
       "^scripts/(infrastructure|quality|training)/",
+      "^scripts/http_answers\\.py$",
       "^monitoring/",
       "^data_contracts/monitoring/",
       "^data_contracts/infrastructure/",

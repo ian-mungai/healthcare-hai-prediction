@@ -1500,7 +1500,7 @@ def test_a_write_is_preceded_by_one_complete_snapshot_and_followed_by_one(env_fi
     for policy in (S3, SNS, ECR):
         # The holders and the boundary users of each policy: one snapshot before the write, and one after it and one at the end.
         check(before_the_write.count(f"list_entities_for_policy {policy}") == 2, f"the snapshot before the write must read {policy}: {before_the_write}")
-        # Round 4: sns gets a narrowed and then its rendered version, so each of the two writes is followed by its own readback.
+        # sns gets a narrowed and then its rendered version, so each of the two writes is followed by its own readback.
         check(after_the_write.count(f"list_entities_for_policy {policy}") == 8, f"four snapshots must follow the first write: {after_the_write}")
     for snapshot in (before_the_write, after_the_write):
         check(f"list_groups_for_user {USER}" in snapshot and f"get_group {DATA_GROUP}" in snapshot, f"the user and its groups must be read: {snapshot}")
@@ -2691,7 +2691,7 @@ def mlflow_reader(iam: FakeIam) -> tuple[dict[str, Any], Request]:
 
 @pytest.mark.parametrize("action", ["plan", "apply"])
 def test_a_scoped_run_refuses_while_a_stale_deny_in_an_unselected_policy_keeps_a_holders_selected_read_denied(env_file: Path, action: str) -> None:
-    # Round 6 Medium: the user holds the selected reader grant and a stale deny of the same read in sns; a scoped ssm apply reported success while denied.
+    # The user holds the selected reader grant and a stale deny of the same read in sns; a scoped ssm apply reported success while denied.
     iam = applied_iam(env_file)
     reader, read = mlflow_reader(iam)
     iam.policies[SNS]["document"]["Statement"].append({**reader, "Effect": "Deny", "Sid": "StaleReaderDeny"})
@@ -2705,7 +2705,7 @@ def test_a_scoped_run_refuses_while_a_stale_deny_in_an_unselected_policy_keeps_a
 
 @pytest.mark.parametrize("action", ["plan", "apply"])
 def test_a_scoped_refusal_names_a_stale_boundary_in_the_form_that_policy_accepts(env_file: Path, action: str) -> None:
-    # Round 6 Low: the refusal named the boundary by its IAM name, which --policy rejects; it must name the service key.
+    # The refusal named the boundary by its IAM name, which --policy rejects; it must name the service key.
     iam = applied_iam(env_file)
     reader, read = mlflow_reader(iam)
     iam.policies[ECR]["document"]["Statement"].append(copy.deepcopy(reader))
@@ -2718,7 +2718,7 @@ def test_a_scoped_refusal_names_a_stale_boundary_in_the_form_that_policy_accepts
 
 @pytest.mark.parametrize("action", ["plan", "apply"])
 def test_a_scoped_refusal_names_the_policy_of_a_missing_attachment_whose_document_is_unchanged(env_file: Path, action: str) -> None:
-    # Round 6 Low: the attachment of an unchanged ssm policy was missing and the refusal named no policy to add.
+    # The attachment of an unchanged ssm policy was missing and the refusal named no policy to add.
     iam = applied_iam(env_file)
     iam.user_boundary[USER] = SNS
     iam.groups[DATA_GROUP].discard(SSM)
@@ -2874,7 +2874,7 @@ def test_a_retired_effect_is_kept_only_by_a_pattern_that_covers_all_of_it(env_fi
     iam = applied_iam(env_file)
     change = {"Action": "ssm:GetParameters", "Resource": f"arn:aws:ssm:eu-west-1::parameter/aws/service/{resource}"}
     name = retired_policy_with_a_copy_of_the_ssm_grant(iam, change)
-    # Round 4: a retirement keeps each statement as written; a wider pattern that would keep the effect is not evaluated, so both refuse.
+    # A retirement keeps each statement as written; a wider pattern that would keep the effect is not evaluated, so both refuse.
     check(name in refused_plan(env_file, iam), f"a retired statement that is not held as written must stop the retirement (wider pattern: {kept})")
 
 
@@ -3327,7 +3327,7 @@ def test_a_read_that_fails_before_the_first_write_is_named_by_its_code_without_t
     check(stopped.value.code == 2 and named in error and not iam.writes(), f"the failed read must stop the run and be named:\n{output}{error}")
 
 
-# Round 4: every intermediate state is within the start or the end by construction. The property below is the test oracle: the evaluator decides every
+# Every intermediate state is within the start or the end by construction. The property below is the test oracle: the evaluator decides every
 # request of a finite universe (each action, resource, tag-key set and principal tag value), so no sampled request decides it.
 NAMES = manage_policies.Names(PROJECT, "dev")
 PROPERTY_TOPICS = tuple(f"arn:aws:sns:{ENV['AWS_REGION']}:{ACCOUNT}:example_{suffix}" for suffix in ("a", "b"))
@@ -3503,7 +3503,7 @@ def untag_resource(iam: FakeIam) -> str:
 def test_a_retired_for_all_values_deny_that_a_surviving_deny_covers_only_in_part_is_refused(
     env_file: Path, sid: str, condition: dict[str, Any], probe: tuple[str, ...]
 ) -> None:
-    # Reviewer round 3, finding 1: grouped ForAllValues samples hit the surviving deny and the retirement deleted the legacy deny.
+    # Grouped ForAllValues samples hit the surviving deny and the retirement deleted the legacy deny.
     iam = applied_iam(env_file)
     resource = untag_resource(iam)
     statement = {"Sid": sid, "Effect": "Deny", "Action": "sns:UntagResource", "Resource": resource, "Condition": condition}
@@ -3516,7 +3516,7 @@ def test_a_retired_for_all_values_deny_that_a_surviving_deny_covers_only_in_part
 
 
 def test_a_condition_with_many_value_lists_is_planned_without_expanding_its_values(env_file: Path) -> None:
-    # Reviewer round 3, finding 2: twelve five-value lists made 244,140,625 contexts before the request limit. No context is built now.
+    # Twelve five-value lists made 244,140,625 contexts before the request limit. No context is built now.
     iam = applied_iam(env_file)
     documents = {name: copy.deepcopy(entry["document"]) for name, entry in iam.policies.items()}
     condition = {"StringEquals": {f"aws:PrincipalTag/Example{index}": list("abcde") for index in range(12)}}
@@ -3529,7 +3529,7 @@ def test_a_condition_with_many_value_lists_is_planned_without_expanding_its_valu
 
 
 def test_a_write_whose_readback_differs_stops_the_run_before_the_final_version(env_file: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    # Round 1 H2 kept: every write, the narrowed version too, is followed by a fresh read that must equal the expected state.
+    # Every write, the narrowed version too, is followed by a fresh read that must equal the expected state.
     iam = applied_iam(env_file)
     iam.policies[SNS]["document"] = OTHER_DOCUMENT
     digest = planned_digest(env_file, iam)

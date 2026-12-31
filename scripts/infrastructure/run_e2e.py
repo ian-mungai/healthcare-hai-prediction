@@ -40,7 +40,7 @@ ADMIN_PROFILE_REFUSED = "Administrator profiles are allowed only with --iam, and
 KEY_PLAN_SAVED = "/example/plans/key.tfplan"
 KEY_PLAN_ARGUMENTS = ("-target=aws_kms_key.data", "-target=aws_kms_alias.data", "-out", KEY_PLAN_SAVED)
 # Argument lists of the administrator's key plan that the wrapper refuses: every spelling of a target other than the two approved -target= forms in order,
-# also beside them (rounds 1 and 2), and every other list (round 3): -out before or between the targets, a relative, empty or second path, -out= and --out,
+# also beside them, and every other list: -out before or between the targets, a relative, empty or second path, -out= and --out,
 # no -out, a repeated target and any further option.
 _KEY, _ALIAS = KEY_PLAN_ARGUMENTS[:2]
 KEY_PLAN_ARGUMENTS_REFUSED: tuple[tuple[str, ...], ...] = (
@@ -3445,7 +3445,7 @@ def privileged_containers_disabled(config: str) -> bool:
 
 
 def allow_privileged_containers(template: str, how: str) -> str:
-    """Plant the defect of review round 5: the setting is missing, false or overridden later, so a task definition could ask for a privileged container."""
+    """Plant the defect: the setting is missing, false or overridden later, so a task definition could ask for a privileged container."""
     if template.count(PRIVILEGE_SETTING) != 1:
         raise CheckFailed("The boot template must write the privileged-container setting once")
     replacement = {"missing": "", "false": "ECS_DISABLE_PRIVILEGED=false\n", "overridden": PRIVILEGE_SETTING + "ECS_DISABLE_PRIVILEGED=false\n"}[how]

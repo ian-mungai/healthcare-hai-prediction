@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from pathlib import Path
 from string import Template
 from typing import Any
@@ -15,8 +16,19 @@ OTHER_BUCKET = "arn:aws:s3:::another-example-bucket"
 PARAMETER = "arn:aws:ssm:eu-west-1:111111111111:parameter/example_project/"
 ROLE = "arn:aws:iam::111111111111:role/example_project_job_write_e2e_task_dev"
 BRONZE_TWINS = ("bronze_e2e", "bronze_dictionary_e2e", "smoke_check_e2e", "duckdb_view_check_e2e")
-TEST_NAMESPACES = ("silver_e2e", "gold_e2e", "features_e2e", *BRONZE_TWINS)
-PRODUCTION = ("silver", "gold", "features", "bronze", "bronze_dictionary", "smoke_check", "duckdb_view_check", "catalog_backups")
+TEST_NAMESPACES = ("silver_e2e", "gold_e2e", "features_e2e", "silver_dictionary_e2e", "gold_dictionary_e2e", *BRONZE_TWINS)
+PRODUCTION = (
+    "silver",
+    "silver_dictionary",
+    "gold",
+    "gold_dictionary",
+    "features",
+    "bronze",
+    "bronze_dictionary",
+    "smoke_check",
+    "duckdb_view_check",
+    "catalog_backups",
+)
 WRITER_ACTIONS = ("s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts")
 POLICIES = ("job_writer_e2e_storage", "job_writer_e2e_execution")
 Case = tuple[str, str, str, str, bool, dict[str, tuple[str, ...]]]
@@ -150,6 +162,16 @@ def evaluate(documents: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     return observations
 
 
+def granted_namespaces(root: Path) -> dict[str, Any]:
+    """Whether the cases ask about each test namespace that job_writer.tf names. The policies here are rendered from ``TEST_NAMESPACES``, so a namespace that
+    only Terraform names would otherwise be granted with no case. The bronze ones come from another file and are held in ``BRONZE_TWINS``."""
+    text = (root / "infra/iam/job_writer.tf").read_text(encoding="utf-8")
+    match = re.search(r"job_writer_e2e_namespaces\s*=\s*concat\(\[(.*?)\]", text, re.DOTALL)
+    granted = sorted(re.findall(r'"([^"]*)"', match.group(1))) if match else []
+    asked = sorted(set(TEST_NAMESPACES) - set(BRONZE_TWINS))
+    return {"case": "the cases ask about every test namespace of job_writer.tf", "expected": granted, "observed": asked, "passed": granted == asked}
+
+
 def verify(root: Path, base: dict[str, dict[str, Any]], output: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Render actual templates, evaluate requests and retain each resource and condition mutation."""
     inputs = {
@@ -166,7 +188,7 @@ def verify(root: Path, base: dict[str, dict[str, Any]], output: Path) -> tuple[l
     for name in POLICIES:
         path = root / f"infra/iam/owner_policies/{name}.json"
         documents[name] = json.loads(Template(path.read_text()).substitute(inputs)) if path.exists() else {"Version": "2012-10-17", "Statement": []}
-    checks = evaluate(documents)
+    checks = [*evaluate(documents), granted_namespaces(root)]
     defects = []
     selected = [(name, statement) for name in POLICIES for statement in documents[name]["Statement"]]
     selected += [("project_iam", statement) for statement in documents["project_iam"]["Statement"] if statement["Sid"] == "PassProjectRolesToEcsTasks"]

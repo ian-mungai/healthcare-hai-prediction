@@ -1175,7 +1175,7 @@ run "every_host_container_pushes_its_metrics_to_the_pushgateway_with_its_family_
   }
 
   # The six model sets share the features family, so each set pushes under its own grouping key HAI_JOB_SET (m1 to m6): a later set no longer replaces the
-  # group of an earlier one in the Pushgateway, and a later success cannot hide an earlier set's failure (review round 2, finding 6). No other family has it.
+  # group of an earlier one in the Pushgateway, and a later success cannot hide an earlier set's failure. No other family has it.
   assert {
     condition = alltrue(flatten([
       for family, definition in aws_ecs_task_definition.host : [

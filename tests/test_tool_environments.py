@@ -381,7 +381,7 @@ def test_a_failure_at_any_step_leaves_the_old_link_and_folder_byte_for_byte(tmp_
 
 @pytest.mark.parametrize("tool", INSTALLERS)
 def test_an_interrupt_right_after_the_switch_rolls_back_the_link_and_keeps_the_old_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool: str) -> None:
-    """Register b949687 finding 1: a KeyboardInterrupt right after os.replace rolls back the journaled switch, restores the old link, removes only the
+    """A KeyboardInterrupt right after os.replace rolls back the journaled switch, restores the old link, removes only the
     new folder, and leaves the old folder intact."""
     case = Case(tmp_path, monkeypatch, tool)
     case.run()
@@ -417,7 +417,7 @@ def packages(folder: Path) -> list[Path]:
 def test_a_locked_package_missing_from_the_linked_environment_is_rebuilt_in_a_new_folder_and_the_old_one_kept(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool: str
 ) -> None:
-    """Register finding 5: current means the installed distributions equal the lock, so a run with a missing locked package, a wrong version or an extra
+    """Current means the installed distributions equal the lock, so a run with a missing locked package, a wrong version or an extra
     package builds a new folder (the next generation of the same key); a pip of its own and a rerun with nothing wrong change nothing."""
     case = Case(tmp_path, monkeypatch, tool)
     case.run()
@@ -449,7 +449,7 @@ def test_a_locked_package_missing_from_the_linked_environment_is_rebuilt_in_a_ne
 
 @pytest.mark.parametrize("tool", INSTALLERS)
 def test_a_linked_worktree_uses_the_owner_environment_read_only_and_never_builds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool: str) -> None:
-    """Register finding 4: from a linked worktree the installer builds, switches and removes nothing in the owner checkout's ``.tools``: a current
+    """From a linked worktree the installer builds, switches and removes nothing in the owner checkout's ``.tools``: a current
     environment is used as it is, and a missing or not current one stops with a named error."""
     case = Case(tmp_path, monkeypatch, tool)
     empty = case.work / ".tools"
@@ -733,7 +733,7 @@ def test_the_new_environment_is_checked_again_after_its_install(tmp_path: Path, 
 
 
 def test_standalone_multi_step_installers_do_not_publish_on_partial_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Register b949687 finding 2 (standalone): a missing dbt package archive and a second lint-tool pip failure leave all public links untouched."""
+    """Standalone: a missing dbt package archive and a second lint-tool pip failure leave all public links untouched."""
     root = tmp_path / "standalone"
     (root / "config").mkdir(parents=True)
     (root / "dbt").mkdir()
@@ -1754,7 +1754,7 @@ def test_the_project_evaluator_takes_its_packages_from_the_pinned_archive(tmp_pa
 
 
 def test_lint_tools_partial_switch_failure_rolls_back_already_switched_link(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Register b949687 finding 2: if switching check-jsonschema fails after import-linter switched, import-linter rolls back to its old target."""
+    """If switching check-jsonschema fails after import-linter switched, import-linter rolls back to its old target."""
     root = tmp_path / "batch"
     (root / "config").mkdir(parents=True)
     repo_root = Path(__file__).resolve().parents[1]

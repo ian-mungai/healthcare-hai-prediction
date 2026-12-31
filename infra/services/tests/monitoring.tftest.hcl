@@ -1028,7 +1028,7 @@ run "redis_gets_the_exporter_user_with_the_verified_rules_and_the_password_from_
     error_message = "Redis creates the user exporter with exactly the verified command list, from a password that comes from the secret store and is named by the secret, not by the script."
   }
 
-  # CONFIG GET returns requirepass in clear text, and the default user's password writes every key, so the exporter user never gets it (review round 2).
+  # CONFIG GET returns requirepass in clear text, and the default user's password writes every key, so the exporter user never gets it.
   assert {
     condition = (
       !can(regex("config", lower(local.redis_exporter_rules)))
@@ -1055,7 +1055,7 @@ run "postgres_creates_the_exporter_role_again_without_harm" {
   }
 
   # pg_monitor includes pg_read_all_stats, which shows the text of other sessions' running statements, so the bootstrap session stops reporting its activity
-  # before it sends any password (review round 2, finding 2). The SET comes before the first \getenv and the first password statement.
+  # before it sends any password. The SET comes before the first \getenv and the first password statement.
   assert {
     condition = (
       strcontains(jsondecode(aws_ecs_task_definition.service["postgres"].container_definitions)[1].command[0], "SET track_activities = off;")

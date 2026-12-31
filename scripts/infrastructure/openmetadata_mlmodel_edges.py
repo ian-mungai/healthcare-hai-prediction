@@ -36,13 +36,13 @@ import json
 import os
 import re
 import sys
-import time
 import urllib.parse
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 from scripts.infrastructure import openmetadata_host_ingest as host_ingest
+from scripts.infrastructure.openmetadata_bootstrap import Deadline, DeadlinePassed
 from scripts.infrastructure.openmetadata_raw_files import Http, WriteFailed, http_request
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -123,20 +123,27 @@ def registry_address_is_valid(uri: str) -> bool:
 
 
 class Client:
-    """Bounded requests of one run: every call checks the run's deadline and turns a transport failure into ``StepFailed`` by its class."""
+    """Bounded requests of one run: the run's deadline cuts the request that is still running then and refuses a later success, and a transport failure becomes
+    ``StepFailed`` by its class. A caller whose ``http`` keeps its own budget gives no deadline."""
 
-    def __init__(self, http: Http, deadline: float) -> None:
+    def __init__(self, http: Http, deadline: Deadline | None = None) -> None:
         self.http = http
         self.deadline = deadline
 
     def call(self, method: str, url: str, headers: Mapping[str, str], body: Any = None) -> tuple[int, Any]:
-        if time.monotonic() > self.deadline:
-            raise StepFailed(f"the step passed its {DEADLINE_SECONDS:.0f} second deadline")
         data = None if body is None else json.dumps(body).encode()
+        request = (method, url, {**headers, **({"Content-Type": "application/json"} if data else {})}, data)
         try:
-            return self.http(method, url, {**headers, **({"Content-Type": "application/json"} if data else {})}, data)
+            return self.deadline.request(self.http, *request) if self.deadline else self.http(*request)
         except WriteFailed as error:
             raise StepFailed(str(error)) from None
+        except DeadlinePassed:
+            raise StepFailed(f"the step passed its {DEADLINE_SECONDS:.0f} second deadline") from None
+
+
+def permission_row(row: Any) -> bool:
+    """A row of the permissions of a login as the registry sends it: the level, the resource type and the name pattern are text."""
+    return isinstance(row, dict) and all(isinstance(row.get(field), str) for field in ("permission", "resource_type", "resource_pattern"))
 
 
 def elevated_grants(permissions: Mapping[str, Any]) -> list[str]:
@@ -154,6 +161,9 @@ def reader_problem(permissions: Any) -> str | None:
         return "its permissions cannot be read"
     if permissions.get("is_admin") is True:
         return "it is an administrator"
+    rows = permissions.get("permissions")
+    if not isinstance(rows, list) or not all(permission_row(row) and row["permission"] in KNOWN_LEVELS for row in rows):
+        return "its list of permissions holds a row that is not a known permission"
     elevated = elevated_grants(permissions)
     if elevated:
         return "it holds more than READ: " + ", ".join(elevated)
@@ -336,7 +346,7 @@ def run(api: str, token: str, environment: Mapping[str, str], http: Http = http_
         )
         return 2
     login = base64.b64encode(f"{environment[TRACKING_LOGIN[0]]}:{environment[TRACKING_LOGIN[1]]}".encode()).decode()
-    client = Client(http, time.monotonic() + DEADLINE_SECONDS)
+    client = Client(http, Deadline(DEADLINE_SECONDS))
     try:
         models = existing_models(client, registry, {"Authorization": f"Basic {login}"})
         outside = outside_models(client, registry, {"Authorization": f"Basic {login}"})

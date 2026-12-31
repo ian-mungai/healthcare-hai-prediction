@@ -79,6 +79,8 @@ DIRECT_JOBS_FILE = Path("config/orchestration/direct_jobs.json")
 TABLE_MAP_FILE = Path("config/lakehouse/bronze_tables.json")
 # The request of a full run names every table of the table map (330 tables and about 11 KB at Nov 18 2026): the limit holds twice that.
 BRONZE_REQUEST_BYTES = 32768
+CODE_DIGEST_BYTES = 256
+CODE_RUN_BYTES = 256
 BRONZE_REQUEST_KEYS = {"tables", "target", "dry_run", "inventory_sha256", "skipped_tables"}
 DIGEST = re.compile(r"[a-f0-9]{64}")
 RUN_ID = re.compile(RUN_ID_PATTERN)
@@ -254,9 +256,11 @@ def s3_digest_reader(s3: S3Reader, bucket: str) -> Callable[[str], str]:
 
     def read(run_id: str) -> str:
         try:
-            body = body_bytes(s3.get_object(Bucket=bucket, Key=f"lakehouse/run_stage/{run_id}/inputs/code.sha256"), 256)
+            body = body_bytes(s3.get_object(Bucket=bucket, Key=f"lakehouse/run_stage/{run_id}/inputs/code.sha256"), CODE_DIGEST_BYTES + 1)
         except Exception as error:
             raise TaskUnavailable("code_digest_not_staged" if missing(error, "NoSuchKey") else "code_digest_unreadable") from None
+        if len(body) > CODE_DIGEST_BYTES:
+            raise TaskRefused("code_digest_too_large")
         text = body.decode(errors="replace").strip()
         if not DIGEST.fullmatch(text):
             raise TaskRefused("code_digest_malformed")
@@ -595,13 +599,15 @@ class S3CodeRuns:
 
     def stored(self, run_id: str) -> str | None:
         try:
-            body = body_bytes(self.client.get_object(Bucket=self.bucket, Key=self.key(run_id)), 257)
+            body = body_bytes(self.client.get_object(Bucket=self.bucket, Key=self.key(run_id)), CODE_RUN_BYTES + 1)
         except Exception as error:
             if missing(error, "NoSuchKey"):
                 return None
             raise InputNotReady(f"the code run binding of {run_id} is unreadable") from None
+        if len(body) > CODE_RUN_BYTES:
+            raise LaunchRefused(f"the code run binding of {run_id} is malformed: larger than {CODE_RUN_BYTES} bytes")
         try:
-            document = json.loads(body) if len(body) <= 256 else None
+            document = json.loads(body)
             code_run = document["code_run"] if isinstance(document, dict) and set(document) == {"code_run"} else None
         except (ValueError, RecursionError):
             code_run = None

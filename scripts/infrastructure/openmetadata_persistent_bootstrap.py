@@ -36,20 +36,19 @@ The routes and the role names are the ones of the OpenMetadata REST API as the a
 from __future__ import annotations
 
 import argparse
-import contextlib
 import hashlib
 import importlib
 import importlib.util
 import json
 import os
 import re
-import signal
 import sys
-import time
-import urllib.parse
-from collections.abc import Iterator, Mapping
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from scripts.infrastructure.openmetadata_bootstrap import Server
 
 try:
     base = importlib.import_module("scripts.infrastructure.openmetadata_bootstrap")
@@ -79,71 +78,6 @@ PARAMETER_PATTERN = re.compile(r"^/(?:[A-Za-z0-9_]+/){0,14}[A-Za-z0-9_]+$")
 
 class ParameterMissing(Exception):
     """The parameter does not exist yet."""
-
-
-class DeadlinePassed(RuntimeError):
-    """No time of the run is left."""
-
-
-class CutOff(BaseException):
-    """The timer of a request ran out. It is no Exception, so that no library under the request takes it for a network error and tries again."""
-
-
-class ListChanged(RuntimeError):
-    """The table list changed between two pages, so what was read is not one whole list."""
-
-
-class Server:
-    """The OpenMetadata server of one run and the deadline that all requests of the run share. It sets a timer signal, so it works in the main thread only."""
-
-    def __init__(self, api: str, seconds: int) -> None:
-        self.api, self.seconds, self.session = api, seconds, ""
-        self.limit = time.monotonic() + seconds
-
-    def remaining(self) -> float:
-        """The seconds left of the run. Raises DeadlinePassed when none is left."""
-        left = self.limit - time.monotonic()
-        if left <= 0:
-            raise DeadlinePassed(f"no time is left of the {self.seconds} seconds of this run")
-        return left
-
-    @contextlib.contextmanager
-    def request(self) -> Iterator[None]:
-        """Run one request to any service. It raises DeadlinePassed when no time is left, when the deadline cuts it and when it ends too late."""
-
-        def cut(_number: int, _frame: Any) -> None:
-            raise CutOff
-
-        left = self.remaining()
-        earlier = signal.signal(signal.SIGALRM, cut)
-        try:
-            signal.setitimer(signal.ITIMER_REAL, left)
-            try:
-                yield
-            finally:
-                signal.setitimer(signal.ITIMER_REAL, 0)
-        except CutOff:
-            raise DeadlinePassed(f"no time is left of the {self.seconds} seconds of this run") from None
-        finally:
-            signal.signal(signal.SIGALRM, earlier)
-        self.remaining()
-
-    def call(self, method: str, route: str, body: Mapping[str, Any] | None = None) -> tuple[int, Any]:
-        """The status and the body of one answer of ``route``, as the session that logged in."""
-        with self.request():
-            answer: tuple[int, Any] = base.call(method, f"{self.api}{route}", body, self.session)
-        return answer
-
-    def login(self, secret: str) -> bool:
-        """Log in as the administrator for the next requests. The answer is False when the login is refused."""
-        with self.request():
-            self.session = base.login(self.api, secret)
-        return bool(self.session)
-
-    def pause(self, seconds: float) -> None:
-        """Wait before the next request, at most until the deadline."""
-        time.sleep(min(seconds, self.remaining()))
-        self.remaining()
 
 
 def read_parameter(ssm: Any, name: str) -> str | None:
@@ -294,52 +228,15 @@ def lineage_settings(server: Server) -> str:
     return "changed"
 
 
-def whole_number(answer: Any, *path: str) -> int | None:
-    """The count at a path of an answer, or None when the answer holds no whole number of at least 0 there."""
-    for key in path:
-        answer = answer.get(key) if isinstance(answer, dict) else None
-    return answer if type(answer) is int and answer >= 0 else None
-
-
-def read_tables(server: Server) -> list[str]:
-    """The full name of every table of the catalog, read once page by page. Raises RuntimeError when a page is refused and ListChanged when the pages do not
-    belong to one list: the server continues after the last name of a page, so a table that is added or deleted meanwhile changes the total or the count."""
-    names: list[str] = []
-    cursors: set[str] = set()
-    expected: int | None = None
-    after = ""
-    while True:
-        status, page = server.call("GET", f"/v1/tables?limit={TABLE_PAGE}{after}")
-        total = whole_number(page, "paging", "total") if status == 200 else None
-        if total is None or not isinstance(page.get("data"), list):
-            raise RuntimeError("the table list could not be read")
-        expected = total if expected is None else expected
-        if total != expected:
-            raise ListChanged(f"a page states a total of {total} after a total of {expected}")
-        found = [item["fullyQualifiedName"] for item in page["data"] if isinstance(item, dict) and isinstance(item.get("fullyQualifiedName"), str)]
-        names.extend(found)
-        cursor = str(page["paging"].get("after") or "")
-        if not cursor:
-            break
-        if not found or len(names) >= total or cursor in cursors:
-            raise ListChanged(f"another page follows after {len(names)} names of a total of {total}")
-        cursors.add(cursor)
-        after = f"&after={urllib.parse.quote(cursor, safe='')}"
-    if len(names) != total or len(set(names)) != total:
-        raise ListChanged(f"{len(set(names))} different names for a total of {total}")
-    return names
-
-
 def table_names(server: Server) -> list[str]:
-    """The full name of every table of the catalog. A list that changed while it was read is read once more, because a metadata run may add a table at any time
-    and a failed run costs a new deployment of every service. A second change fails the run."""
-    try:
-        return read_tables(server)
-    except ListChanged:
-        try:
-            return read_tables(server)
-        except ListChanged as error:
-            raise RuntimeError(f"the table list changed or is not complete in two readings: {error}") from None
+    """The full name of every table of the catalog. A metadata run may add a table at any time and a failed run costs a new deployment of every service, so
+    the list is read once more when it changed while it was read (``whole_list``)."""
+
+    def page_at(cursor: str) -> Any:
+        status, page = server.call("GET", f"/v1/tables?limit={TABLE_PAGE}{cursor}")
+        return page if status == 200 else None
+
+    return [str(item["fullyQualifiedName"]) for item in base.whole_list(page_at, "the table list")]
 
 
 def names_digest(names: list[str]) -> str:
@@ -356,7 +253,7 @@ def partial_answer(found: Any) -> str:
     shards = found.get("_shards")
     if shards is None:
         return ""
-    total, successful = whole_number(shards, "total"), whole_number(shards, "successful")
+    total, successful = base.whole_number(shards, "total"), base.whole_number(shards, "successful")
     unanswered = total is not None and successful is not None and successful < total
     if not isinstance(shards, dict) or shards.get("failed") not in (None, 0) or shards.get("failures") or unanswered:
         return "a shard of the index failed"
@@ -373,7 +270,7 @@ def search_documents(server: Server) -> tuple[int | None, str]:
         return None, partial
     if status == 404:
         return 0, ""
-    documents = whole_number(found, "hits", "total", "value")
+    documents = base.whole_number(found, "hits", "total", "value")
     if documents is None:
         raise RuntimeError("the search index could not be read")
     return documents, ""
@@ -406,34 +303,9 @@ def complete_index(server: Server, tables: int, poll_seconds: float) -> int:
                 return documents
             held = f"could not be read ({refusal})" if documents is None else f"held {documents} documents"
             server.pause(poll_seconds)
-    except DeadlinePassed:
+    except base.DeadlinePassed:
         reason = f"the table search index {held} for {tables} tables, not complete within {server.seconds} seconds of the start of this run"
-        raise DeadlinePassed(reason) from None
-
-
-def sign_in(server: Server, secret: str, poll_seconds: float) -> None:
-    """Wait for the server and log in with the stored administrator password, which first replaces the factory one. Raises RuntimeError with the reason."""
-    try:
-        while server.call("GET", "/v1/system/version")[0] != 200:
-            server.pause(poll_seconds)
-    except DeadlinePassed:
-        raise DeadlinePassed(f"the server was not healthy within {server.seconds} seconds") from None
-    if server.login(secret):
-        return
-    if not server.login(base.FACTORY_LOGIN_VALUE):
-        raise RuntimeError("neither the stored administrator password nor the default one logs in")
-    problem = base.password_problem(secret)
-    if problem:
-        raise RuntimeError(problem)
-    # OpenMetadata 2.0.7 UserResource: POST /v1/users/login Base64-decodes the password (base.login encodes it); PUT /v1/users/changePassword passes the
-    # ChangePasswordRequest fields to BasicAuthenticator.changeUserPwdWithOldPwd as they are, so these three fields are plain text.
-    body = {"username": "admin", "oldPassword": base.FACTORY_LOGIN_VALUE, "newPassword": secret, "confirmPassword": secret, "requestType": "SELF"}
-    status, reply = server.call("PUT", "/v1/users/changePassword", body)
-    if status != 200:
-        raise RuntimeError(f"the administrator password change was refused ({base.refusal_detail(status, reply, secret)})")
-    if not server.login(secret):
-        raise RuntimeError("the new administrator password does not log in")
-    sys.stdout.write("openmetadata_persistent_bootstrap: administrator password replaced\n")
+        raise base.DeadlinePassed(reason) from None
 
 
 def parameter_store(region: str | None) -> Any:
@@ -468,23 +340,20 @@ def main(argv: list[str], env: Mapping[str, str] | None = None, ssm: Any = None)
         data_key.data_key(environment)
     except data_key.DataKeyError as error:
         return fail(str(error), 2)
-    server = Server(api, options.deadline_seconds)
+    server = base.Server(api, options.deadline_seconds)
     try:
-        sign_in(server, secret, options.poll_seconds)
+        if server.sign_in(secret, options.poll_seconds):
+            sys.stdout.write("openmetadata_persistent_bootstrap: administrator password replaced\n")
         if ssm is None:
-            with server.request():
-                ssm = parameter_store(environment.get("AWS_REGION"))
+            ssm = server.request(parameter_store, environment.get("AWS_REGION"))
     except RuntimeError as error:
         return fail(str(error))
     failed: list[str] = []
     for caller, name in parameters.items():
         try:
             token = ensure_bot(server, caller)
-            with server.request():
-                stored = read_parameter(ssm, name)
-            if stored != token:
-                with server.request():
-                    write_parameter(ssm, name, token, environment)
+            if server.request(read_parameter, ssm, name) != token:
+                server.request(write_parameter, ssm, name, token, environment)
                 sys.stdout.write(f"openmetadata_persistent_bootstrap: {caller} token written\n")
             else:
                 sys.stdout.write(f"openmetadata_persistent_bootstrap: {caller} token current\n")

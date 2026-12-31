@@ -26,6 +26,7 @@ from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import FrameType
 from typing import Any
 from unittest import mock
 
@@ -741,7 +742,9 @@ def an_incomplete_table_list_fails_without_a_line() -> None:
         "no list": {"data": None},
         "a table without a full name": {"data": [{"name": "x"}], "paging": {"total": 1}},
         "an entry that is no table": {"data": ["x"], "paging": {"total": 1}},
-        "a cursor that never ends": {"data": [{"fullyQualifiedName": "a.b.c.d"}], "paging": {"total": 12, "after": "next+&0"}},
+        "an entry beside a table that is no table": {"data": [{"name": "d", "fullyQualifiedName": "a.b.c.d"}, "x"], "paging": {"total": 1}},
+        "an empty full name": {"data": [{"name": "x", "fullyQualifiedName": ""}], "paging": {"total": 1}},
+        "a cursor that never ends": {"data": [{"name": "d", "fullyQualifiedName": "a.b.c.d"}], "paging": {"total": 12, "after": "next+&0"}},
         "an empty page with a cursor": {"data": [], "paging": {"total": 12, "after": "next+&0"}},
     }
     for label, change in changes.items():
@@ -869,6 +872,137 @@ def slow_parameter_store(slow_reads: bool) -> Iterator[tuple[str, list[tuple[str
         server.server_close()
         thread.join(timeout=5)
         require(not thread.is_alive(), "the Parameter Store stand-in did not stop")
+
+
+def a_timer_that_ends_at_any_step_of_a_request_is_a_passed_deadline() -> None:
+    """The alarm of the timer can come between any two steps of the code around a request, and also just after the timer was turned off. Each run sends it at
+    the next step, until a run has no step left. The caller gets the answer or the one error of a passed deadline each time, never the alarm itself."""
+
+    def ended_at(wanted: int) -> tuple[str, str]:
+        steps, ended = 0, ""
+
+        def trace(frame: FrameType, event: str, _value: Any) -> Any:
+            nonlocal steps, ended
+            frame.f_trace_opcodes = True
+            if event == "opcode" and not ended and signal.getsignal(signal.SIGALRM) is not before:
+                steps += 1
+                if steps == wanted:
+                    ended = "on" if signal.getitimer(signal.ITIMER_REAL)[0] > 0 else "off"
+                    signal.setitimer(signal.ITIMER_REAL, 0)
+                    signal.raise_signal(signal.SIGALRM)
+            return trace
+
+        server, earlier = bootstrap.base.Server("http://127.0.0.1:9/api", 60), sys.gettrace()
+        sys.settrace(trace)
+        try:
+            server.call("GET", "/v1/system/version")
+            outcome = "an answer"
+        except BaseException as error:
+            outcome = type(error).__name__
+        finally:
+            sys.settrace(earlier)
+        require(signal.getitimer(signal.ITIMER_REAL)[0] == 0, f"step {wanted}: a timer is still running")
+        return ended, outcome
+
+    def before(_number: int, _frame: FrameType | None) -> None:
+        """A handler that another part of the process set."""
+
+    first, wrong, outcomes, step, ended = signal.signal(signal.SIGALRM, before), {}, set(), 0, "on"
+    try:
+        with mock.patch.object(bootstrap.base, "call", lambda *_arguments: (200, {})):
+            while ended:
+                step += 1
+                ended, outcome = ended_at(step)
+                outcomes.add((ended, outcome))
+                if outcome not in ("DeadlinePassed", "an answer"):
+                    wrong[step] = (ended, outcome)
+            require(wrong == {}, f"of {step - 1} steps these did not end as expected: {wrong}")
+            require({("on", "DeadlinePassed"), ("off", "an answer")} <= outcomes, f"the alarm must come with the timer on and after it: {outcomes}")
+            require(signal.getsignal(signal.SIGALRM) is before, "the earlier handler of the alarm must be back")
+            for earlier in (signal.SIG_DFL, signal.SIG_IGN):
+                signal.signal(signal.SIGALRM, earlier)
+                require(bootstrap.base.Server("http://127.0.0.1:9/api", 60).call("GET", "/v1/system/version") == (200, {}), f"a request after {earlier!r}")
+                require(signal.getsignal(signal.SIGALRM) == earlier, f"{earlier!r} must be back, not {signal.getsignal(signal.SIGALRM)}")
+    finally:
+        signal.signal(signal.SIGALRM, first)
+
+
+def an_alarm_that_is_due_when_the_answer_is_back_is_taken_before_the_earlier_handler() -> None:
+    """The system can deliver the alarm of a timer that has ended a moment after the timer is off. Under the default handler that alarm ends the process."""
+
+    def request(*, due: bool, delay: float | None) -> tuple[str, bool, float]:
+        """One request whose timer is ``due`` when it is turned off and whose alarm comes ``delay`` seconds later, or never."""
+        real, came = signal.setitimer, threading.Event()
+
+        def alarm() -> None:
+            came.set()
+            os.kill(os.getpid(), signal.SIGALRM)
+
+        def set_timer(which: int, seconds: float, interval: float = 0.0) -> tuple[float, float]:
+            left = real(which, seconds, interval)
+            if seconds or not due:
+                return left
+            if delay is not None:
+                threading.Timer(delay, alarm).start()
+            return (0.0, 0.0)
+
+        signal.signal(signal.SIGALRM, signal.SIG_DFL)
+        with mock.patch.object(bootstrap.base, "call", lambda *_arguments: (200, {})), mock.patch.object(signal, "setitimer", set_timer):
+            started = time.monotonic()
+            try:
+                bootstrap.base.Server("http://127.0.0.1:9/api", 60).call("GET", "/v1/system/version")
+                outcome = "an answer"
+            except bootstrap.base.DeadlinePassed:
+                outcome = "DeadlinePassed"
+            took = time.monotonic() - started
+        back = signal.getsignal(signal.SIGALRM) == signal.SIG_DFL
+        require(back == (not due or delay is not None), f"the default handler is back when no alarm is open, and only then: due {due}, delay {delay}")
+        return outcome, came.is_set(), took
+
+    first = signal.getsignal(signal.SIGALRM)
+    try:
+        outcome, came, took = request(due=True, delay=0.05)
+        require((outcome, came) == ("an answer", True), f"the late alarm is waited for and taken: {outcome}, came {came}")
+        require(took < bootstrap.base.LATE_ALARM_SECONDS, f"the wait ends with the alarm, not after {took:.1f} s")
+        outcome, _, took = request(due=True, delay=None)
+        require(outcome == "an answer" and took < 5, f"an alarm that never comes does not hold the run: {outcome} after {took:.1f} s")
+        os.kill(os.getpid(), signal.SIGALRM)
+        outcome, _, took = request(due=False, delay=None)
+        require(outcome == "an answer" and took < 0.5, f"a timer that had time left gives no alarm to wait for: {outcome} after {took:.1f} s")
+    finally:
+        signal.signal(signal.SIGALRM, first)
+
+
+def a_blocked_alarm_never_ends_the_process() -> None:
+    """A blocked alarm cannot hold a deadline, so no request is sent. An alarm that the request itself blocked is taken before the earlier handler is back."""
+    sent = []
+
+    def send(*, blocks: bool) -> str:
+        sent.append(blocks)
+        if blocks:
+            signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
+            time.sleep(0.4)
+        return "an answer"
+
+    first = signal.signal(signal.SIGALRM, signal.SIG_DFL)
+    mask = signal.pthread_sigmask(signal.SIG_BLOCK, [])
+    try:
+        for blocked in (True, False):
+            signal.pthread_sigmask(signal.SIG_BLOCK if blocked else signal.SIG_UNBLOCK, {signal.SIGALRM})
+            try:
+                outcome = bootstrap.base.Deadline(0.2).request(lambda blocked=blocked: send(blocks=not blocked))
+            except bootstrap.base.DeadlinePassed as error:
+                outcome = str(error)
+            require(signal.SIGALRM not in signal.sigpending(), f"no alarm is left: blocked before {blocked}")
+            require(
+                signal.getsignal(signal.SIGALRM) == signal.SIG_DFL and signal.getitimer(signal.ITIMER_REAL)[0] == 0, "the handler and the timer are as before"
+            )
+            require(("blocked" in outcome) == blocked and outcome != "an answer", f"blocked before {blocked}: {outcome}")
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
+        require(sent == [True], f"no request is sent under a blocked alarm: {sent}")
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+        signal.signal(signal.SIGALRM, first)
 
 
 def a_parameter_store_that_never_answers_ends_with_the_deadline() -> None:
@@ -1244,6 +1378,9 @@ CASES: dict[str, Callable[[], None]] = {
     "an_incomplete_table_list_fails_without_a_line": an_incomplete_table_list_fails_without_a_line,
     "a_table_list_that_changes_between_two_pages_is_read_again": a_table_list_that_changes_between_two_pages_is_read_again,
     "a_success_after_the_deadline_is_refused": a_success_after_the_deadline_is_refused,
+    "a_timer_that_ends_at_any_step_of_a_request_is_a_passed_deadline": a_timer_that_ends_at_any_step_of_a_request_is_a_passed_deadline,
+    "an_alarm_that_is_due_is_taken_first": an_alarm_that_is_due_when_the_answer_is_back_is_taken_before_the_earlier_handler,
+    "a_blocked_alarm_never_ends_the_process": a_blocked_alarm_never_ends_the_process,
     "a_parameter_store_that_never_answers_ends_with_the_deadline": a_parameter_store_that_never_answers_ends_with_the_deadline,
     "every_connection_opens_under_the_timer": every_connection_opens_under_the_timer,
     "a_partial_search_answer_is_never_read_as_a_full_one": a_partial_search_answer_is_never_read_as_a_full_one,
@@ -1266,7 +1403,8 @@ def main() -> int:
     output = args.output_root / datetime.now(UTC).strftime("%Y%m%dT%H%M%S_%fZ")
     output.mkdir(parents=True)
     sources = [
-        ROOT / path for path in ("scripts/infrastructure/openmetadata_persistent_bootstrap.py", "scripts/infrastructure/run_openmetadata_persistent_e2e.py")
+        ROOT / "scripts/infrastructure" / name
+        for name in ("openmetadata_persistent_bootstrap.py", "openmetadata_bootstrap.py", "run_openmetadata_persistent_e2e.py")
     ]
     results = []
     for name in args.case or CASES:

@@ -20,13 +20,14 @@ from scripts.infrastructure.bronze_policy_cases import (
     source_arn,
 )
 from scripts.infrastructure.bronze_policy_cases import LARGEST_BUCKET as LARGEST_BUCKET_NAME
+from scripts.infrastructure.iam_preflight_policies import layer_prefixes
 from scripts.infrastructure.job_writer_policy_cases import BUCKET, OTHER_BUCKET, PARAMETER, PRODUCTION, TEST_NAMESPACES, WRITER_ACTIONS, Case
 from scripts.infrastructure.policy_evaluator import Request, decide, merged_context
 
 LAYERS = ("silver", "gold", "features", "bronze")
 PREFIXES = {
-    "silver": ("silver",),
-    "gold": ("gold", "catalog_backups"),
+    "silver": ("silver", "silver_dictionary"),
+    "gold": ("gold", "gold_dictionary", "catalog_backups"),
     "features": ("features",),
     "bronze": ("bronze", "bronze_dictionary", "smoke_check", "duckdb_view_check", "bronze_e2e", "bronze_dictionary_e2e"),
 }
@@ -518,6 +519,12 @@ def verify(root: Path, base: dict[str, dict[str, Any]], output: Path) -> tuple[l
     checks = evaluate(documents, collections, raw=True)
     checks += [{**item, "case": f"raw root off: {item['case']}"} for item in evaluate(root_only, collections, raw=False)]
     checks += quota_checks(largest)
+    for layer in ("silver", "gold", "features"):
+        # The policies here are rendered from ``PREFIXES``, so a namespace that only job_writer.tf names would otherwise be granted with no case.
+        granted, asked = sorted(layer_prefixes(root / "infra/iam", layer)), sorted(PREFIXES[layer])
+        checks.append(
+            {"case": f"the cases ask about every {layer} prefix of job_writer.tf", "expected": granted, "observed": asked, "passed": granted == asked}
+        )
     defects = []
     selected = [
         (name, statement)

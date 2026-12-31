@@ -108,7 +108,7 @@ def parse_invocation(text: str) -> dict[str, Any]:
     if any(not isinstance(found[name], str) or not pattern.fullmatch(found[name]) for name, pattern in texts.items()):
         raise LineageRefused(f"{INVOCATION_VARIABLE} holds a template, DAG ID, DAG run ID or input run in a form the submission request does not allow")
     if found["task_id"] != ecs_lineage.JOB_TASK:
-        raise LineageRefused(f"{INVOCATION_VARIABLE} names task {found['task_id']!r}, not the job task {ecs_lineage.JOB_TASK!r}")
+        raise LineageRefused(f"{INVOCATION_VARIABLE} names task {ecs_lineage.plain(found['task_id'])}, not the job task {ecs_lineage.JOB_TASK}")
     if not isinstance(attempt, int) or isinstance(attempt, bool) or not 1 <= attempt <= 99:
         raise LineageRefused(f"{INVOCATION_VARIABLE} holds an attempt that is not a whole number from 1 to 99")
     deadline = found["deadline_epoch"]

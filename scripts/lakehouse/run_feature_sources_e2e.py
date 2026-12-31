@@ -12,7 +12,7 @@ seed, another model in the folder, a filter model that nothing reads, a reader t
 database once (``feature_columns.build_shell``: the gold tables of the contract, the feature seeds and the live seeds, nothing else), then copy the dbt
 project and that database for each case, plant one defect and run ``feature_sources.resolved_check``, which builds the feature phase in two stages. They
 read the silver rating input in every spelling the text pass missed, a silver read in a test, a bronze table, a retired seed, a bridge seed, a file and
-another database. They also read the raw ``bridge_measure_control`` in every way that rounds 1 to 4 of the review hid from the earlier guards (a ``ref``, a
+another database. They also read the raw ``bridge_measure_control`` in every way that earlier guards missed (a ``ref``, a
 ``count(*)`` over ``query_table``, a macro, a singular test, an alias equal to the bridge name, strings and comments, a read beside a filtered upstream
 model): each must fail as a stage-2 build or bind error because stage 2 holds no raw bridge. Reads of a filter model in the forms that failed for a wrong
 reason before (an aliased model, dashes in a string, the bridge name as alias, an aggregate, a test) and a read of a gold fact through a table function or in
@@ -467,7 +467,7 @@ def resolved_cases() -> list[tuple[str, Damage, str | None]]:
 
 
 def isolation_cases() -> list[tuple[str, Damage, str | None]]:
-    """What round 5 of the review found hidden from the guard: hooks, macros that replace dbt's own, nodes that no step bound and a relation the run added.
+    """What an earlier guard did not see: hooks, macros that replace dbt's own, nodes that no step bound and a relation the run added.
 
     Each case plants one defect in a copy of the dbt project and expects its own message: a hook on a filter model, a folder-level hook, a stage-2 pre-hook that
     recreates ``bridge_measure_control`` from a filter table (the hook is reported and so is the relation), a model that adds a relation through ``run_query``,
@@ -599,7 +599,7 @@ def isolation_cases() -> list[tuple[str, Damage, str | None]]:
 
 
 def allowlist_cases() -> list[tuple[str, Damage, str | None]]:
-    """What round 6 of the review found hidden from the guard, and the other ways to run SQL outside the compiled query of a node.
+    """What an earlier guard did not see, and the other ways to run SQL outside the compiled query of a node.
 
     Each case plants one defect and expects the allow-list message of its own. A ``run_query`` in a contracted model rewrites a filter table (also seen in the
     digest of the relation) or creates, reads and drops the raw bridge (no trace afterwards). A ``sql_header`` sits on a tagged model outside the feature folder
@@ -818,7 +818,7 @@ def hook_cases() -> list[tuple[str, Damage, str | None]]:
 
 
 def input_cases() -> list[tuple[str, Damage, str | None]]:
-    """Round 7: a model or test reads a filter table of another source, which the list of pinned inputs does not allow.
+    """A model or test reads a filter table of another source, which the list of pinned inputs does not allow.
 
     The registry window key gets a count of the cost-report filter (the reviewer's probe), through ``ref()`` (admission fails), by relation name and through
     ``query_table`` (admission cannot see it; the bind on the pinned relations fails). The same for a singular test. A new model has no entry, an entry has no
@@ -921,7 +921,7 @@ def raw_probe(name: str, query: str) -> Damage:
 
 
 def bypass_cases() -> list[tuple[str, Damage, str | None]]:
-    """Every way a read of the raw ``bridge_measure_control`` was hidden from the guards of rounds 1 to 4; each must fail as a stage-2 build or bind error.
+    """Every way a read of the raw ``bridge_measure_control`` was hidden from earlier guards; each must fail as a stage-2 build or bind error.
 
     The raw bridge exists only in stage 1, so none of these needs the filter models to exist: the read fails whatever its spelling (a ``ref``, ``query_table``
     in any case or built at run time, a ``var()``, a macro, an adapter relation, an aggregate that the planner rewrites to a column-data scan, an alias equal
@@ -1016,7 +1016,7 @@ def bypass_cases() -> list[tuple[str, Damage, str | None]]:
 
 
 def filter_read_cases() -> list[tuple[str, Damage, str | None]]:
-    """Reads of a filter model in every form that failed a rule of rounds 2 to 4 for a wrong reason; each must pass."""
+    """Reads of a filter model in every form that failed an earlier rule for a wrong reason; each must pass."""
     test_path = "dbt/tests/features/assert_probe_filter.sql"
     return [
         ("filter_model_read_passes", raw_probe("int_probe_filter", "select measure_control from <filter>"), None),
@@ -1155,7 +1155,7 @@ def relation_types(database: Path) -> dict[str, str]:
 
 
 def checksum_results(base: Path, only: list[str] | None = None) -> list[dict[str, Any]]:
-    """Round 7, finding 3: the committed feature models, views included, have a row count and md5 after the build; an unreadable relation is a problem."""
+    """The committed feature models, views included, have a row count and md5 after the build; an unreadable relation is a problem."""
     results: list[dict[str, Any]] = []
     wanted = "all_feature_views_have_checksums"
     if not only or wanted in only:

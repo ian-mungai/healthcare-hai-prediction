@@ -170,7 +170,7 @@ UNAVAILABLE = {
 
 
 def test_a_full_grant_withdrawal_after_a_recorded_ok_refuses_the_signoff(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    """The round 3 reproduction. A recorded ok, then both mirror grants withdrawn: the retry exits 0, its loader report says unavailable and no attempt is
+    """A recorded ok, then both mirror grants withdrawn: the retry exits 0, its loader report says unavailable and no attempt is
     stored. The reader still says ok and the latest task passed, but the latest report matches no stored attempt, so the sign-off is refused."""
     client = Client()
     chain(client, OK)

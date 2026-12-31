@@ -513,7 +513,7 @@ def replay_scenarios(scenario: Callable[..., None], run: Path, plan: dict) -> No
 
 
 def binding_scenarios(scenario: Callable[..., None], root: Path, run: Path, plan: dict) -> None:
-    """Round 1 review: a cached capture or completion record must belong to the selected unit and every receipt field must match it."""
+    """A cached capture or completion record must belong to the selected unit and every receipt field must match it."""
     first, other = plan["batches"][:2]
 
     def substituted() -> None:
@@ -612,7 +612,7 @@ def binding_scenarios(scenario: Callable[..., None], root: Path, run: Path, plan
 
 
 def deadline_scenarios(scenario: Callable[..., None], plan: dict) -> None:
-    """Round 1 review: a name lookup that outlasts the request deadline fails the attempt before anything is sent, for the dictionary and the keyed request."""
+    """A name lookup that outlasts the request deadline fails the attempt before anything is sent, for the dictionary and the keyed request."""
     batch = plan["batches"][0]
 
     def stalled(action: Callable[[FakeS3], Any]) -> None:

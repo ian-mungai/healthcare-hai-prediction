@@ -1294,6 +1294,24 @@ def case_restore_refuses_a_restore_that_lost_a_table() -> dict[str, bool]:
     }
 
 
+def case_restore_counts_only_the_tables_of_polaris_schema() -> dict[str, bool]:
+    """Polaris keeps its tables in ``polaris_schema``. A table of another schema neither stands in for a missing one nor makes a whole restore look wrong."""
+    outcomes = {}
+    for label, tables in (("whole", 7), ("empty", 0)):
+        folder = Path(tempfile.mkdtemp(prefix="pg_restore_run_"))
+        environment = restore_environment(folder, FRESH, FRESH_DUMPS)
+        (folder / "restore" / "polaris.dump").write_bytes(fake_dump(tables, public_tables=2))
+        outcomes[label] = (*databases_shell(environment, folder), log_lines(folder / "fake.log"))
+    counts = [line for line in outcomes["whole"][2] if line.startswith("psql polaris: SELECT count(*) FROM pg_class") and "relkind IN ('r','p') " in line]
+    return {
+        "a dump with every polaris_schema table and two in public is restored": outcomes["whole"][0] == 0
+        and "restored database polaris" in outcomes["whole"][1],
+        "the count in the database names polaris_schema": len(counts) == 1 and "n.nspname = 'polaris_schema'" in counts[0],
+        "a dump with tables in public only is refused": outcomes["empty"][0] == 1
+        and "database polaris: the restored database has 0 tables, the dump lists 0" in outcomes["empty"][1],
+    }
+
+
 def case_restore_is_idempotent() -> dict[str, bool]:
     folder = Path(tempfile.mkdtemp(prefix="pg_restore_run_"))
     environment = restore_environment(folder, FRESH, FRESH_DUMPS)
@@ -1688,6 +1706,7 @@ CASES: dict[str, Callable[[], dict[str, bool]]] = {
     "restore_only_fills_the_empty_ones": case_restore_only_fills_the_empty_ones,
     "restore_that_was_cut_off_is_done_again_by_the_next_task": case_restore_that_was_cut_off_is_done_again_by_the_next_task,
     "restore_recovers_after_a_leftover_temporary_database": case_restore_recovers_after_a_leftover_temporary_database,
+    "restore_counts_only_the_tables_of_polaris_schema": case_restore_counts_only_the_tables_of_polaris_schema,
     "restore_refuses_a_restore_that_lost_a_table": case_restore_refuses_a_restore_that_lost_a_table,
     "restore_without_a_dump_creates_empty_databases": case_restore_without_a_dump_creates_empty_databases,
     "upload_a_rerun_after_an_interruption_writes_a_whole_new_set": case_upload_a_rerun_after_an_interruption_writes_a_whole_new_set,

@@ -302,7 +302,7 @@ def installed(root_folder: Path, lock: str, *dists: str) -> tuple[int, str]:
 
 
 def test_an_installed_package_that_its_lock_line_excludes_on_this_platform_is_an_extra(tmp_path: Path) -> None:
-    """Register finding 7: ``elsewhere`` is locked only for a platform that is not this one. Installed at any version it is not locked here, so the
+    """``elsewhere`` is locked only for a platform that is not this one. Installed at any version it is not locked here, so the
     environment is not current. Not installed, it is fine."""
     excluded = f"elsewhere==3.0 ; sys_platform != '{sys.platform}' \\\n    --hash=sha256:22\nlocked==1.0 \\\n    --hash=sha256:11\n"
     code, output = installed(tmp_path / "clean", excluded, "locked-1.0")
@@ -317,7 +317,7 @@ def test_an_installed_package_that_its_lock_line_excludes_on_this_platform_is_an
 
 
 def test_a_marker_the_check_does_not_read_is_refused_without_showing_it(tmp_path: Path) -> None:
-    """Register finding 9: the refusal names the reason and never echoes the marker, which can hold any text."""
+    """The refusal names the reason and never echoes the marker, which can hold any text."""
     lock = "locked==1.0 ; extra == 'synthetic_marker_value_7c1f' \\\n    --hash=sha256:11\n"
     code, output = installed(tmp_path, lock, "locked-1.0")
     check(code != 0 and "marker" in output, f"{code} {output}")
@@ -344,7 +344,7 @@ def owner_and_worktree(tmp_path: Path) -> tuple[Path, Path]:
 def test_a_linked_worktree_installs_no_binary_where_the_destination_resolves_into_the_owner_tools_folder(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, destination: str
 ) -> None:
-    """Register finding 4: the destination is resolved to its real path (relative and absolute spellings, links and dot-dot parts included) before the
+    """The destination is resolved to its real path (relative and absolute spellings, links and dot-dot parts included) before the
     guard, and in a linked worktree it must lie inside the worktree and outside its ``.tools`` link."""
     owner, root = owner_and_worktree(tmp_path)
     shaped = {
@@ -389,7 +389,7 @@ def generation(root: Path, name: str, marker: str = "") -> Path:
 
 
 def test_journaled_switch_rollback_and_confirm_contract(tmp_path: Path) -> None:
-    """Register b949687 finding 1: --switch writes a synced exclusive journal beside the link; --rollback restores link then removes only the new folder;
+    """--switch writes a synced exclusive journal beside the link; --rollback restores link then removes only the new folder;
     --confirm removes the journal."""
     env_a = folder(tmp_path / "env-a", "old")
     env_b = built_by(tmp_path / "env-b", "new")

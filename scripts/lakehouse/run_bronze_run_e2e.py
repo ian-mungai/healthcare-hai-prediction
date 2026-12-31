@@ -1125,7 +1125,7 @@ def case_a_changed_request_or_report_is_refused(case: Case) -> None:
 
 
 def case_a_table_with_only_a_rejected_capture_is_not_left_out(case: Case) -> None:
-    """Review round 2 (Medium). ``empty_data`` has a stored object whose manifest was rejected: no load takes it, but its failure observation belongs in the
+    """``empty_data`` has a stored object whose manifest was rejected: no load takes it, but its failure observation belongs in the
     generation. The stage must refuse by name instead of leaving the table out, and stage nothing."""
     key, version = store(case.storage, "org_c/set_three", "empty", "snap_empty", b"id,value\n7,failed\n")
     manifest_key, manifest_version = next((name, found) for name, found in case.storage.objects if name.startswith("org_c/set_three/manifests/"))
@@ -1142,7 +1142,7 @@ def case_a_table_with_only_a_rejected_capture_is_not_left_out(case: Case) -> Non
 
 
 def case_the_owner_stages_a_partial_run_that_names_the_absent_table_and_every_phase_accepts_it(case: Case) -> None:
-    """Review round 2 (Medium). After a generation that skipped ``empty_data``, a hand-started partial reload of ``alpha_data`` needs the absence in its bound
+    """After a generation that skipped ``empty_data``, a hand-started partial reload of ``alpha_data`` needs the absence in its bound
     request and report. The owner ``inventory`` phase finds it (it has no source object) and leaves ``beta_data`` and ``gamma_data`` (which have) alone."""
     out = case.root / "staged_partial"
     arguments = ["inventory", "--run", RUN, "--code", str(case.root / "src"), "--bucket", BUCKET, "--tables", "alpha_data", "--target", "real"]

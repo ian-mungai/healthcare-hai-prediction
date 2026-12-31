@@ -168,7 +168,9 @@ class Records:
         raw = read_bytes(path)
         self.sha256[name] = hashlib.sha256(raw).hexdigest()
         try:
-            value = json.loads(raw)
+            value = json.loads(raw, object_pairs_hook=run_manifest.unique)
+        except run_manifest.ManifestError:
+            raise AcceptanceError(f"{name} repeats a key") from None
         except ValueError:
             raise AcceptanceError(f"{name} is not JSON") from None
         if not isinstance(value, dict):

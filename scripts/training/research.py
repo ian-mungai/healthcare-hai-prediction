@@ -52,6 +52,7 @@ from pathlib import Path
 from typing import Any
 
 from orchestration import training_contract
+from scripts import model_code
 from scripts.training import dvc_baseline, job_actions, job_inputs, promotion, registry, research_tests, run_tracking, training_metrics
 from scripts.training.job_failure import EXIT_DEADLINE, JobFailure
 from scripts.training.models.common import MODEL_SLOT, Deadline, DeadlineExceeded, ModelError, seed_for
@@ -231,11 +232,12 @@ def seen_only_of(store: Any, experiment_id: str, parameters: Mapping[str, Any], 
 
 
 def side_file(store: Any, parent: Any) -> Mapping[str, Any]:
-    """Download the RQ4 side file of a run and return its sides by name."""
+    """Download the RQ4 side file of a run and return its sides by name. A file with a repeated key is unreadable, so no value in it hides another."""
     unreadable: tuple[type[Exception], ...] = (OSError, ValueError, *dvc_baseline.tracking_client_errors())
     with tempfile.TemporaryDirectory(prefix="research_") as scratch:
         try:
-            document: Mapping[str, Any] = json.loads(Path(store.download_artifacts(parent.info.run_id, SIDE, scratch)).read_bytes())
+            body = Path(store.download_artifacts(parent.info.run_id, SIDE, scratch)).read_bytes()
+            document: Mapping[str, Any] = json.loads(body, object_pairs_hook=model_code.distinct_pairs)
         except unreadable as error:
             raise JobFailure("research_side_missing", f"the run {parent.data.tags['run_id']} has no readable RQ4 side file: {type(error).__name__}") from None
     return document

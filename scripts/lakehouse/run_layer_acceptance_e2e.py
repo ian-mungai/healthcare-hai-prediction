@@ -37,7 +37,7 @@ from scripts.features import feast_job, feast_sets, feature_schema, feature_sets
 from scripts.features.publication_reads import Publication, read_schema, reference_lists
 from scripts.lakehouse import gold_publish, layer_run, manifest_source, pins, silver_carry
 from scripts.lakehouse import layer_acceptance as acceptance
-from scripts.lakehouse.run_silver_carry_cases import CARRIED_REAL_ONLY, STRAY_PLANTS, plant_file
+from scripts.lakehouse.run_silver_carry_cases import CARRIED_REAL_ONLY, STRAY_PLANTS, plant_file, repeated
 from scripts.process import run_command
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -1631,6 +1631,13 @@ def carried_cases(work: Path) -> dict[str, bool]:
     def other_pins(env: Env) -> None:
         edit(env.evidence / "pins.json", lambda d: d.update({sorted(d)[0]: "1"}))
 
+    def second_source(env: Env) -> None:
+        """A carry record that names two sources, with the backup and the commit that follow it."""
+        carry, backup = env.evidence / silver_carry.RECORD, env.evidence / "publish/backup.json"
+        carry.write_bytes(repeated(carry.read_bytes(), "source_run", env.spec.run))
+        edit(backup, lambda d: d.update(carry_sha256=digest(carry)))
+        edit(env.evidence / "publish/commit.json", lambda d: d.update(backup_sha256=digest(backup)))
+
     def without_record(env: Env) -> None:
         (env.evidence / silver_carry.RECORD).unlink()
 
@@ -1651,6 +1658,8 @@ def carried_cases(work: Path) -> dict[str, bool]:
             "the carry record is this run's and its inputs are the run's own code, pins, mode and namespace"
         )
         in carried_case(work, "carried_other_pins", source, other_pins),
+        "a carried run whose carry record names two sources is refused": "silver_carry.json repeats a key"
+        in "".join(carried_case(work, "carried_second_source", source, second_source)),
         "a carried folder without its carry record is held to the built checks and refused": bool(
             carried_case(work, "carried_no_record", source, without_record)
         ),

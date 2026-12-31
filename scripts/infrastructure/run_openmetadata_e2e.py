@@ -683,7 +683,7 @@ def raw_files_environment(**changes: str) -> dict[str, str]:
     return {"OM_API": HOST_API, "OM_INGESTION_TOKEN": BEARER_VALUE, "DATA_BUCKET_NAME": "example-project-data-dev", **changes}
 
 
-def run_raw_files(args: list[str], env: dict[str, str], keys: dict[str, bytes], catalog: FakeCatalog) -> tuple[int, str, str]:
+def run_raw_files(args: list[str], env: dict[str, str], keys: dict[str, bytes], catalog: Callable[..., tuple[int, Any]]) -> tuple[int, str, str]:
     from scripts.infrastructure import openmetadata_raw_files as writer
 
     with quiet() as (out, err):
@@ -935,6 +935,67 @@ def raw_files_write_is_idempotent_and_keeps_other_text() -> None:
     require(
         second.count("hai-raw-files:start") == 1 and later in second and BRONZE_RUN not in second and second.startswith("Hospital measures from CMS."), second
     )
+
+
+ANSWER_LIMIT = 8 * 1024**2  # the most bytes of one answer that the transport of the catalog calls accepts
+
+
+@contextlib.contextmanager
+def over_the_wire(catalog: Callable[..., tuple[int, Any]], shape: str, part: str = "") -> Iterator[Callable[..., tuple[int, Any]]]:
+    """The real transport of the catalog calls against ``catalog``, a stand-in in memory, behind a loopback server that sends the answers in ``shape``, for
+    the requests that ``part`` names (``scripts/loopback_trickle.py``). The address that the caller asks for travels as the first part of the path."""
+    from scripts.infrastructure.openmetadata_raw_files import http_request
+    from scripts.loopback_trickle import shaping_server
+
+    def answer(method: str, path: str, headers: Mapping[str, str], body: bytes | None) -> tuple[int, bytes]:
+        status, document = catalog(method, f"http:/{path}", headers, body)
+        return status, b"" if document is None else json.dumps(document).encode()
+
+    with shaping_server(answer, shape, ANSWER_LIMIT, part) as server:
+
+        def http(method: str, url: str, headers: Mapping[str, str], body: bytes | None, **options: Any) -> tuple[int, Any]:
+            return http_request(method, f"{server}/{url.removeprefix('http://')}", headers, body, **options)
+
+        yield http
+
+
+def a_catalog_answer_that_is_not_whole_is_never_read_as_the_whole_by_the_raw_files_writer() -> None:
+    """The writer refuses a lookup that ended early or is one byte over the limit and then changes nothing. An update whose answer is lost fails the run as a
+    dropped connection does. An answer in pieces, without a length or of exactly the limit is read whole."""
+    from http.client import RemoteDisconnected
+
+    from scripts.infrastructure.openmetadata_raw_files import WriteFailed
+
+    keys = {BRONZE_KEY: json.dumps(bronze_record({"cms_hai_hospital": 1})).encode()}
+    arguments = ["--bronze-run", BRONZE_RUN]
+    for shape in ("whole", "pieces", "no_length", "at_the_limit"):
+        catalog = FakeCatalog({"cms_hai_hospital": "Hospital measures from CMS."})
+        with over_the_wire(catalog, shape) as http:
+            code, out, err = run_raw_files(arguments, raw_files_environment(), keys, http)
+        text = catalog.tables["glue_mirror.hai_lakehouse.bronze.cms_hai_hospital"]["description"]
+        require(code == 0 and "1 written" in out and text.startswith("Hospital measures from CMS.\n\n<!-- hai-raw-files:start -->"), (shape, code, out, err))
+    cut = "openmetadata_raw_files: the catalog did not answer: IncompleteRead\n"
+    long = f"openmetadata_raw_files: the catalog answered with more than {ANSWER_LIMIT} bytes\n"
+    for shape, said in (("dropped_late", cut), ("dropped_early", cut), ("over_the_limit", long)):
+        catalog = FakeCatalog({"cms_hai_hospital": "Hospital measures from CMS."})
+        with over_the_wire(catalog, shape) as http:
+            code, out, err = run_raw_files(arguments, raw_files_environment(), keys, http)
+        require((code, err) == (1, said) and catalog.patches() == 0, f"a lookup {shape}: {(code, out, err, catalog.patches())}")
+        catalog = FakeCatalog({"cms_hai_hospital": ""})
+        with over_the_wire(catalog, shape, "PATCH ") as http:
+            code, out, err = run_raw_files(arguments, raw_files_environment(), keys, http)
+        require((code, err) == (1, said) and "written" not in out and catalog.patches() == 1, f"an update {shape}: {(code, out, err)}")
+    with over_the_wire(FakeCatalog({}), "dropped_late") as http:
+        code, out, err = run_raw_files(arguments, raw_files_environment(), keys, http)
+    require((code, err) == (1, cut), f"a cut 404 is no missing table: {(code, out, err)}")
+
+    def lost(method: str, url: str, headers: Mapping[str, str], body: bytes | None) -> tuple[int, Any]:
+        if method == "PATCH":
+            raise WriteFailed(f"the catalog did not answer: {RemoteDisconnected.__name__}")
+        return FakeCatalog({"cms_hai_hospital": ""})(method, url, headers, body)
+
+    code, _, err = run_raw_files(arguments, raw_files_environment(), keys, lost)
+    require((code, err.replace("RemoteDisconnected", "IncompleteRead")) == (1, cut), f"the failure of a lost answer is the one above: {(code, err)}")
 
 
 def raw_files_list_is_capped() -> None:
@@ -1396,6 +1457,9 @@ def om_routes(state: dict[str, Any]) -> Callable[[str, str, dict[str, Any]], tup
     """The routes of a stand-in OpenMetadata server. The paths are the bootstrap script's assumptions about the real server."""
 
     def route(method: str, path: str, body: dict[str, Any]) -> tuple[int, Any]:
+        if path == state.get("slow_path"):
+            state["slow_calls"] = state.get("slow_calls", 0) + 1
+            time.sleep(state["slow_seconds"])
         if path == "/api/v1/system/version":
             return (200, {"version": "stand-in"}) if time.monotonic() >= state.get("healthy_at", 0) else (503, {})
         if path == "/api/v1/users/login":
@@ -1477,6 +1541,39 @@ def bootstrap_marks_an_abort_when_the_server_never_gets_healthy() -> None:
         code, _, err = run_bootstrap(args, {"OM_ADMIN_PASSWORD": ADMIN_VALUE})
         require(code == 1 and (root / "abort").exists() and not (root / "token").exists(), (code, err))
         require(time.monotonic() - started < 15, "the wait must end at its deadline")
+
+
+def bootstrap_refuses_a_server_that_gets_healthy_after_the_deadline() -> None:
+    late: dict[str, tuple[dict[str, Any], str]] = {
+        "the answer comes too late": ({"slow_path": "/api/v1/system/version", "slow_seconds": 2.5}, "0"),
+        "the pause passes the deadline": ({"healthy_after": 1.5}, "3"),
+    }
+    for label, (change, poll) in late.items():
+        state: dict[str, Any] = {"password": "admin", "healthy_at": time.monotonic() + change.pop("healthy_after", 0), **change}
+        with serving(om_routes(state)) as server, tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            args = ["--base", server.url + "/api", "--token-file", str(root / "token"), "--abort-file", str(root / "abort"), "--deadline-seconds", "1"]
+            started = time.monotonic()
+            code, out, err = run_bootstrap([*args, "--poll-seconds", poll], {"OM_ADMIN_PASSWORD": ADMIN_VALUE})
+            elapsed = time.monotonic() - started
+            require(code == 1 and "not healthy within 1 seconds" in err and "ready" not in out, f"{label}: {code} {out} {err}")
+            require((root / "abort").exists() and not (root / "token").exists() and "changes" not in state, f"{label}: something was done after the deadline")
+            require(elapsed < 2.4, f"{label}: the wait must end at its deadline, not after {elapsed:.1f} s")
+
+
+def bootstrap_hands_over_no_token_when_a_request_after_the_health_check_ends_too_late() -> None:
+    for path in ("/api/v1/users/login", "/api/v1/users/changePassword", "/api/v1/bots/name/ingestion-bot", "/api/v1/users/auth-mechanism/bot-user-id"):
+        state: dict[str, Any] = {"password": "admin", "slow_path": path, "slow_seconds": 4}
+        with serving(om_routes(state)) as server, tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            args = ["--base", server.url + "/api", "--token-file", str(root / "token"), "--abort-file", str(root / "abort"), "--deadline-seconds", "2"]
+            started = time.monotonic()
+            code, out, err = run_bootstrap(args, {"OM_ADMIN_PASSWORD": ADMIN_VALUE})
+            elapsed = time.monotonic() - started
+            require(code == 1 and "no time is left of the 2 seconds" in err and "ready" not in out, f"{path}: {code} {out} {err}")
+            require((root / "abort").exists() and not (root / "token").exists(), f"{path}: a run past its deadline must mark an abort and write no token")
+            require(state.get("slow_calls") == 1, f"{path}: the slow request must be the one that ends the run: {state.get('slow_calls')} calls")
+            require(elapsed < 3.8, f"{path}: the request must end at the deadline, not after {elapsed:.1f} s")
 
 
 def bootstrap_marks_an_abort_when_no_known_password_logs_in() -> None:
@@ -1629,6 +1726,8 @@ def catalog_policy_reads_dbt_artifacts_and_nothing_else() -> None:
         ("s3:PutObject", f"{bucket}/lakehouse/metadata_checks/lineage/features_5111e201/report.json", {}),
         # The silver dictionary replay reads the silver run record and the staged code archive whose manifest it checks against the claim's code digest.
         ("s3:GetObject", f"{bucket}/lakehouse/layer_runs/silver/silver_5111e201/layer_run.json", {}),
+        # The lineage check follows the carry record of a silver run to the run whose tables are in use.
+        ("s3:GetObject", f"{bucket}/lakehouse/layer_runs/silver/silver_5111e201/silver_carry.json", {}),
         ("s3:GetObject", f"{bucket}/lakehouse/run_stage/silver_5111e201/inputs/code.tar.gz", {}),
     ]
     # The neighbours of those two reads stay refused: the other files of a staged run, the run records of the other layers and other silver run files.
@@ -1643,6 +1742,9 @@ def catalog_policy_reads_dbt_artifacts_and_nothing_else() -> None:
         ("s3:GetObject", f"{bucket}/lakehouse/layer_runs/bronze/bronze_5111e201/layer_run.json", {}),
         ("s3:GetObject", f"{bucket}/lakehouse/layer_runs/silver/silver_5111e201/pins.json", {}),
         ("s3:GetObject", f"{bucket}/lakehouse/layer_runs/silver/silver_5111e201/layer_run.json.tmp", {}),
+        ("s3:GetObject", f"{bucket}/lakehouse/layer_runs/silver/silver_5111e201/silver_carry.json.tmp", {}),
+        ("s3:GetObject", f"{bucket}/lakehouse/layer_runs/gold/gold_5111e201/silver_carry.json", {}),
+        ("s3:GetObjectVersion", f"{bucket}/lakehouse/layer_runs/silver/silver_5111e201/silver_carry.json", {}),
         ("s3:GetObject", f"{bucket}/lakehouse/launch_records/silver_5111e201/gold/claim.json", {}),
         ("s3:GetObject", f"{bucket}/lakehouse/other/layer_run.json", {}),
         ("s3:GetObjectVersion", f"{bucket}/lakehouse/layer_runs/silver/silver_5111e201/layer_run.json", {}),
@@ -1869,6 +1971,7 @@ CASES: list[Callable[[], None]] = [
     ingest_dbt_still_stops_on_a_fetch_failure_or_stale_artifacts_before_sending_anything,
     raw_files_are_written_onto_each_bronze_table,
     raw_files_write_is_idempotent_and_keeps_other_text,
+    a_catalog_answer_that_is_not_whole_is_never_read_as_the_whole_by_the_raw_files_writer,
     raw_files_list_is_capped,
     raw_files_name_their_receipt_and_acquisition_run,
     raw_files_without_a_completion_record_say_so,
@@ -1897,6 +2000,8 @@ CASES: list[Callable[[], None]] = [
     host_ingest_keeps_the_profiler_refusal,
     bootstrap_changes_the_default_password_once_and_hands_over_a_token,
     bootstrap_marks_an_abort_when_the_server_never_gets_healthy,
+    bootstrap_refuses_a_server_that_gets_healthy_after_the_deadline,
+    bootstrap_hands_over_no_token_when_a_request_after_the_health_check_ends_too_late,
     bootstrap_marks_an_abort_when_no_known_password_logs_in,
     bootstrap_refuses_a_missing_password,
     bounded_wrapper_stops_a_server_at_its_deadline_with_exit_zero,

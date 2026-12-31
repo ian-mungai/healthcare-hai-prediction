@@ -5654,7 +5654,7 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
         **metadata_defects,
         **openmetadata_defects,
         **dhi_defects,
-        "DescribeContainerInstances is granted on the cluster ARN instead of the container-instance ARN (review round 5 finding 6)": (
+        "DescribeContainerInstances is granted on the cluster ARN instead of the container-instance ARN": (
             "ecs:DescribeContainerInstances on container-instance",
             container_instance_on_cluster,
         ),
@@ -5662,7 +5662,7 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
             "ecs:DescribeContainerInstances in another project",
             container_instance_in_any_cluster,
         ),
-        "a task, service or tag request may set another project's Project tag (review round 5 finding 2)": (
+        "a task, service or tag request may set another project's Project tag": (
             "ecs:RunTask sets Project to another project",
             another_project_tag_allowed,
         ),
@@ -5675,7 +5675,7 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
             "ecs:TagResource later on a cluster with the project value",
             own_project_tag_refused,
         ),
-        "the snapshot role accepts a lowercase project key (review round 4 finding 1)": (
+        "the snapshot role accepts a lowercase project key": (
             "dlm: ec2:CreateSnapshot with the key 'project'",
             snapshot_lowercase_key,
         ),
@@ -5711,11 +5711,11 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
             lambda docs: add_action(docs, "autoscaling", "UntagProjectHostGroup", "autoscaling:CreateOrUpdateTags"),
         ),
         "the execution role reads every parameter in the project folder": ("execution: another name in the project folder", execution_wildcard),
-        "ecr create accepts a lowercase project key (review round 4 finding 1)": ("create ecr:CreateRepository: lowercase key", lowercase_key_ecr),
+        "ecr create accepts a lowercase project key": ("create ecr:CreateRepository: lowercase key", lowercase_key_ecr),
         **snapshot_volume_defects(),
         "ec2 volume and address creates accept a lowercase project key": ("create ec2:CreateVolume: lowercase key", lowercase_key_volume),
         "log group create without the Project tag": ("create logs:CreateLogGroup: no tags", untagged_create_logs),
-        "service created without tag propagation (finding 3)": ("ecs:CreateService propagates 'NONE'", service_without_propagation),
+        "service created without tag propagation": ("ecs:CreateService propagates 'NONE'", service_without_propagation),
         "run task without an explicit Project tag": ("ecs:RunTask without request tags, propagation='NONE'", task_without_project_tag),
         "run task accepts a lowercase Project key": ("create ecs:RunTask: lowercase key", task_without_exact_project_key),
         "run task requires the unsupported propagation condition key": (
@@ -5730,8 +5730,8 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
         "run task from another project's definition": ("ecs:RunTask with another project's task definition", task_from_any_definition),
         "forced service recovery loses UpdateService": ("ecs:UpdateService force deployment on project service", service_recovery_refused),
         "forced service recovery reaches other projects": ("ecs:UpdateService force deployment on another project's service", service_recovery_in_any_project),
-        "service update turns propagation off (finding 3)": ("ecs:UpdateService turns propagation off", update_turns_propagation_off),
-        "the project user can launch instances (finding 2)": ("infra refused: RunInstances of an instance outside a launch template", instance_launch),
+        "service update turns propagation off": ("ecs:UpdateService turns propagation off", update_turns_propagation_off),
+        "the project user can launch instances": ("infra refused: RunInstances of an instance outside a launch template", instance_launch),
         "SetDesiredCapacity on any group": ("forbidden autoscaling:SetDesiredCapacity on another group", capacity_on_any_group),
         "the alert topics statement uses a project name pattern": (
             "alert topics: refuse sns:SetTopicAttributes on a topic that is not an alert topic",
@@ -5834,7 +5834,7 @@ def planted_defects() -> dict[str, tuple[str, Mutation]]:
             boundary_without_host_action,
         ),
         "the boundary does not deny IAM, Organizations, account and budget actions": ("bounded: wide role iam:CreateRole", boundary_without_iam_deny),
-        "the boundary deletes objects across the bucket (review of parts 1 and 2, finding 2)": (
+        "the boundary deletes objects across the bucket": (
             "bounded: wide role s3:DeleteObject on a source object",
             boundary_writes_every_object,
         ),

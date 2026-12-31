@@ -1475,7 +1475,7 @@ def test_a_deadline_that_comes_inside_a_pass_of_the_stop_ends_it_before_the_next
     """Each wait for a child (``reap-loop``) or each open of a child (``kill-loop``, ``first-pass``) takes 0.3 s on the stop's clock, or the read of the
     step's children takes 1.2 s (``slow-read``), as a slow scheduler can make it, and the stop has one second. 20 ended children wait to be reaped, the KILL
     of worker 600 hands its 20 children to the step, or the step already has 20 live children when the stop starts. The stop must not start a wait or an
-    open, the first pass's included, at or past its deadline, and must fail naming the deadline (register m2 of rounds 1 and 2)."""
+    open, the first pass's included, at or past its deadline, and must fail naming the deadline."""
     with linux_step(tmp_path, monkeypatch) as (step, table):
         table.reaper = True
         clock = [0.0]

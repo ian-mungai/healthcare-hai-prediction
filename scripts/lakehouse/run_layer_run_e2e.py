@@ -2579,7 +2579,7 @@ def case_lease_released_after_success_kept_after_a_failing_write_step(case: Case
 
 
 def case_lease_an_alarm_during_a_write_step_keeps_the_lease(case: Case) -> None:
-    """Review round 5, finding 2: the task deadline passes while a write step runs. A catalog write that step sent can still land, so the lease stays held
+    """The task deadline passes while a write step runs. A catalog write that step sent can still land, so the lease stays held
     until its own expiry (the task deadline plus the stop margin) and the log names it; a refusal before any write step releases it (see the input check
     under the lease)."""
     require(case.chain("silver") == [0] * 7, case.err)
@@ -2668,7 +2668,7 @@ def case_lease_gold_maintenance_takes_the_gold_lease(case: Case) -> None:
 
 
 def case_lease_r1_a_second_run_cannot_publish_inside_the_first_runs_commit(case: Case) -> None:
-    """Review round 4, R1: run A has passed its final checks and pauses before its row; run B of the same layer must not publish in that window."""
+    """Run A has passed its final checks and pauses before its row; run B of the same layer must not publish in that window."""
     require(case.chain("silver") == [0] * 7, case.err)
     gold_up_to_publish(case, "a", GOLD_RUN)
     gold_up_to_publish(case, "b", GOLD_OTHER)
@@ -2691,7 +2691,7 @@ FEATURES_OTHER = "features_9a8b7c6d"  # a run of the features layer that holds t
 
 
 def case_lease_inputs_that_change_during_the_wait_stop_the_publish(case: Case) -> None:
-    """Review round 5, finding 3: a model set waits for the features lease while the holder publishes and changes a table the set read. The input checks
+    """A model set waits for the features lease while the holder publishes and changes a table the set read. The input checks
     run once the lease is held, so the set refuses by name, runs no step and releases the lease, which it took before any write."""
     sets_up_to(case, ["m1"])
     plant_lease("features", FEATURES_OTHER, time.time() + 3600)
@@ -2737,7 +2737,7 @@ STALL_SECONDS = 4.0  # longer than the case's lease wait and shorter than its re
 
 
 def case_lease_a_stalled_s3_call_ends_at_the_acquisition_deadline(case: Case) -> None:
-    """Review round 5, finding 5: one S3 call of the wait stalls. The acquisition deadline ends it, so the wait lasts about as long as it may and the
+    """One S3 call of the wait stalls. The acquisition deadline ends it, so the wait lasts about as long as it may and the
     refusal still names the holder that an earlier read saw."""
     require(case.chain("silver") == [0] * 7, case.err)
     gold_up_to_publish(case, "b", GOLD_OTHER)
@@ -2873,7 +2873,7 @@ LOST_TAKEOVERS = 5  # more than the three takeovers that one acquisition tried b
 
 
 def case_lease_lost_takeovers_retry_until_the_deadline(case: Case) -> None:
-    """Review round 5, finding 6: other runs win several takeovers of a free lease in a row. The run keeps trying, after a short pause each time, until it
+    """Other runs win several takeovers of a free lease in a row. The run keeps trying, after a short pause each time, until it
     holds the lease or the wait ends; it never waits out the deadline on a lease that is free."""
     require(case.chain("silver") == [0] * 7, case.err)
     gold_up_to_publish(case)
@@ -2935,7 +2935,7 @@ def zero_wait_publish(case: Case, attempt: float = 10.0) -> int:
 
 
 def case_lease_a_lost_takeover_with_zero_wait_names_the_winner(case: Case) -> None:
-    """Review round 6, finding 3: with no wait left, another run's conditional write beats this run's takeover of an expired lease. The refusal names
+    """With no wait left, another run's conditional write beats this run's takeover of an expired lease. The refusal names
     the run that now holds the lease, read in the rest of the acquisition window, and not the expired holder whose version was just replaced."""
     require(case.chain("silver") == [0] * 7, case.err)
     gold_up_to_publish(case)
@@ -2949,7 +2949,7 @@ def case_lease_a_lost_takeover_with_zero_wait_names_the_winner(case: Case) -> No
 
 
 def case_lease_an_unreadable_winner_is_reported_unknown(case: Case) -> None:
-    """Review round 6, finding 3: as above, but the read of the winner stalls until the acquisition window ends. The refusal reports the holder as
+    """As above, but the read of the winner stalls until the acquisition window ends. The refusal reports the holder as
     unknown and does not name the expired holder. The window (``attempt``) ends well before the task deadline, so the store deadline ends the read and
     not the task alarm."""
     require(case.chain("silver") == [0] * 7, case.err)
@@ -2981,7 +2981,7 @@ def case_lease_an_alarm_while_the_winner_is_read_is_the_task_deadline(case: Case
 
 
 def case_lease_a_failed_read_after_a_lost_takeover_keeps_trying(case: Case) -> None:
-    """Review round 7, finding 1: another run wins this run's takeover of an expired lease and releases it at once, and the one read that follows the lost
+    """Another run wins this run's takeover of an expired lease and releases it at once, and the one read that follows the lost
     write fails (ServiceUnavailable). That read only names the winner, so its failure must not end the wait: the run tries again and takes the released
     lease."""
     require(case.chain("silver") == [0] * 7, case.err)
@@ -3156,7 +3156,7 @@ Path("child_ended").touch()
 
 
 def case_lease_local_lock_outlives_a_killed_driver_until_its_child_ends(case: Case) -> None:
-    """Review round 5, finding 1: the driver is killed while a publish module it started still runs. That module can still write, so the warehouse lock
+    """The driver is killed while a publish module it started still runs. That module can still write, so the warehouse lock
     stays held until it has ended; only then can another driver take it."""
     code, warehouse = case.root / "lease_code", case.root / "local_warehouse"
     code.mkdir()

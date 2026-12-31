@@ -1027,6 +1027,28 @@ def code_fetch_running_for_the_same_code_is_awaited_not_doubled() -> dict[str, b
     }
 
 
+def code_fetch_running_with_a_repeated_name_is_refused() -> dict[str, bool]:
+    """The last entry of each name asks for the requested code, so a reading that lets it hide the first one would take the task for the requested install."""
+    command = [REVIEWED_SCRIPT.read_text(encoding="utf-8")]
+    digest = {"name": "CODE_SHA256", "value": CODE_SHA}
+    right = {"name": "code_fetch", "environment": [{"name": "CODE_RUN_ID", "value": CODE_RUN}, digest], "command": command}
+    other = {"name": "CODE_RUN_ID", "value": OTHER_RUN}
+    repeated = {
+        "a variable": [{**right, "environment": [other, *right["environment"]]}],
+        "a container": [{**right, "environment": [other, digest]}, right],
+    }
+    checks: dict[str, bool] = {}
+    for label, overrides in repeated.items():
+        host, session, _ = build(code_fetch=True)
+        session.host_on()
+        running = launch_code_fetch(host, session, CODE_RUN, CODE_SHA)
+        host.tasks[running]["options"]["--overrides"] = [json.dumps({"containerOverrides": overrides})]
+        message = failure(partial(session.place_code, (CODE_RUN, CODE_SHA))) or ""
+        checks[f"{label} that comes twice is refused by name"] = "more than once" in message and label.split()[1] in message
+        checks[f"{label} that comes twice: nothing more is launched"] = len(runs_of(host, CODE_FETCH_FAMILY)) == 1
+    return checks
+
+
 def code_fetch_running_without_the_reviewed_command_is_not_reused() -> dict[str, bool]:
     host, session, lines = build(code_fetch=True)
     session.host_on()
@@ -1749,6 +1771,7 @@ CASES: dict[str, Callable[[], dict[str, bool]]] = {
     "code_fetch_running_for_other_code_is_awaited_before_the_requested_code_runs": code_fetch_running_for_other_code_is_awaited_before_the_requested_code_runs,
     "code_fetch_running_that_differs_in_one_value_is_not_reused": code_fetch_running_that_differs_in_one_value_is_not_reused,
     "code_fetch_running_for_the_same_code_is_awaited_not_doubled": code_fetch_running_for_the_same_code_is_awaited_not_doubled,
+    "code_fetch_running_with_a_repeated_name_is_refused": code_fetch_running_with_a_repeated_name_is_refused,
     "code_fetch_running_without_the_reviewed_command_is_not_reused": code_fetch_running_without_the_reviewed_command_is_not_reused,
     "code_fetch_running_for_other_code_that_never_stops_fails_visibly": code_fetch_running_for_other_code_that_never_stops_fails_visibly,
     "code_fetch_wait_and_launch_share_one_deadline": code_fetch_wait_and_launch_share_one_deadline,

@@ -139,9 +139,13 @@ restore_into() {
   timeout "$limit" pg_restore --no-password --single-transaction --exit-on-error --dbname="$1" "$2" || refuse "database $3: pg_restore failed or passed its ${limit} second deadline"
 }
 
+# Polaris keeps its tables in polaris_schema, so only those count for it: a table of another schema cannot stand in for a missing one.
 verify() {
-  expected=$(pg_restore --list "$2" | awk '$4 == "TABLE" && $5 != "DATA"' | wc -l | tr -d ' ')
-  found=$(sql "$1" "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r','p') AND n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_toast%'")
+  own=""
+  where="n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_toast%'"
+  if [ "$3" = polaris ]; then own=polaris_schema where="n.nspname = 'polaris_schema'"; fi
+  expected=$(pg_restore --list "$2" | awk -v own="$own" '$4 == "TABLE" && $5 != "DATA" && (own == "" || $5 == own)' | wc -l | tr -d ' ')
+  found=$(sql "$1" "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r','p') AND $where")
   if [ "$expected" -lt 1 ] || [ "$expected" != "$found" ]; then refuse "database $3: the restored database has $found tables, the dump lists $expected"; fi
 }
 

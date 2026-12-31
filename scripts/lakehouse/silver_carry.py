@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar
 
+from orchestration import run_manifest
 from scripts.lakehouse.gold_publish_record import STORED_RUN
 
 RECORD = "silver_carry.json"  # in the run folder: written once by the pin phase, uploaded with the run folder
@@ -221,9 +222,11 @@ def carry_record(run_id: str, decision: Carried | Built, inputs: Inputs) -> dict
 
 
 def parse_record(data: bytes) -> tuple[dict[str, Any], Inputs]:
-    """A stored ``silver_carry.json``: exactly the keys of its shape, a run ID, a reason, whole inputs and, when carried, a source run and a set."""
+    """A stored ``silver_carry.json``: exactly the keys of its shape, each once, a run ID, a reason, whole inputs and, when carried, a source run and a set."""
     try:
-        record = json.loads(data)
+        record = json.loads(data, object_pairs_hook=run_manifest.unique)
+    except run_manifest.ManifestError:
+        raise CarryError("silver_carry.json repeats a key") from None
     except ValueError:
         raise CarryError("silver_carry.json is not JSON") from None
     if not isinstance(record, dict) or record.get("schema") != SCHEMA or record.get("shape") not in (BUILT, CARRIED):

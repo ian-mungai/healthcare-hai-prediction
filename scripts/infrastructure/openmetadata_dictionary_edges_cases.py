@@ -78,9 +78,9 @@ def digest_of(archive: bytes) -> str:
     return hashlib.sha256(archive).hexdigest()
 
 
-def identity(digest: str) -> bytes:
-    """The identity record of the silver run: its run, layer and mode, the code run that staged its archive, the archive's digest and its revision."""
-    record = {"run_id": RUNS["silver"], "layer": "silver", "mode": "real", "code_run": CODE_RUN, "code_sha256": digest, "git_revision": REVISION}
+def identity(digest: str, run: str = RUNS["silver"]) -> bytes:
+    """The identity record of a silver run: its run, layer and mode, the code run that staged its archive, the archive's digest and its revision."""
+    record = {"run_id": run, "layer": "silver", "mode": "real", "code_run": CODE_RUN, "code_sha256": digest, "git_revision": REVISION}
     return json.dumps(record).encode()
 
 

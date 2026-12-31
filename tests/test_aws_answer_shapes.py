@@ -13,10 +13,14 @@ through ``main`` or ``run``.
 ones from it: another answer than a mapping, each member as ``None`` and as a value of another type, each list with one wrong entry beside the valid ones, each
 member left out that AWS always sends, each continuation token of a wrong form and a body that is absent, is not bytes or fails while it is read. The valid
 answer is the control: it does not end in the error of the row, and neither does it without a member that AWS leaves out by contract.
+
+``BOUNDED`` holds one row for each reader of an object with a size limit. A read of a body can answer fewer bytes than it was asked for, so each row runs with
+bodies that arrive in pieces: the reader judges the whole object, refuses a longer one by that reason and never accepts the first part of either.
 """
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import inspect
 import io
@@ -31,11 +35,13 @@ from typing import Any
 from unittest import mock
 
 import pytest
-from botocore.exceptions import ClientError, ConnectTimeoutError, ReadTimeoutError
+from botocore.exceptions import ClientError, ConnectTimeoutError, IncompleteReadError, ReadTimeoutError
 from botocore.parsers import ResponseParserError
+from botocore.response import StreamingBody
 
 from orchestration import ecs_adapter, ecs_lineage, ecs_preflight, layer_report
 from orchestration.ecs_adapter import CapacityUnavailable, EcsAdapter, EcsSettings, FamilyNames, SendUnknown, TaskRefused, TaskUnavailable
+from scripts.acquisition import completion_record
 from scripts.features import feast_aws
 from scripts.infrastructure import (
     access_logging,
@@ -1127,3 +1133,260 @@ def test_a_stored_object_in_another_form_is_refused_and_is_not_missing(name: str
     reader = READERS.get(name, ITEM_READER)
     with pytest.raises((reader.error, *reader.ends, ecs_lineage.LineageRefused)):
         reader.call(Answers({"Body": Stream(body), "ETag": '"1"'}, others=reader.others))
+
+
+class Pieces:
+    """A response body that answers each read with one of its ``pieces`` at most, as a connection can: a read can give fewer bytes than it was asked for.
+    ``failure`` is raised after the last piece instead of the end of the body. ``asked`` holds the size of each read, ``closed`` whether it was closed."""
+
+    def __init__(self, *pieces: bytes, failure: Exception | None = None) -> None:
+        self.pieces, self.failure = [piece for piece in pieces if piece], failure
+        self.asked: list[int | None] = []
+        self.closed = False
+
+    def read(self, size: int | None = None) -> bytes:
+        self.asked.append(size)
+        if not self.pieces and self.failure is not None:
+            raise self.failure
+        if size is None:
+            self.pieces = [b"".join(self.pieces)]
+        first = self.pieces.pop(0) if self.pieces else b""
+        if size is not None and len(first) > size:
+            self.pieces.insert(0, first[size:])
+        return first[:size]
+
+    def close(self) -> None:
+        self.closed = True
+
+
+@dataclass(frozen=True)
+class Bounded:
+    """One reader of a stored object of at most ``limit`` bytes. ``whole`` is an object that it accepts, also with spaces behind it, and ``found`` what it gives
+    for the bytes of an accepted object. ``damaged`` is the reason for the same object with other text behind it (empty where the reader hands the bytes on
+    to a caller that judges them), ``large`` the one for a longer object and ``unread`` the one for a body that fails while it is read."""
+
+    limit: int
+    whole: bytes
+    call: Callable[[Answers], Any]
+    found: Callable[[bytes], Any]
+    damaged: str
+    large: str
+    unread: str
+    refusal: type[Exception]
+    failure: type[Exception]
+    others: dict[str, Any] | None = None
+
+
+def as_json(value: Any) -> bytes:
+    return json.dumps(value, ensure_ascii=False).encode()
+
+
+def carried(client: Answers) -> bytes | None:
+    with mock.patch.object(layer_report.acceptance, "LIMIT", 100):
+        return layer_report.carry_record(access(client), "silver", RUN)
+
+
+STORED_RUN = "silver_3f9a1c07"
+DATA_FILE = "raw/p/c/datasets/d/x/a.csv"
+STORED_FILE = {"key": DATA_FILE, "version_id": "v1", "sha256": "a" * 64, "byte_count": 3}
+UNIT = completion_record.build(
+    key="a" * 64,
+    source_id="S",
+    collection="p/c",
+    mode="file",
+    run_id="run01",
+    code_sha256="a" * 64,
+    bundle_sha256="a" * 64,
+    retrieved_at_utc="2026-11-12T00:00:00Z",
+    receipt={**STORED_FILE, "key": "raw/p/c/manifests/x/receipt.json"},
+    manifests=[{**STORED_FILE, "key": "raw/p/c/manifests/x/manifest.json"}],
+    data_objects=[{**STORED_FILE, "role": "data", "stored_file_name": "a.csv"}],
+    other_objects=[],
+)
+UNIT_KEY = completion_record.record_key("raw/", UNIT["unit_key"], UNIT["payload_sha256"])
+PIN = {"schema": 1, "run_id": RUN, "mode": "real", "namespace": "silv\u00e9r", "source_run_id": STORED_RUN, "snapshot_set": {"t": 1}}
+CLAIM = {"event": "claim", "job": "silver", "run_id": RUN, "note": "\u00e9", "bound": {"code_digest": "a" * 64, "input_run": STORED_RUN}}
+REQUEST = {"tables": ["alpha"], "target": "real", "dry_run": False, "inventory_sha256": "f" * 64, "skipped_tables": []}
+BOUNDED = {
+    "ecs_lineage.read": Bounded(
+        ecs_lineage.EVIDENCE_BYTES,
+        as_json({"note": "\u00e9"}),
+        lambda c: ecs_lineage.S3Evidence(c, "example-bucket").read("example"),
+        lambda _body: {"note": "\u00e9"},
+        "is not JSON",
+        f"larger than {ecs_lineage.EVIDENCE_BYTES} bytes",
+        "ResponseParserError",
+        ecs_lineage.LineageRefused,
+        ecs_lineage.EvidenceUnavailable,
+    ),
+    "ecs_preflight.bronze_request": Bounded(
+        ecs_preflight.BRONZE_REQUEST_BYTES,
+        as_json(REQUEST),
+        lambda c: ecs_preflight.bronze_request_reader(c, "example-bucket", {"alpha": "first"})(RUN)["BRONZE_REQUEST_SHA256"],
+        lambda body: hashlib.sha256(body).hexdigest(),
+        "bronze_request_malformed",
+        "bronze_request_too_large",
+        "bronze_request_unreadable",
+        TaskRefused,
+        TaskUnavailable,
+    ),
+    "ecs_preflight.code_digest": Bounded(
+        256,
+        b"0" * 64,
+        lambda c: ecs_preflight.s3_digest_reader(c, "example-bucket")(RUN),
+        lambda _body: "0" * 64,
+        "code_digest_malformed",
+        "code_digest_too_large",
+        "code_digest_unreadable",
+        TaskRefused,
+        TaskUnavailable,
+    ),
+    "ecs_preflight.stored_code_run": Bounded(
+        256,
+        as_json({"code_run": RUN + "-0a1b2c3d"}),
+        lambda c: ecs_preflight.S3CodeRuns(c, "example-bucket").stored(RUN),
+        lambda _body: RUN + "-0a1b2c3d",
+        "is malformed",
+        "is malformed: larger than 256 bytes",
+        "is unreadable",
+        ecs_preflight.LaunchRefused,
+        ecs_preflight.InputNotReady,
+    ),
+    "layer_report.carry_record": Bounded(
+        100,
+        as_json({"note": "\u00e9"}),
+        carried,
+        lambda body: body,
+        "",
+        "is larger than its limit",
+        "ResponseParserError",
+        layer_report.ReportError,
+        layer_report.ReportError,
+    ),
+    "layer_report.read_object": Bounded(
+        100,
+        as_json({"note": "\u00e9"}),
+        lambda c: layer_report.read_object(access(c), "example", 100, "the example"),
+        lambda body: body,
+        "",
+        "is larger than its limit",
+        "ResponseParserError",
+        layer_report.ReportError,
+        layer_report.ReportError,
+    ),
+    "openmetadata_chain.silver_claim": Bounded(
+        openmetadata_chain.PIN_BYTES,
+        as_json(CLAIM),
+        lambda c: openmetadata_chain.silver_claim(c, "example-bucket", RUN),
+        lambda _body: (STORED_RUN, "a" * 64),
+        "is not JSON",
+        f"larger than {openmetadata_chain.PIN_BYTES} bytes",
+        "ResponseParserError",
+        openmetadata_chain.ChainError,
+        openmetadata_chain.ChainError,
+    ),
+    "openmetadata_chain.source_run": Bounded(
+        openmetadata_chain.PIN_BYTES,
+        as_json(PIN),
+        lambda c: openmetadata_chain.source_run(c, "example-bucket", "gold", RUN, "silver_pins.json", "silv\u00e9r"),
+        lambda _body: STORED_RUN,
+        "is not JSON",
+        f"larger than {openmetadata_chain.PIN_BYTES} bytes",
+        "ResponseParserError",
+        openmetadata_chain.ChainError,
+        openmetadata_chain.ChainError,
+    ),
+    "openmetadata_raw_files.acquisition_index (record)": Bounded(
+        openmetadata_raw_files.RECORD_BYTES,
+        as_json(UNIT),
+        lambda c: openmetadata_raw_files.acquisition_index(c, "example-bucket")[(DATA_FILE, "v1")]["unit_key"],
+        lambda _body: UNIT["unit_key"],
+        "is not JSON",
+        f"larger than {openmetadata_raw_files.RECORD_BYTES} bytes",
+        "ResponseParserError",
+        openmetadata_raw_files.WriteFailed,
+        openmetadata_raw_files.WriteFailed,
+        {"list_objects_v2": lambda Prefix, **_arguments: {**PAGE, "Contents": [{"Key": UNIT_KEY}] if UNIT_KEY.startswith(Prefix) else []}},
+    ),
+}
+
+
+def judged(reader: Bounded, body: Pieces) -> Any:
+    return reader.call(Answers({"Body": body}, others=reader.others))
+
+
+@pytest.mark.parametrize("name", sorted(BOUNDED))
+def test_a_stored_object_that_arrives_in_pieces_is_read_whole(name: str) -> None:
+    reader = BOUNDED[name]
+    whole, limit = reader.whole, reader.limit
+    middle = whole.find("\u00e9".encode()[:1]) + 1  # behind the first byte of a character of two bytes, or 0 in a text without one
+    accepted = {
+        "one piece": [whole],
+        "one byte at a time": [whole[at : at + 1] for at in range(len(whole))],
+        "a cut after the valid text": [whole, b" \n"],
+        "a cut inside a character": [whole[:middle], whole[middle:]],
+        "exactly the limit": [whole, b" " * (limit - len(whole))],
+        "exactly the limit with its last byte alone": [whole, b" " * (limit - len(whole) - 1), b" "],
+    }
+    for label, pieces in accepted.items():
+        found = judged(reader, Pieces(*pieces))
+        check(found == reader.found(b"".join(pieces)), f"{name}, {label}: {str(found)[:200]}")
+
+
+@pytest.mark.parametrize("name", sorted(BOUNDED))
+def test_the_first_part_of_a_stored_object_is_never_taken_for_the_whole(name: str) -> None:
+    """The first read gives an object that the reader would accept. What follows it is other text, too long or never arrives."""
+    reader = BOUNDED[name]
+    whole, limit = reader.whole, reader.limit
+    if not reader.damaged:
+        check(judged(reader, Pieces(whole, b"!")) == whole + b"!", f"{name}: the caller gets a part of the object")
+    refused = {
+        **({"other text behind the valid text": ([whole, b"!"], reader.damaged)} if reader.damaged else {}),
+        "one byte over the limit": ([whole, b" " * (limit + 1 - len(whole))], reader.large),
+        "one byte over the limit in one piece": ([whole.ljust(limit) + b"!"], reader.large),
+        "the limit and then more": ([whole.ljust(limit), b"!", b"!"], reader.large),
+    }
+    for label, (pieces, reason) in refused.items():
+        with pytest.raises(reader.refusal) as error:
+            judged(reader, Pieces(*pieces))
+        check(reason in str(error.value), f"{name}, {label}: {error.value}")
+    for label, pieces in {"after the valid text": [whole], "at the limit": [whole.ljust(limit)]}.items():
+        with pytest.raises(reader.failure) as error:
+            judged(reader, Pieces(*pieces, failure=ResponseParserError(MARKER)))
+        check(reader.unread in str(error.value) and MARKER not in str(error.value), f"{name}, a body that fails {label}: {error.value}")
+
+
+@pytest.mark.parametrize("home", [ecs_adapter, aws_answers], ids=["orchestration", "scripts"])
+def test_a_bounded_read_goes_on_to_the_end_of_the_body_or_to_its_limit(home: ModuleType) -> None:
+    """One read can answer fewer bytes than it was asked for: botocore checks the length of an object only when a read finds its end."""
+
+    def read(limit: int | None, body: Any) -> bytes:
+        return bytes(home.body_bytes({"Body": body}, limit))
+
+    for pieces in ([b"abc"], [b"a", b"b", b"c"], [b"ab", b"c"], []):
+        for limit in (3, 4, 100, None):
+            check(read(limit, Pieces(*pieces)) == b"".join(pieces), f"the limit {limit} of {pieces}")
+    longer = Pieces(b"ab", b"cdef", b"g")
+    check(read(4, longer) == b"abcd" and longer.asked == [4, 2] and longer.pieces == [b"ef", b"g"], f"{longer.asked} {longer.pieces}")
+    unlimited = Pieces(b"ab", b"cd")
+    check(read(None, unlimited) == b"abcd" and unlimited.asked == [None], f"a read without a limit is one read: {unlimited.asked}")
+    dropped = StreamingBody(io.BytesIO(b"{}"), 3)  # the connection ended before the length that the answer named
+    with pytest.raises(IncompleteReadError):
+        read(100, dropped)
+    with pytest.raises(ResponseParserError):
+        read(100, Pieces(b"{}", failure=ResponseParserError(MARKER)))
+    for wrong in (None, MARKER, [65]):
+        later = SimpleNamespace(read=mock.Mock(side_effect=[b"{}", wrong, b""]))
+        with pytest.raises(home.MalformedAnswer):
+            read(100, later)
+
+
+def test_the_body_of_an_evidence_object_is_closed_on_every_exit() -> None:
+    """The reader leaves a longer object unread, and only a close gives its connection back."""
+    reader = BOUNDED["ecs_lineage.read"]
+    whole = Pieces(reader.whole)
+    check(judged(reader, whole) == {"note": "\u00e9"} and whole.closed, "a whole object")
+    for body in (Pieces(reader.whole.ljust(reader.limit), b"!!"), Pieces(reader.whole, failure=ResponseParserError(MARKER))):
+        with pytest.raises((reader.refusal, reader.failure)):
+            judged(reader, body)
+        check(body.closed, f"the body stays open after {body.asked}")

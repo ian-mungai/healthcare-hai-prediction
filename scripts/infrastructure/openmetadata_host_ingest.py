@@ -90,7 +90,8 @@ def main(
     layers: dict[str, str] = {}
     client: Any = None
     bronze: str | None = None
-    silver_digest: str | None = None  # the code digest the silver launch claim bound: the dictionary acceptance reads silver's manifest by it
+    # the code digest the silver launch claim bound: the dictionary acceptance and the lineage check read silver's manifest by it
+    silver_digest: str | None = None
     if "dbt" in options.sources or {RAW_FILES, DICTIONARY_EDGES, LINEAGE_CHECK} & set(options.sources):
         # The dbt source ingests the copies of the three layer runs of the chain that FEATURES_RUN records, the raw files source writes the files of the
         # bronze run that the chain's silver run was bound to and the lineage check reads back what that chain published. There is no latest and no fixed key.
@@ -143,7 +144,7 @@ def main(
         if source == LINEAGE_CHECK:
             from scripts.infrastructure import openmetadata_lineage_check as lineage_check
 
-            return lineage_check.run(api, token, environment, request, client, layers)
+            return lineage_check.run(api, token, environment, request, client, layers, silver_digest)
         # The empty device stands in for the token file: the token comes from the variable and is set in ``aimed`` after the placeholders are filled.
         return ingest.main(
             [

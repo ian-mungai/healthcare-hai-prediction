@@ -257,7 +257,7 @@ SAMPLES = (
         "COPY --chmod=0444 pkg/main.py /app/pkg/\nUSER 10010\nFROM debian:12\n" + COVER,
         "COPY --chmod=0444 pkg/main.py /app/pkg/\n" + COVER + "USER 10010\n",
     ),
-    # The five layouts that the round 1 review planted: each passed the first version of the check.
+    # Five planted layouts: each passed the first version of the check.
     copy_mode(
         "copy_mode_folder_source_without_a_trailing_slash",
         "COPY --chmod=0444 pkg /app/pkg\nUSER 10010\n",

@@ -167,6 +167,52 @@ def acquisition_refusals() -> None:
         require("not completed" in str(error), f"a job without its completed state: {error}")
 
 
+def a_refusal_of_a_raw_file_record_shows_no_text_that_can_write_a_line() -> None:
+    """An object key, a bucket, a table or a file name of a record is shown when it is plain, and else as a fixed text."""
+    odd = "a\nreplay refused: \u2028" + "b" * 5000
+
+    def acquisition(change: Callable[[dict[str, Any], dict[str, Any]], None]) -> str:
+        with tempfile.TemporaryDirectory() as folder:
+            root = saved_batch(Path(folder), change)
+            return str(refuses(ecs_lineage.LineageRefused, lambda: raw_lineage.acquisition_events(root, "job_cms_hai")))
+
+    def stored(value: str, **change: Any) -> str:
+        return acquisition(lambda _body, record: record["objects"][0]["object"].update(key=value, **change))
+
+    def missing(value: str, body: bytes | None = None) -> str:
+        with tempfile.TemporaryDirectory() as folder:
+            if body is not None:
+                (Path(folder) / value).write_bytes(body)
+            return str(refuses(ecs_lineage.LineageRefused, lambda: raw_lineage.read_json(Path(folder) / value, "a job")))
+
+    def loaded(**change: Any) -> str:
+        record = check_record()
+        record["objects"][0].update(change)
+        return str(refuses(ecs_lineage.LineageRefused, lambda: raw_lineage.loaded_objects(record, RECORD_KEY, BRONZE_RUN)))
+
+    values: dict[str, Callable[[str], str]] = {
+        "a key that is not verified": lambda value: stored(value, verification="none"),
+        "a key that differs from its receipt": lambda value: stored(value, sha256="9" * 64),
+        "a key without an object version": lambda value: stored(value, version_id=None),
+        "a bucket": lambda value: str(refuses(ecs_lineage.LineageRefused, lambda: raw_lineage.raw_file(value, "x"))),
+        "an object key": lambda value: str(refuses(ecs_lineage.LineageRefused, lambda: raw_lineage.raw_file(BUCKET, f"/{value}"))),
+        "a file name": lambda value: missing(value[:100]),
+        "the name of a file that is not JSON": lambda value: missing(value[:100], b"{"),
+        "the table of a loaded object": lambda value: loaded(table=value),
+        "the key of a loaded object": lambda value: loaded(key=value, byte_count=-1),
+    }
+    for label, refusal in values.items():
+        said = refusal(odd)
+        require("<not a plain name>" in said and said.isprintable() and len(said) < 500, f"{label}: a value with a line break is shown: {said[:300]!r}")
+        require("Known-name" in refusal("Known-name"), f"{label}: a plain name is still shown: {refusal('Known-name')}")
+    said = acquisition(lambda body, _record: body["source"].update(publisher={odd: 1}))
+    require("haiReceipt" in said and said.isprintable() and "replay refused" not in said, f"a receipt facet that is not valid: {said[:300]!r}")
+    with tempfile.TemporaryDirectory() as folder:
+        event = raw_lineage.acquisition_events(saved_batch(Path(folder)), "job_cms_hai")[0]
+    said = str(refuses(ecs_lineage.LineageRefused, lambda: raw_lineage.check_event({**event, "run": [odd]})))
+    require("$.run breaks" in said and said.isprintable() and "replay refused" not in said, f"an event that is not valid: {said[:300]!r}")
+
+
 def acquisition_replay_is_stable() -> None:
     """The replay of a saved batch gives the same bytes every time, one line per event, in job order, and changes nothing in the state folder."""
     with tempfile.TemporaryDirectory() as folder:
@@ -630,6 +676,7 @@ CASES: dict[str, Callable[[], None]] = {
     "raw_files_are_named_by_bucket_key_and_version": raw_files_are_named_by_bucket_key_and_version,
     "acquisition_events_are_valid": acquisition_events_are_valid,
     "acquisition_refusals": acquisition_refusals,
+    "a_refusal_of_a_raw_file_record_shows_no_text_that_can_write_a_line": a_refusal_of_a_raw_file_record_shows_no_text_that_can_write_a_line,
     "acquisition_replay_is_stable": acquisition_replay_is_stable,
     "bronze_record_refusals": bronze_record_refusals,
 }

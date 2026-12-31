@@ -371,7 +371,7 @@ def test_the_report_contract_text_matches(tmp_path: Path) -> None:
     )
 
 
-# --- failing-first regressions from round 4 register (b949687) ------------------------------------------------------------------------------------------
+# --- links, references and the cache of the retention report ------------------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -382,7 +382,7 @@ def test_the_report_contract_text_matches(tmp_path: Path) -> None:
     ],
 )
 def test_late_failure_or_sigint_with_dependent_aliases_restores_both_public_links(tmp_path: Path, case: str, fail_on: str, interrupt_on: str) -> None:
-    """Register b949687 finding 1: aliases through .venv and .tools/dvc must resolve against saved topology so both links restore."""
+    """Aliases through .venv and .tools/dvc must resolve against saved topology so both links restore."""
     checkout = installed(tmp_path)
     root = checkout.root
     old_host = os.readlink(root / ".venv")
@@ -403,7 +403,7 @@ def test_late_failure_or_sigint_with_dependent_aliases_restores_both_public_link
 
 
 def test_report_ignores_internal_symlinks_counts_store_links_and_marks_unreadable_refs_uncertain(tmp_path: Path) -> None:
-    """Register b949687 finding 3: native venv links do not self-reference, store links count as references, and unreadable hops report uncertain."""
+    """Native venv links do not self-reference, store links count as references, and unreadable hops report uncertain."""
     root = tmp_path / "report"
     (root / "config").mkdir(parents=True)
     (root / "pyproject.toml").write_text((ROOT / "pyproject.toml").read_text(encoding="utf-8"), encoding="utf-8")
@@ -456,7 +456,7 @@ def test_report_ignores_internal_symlinks_counts_store_links_and_marks_unreadabl
 
 
 def test_contained_refuses_hardlinked_cache_file_and_owner_cache_inode(tmp_path: Path) -> None:
-    """Register b949687 finding 4: contained refuses regular files in cache with st_nlink > 1 or matching owner cache inode."""
+    """Contained refuses regular files in cache with st_nlink > 1 or matching owner cache inode."""
     owner = tmp_path / "owner"
     (owner / ".tools/pre_commit_cache").mkdir(parents=True)
     owner_db = owner / ".tools/pre_commit_cache/db.db"
