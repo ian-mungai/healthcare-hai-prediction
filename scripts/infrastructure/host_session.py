@@ -2342,15 +2342,25 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def given_code(arguments: argparse.Namespace) -> tuple[str, str] | None:
+    """The code run and its digest from the arguments of a start, a refresh or a session, or None when neither one is given."""
+    if arguments.code_run is None and arguments.code_sha256 is None:
+        return None
+    if not CODE_RUN_ID.fullmatch(arguments.code_run or "") or not CODE_SHA256.fullmatch(arguments.code_sha256 or ""):
+        raise HostSessionError("give --code-run <run ID> and --code-sha256 <64 lowercase hex characters> together")
+    return arguments.code_run, arguments.code_sha256
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run one subcommand and return 0 on success, 1 on a failed, interrupted or terminated step, 2 on a configuration error."""
     arguments = build_parser().parse_args(argv)
     code = None
-    if arguments.command in {"start", "refresh", "session"} and (arguments.code_run is not None or arguments.code_sha256 is not None):
-        if not CODE_RUN_ID.fullmatch(arguments.code_run or "") or not CODE_SHA256.fullmatch(arguments.code_sha256 or ""):
-            sys.stderr.write("usage: give --code-run <run ID> and --code-sha256 <64 lowercase hex characters> together\n")
+    if arguments.command in {"start", "refresh", "session"}:
+        try:
+            code = given_code(arguments)
+        except HostSessionError as error:
+            sys.stderr.write(f"usage: {error}\n")
             return 2
-        code = (arguments.code_run, arguments.code_sha256)
     if arguments.command == "session":
         try:
             check_hold(arguments.hold_seconds)

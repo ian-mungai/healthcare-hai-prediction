@@ -339,12 +339,31 @@
       "reason": "imports one of the scripts.acquisition run_<suite>_e2e runners named by the test parameter; they start the Python CLI, aws stubs, xattr (HUD workbook suite) and git check-ignore (single-copy index suite), never Docker"
     },
     {
+      "path": "scripts/infrastructure/host_off_apply.py",
+      "line": 148,
+      "code_sha256": "8cf2987a6c1e8d3da8c0b271021e175f98d2b3373e20ca5da7a05931a1d93557",
+      "problem": "whose program the check cannot prove is not Docker",
+      "occurrences": 1,
+      "file_sha256": "f50b7fbb4ba45c0d72432177560e554d2696a41a44614877e26ca388d1e315d1",
+      "dependencies": {
+        "orchestration/ecs_preflight.py": "sha256:d97a1b8544352c09ac6f4683fa4ac024db7cb307d03007be05a929e4ef049c32",
+        "scripts/infrastructure/host_launch_settle.py": "sha256:54208364926fff37f6f4460ffc9f47c8228e52fe8de04b30c161b63c648036cc",
+        "scripts/infrastructure/host_session.py": "sha256:098f3188487c132fd7451add87f3ae30b31ea2ef5c0b9721c74c8af6ec2c718b",
+        "scripts/infrastructure/render_platform_config.py": "sha256:10320ac05da4b91c8922dac6bef332aa52accef5475f0b7e1ecd67054f33826c",
+        "scripts/infrastructure/render_project_config.py": "sha256:75f37c65d0252b84ed840107ebf353ecda273ba03dcd9ccefb22b10c7bda57a3",
+        "scripts/infrastructure/secret_store.py": "sha256:4d33808bc8840b77c730c38ff20518b7489835849c800c86640438a9ed022b1e",
+        "scripts/infrastructure/services_apply.py": "sha256:346aa285d368cd1fbe199346116de603687b6479f401af1b32b76d986fb1f5fb",
+        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
+      },
+      "reason": "run_wrapper runs bash with the fixed script scripts/infrastructure/terraform.sh. The arguments after it are the stack options, plan or apply and their fixed flags, and the path of the saved plan, built in this file. terraform.sh is a tracked shell file that this check reads itself, and it calls Terraform and Python modules, never Docker"
+    },
+    {
       "path": "scripts/infrastructure/host_session.py",
       "line": 2245,
       "code_sha256": "b64948ae8a859f576289293f77651f3c9db7e3807837b638332ba773d64a3116",
       "problem": "is used as a value",
       "occurrences": 1,
-      "file_sha256": "bcdb1ee8055f69c31a2cc5e1d5d18fe0d93acd5b2511627906bc54d25bf9b226",
+      "file_sha256": "098f3188487c132fd7451add87f3ae30b31ea2ef5c0b9721c74c8af6ec2c718b",
       "dependencies": {
         "orchestration/ecs_adapter.py": "sha256:1904b3c81b2936a35e42a107872c7ac069598b3c1366685d24508acd3b4c5028",
         "orchestration/training_contract.py": "sha256:571c3e1dfbf1636a54f55d2625bd21e8f30b39953aef9716373f87ac66947073",
@@ -354,7 +373,7 @@
         "scripts/data_key.py": "sha256:7d4d1fab73c61a78f16fa1ff86405f9e8948fa32814c8a73582e12ba149f5ec1",
         "scripts/infrastructure/aws_tasks.py": "sha256:447fd744b286d4e1f736ec9b154eaaee7f787d546864b2a114dc53cd19230a87",
         "scripts/infrastructure/ecs_answers.py": "sha256:80f782821562998bf2b84b8ef6c6c16fe5afe656d7b5e687bb78c0a447f1e484",
-        "scripts/infrastructure/host_launch_settle.py": "sha256:1119f2452a1fab8da3339470fd11bb6069445cca829a992d4046e253665eec2c",
+        "scripts/infrastructure/host_launch_settle.py": "sha256:54208364926fff37f6f4460ffc9f47c8228e52fe8de04b30c161b63c648036cc",
         "scripts/infrastructure/render_platform_config.py": "sha256:10320ac05da4b91c8922dac6bef332aa52accef5475f0b7e1ecd67054f33826c",
         "scripts/infrastructure/render_project_config.py": "sha256:75f37c65d0252b84ed840107ebf353ecda273ba03dcd9ccefb22b10c7bda57a3",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
@@ -391,7 +410,7 @@
         "scripts/acquisition/s3_store.py": "sha256:8eda95295586f7467c6d4afd0ba95bdbe5f38c77d8f107b006eacf75b0fb9b7e",
         "scripts/infrastructure/aws_answers.py": "sha256:9dfc42eefd2a424b166460b1c161e1d7337a154a48bb66d1519a1cca0159335b",
         "scripts/infrastructure/capture_reader.py": "sha256:9f3f4c8da176a956a319ff5f7b41490f6f6cf0ad5a4f75dc358a16803c34221e",
-        "scripts/infrastructure/host_session.py": "sha256:bcdb1ee8055f69c31a2cc5e1d5d18fe0d93acd5b2511627906bc54d25bf9b226",
+        "scripts/infrastructure/host_session.py": "sha256:098f3188487c132fd7451add87f3ae30b31ea2ef5c0b9721c74c8af6ec2c718b",
         "scripts/infrastructure/render_jobs_config.py": "sha256:d22d234e2286d07e5e6cf0471318ecf941e53db367e58f7d57e6faf217f153db",
         "scripts/infrastructure/render_project_config.py": "sha256:75f37c65d0252b84ed840107ebf353ecda273ba03dcd9ccefb22b10c7bda57a3",
         "scripts/infrastructure/secret_store.py": "sha256:4d33808bc8840b77c730c38ff20518b7489835849c800c86640438a9ed022b1e",

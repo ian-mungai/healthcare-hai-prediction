@@ -120,6 +120,25 @@ def jobs_of_catalog() -> list[str]:
     return sorted(load_tables(REPO_ROOT)[0]["jobs"])
 
 
+def host_group(session: Session) -> dict[str, Any]:
+    """The host group with its desired capacity and its instances. A reply of another shape or of another group raises ``HostSessionError``."""
+    reply = session.call("autoscaling", "describe-auto-scaling-groups", ["--auto-scaling-group-names", session.names.group])
+    group = validated(validated(reply, "groups", HostSessionError)["AutoScalingGroups"][0], "group", HostSessionError)
+    if group["AutoScalingGroupName"] != session.names.group:
+        raise HostSessionError("the host group reply names another group")
+    return group
+
+
+def active_container_instances(session: Session) -> int:
+    """How many container instances of the cluster ECS lists as ACTIVE. A listing that was not read to its end raises ``HostSessionError``."""
+    listing = validated(
+        session.call("ecs", "list-container-instances", ["--cluster", session.names.cluster, "--status", "ACTIVE"]), "container_instances", HostSessionError
+    )
+    if "nextToken" in listing:
+        raise HostSessionError("the container instance listing was not read to its end")
+    return len(listing["containerInstanceArns"])
+
+
 class HostLaunchSettle:
     """Reads the proof that the host is stopped and settles the launches of every job family on it, reporting through the session's steps."""
 
@@ -131,21 +150,14 @@ class HostLaunchSettle:
         """The proof, or None when the host group shows capacity (the host is not stopped). Every reply is checked by ``validated`` before it is used, and a
         mismatch raises ``HostSessionError``: no proof is built from a reply that is not what the proof expects."""
         session = self.session
-        reply = session.call("autoscaling", "describe-auto-scaling-groups", ["--auto-scaling-group-names", session.names.group])
-        group = validated(validated(reply, "groups", HostSessionError)["AutoScalingGroups"][0], "group", HostSessionError)
-        if group["AutoScalingGroupName"] != session.names.group:
-            raise HostSessionError("the host group reply names another group")
+        group = host_group(session)
         group_read_at = session.clock.wall()
         if group["DesiredCapacity"] != 0 or group["Instances"]:
             return None
-        listing = validated(
-            session.call("ecs", "list-container-instances", ["--cluster", session.names.cluster, "--status", "ACTIVE"]), "container_instances", HostSessionError
-        )
-        if "nextToken" in listing:
-            raise HostSessionError("the container instance listing was not read to its end")
+        active = active_container_instances(session)
         instances_read_at = session.clock.wall()
         busy, unverified = self.busy_jobs(jobs)
-        return HostStopProof(0, 0, group_read_at, len(listing["containerInstanceArns"]), instances_read_at, session.clock.wall(), busy, unverified)
+        return HostStopProof(0, 0, group_read_at, active, instances_read_at, session.clock.wall(), busy, unverified)
 
     def busy_jobs(self, jobs: Sequence[str]) -> tuple[frozenset[str], bool]:
         """The jobs with a task that ECS does not show STOPPED, and whether ECS listed a task it could not identify. The discovery is strict: a listed task

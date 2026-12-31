@@ -292,7 +292,7 @@ PLANTS: dict[str, tuple[str, str]] = {
         "import TaskCleanup\n\n        if code is not None and CODE_FETCH not in self.names.one_shot:\n            raise",
         "import TaskCleanup\n\n        if False:\n            raise",
     ),
-    "refresh drops its code option": ('arguments.command in {"start", "refresh", "session"} and', 'arguments.command in {"start", "session"} and'),
+    "refresh drops its code option": ('arguments.command in {"start", "refresh", "session"}:', 'arguments.command in {"start", "session"}:'),
     "session runs in production": (
         '        if self.environment == PRODUCTION:\n            raise HostSessionError("session refused',
         '        if False:\n            raise HostSessionError("session refused',

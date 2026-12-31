@@ -20,6 +20,7 @@ from orchestration.training_contract import MODEL_NAMES
 from scripts.acquisition.s3_store import AwsCli
 from scripts.infrastructure import (
     ecs_answers_cases,
+    host_off_apply_cases,
     host_session_backup_cases,
     host_session_catalog_cases,
     host_session_code_cases,
@@ -1777,4 +1778,5 @@ CASES.update(host_session_dev_failure_cases.CASES)
 CASES.update(host_session_entry_cases.CASES)
 CASES.update(host_session_prometheus_cases.CASES)
 CASES.update(host_session_catalog_cases.CASES)
+CASES.update(host_off_apply_cases.CASES)
 CASES.update(DEPLOYED_REVISION_CASES)
