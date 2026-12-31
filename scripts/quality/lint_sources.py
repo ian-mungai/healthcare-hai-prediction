@@ -138,9 +138,9 @@ def ruff() -> int:
     sys.stdout.write(f"Ruff: {len(selected)} nonignored Python sources\n")
     if not selected:
         return 0
-    lint = call(sys.executable, ["-m", "ruff", "check", "--", *selected])
+    checked = call(sys.executable, ["-m", "ruff", "check", "--", *selected])
     formatting = call(sys.executable, ["-m", "ruff", "format", "--check", "--", *selected])
-    return int(bool(lint or formatting))
+    return int(bool(checked or formatting))
 
 
 def shell_syntax() -> int:

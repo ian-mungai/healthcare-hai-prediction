@@ -51,14 +51,15 @@ def test_every_ctypes_import_is_a_finding_in_every_file(path: str, source: str) 
 NAME_FORMS = {"relative": lambda root, path: path, "dot": lambda root, path: f"./{path}", "absolute": lambda root, path: str(root / path)}
 
 
+@pytest.mark.parametrize("source", ["from ctypes import CDLL\n", 'LIBRARY = __import__("ctypes").CDLL(None)\n'], ids=["statement", "run-time-import"])
 @pytest.mark.parametrize("form", sorted(NAME_FORMS))
 @pytest.mark.parametrize("path", [*sorted(docker_calls.EXEMPT), "scripts/lakehouse/any_module.py"])
-def test_the_files_exempt_from_the_call_rules_still_may_not_import_ctypes(tmp_path: Path, path: str, form: str) -> None:
+def test_the_files_exempt_from_the_call_rules_still_may_not_import_ctypes(tmp_path: Path, path: str, form: str, source: str) -> None:
     """The launcher, the process helper and the reference deadline entrypoint are exempt from the process-start rules, never from this one: the public
     ``check`` names a ctypes import in each of them, as in any other file, however the file is named."""
     run_command("git", ["init", "-q", str(tmp_path)], timeout=60, check=True)
     (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
-    (tmp_path / path).write_text("import os\nfrom ctypes import CDLL\n")
+    (tmp_path / path).write_text(f"import os\n{source}")
     found = [finding.problem for finding in docker_calls.check([NAME_FORMS[form](tmp_path, path)], tmp_path) if "ctypes" in finding.problem]
     check(found == ["ctypes is imported. It can call the C library's process functions"], f"{path} ({form}): {found}")
 

@@ -30,6 +30,10 @@ ROOT = Path(__file__).resolve().parents[2]
 REVIEWED = "config/quality/docker_calls_reviewed.json"
 RUNNER = "pkg/runner.py"
 HELPER = "pkg/helper.py"
+DEEP = "pkg/deep.py"
+LAST = "pkg/last.py"
+PACKAGE = "pkg/__init__.py"
+PROCESS = "scripts/process.py"
 GROUPS = "scripts/quality/run_ci_groups_e2e.py"
 GROUPS_DEPENDENCIES = (
     "scripts/process.py",
@@ -41,6 +45,7 @@ GROUPS_DEPENDENCIES = (
 )
 RECORDED = 'recorded = run_command("bash", ["-c", job["steps"][0].get("run", "")], cwd=root, env={**os.environ, "GITHUB_ENV": str(marker)}, timeout=10)'
 DEADLINE_RUN = "run = run_command("
+ENV_RUN = 'exit_code = run_command("/usr/bin/env", terminal, '
 DEADLINE_ARGUMENT = '["-c", HOOK_DEADLINE_PROGRAM, "--root", str(root), "--group", "code", "--output-directory", str(output)],'
 CALL = "run_command(os.environ[TOOL_NAME], [], timeout=5)"
 TWIN = "run_command(os.environ[TWIN_NAME], [], timeout=5)"
@@ -305,6 +310,71 @@ def dependency_change(workspace: Path) -> dict[str, bool]:
     return rebound(repository, [lines_of(text, CALL)[0], lines_of(text, TWIN)[1]], (change,), checks, ("file hash ", "moved "))
 
 
+# Each way the helper reaches the module behind it, with the files that module needs.
+INDIRECT_FORMS = {
+    "from": "from pkg import deep\n",
+    "plain": "import pkg.deep\n",
+    "run_time": 'import importlib\n\ndeep = importlib.import_module("pkg.deep")\n',
+    "renamed": 'from importlib import import_module as load\n\ndeep = load("pkg.deep")\n',
+    "by_keyword": 'import importlib\n\ndeep = importlib.import_module(name="pkg.deep")\n',
+    "relative": 'import importlib\n\ndeep = importlib.import_module(".deep", "pkg")\n',
+    "relative_by_keyword": 'import importlib\n\ndeep = importlib.import_module(".deep", package="pkg")\n',
+    "builtin": 'deep = __import__("pkg.deep")\n',
+    "builtin_from_list": 'deep = __import__("pkg", fromlist=["deep"]).deep\n',
+    "builtin_from_tuple": 'deep = __import__("pkg", globals(), None, ("deep",)).deep\n',
+    "by_getattr": 'import importlib\n\ndeep = getattr(importlib, "import_module")("pkg.deep")\n',
+    "same_name": "def one() -> None:\n    from pkg import deep as found\n\n\ndef two() -> None:\n    from json import loads as found\n",
+}
+
+
+def indirect_dependency(workspace: Path, form: str) -> dict[str, bool]:
+    """A module that the reviewed file reaches only through its unchanged helper is bound too, at any distance and also when modules import each other."""
+    files = {RUNNER: RUNNER_SOURCE, HELPER: HELPER_SOURCE + INDIRECT_FORMS[form], DEEP: "from pkg import helper, last\n", LAST: HELPER_SOURCE}
+
+    def helper_digest(repository: Repository) -> str:
+        return digest("".join(f"{name} {digest((repository.folder / name).read_bytes())}\n" for name in (DEEP, HELPER, LAST)))
+
+    def entries(repository: Repository) -> list[dict[str, object]]:
+        bound = {HELPER: "sha256:" + helper_digest(repository), PROCESS: "sha256:" + digest((repository.folder / PROCESS).read_bytes())}
+        return [{**item, "dependencies": bound} for item in fixture_entries(repository)]
+
+    repository = build(workspace, f"indirect_dependency_{form}", files, entries)
+    checks = {"guard passes on the fixture": guard(repository)[0] == 0}
+    before = helper_digest(repository)
+    repository.write(LAST, files[LAST].replace("one", "two"))
+    code, _, stderr = guard(repository)
+    checks["guard fails before rebind"] = code == 1 and stderr.count("does not match the reviewed code") == 2
+    text = repository.text(RUNNER)
+    change = f"dependency {RUNNER}: {HELPER} {before[:12]} -> {helper_digest(repository)[:12]}"
+    return rebound(repository, [lines_of(text, CALL)[0], lines_of(text, TWIN)[1]], (change,), checks, ("file hash ", "moved "))
+
+
+def package_dependency(workspace: Path) -> dict[str, bool]:
+    """The code of a package runs before its modules, so an edit of it makes the entry stale; an empty package file is not listed."""
+    repository = build(workspace, "package_dependency", {RUNNER: RUNNER_SOURCE, HELPER: HELPER_SOURCE, PACKAGE: ""}, fixture_entries)
+    checks = {"guard passes with an empty package file": guard(repository)[0] == 0}
+    repository.write(PACKAGE, 'NAME = "one"\n')
+    checks["guard fails when the package gets code"] = guard(repository)[0] == 1
+    text = repository.text(RUNNER)
+    change = f"dependency {RUNNER}: {PACKAGE} absent -> {digest(repository.text(PACKAGE))[:12]}"
+    return rebound(repository, [lines_of(text, CALL)[0], lines_of(text, TWIN)[1]], (change,), checks, ("file hash ", "moved "))
+
+
+def division_entry(workspace: Path) -> dict[str, bool]:
+    """A class that defines ``/`` can be reviewed like a start that the check cannot prove."""
+    source = "class Join:\n    def __truediv__(self, other: str) -> str:\n        return other\n"
+
+    def entries(repository: Repository) -> list[dict[str, object]]:
+        return [{**entry(repository, RUNNER, 2, 1, ()), "problem": "defines division"}]
+
+    repository = build(workspace, "division_entry", {RUNNER: source}, entries)
+    checks = {"guard passes with the entry": guard(repository)[0] == 0}
+    repository.write(REVIEWED, '{"sites": []}\n')
+    code, _, stderr = guard(repository)
+    checks["guard fails without it"] = code == 1 and f"{RUNNER}:2: a class defines division" in stderr
+    return checks
+
+
 def noop_rerun(workspace: Path) -> dict[str, bool]:
     repository = fixture(workspace, "noop_rerun")
     saved = repository.reviewed_bytes()
@@ -312,27 +382,49 @@ def noop_rerun(workspace: Path) -> dict[str, bool]:
     return {"rebind exits 0": code == 0, "no change printed": "no change" in stdout, "nothing written": repository.reviewed_bytes() == saved}
 
 
+def file_list(workspace: Path) -> dict[str, bool]:
+    """The run without file names reads a file whose name Git would write in quotes, and it fails when Git gives no list."""
+    named = "pkg/caf\u00e9.py"
+    repository = build(workspace, "file_list", {named: 'from scripts.process import run_command\n\nrun_command("docker", ["ps"])\n'}, lambda _repository: [])
+    found, _, problems = guard(repository)
+    (repository.folder / ".git").rename(repository.folder / "git_away")
+    code, stdout, stderr = guard(repository)
+    return {
+        "the start in the file is found": found == 1 and f"{named}:3: a call starts the docker program" in problems,
+        "no list is no pass": code == 1 and "no Docker call" not in stdout and "ls-files" in stderr,
+    }
+
+
+def groups_lines(text: str) -> list[int]:
+    """The lines of the reviewed starts in run_ci_groups_e2e: the bash run, the deadline run and the two runs through env."""
+    lines = text.splitlines()
+    deadline_run = next(line for line in lines_of(text, DEADLINE_RUN) if lines[line + 1].strip() == DEADLINE_ARGUMENT)
+    env_runs = [number for number, line in enumerate(lines, 1) if line.strip().startswith(ENV_RUN)]
+    return [lines_of(text, RECORDED)[0], deadline_run, *env_runs]
+
+
 def groups_entries(repository: Repository) -> list[dict[str, object]]:
-    text = repository.text(GROUPS)
-    deadline_runs = [line for line in lines_of(text, DEADLINE_RUN) if text.splitlines()[line + 1].strip() == DEADLINE_ARGUMENT]
-    return [entry(repository, GROUPS, lines_of(text, RECORDED)[0], 1, GROUPS_DEPENDENCIES), entry(repository, GROUPS, deadline_runs[0], 1, GROUPS_DEPENDENCIES)]
+    return [entry(repository, GROUPS, line, 1, GROUPS_DEPENDENCIES) for line in groups_lines(repository.text(GROUPS))]
 
 
 def ci_groups_pointers(workspace: Path) -> dict[str, bool]:
-    """The two run_ci_groups_e2e pointers that drifted: the bash run line and the second of two identical run_command( lines."""
+    """The run_ci_groups_e2e pointers after a shift, the bash run line and the second of two identical run_command( lines among them."""
     files = {name: (ROOT / name).read_text() for name in (GROUPS, *GROUPS_DEPENDENCIES)}
     repository = build(workspace, "ci_groups_pointers", files, groups_entries)
     old = repository.text(GROUPS)
     runs = lines_of(old, DEADLINE_RUN)
-    checks = {"the deadline run is not the first identical line": len(runs) > 1 and repository.sites()[1]["line"] != runs[0]}
+    settled = guard(repository, "rebind")[0] == 0  # the entries hold plain file hashes, and these modules import one another
+    repository.entries = repository.sites()
+    checks = {
+        "the reviewed modules are bound": settled,
+        "the deadline run is not the first identical line": len(runs) > 1 and repository.sites()[1]["line"] != runs[0],
+    }
     checks["guard passes on the fixture"] = guard(repository, GROUPS)[0] == 0
     lines = old.splitlines(keepends=True)
     lines.insert(runs[0], "# shifts the later run_command( lines\n")
     lines.insert(0, "# shifts every line\n")
     repository.write(GROUPS, "".join(lines))
-    new = repository.text(GROUPS)
-    expected = [lines_of(new, RECORDED)[0], next(line for line in lines_of(new, DEADLINE_RUN) if new.splitlines()[line + 1].strip() == DEADLINE_ARGUMENT)]
-    checks = rebound(repository, expected, (), checks, ("dependency ",))
+    checks = rebound(repository, groups_lines(repository.text(GROUPS)), (), checks, ("dependency ",))
     checks["dependencies kept"] = [item["dependencies"] for item in repository.sites()] == [item["dependencies"] for item in repository.entries]
     return checks
 
@@ -360,7 +452,11 @@ CASES: dict[str, Callable[[Path], dict[str, bool]]] = {
     "latin1_moved_line": functools.partial(latin1_module, edited=False),
     "latin1_edited_byte": functools.partial(latin1_module, edited=True),
     "dependency_change": dependency_change,
+    **{f"indirect_dependency_{form}": functools.partial(indirect_dependency, form=form) for form in INDIRECT_FORMS},
+    "package_dependency": package_dependency,
+    "division_entry": division_entry,
     "noop_rerun": noop_rerun,
+    "file_list": file_list,
     "ci_groups_pointers": ci_groups_pointers,
     "committed_line_numbers": committed_line_numbers,
 }

@@ -597,22 +597,32 @@ def install_through_loopback(
 def install_retries_through_the_production_call_site(tools: ModuleType, policy: Any) -> dict[str, Any]:
     """install() itself retries a 504, rejects wrong bytes and a 404 after one request, and still refuses a non-GitHub URL."""
     settings = tools.DownloadSettings(scheme="http", host="127.0.0.1", policy=policy, install_seconds=30.0)
-    run = install_through_loopback(tools, {"gitleaks": [("status", 504), ("status", 504), ("archive", None)]}, ["gitleaks"], settings)
-    check(run.error is None and run.requests["gitleaks"] == 3, f"install() did not retry through archive_bytes: {run.error!r}, {run.requests}")
-    check(run.installed == {"gitleaks": run.executables["gitleaks"]}, "install() did not publish the verified executable")
-    run = install_through_loopback(tools, {"gitleaks": [("wrong_archive", None), ("archive", None)]}, ["gitleaks"], settings)
-    check(isinstance(run.error, ValueError) and "mismatch" in str(run.error) and run.requests["gitleaks"] == 1, "install() retried or accepted a wrong hash")
-    check(run.installed == {}, "install() published bytes after a hash mismatch")
-    run = install_through_loopback(tools, {"gitleaks": [("status", 404)]}, ["gitleaks"], settings)
-    check(isinstance(run.error, urllib.error.HTTPError) and run.error.code == 404 and run.requests["gitleaks"] == 1, "install() retried a 404")
-    check(tools.failure_text(run.error) == "error_type=HTTPError status=404", "the failure line of a permanent answer does not name its status")
+    loopback_run = install_through_loopback(tools, {"gitleaks": [("status", 504), ("status", 504), ("archive", None)]}, ["gitleaks"], settings)
+    check(
+        loopback_run.error is None and loopback_run.requests["gitleaks"] == 3,
+        f"install() did not retry through archive_bytes: {loopback_run.error!r}, {loopback_run.requests}",
+    )
+    check(loopback_run.installed == {"gitleaks": loopback_run.executables["gitleaks"]}, "install() did not publish the verified executable")
+    loopback_run = install_through_loopback(tools, {"gitleaks": [("wrong_archive", None), ("archive", None)]}, ["gitleaks"], settings)
+    check(
+        isinstance(loopback_run.error, ValueError) and "mismatch" in str(loopback_run.error) and loopback_run.requests["gitleaks"] == 1,
+        "install() retried or accepted a wrong hash",
+    )
+    check(loopback_run.installed == {}, "install() published bytes after a hash mismatch")
+    loopback_run = install_through_loopback(tools, {"gitleaks": [("status", 404)]}, ["gitleaks"], settings)
+    check(
+        isinstance(loopback_run.error, urllib.error.HTTPError) and loopback_run.error.code == 404 and loopback_run.requests["gitleaks"] == 1,
+        "install() retried a 404",
+    )
+    check(tools.failure_text(loopback_run.error) == "error_type=HTTPError status=404", "the failure line of a permanent answer does not name its status")
     for scheme in ("http", "https"):
-        run = install_through_loopback(tools, {"gitleaks": [("archive", None)]}, ["gitleaks"], tools.DOWNLOADS, scheme)
+        loopback_run = install_through_loopback(tools, {"gitleaks": [("archive", None)]}, ["gitleaks"], tools.DOWNLOADS, scheme)
         check(
-            isinstance(run.error, ValueError) and "release URL" in str(run.error), f"The production URL check accepted a {scheme} loopback URL: {run.error!r}"
+            isinstance(loopback_run.error, ValueError) and "release URL" in str(loopback_run.error),
+            f"The production URL check accepted a {scheme} loopback URL: {loopback_run.error!r}",
         )
-        check(sum(run.requests.values()) == 0, f"The production URL check let a {scheme} loopback URL reach the server")
-    return {"requests": run.requests}
+        check(sum(loopback_run.requests.values()) == 0, f"The production URL check let a {scheme} loopback URL reach the server")
+    return {"requests": loopback_run.requests}
 
 
 def install_budget_is_shared_by_every_archive(tools: ModuleType, policy: Any) -> dict[str, Any]:
@@ -620,13 +630,15 @@ def install_budget_is_shared_by_every_archive(tools: ModuleType, policy: Any) ->
     tolerance = 0.4
     fast = tools.RetryPolicy(attempts=1000, deadline=30.0, base_delay=0.2, max_delay=0.2, attempt_timeout=5.0)
     settings = tools.DownloadSettings(scheme="http", host="127.0.0.1", policy=fast, install_seconds=1.0)
-    run = install_through_loopback(tools, {"gitleaks": [("status", 504)]}, list(LOOPBACK_TOOLS), settings)
+    loopback_run = install_through_loopback(tools, {"gitleaks": [("status", 504)]}, list(LOOPBACK_TOOLS), settings)
     check(
-        isinstance(run.error, tools.DownloadFailed) and "reason=install_deadline" in str(run.error) and "tool=gitleaks" in str(run.error),
-        f"The install budget did not end a failing archive: {run.error!r}",
+        isinstance(loopback_run.error, tools.DownloadFailed)
+        and "reason=install_deadline" in str(loopback_run.error)
+        and "tool=gitleaks" in str(loopback_run.error),
+        f"The install budget did not end a failing archive: {loopback_run.error!r}",
     )
-    check(run.seconds < 1.0 + tolerance, f"An install budget of 1.0 s took {run.seconds:.2f} s")
-    check(run.requests["tflint"] == 0 and run.requests["trivy"] == 0, "Archives after the failure were still requested")
+    check(loopback_run.seconds < 1.0 + tolerance, f"An install budget of 1.0 s took {loopback_run.seconds:.2f} s")
+    check(loopback_run.requests["tflint"] == 0 and loopback_run.requests["trivy"] == 0, "Archives after the failure were still requested")
     paced = tools.RetryPolicy(attempts=1000, deadline=30.0, base_delay=0.25, max_delay=0.25, attempt_timeout=5.0)
     settings = tools.DownloadSettings(scheme="http", host="127.0.0.1", policy=paced, install_seconds=2.0)
     steps: dict[str, list[tuple[str, Any]]] = {

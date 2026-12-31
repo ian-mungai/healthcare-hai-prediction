@@ -33,6 +33,7 @@ import stat
 import sys
 import tarfile
 import tempfile
+import textwrap
 import threading
 import time
 import traceback
@@ -8276,6 +8277,1028 @@ def queued_cutoff_timeout(env: Env) -> dict[str, bool]:
     }
 
 
+# The forms ``docker_calls_check`` plants: modules whose last line, or the line that ends in ``# named``, is the start or the use the
+# check must name, each with a part of the finding for that line.
+UNPROVED = "whose program the check cannot prove"
+STARTS_DOCKER = "a call starts the docker program"
+AS_VALUE = "is used as a value"
+RUNS_CODE = "it runs code the check cannot follow"
+PLANTED_FORMS = {
+    # Code run through the builtins module, and a builtin that another scope's definition of the same name does not replace.
+    "builtins_attribute.py": ("import builtins\nbuiltins.exec(input())\n", RUNS_CODE),
+    "builtins_alias.py": ("import builtins as b\nb.compile(input(), 'x', 'exec')\n", RUNS_CODE),
+    "builtins_import.py": ("from builtins import eval as action\n", RUNS_CODE),
+    "builtins_getattr.py": ("import builtins\ngetattr(builtins, 'exec')(input())\n", RUNS_CODE),
+    "builtins_computed_getattr.py": ("import builtins\ngetattr(builtins, input())('x')\n", "by a computed name"),
+    "builtins_module_name.py": ("__builtins__.eval(input())\n", RUNS_CODE),
+    "exec_beside_nested_definition.py": ("def outer():\n    def exec(code):\n        return code\n\n    return exec\n\n\nexec(input())\n", RUNS_CODE),
+    "eval_beside_method.py": ("class Client:\n    def eval(self, script):\n        return script\n\n\neval(input())\n", RUNS_CODE),
+    "exec_before_definition.py": ("exec(input())  # named\n\n\ndef exec(code):\n    return code\n", RUNS_CODE),
+    "exec_before_method.py": ("class Client:\n    exec(input())  # named\n\n    def exec(self):\n        return self\n", RUNS_CODE),
+    "exec_global.py": ("def change():\n    global exec\n    exec = print\n\n\nexec(input())\n", RUNS_CODE),
+    "exec_default.py": ("def go(exec=exec): return exec\n", RUNS_CODE),
+    # A module imported at run time by a literal name.
+    "import_ctypes_builtin.py": ('__import__("ctypes").CDLL(None)\n', "ctypes is imported"),
+    "import_ctypes_importlib.py": ('import importlib\nlibrary = importlib.import_module("ctypes.util")\n', "ctypes is imported"),
+    "import_ctypes_renamed.py": ('from importlib import import_module as load\nlibrary = load("ctypes")\n', "ctypes is imported"),
+    "import_ctypes_builtins_module.py": ('import builtins\nlibrary = builtins.__import__("ctypes")\n', "ctypes is imported"),
+    "import_process_attribute.py": (
+        'import importlib\nfrom types import SimpleNamespace\nholder = SimpleNamespace()\nholder.module = importlib.import_module("subprocess")\n',
+        AS_VALUE,
+    ),
+    "import_process_argument.py": ('import importlib\nprint(importlib.import_module("subprocess"))\n', AS_VALUE),
+    "import_process_returned.py": ('def module(): return __import__("pty")\n', AS_VALUE),
+    "import_top_package.py": ('__import__("os.path").system("docker ps")\n', STARTS_DOCKER),
+    "import_by_level.py": ('__import__("process", globals(), None, ["start"], 1)\n', "imported by a computed name"),
+    "import_importer_getattr.py": ('import importlib\ngetattr(importlib, "import_module")("ctypes")\n', "ctypes is imported"),
+    "import_from_list.py": ('__import__("scripts.process", fromlist=["start"]).start(input())\n', UNPROVED),
+    "import_relative_literal.py": ('import importlib\nimportlib.import_module(".process", "scripts").run_command(input())\n', UNPROVED),
+    "import_relative_computed.py": ('import importlib\nimportlib.import_module(".process", input()).run_command("git")\n', "imported by a computed name"),
+    "getattr_as_value.py": ("import subprocess\nprint(getattr(subprocess, 'run'))\n", AS_VALUE),
+    # A process start given to another process: the reference itself is named.
+    "process_target_start.py": ("import subprocess\nfrom multiprocessing import Process\nProcess(target=subprocess.run, args=(['git'],)).start()\n", AS_VALUE),
+    "pool_initializer_start.py": ("import multiprocessing\nimport os\nmultiprocessing.Pool(1, initializer=os.system, initargs=('git',))\n", AS_VALUE),
+    "executor_submit_start.py": (
+        "from concurrent.futures import ProcessPoolExecutor\nfrom scripts.process import run_command\nProcessPoolExecutor(1).submit(run_command, 'git', [])\n",
+        AS_VALUE,
+    ),
+    # A trusted definition that another binding of its name replaces where it is read.
+    "resolver_parameter.py": ("import subprocess\nfrom shutil import which\n\n\ndef go(which):\n    subprocess.run([which('git')])\n", UNPROVED),
+    "resolver_nested_definition.py": (
+        "import subprocess\nfrom shutil import which\n\n\ndef go():\n    def which(name):\n        return input()\n\n    subprocess.run([which('git')])\n",
+        UNPROVED,
+    ),
+    "resolver_reassigned.py": ("import subprocess\nfrom shutil import which\nwhich = {}.get\nsubprocess.run([which('git')])\n", UNPROVED),
+    "resolver_two_imports.py": ("import subprocess\nfrom json import loads as which\nfrom shutil import which\nsubprocess.run([which('git')])\n", UNPROVED),
+    "resolver_module_parameter.py": ("import shutil\nimport subprocess\n\n\ndef go(shutil):\n    subprocess.run([shutil.which('git')])\n", UNPROVED),
+    "resolver_alias_of_parameter.py": (
+        "import shutil\nimport subprocess\n\n\ndef go(shutil):\n    find = shutil.which\n    subprocess.run([find('git')])\n",
+        UNPROVED,
+    ),
+    "resolver_builtin_parameter.py": ("import subprocess\n\n\ndef go(str):\n    subprocess.run([str('git')])\n", UNPROVED),
+    "resolver_own_parameter.py": (
+        "import subprocess\n\n\ndef tool(name):\n    return name\n\n\ndef go(tool):\n    subprocess.run([tool('git')])\n",
+        UNPROVED,
+    ),
+    "resolver_own_replaced.py": (
+        "import subprocess\nfrom json import loads\n\n\ndef tool(name):\n    return name\n\n\nif input():\n    tool = loads\nsubprocess.run([tool('git')])\n",
+        UNPROVED,
+    ),
+    "interpreter_parameter.py": ("import subprocess\nimport sys\n\n\ndef go(sys):\n    subprocess.run([sys.executable, '-m', 'json'])\n", UNPROVED),
+    "program_imported_or_set.py": (
+        "import subprocess\ntry:\n    from settings import program\nexcept ImportError:\n    program = 'git'\nsubprocess.run([program])\n",
+        UNPROVED,
+    ),
+    "outer_parameter_reassigned.py": (
+        "from scripts.process import run_command\n\n\ndef go(name):\n    if not name:\n        name = 'git'\n\n"
+        "    def inner():\n        run_command(name, [])\n",
+        UNPROVED,
+    ),
+    "script_parameter.py": ("import subprocess\n\n\ndef go(path):\n    subprocess.run(['python', path])\n", UNPROVED),
+    "parameter_reassigned.py": (
+        "from scripts.process import run_command\n\n\ndef go(name):\n    if input():\n        name = input()\n    run_command(name, [])\n",
+        UNPROVED,
+    ),
+    "vector_reassigned.py": (
+        "import subprocess\n\n\ndef go(argv):\n    argv = ['docker', *argv]\n    subprocess.run(argv)\n",
+        UNPROVED,
+    ),
+    "own_file_parameter.py": ("import json\nimport subprocess\n\n\ndef go(json):\n    subprocess.run(['python', json.__file__])\n", UNPROVED),
+    "program_beside_inner_definition.py": (
+        "import subprocess\nprogram = 'git'\n\n\ndef go():\n    def program():\n        return 1\n\n    subprocess.run([program])\n",
+        UNPROVED,
+    ),
+    "import_same_name.py": (
+        "def other():\n    if input():\n        from json import loads as run\n\n        run('1')\n\n\n"
+        "def go():\n    from subprocess import run\n\n    run(input())\n",
+        UNPROVED,
+    ),
+    # A class body reads the module's value until its own binding.
+    "class_body_before_binding.py": (
+        "from scripts.process import run_command\nprogram = 'docker'\n\n\nclass Tool:\n    run_command(program, []); program = 'git'\n",
+        STARTS_DOCKER,
+    ),
+    "class_body_own_binding.py": (
+        "from scripts.process import run_command\nprogram = 'git'\n\n\nclass Tool:\n    program = 'docker'\n    run_command(program, [])\n",
+        STARTS_DOCKER,
+    ),
+    # A trusted definition that only one branch gives.
+    "resolver_chosen.py": ("import shutil\nimport subprocess\nfind = shutil.which if input() else {}.get\nsubprocess.run([find('git')])\n", UNPROVED),
+    "resolver_chosen_in_place.py": ("import shutil\nimport subprocess\nsubprocess.run([(shutil.which if input() else {}.get)('git')])\n", UNPROVED),
+    # Interpreter code in an attached or clustered option, and options whose value is not the script.
+    "code_attached.py": ("import subprocess\nsubprocess.run(['python', '-cimport os; os.system(input())'])\n", UNPROVED),
+    "code_attached_lines.py": ("import subprocess\nsubprocess.run(['python', '-cx = 1\\nimport subprocess'])\n", UNPROVED),
+    "code_attached_docker.py": ("import subprocess\nsubprocess.run(['python', '-c' + 'print(\"docker ps\")'])\n", STARTS_DOCKER),
+    "code_attached_name.py": ("import subprocess\ncode = input()\nsubprocess.run(['python', '-c' + code])\n", UNPROVED),
+    "code_clustered.py": ("import subprocess\nsubprocess.run(['python', '-Sc', 'import subprocess'])\n", UNPROVED),
+    "code_clustered_two.py": ("import subprocess\nsubprocess.run(['python', '-uSc', 'import subprocess'])\n", UNPROVED),
+    "code_clustered_attached.py": ("import subprocess\nsubprocess.run(['python', '-Scimport subprocess'])\n", UNPROVED),
+    "code_after_option_value.py": ("import subprocess\nsubprocess.run(['python', '-X', 'utf8', '-c', input()])\n", UNPROVED),
+    "code_after_clustered_value.py": ("import subprocess\nsubprocess.run(['python', '-uW', 'error', '-c', input()])\n", UNPROVED),
+    "code_after_long_option.py": ("import subprocess\nsubprocess.run(['python', '--check-hash-based-pycs', 'always', '-c', input()])\n", UNPROVED),
+    "code_after_isolation.py": ("import subprocess\nsubprocess.run(['python', '-E', '-c', input()])\n", UNPROVED),
+    "code_flag_in_name.py": ("import subprocess\nflag = '-c'\nsubprocess.run(['python', flag, input()])\n", UNPROVED),
+    "module_clustered.py": ("import subprocess\nsubprocess.run(['python', '-um', input(), 'tool.py'])\n", UNPROVED),
+    "node_code_clustered.py": ("import subprocess\ncode = 'eval(x)'\nsubprocess.run(['node', '-pe', code])\n", UNPROVED),
+    "node_code_long.py": ("import subprocess\ncode = 'eval(x)'\nsubprocess.run(['node', '--eval', code])\n", UNPROVED),
+    "perl_code_after_value.py": ("import subprocess\nsubprocess.run(['perl', '-I', 'lib', '-e', input()])\n", UNPROVED),
+    "perl_code_attached.py": ("import subprocess\nsubprocess.run(['perl', '-esystem(\"x\")'])\n", UNPROVED),
+    "awk_program.py": ("import subprocess\nsubprocess.run(['awk', 'BEGIN { system(\"x\") }'])\n", UNPROVED),
+    "trampoline_option_value.py": ("import subprocess\nsubprocess.run(['sudo', '-u', 'root', 'docker', 'ps'])\n", STARTS_DOCKER),
+    # An argument list that a later statement changes.
+    **{
+        f"list_{method}.py": (f"import subprocess\ncommand = ['git', 'x']\ncommand.{method}(*input())\nsubprocess.run(command)\n", UNPROVED)
+        for method in ("insert", "pop", "remove", "clear", "reverse", "sort")
+    },
+    **{
+        f"table_{method}.py": (
+            f"import subprocess\ntools = {{'a': 'git'}}\ntools.{method}(*input())\nfor program in tools.values():\n    subprocess.run([program])\n",
+            UNPROVED,
+        )
+        for method in ("pop", "popitem", "setdefault", "update", "clear")
+    },
+    "element_appended.py": (
+        "import subprocess\ncommands = [['sh', '-c']]\ncommands[0].append('true; docker ps')\nfor command in commands:\n    subprocess.run(command)\n",
+        UNPROVED,
+    ),
+    "list_insert_other_function.py": (
+        "import subprocess\nCOMMAND = ['git']\n\n\ndef change():\n    COMMAND.insert(0, input())\n\n\nsubprocess.run(COMMAND)\n",
+        UNPROVED,
+    ),
+    "list_reverse_alias.py": ("import subprocess\ncommand = ['git', 'docker']\nother = command\nother.reverse()\nsubprocess.run(command)\n", UNPROVED),
+    "list_pop_saved.py": ("import subprocess\ncommand = ['git', 'docker']\nchange = command.pop\nchange(0)\nsubprocess.run(command)\n", UNPROVED),
+    "list_deleted_item.py": ("import subprocess\ncommand = ['git', 'docker']\ndel command[0]\nsubprocess.run(command)\n", UNPROVED),
+    "list_appended_code.py": ("import subprocess\ncommand = ['python']\ncommand.append('-c')\ncommand.append(input())\nsubprocess.run(command)\n", UNPROVED),
+    # A command list held by another container that is changed or that leaves the function.
+    **{
+        f"stored_{name}.py": (f"import subprocess\ncommand = ['git', 'docker']\n{change}\nsubprocess.run(command)\n", UNPROVED)
+        for name, change in {
+            "list": "batch = [command]\nbatch[0].pop(0)",
+            "tuple": "batch = (command, 1)\nbatch[0].pop(0)",
+            "dict": "batch = {'a': command}\nbatch['a'].pop(0)",
+            "item_set": "batch = [command]\nbatch[0][0] = input()",
+            "item_deleted": "batch = [command]\ndel batch[0][0]",
+            "nested": "batch = {'a': [command]}\nbatch['a'][0].pop(0)",
+            "alias": "batch = [command]\nother = batch\nother[0].pop(0)",
+            "alias_chosen": "batch = [command]\nother = batch if input() else []\nother[0].pop(0)",
+            "outer_twice": "batch = [command]\ngroups = [batch]\ngroups[0][0].pop(0)",
+            "element": "batch = [command]\nfirst = batch[0]\nfirst.pop(0)",
+            "unpacked": "batch = [command]\nfirst, = batch\nfirst.pop(0)",
+            "loop": "for each in [command]:\n    each.pop(0)",
+            "loop_name": "batch = [command]\nfor each in batch:\n    each.pop(0)",
+            "loop_items": "batch = {'a': command}\nfor name, each in batch.items():\n    each.pop(0)",
+            "comprehension": "batch = [command]\n[each.pop(0) for each in batch]",
+            "looked_up": "batch = {'a': command}\nbatch.get('a').pop(0)",
+            "taken_out": "batch = [command]\nbatch.pop().pop(0)",
+            "appended": "batch = []\nbatch.append(command)\nbatch[0].pop(0)",
+            "extended": "batch = []\nbatch.extend([command])\nbatch[0].pop(0)",
+            "continued": "batch = []\nbatch += [command]\nbatch[0].pop(0)",
+            "item_assigned": "batch = {}\nbatch['a'] = command\nbatch['a'].pop(0)",
+            "copied": "batch = [command]\nother = [*batch]\nother[0].pop(0)",
+            "copied_dict": "batch = {'a': command}\nother = {**batch}\nother['a'].pop(0)",
+            "copied_method": "batch = [command]\nother = batch.copy()\nother[0].pop(0)",
+            "passed": "from helper import change\nbatch = [command]\nchange(batch)",
+            "passed_directly": "from helper import change\nchange([command])",
+            "passed_keyword": "from helper import change\nchange(end={'a': command})",
+            "passed_alias": "from helper import change\nbatch = [command]\nother = batch\nchange(list(other))",
+            "passed_own_len": "def len(batch):\n    batch[0].pop(0)\n\n\nlen([command])",
+            "alias_other_branch": "batch = [command]\nother = [] if input() else batch\nother[0].pop(0)",
+            "alias_or": "batch = [command]\nother = None or batch\nother[0].pop(0)",
+            "named_in_place": "(batch := [command])[0].pop(0)",
+            "loop_numbered": "batch = [command]\nfor number, each in enumerate(batch):\n    each.pop(0)",
+            "loop_items_numbered": "batch = {'a': command}\nfor number, (name, each) in enumerate(batch.items()):\n    each.pop(0)",
+            "loop_values_numbered": "batch = {'a': command}\nfor number, each in enumerate(batch.values()):\n    each.pop(0)",
+            "copied_comprehension": "batch = [command]\nother = [each for each in batch]\nother[0].pop(0)",
+            "copied_sum": "batch = [command]\nother = batch + []\nother[0].pop(0)",
+            "copied_slice": "batch = [command]\nother = batch[:]\nother[0].pop(0)",
+            "copied_by_keyword": "batch = dict(a=command)\nbatch['a'].pop(0)",
+            "copied_dict_comprehension": "batch = {'a': command}\nother = {name: each for name, each in batch.items()}\nother['a'].pop(0)",
+            "copied_by_stars": "batch = {'a': command}\nother = dict(**batch)\nother['a'].pop(0)",
+            "copied_changed_twice": "batch = [command]\nother = [*batch]\nother.reverse()\nother[0].pop(0)",
+            "inserted": "batch = []\nbatch.insert(0, command)\nbatch[0].pop(0)",
+            "appended_taken_out": "batch = []\nbatch.append(command)\nbatch.pop().pop(0)",
+            "appended_after_change": "batch = [['x']]\nwhile input():\n    batch[0].pop(0)\n    batch.append(command)",
+            "appended_passed": "from helper import change\nbatch = []\nbatch.append(command)\nchange(batch)",
+            "passed_chosen": "from helper import change\nbatch = [command]\nchange(batch if input() else [])",
+            "passed_element": "from helper import change\nbatch = [command]\nchange([batch[0]])",
+            "passed_tuple": "from helper import change\nchange([(command, 1)])",
+            "passed_copy": "from helper import change\nbatch = [command]\nchange([batch[:]])",
+            "passed_chosen_element": "from helper import change\nchange([command if input() else 1])",
+            "passed_in_loop": "from helper import change\nfor each in [command]:\n    change([each])",
+            "annotated_attribute": "import types\nholder = types.SimpleNamespace()\nbatch = [command]\nholder.batch: list = batch",
+            "attribute_appended": "import types\nholder = types.SimpleNamespace(batch=[])\nholder.batch.append(command)",
+            "attribute": "import types\nholder = types.SimpleNamespace()\nbatch = [command]\nholder.batch = batch",
+            "own_attribute": "import types\nholder = types.SimpleNamespace()\nholder.command = command\nholder.command.pop(0)",
+            "outer_element_passed": "from helper import change\nbatch = [command]\nouter = [batch]\nchange(outer[0])",
+            "outer_looked_up": "from helper import change\nbatch = [command]\nouter = {'jobs': batch}\nchange(outer.get('jobs'))",
+            "outer_taken_out": "from helper import change\nouter = {'jobs': [command]}\nchange(outer.pop('jobs'))",
+            "outer_three_levels": "from helper import change\nouter = [[command]]\ndeep = {'a': outer}\nchange(deep['a'][0])",
+            "outer_loop": "from helper import change\nouter = [[command]]\nfor batch in outer:\n    change(batch)",
+            "outer_item_alias": "from helper import change\nouter = [[command]]\nbatch = outer[0]\nother = batch\nchange(other)",
+            "outer_holds_itself": "from helper import change\nbatch = [command]\nbatch.append(batch)\nchange(batch[1])",
+            "outer_changed_by_itself": "batch = [command]\nbatch.append(batch)\nbatch[1][1][0].pop(0)",
+            "outer_loop_starred": "outer = [[command]]\nfor first, *rest in outer:\n    first.pop(0)",
+            "outer_row_starred": "batch = [1, command]\nfirst, *rest = batch\nrest[0].pop(0)",
+            "outer_zipped": "batch = [command]\nfor number, each in zip([1], batch):\n    each.pop(0)",
+            "outer_first": "batch = [command]\nnext(iter(batch)).pop(0)",
+            "outer_least": "batch = [command]\nmin(batch).pop(0)",
+            "outer_greatest_argument": "max(command, []).pop(0)",
+            "outer_default": "batch = [command]\n\n\ndef change(rows=batch):\n    rows[0].pop(0)\n\n\nchange()",
+            "outer_lambda": "batch = [command]\n(lambda: batch)()[0].pop(0)",
+            "outer_method_saved": "batch = [command]\nchange = batch[0].pop\nchange(0)",
+            "outer_starred_argument": "from helper import change\nbatch = [command]\nchange(*batch)",
+            "outer_start_of_sum": "sum([], command).pop(0)",
+            "given_function": "def change(rows):\n    rows.pop(0)\n\n\nchange(command)",
+            "given_function_keyword": "def change(*, rows):\n    rows.pop(0)\n\n\nchange(rows=command)",
+            "given_function_in_container": "def change(rows):\n    held = {'a': rows}\n    held['a'].pop(0)\n\n\nchange(command)",
+            "given_method": "class Tool:\n    def change(self, rows):\n        rows.pop(0)\n\n\nTool().change(command)",
+            "given_library": "import random\nrandom.shuffle(command)",
+            "given_attribute_name": "import types\nsetattr(types, 'command', command)",
+            "changed_by_special_method": "command.__delitem__(0)",
+            "outer_too_deep": "deep = [[[[[[[[[command]]]]]]]]]\nprint(deep)",
+            "outer_row_after_star": "row = (*command, command)\nrow[2].pop(0)",
+            "outer_row_star_first": "*names, each = ('x', 'y', command)\neach.pop(0)",
+            "named_in_place_and_used": "print(batch := [command])\nbatch[0].pop(0)",
+            "given_function_any_number": "def change(*rows):\n    rows[0].pop(0)\n\n\nchange(command)",
+            "outer_matched": "batch = [command]\nmatch batch:\n    case [first]:\n        first.pop(0)",
+            "outer_method_called": "batch = [command]\nbatch.__getitem__(0).pop(0)",
+            "sorted_key": "batch = [command]\nsorted(batch, key=lambda row: row.pop(0))",
+            "sorted_key_named": "from helper import change\nsorted([command], key=change)",
+            "sorted_options": "from helper import options\nsorted([command], **options)",
+            "sorted_in_place_key": "batch = [command]\nbatch.sort(key=lambda row: row.pop(0))",
+            "least_key": "batch = [command]\nmin(batch, key=lambda row: row.pop(0))",
+            "greatest_key_arguments": "max(command, ['x', 'y'], key=lambda row: row.pop(0))",
+            "mapped": "batch = [command]\nlist(map(lambda row: row.pop(0), batch))",
+            "mapped_inside_reader": "any(map(lambda row: row.pop(0), [command]))",
+            "filtered": "batch = [command]\nlist(filter(lambda row: row.pop(0), batch))",
+        }.items()
+    },
+    **{
+        f"stored_{name}.py": (
+            f"import subprocess\n\n\ndef go():\n    command = ['git', 'docker']\n    batch = {{'a': command}}\n"
+            f"    subprocess.run(command)  # named\n    {leaves}\n",
+            UNPROVED,
+        )
+        for name, leaves in {
+            "returned": "return batch",
+            "returned_directly": "return [command]",
+            "yielded": "yield batch",
+            "yielded_from": "yield from [command]",
+        }.items()
+    },
+    "parameter_changed.py": (
+        "import subprocess\n\n\ndef go(command):\n    command.pop(0)\n    subprocess.run(command)  # named\n\n\ngo(['git', 'x'])\n",
+        UNPROVED,
+    ),
+    "parameter_appended.py": (
+        "import subprocess\n\n\ndef go(command):\n    command.append(input())\n    subprocess.run(command)  # named\n\n\ngo(['sh', '-c'])\n",
+        UNPROVED,
+    ),
+    # A name that takes its value from another position than the first.
+    "unpacked_program.py": ("import subprocess\nfirst, second = 'git', 'docker'\nsubprocess.run([second])\n", UNPROVED),
+    "unpacked_text.py": ("import subprocess\nfirst, second = 'git', 'docker'\nsubprocess.run(second)\n", UNPROVED),
+    "unpacked_inner.py": ("import subprocess\nfirst, (_, second) = 'git', ('ls', input())\nsubprocess.run(second)\n", UNPROVED),
+    "unpacked_shifted.py": ("import subprocess\nrest = ['docker', 'x']\nfirst, second = *rest[:1], 'git'\nsubprocess.run(first)\n", UNPROVED),
+    "unpacked_starred.py": ("import subprocess\n*first, second = 'docker', 'git'\nsubprocess.run(first)\n", UNPROVED),
+    "unpacked_starred_again.py": ("import subprocess\nfirst = 'git'\n*first, second = 'docker', 'git'\nsubprocess.run(first)\n", UNPROVED),
+    "unpacked_loop_shifted.py": (
+        "import subprocess\nrest = ['docker', 'x', 'y']\nfor first, second in [(*rest[:2], 'git')]:\n    subprocess.run([second])\n",
+        UNPROVED,
+    ),
+    # A list parameter that is changed and then read by its elements, by a slice or as a shell's arguments.
+    **{
+        f"parameter_changed_{name}.py": (
+            f"from scripts.process import run_command\n\n\ndef go(command):\n    {change}\n    {start}  # named\n\n\ngo(['git', 'docker'])\n",
+            UNPROVED,
+        )
+        for name, (change, start) in {
+            "by_element": ("command.pop(0)", "run_command(command[0], command[1:])"),
+            "in_container": ("[command][0].pop(0)", "run_command(command[0], command[1:])"),
+            "shell_arguments": ("command.insert(0, input())", "run_command('sh', command)"),
+        }.items()
+    },
+    "parameter_changed_shell_text.py": (
+        "import subprocess\n\n\ndef go(command):\n    command.insert(0, input())\n    subprocess.run(command, shell=True)\n\n\ngo(['git', 'docker'])\n",
+        UNPROVED,
+    ),
+    "list_extended_code.py": ("import subprocess\ncommand = ['sh']\ncommand.extend(['-c', 'docker ps'])\nsubprocess.run(command)\n", UNPROVED),
+    # A list continued or changed under another name.
+    **{
+        f"continued_{name}.py": (f"import subprocess\ncommand = ['sh', '-c']\n{change}\nsubprocess.run(command)\n", UNPROVED)
+        for name, change in {
+            "alias": "other = command\nother += [input()]",
+            "alias_appended": "other = command\nother.append(input())",
+            "item": "batch = [command]\nbatch[0] += [input()]",
+        }.items()
+    },
+    "sum_changed.py": ("import subprocess\nbase = ['git']\ncommand = base + ['docker']\ncommand.pop(0)\nsubprocess.run(command)\n", UNPROVED),
+    "programs_alias_changed.py": (
+        "import subprocess\nprograms = ['git']\nother = programs\nother.append(input())\nfor program in programs:\n    subprocess.run([program])\n",
+        UNPROVED,
+    ),
+    "list_of_programs_changed.py": (
+        "import subprocess\nprograms = ['git']\nprograms.append(input())\nfor program in programs:\n    subprocess.run([program])\n",
+        UNPROVED,
+    ),
+    "element_unpacked_appended.py": (
+        "import subprocess\ncommand = ['sh', '-c']\nbatch = [command]\nfirst, = batch\nfirst.append(input())\nsubprocess.run(command)\n",
+        UNPROVED,
+    ),
+    "text_continued.py": ("import os\ncommand = 'echo'\ncommand += input()\nos.system(command)\n", UNPROVED),
+    # A class that gives ``/`` another meaning than a path join.
+    "division_definition.py": ("class Join:\n    def __truediv__(self, other): return input()\n", "defines division"),
+    "division_assignment.py": ("class Join:\n    __rtruediv__ = input\n", "defines division"),
+    # A list that is stored, unpacked or read back, and then changed through its other reference.
+    **{
+        f"second_reference_{name}.py": (f"import subprocess\ncommand = ['git', 'docker']\n{change}\nsubprocess.run(command)\n", UNPROVED)
+        for name, change in {
+            "class_attribute": "class Config:\n    jobs = [command]\nConfig.jobs[0].pop(0)",
+            "finished_start": "completed = subprocess.run(command)\ncompleted.args.pop(0)",
+            "loop_row_multiplied": "batch = [command]\nfor row in batch:\n    row *= 0\n    row.append(input())",
+        }.items()
+    },
+    **{
+        f"row_unpacked_{name}.py": (
+            f"import subprocess\nrows = [['git', 'docker']]\n{change}\nfor program, argument in rows:\n    subprocess.run([program, argument])\n",
+            UNPROVED,
+        )
+        for name, change in {
+            "after_reverse": "rows[0].reverse()",
+            "after_item_set": "rows[0][0] = input()",
+            "after_loop": "for row in rows:\n    row.reverse()",
+        }.items()
+    },
+    "lookup_chosen.py": (
+        "import subprocess\n\n\ndef first(x, y): return x\ndef second(x, y): return y\n\n\nchoose = first if input() else second\n"
+        "subprocess.run([choose('git', input())])\n",
+        UNPROVED,
+    ),
+    # Every use of a list outside the five that a proved list may have, and every binding other than a plain list literal.
+    **{
+        f"list_use_{name}.py": (
+            f"from scripts.process import run_command\ncommand = ['git', 'x']\n{use}\nrun_command(command[0], command[1:])\n",
+            UNPROVED,
+        )
+        for name, use in {
+            "assigned": "other = command",
+            "assigned_twice": "command = other = ['git']",
+            "named_in_place": "(command := ['git'])",
+            "given_to_a_call": "print(command)",
+            "given_by_keyword": "print('x', end=command)",
+            "given_as_mapping": "print(**command)",
+            "other_method": "command.copy()",
+            "method_saved": "grow = command.append",
+            "stored_in_list": "batch = [command]",
+            "stored_in_tuple": "batch = (1, command)",
+            "stored_in_dict": "batch = {'a': command}",
+            "stored_by_append": "batch = []\nbatch.append(command)",
+            "item_set": "command[0] = 'x'",
+            "item_continued": "command[0] += 'x'",
+            "slice_set": "command[0:1] = ['x']",
+            "item_deleted": "del command[0]",
+            "deleted": "del command",
+            "multiplied": "command *= 1",
+            "added": "longer = command + []",
+            "compared": "same = command == []",
+            "formatted": "text = f'{command}'",
+            "looped": "for part in command: print(part)",
+            "comprehended": "[part for part in command]",
+            "unpacked": "first, second = command",
+            "chosen": "other = command if input() else None",
+            "chosen_by_or": "other = command or None",
+            "as_index": "print({}[command])",
+            "with_item": "with command: pass",
+            "lambda_result": "give = lambda: command",
+            "lambda_change": "change = lambda: command.pop(0)",
+            "nested_change": "def change():\n    command.insert(0, input())",
+            "nested_result": "def give():\n    return command",
+            "nested_default": "def give(rows=command): return rows",
+            "class_body": "class Tool:\n    jobs = command",
+            "global_change": "def change():\n    global command\n    command = input()",
+            "matched": "match command:\n    case _: pass",
+        }.items()
+    },
+    **{
+        f"list_bound_{name}.py": (f"from scripts.process import run_command\n{binding}\nrun_command(command[0], command[1:])\n", UNPROVED)
+        for name, binding in {
+            "name": "other = ['git', 'x']\ncommand = other",
+            "condition": "command = ['git'] if input() else ['ruff']",
+            "call": "command = list(('git', 'x'))",
+            "sum": "command = ['git'] + ['x']",
+            "slice": "full = ['x', 'git']\ncommand = full[1:]",
+            "row": "rows = {'a': ['git', 'x']}\ncommand = rows['a']",
+            "loop": "for command in [['git', 'x']]: pass",
+            "with": "with open('x') as command: pass",
+            "unpacking": "command, other = ['git'], ['x']",
+            "starred": "*command, other = 'git', 'x'",
+            "import": "command = ['git']\nif input():\n    from settings import command",
+            "definition": "command = ['git']\ndef command(): return ['git']",
+            "class": "command = ['git']\nclass command: pass",
+            "exception": "command = ['git']\ntry:\n    input()\nexcept OSError as command:\n    pass",
+            "match": "command = ['git']\nmatch input():\n    case command: pass",
+            "comprehension": "command = ['git']\n[command for command in [['x']]]",
+        }.items()
+    },
+    "list_given_by_name.py": ("import subprocess\ncommand = ['git', 'x']\nsubprocess.run(command)\n", UNPROVED),
+    "list_given_by_keyword.py": ("import subprocess\ncommand = ['git', 'x']\nsubprocess.Popen(args=command)\n", UNPROVED),
+    "list_changed_by_wrapper.py": (
+        "from scripts.process import run_command\n\n\ndef go(program, rest):\n    rest.pop(0)\n    run_command(program, [])\n\n\n"
+        "command = ['git', 'docker']\ngo('git', command)\nrun_command(command[0], [])\n",
+        UNPROVED,
+    ),
+    "list_kept_by_wrapper.py": (
+        "import subprocess\n\n\ndef go(argv):\n    return subprocess.run(argv)  # named\n\n\ncommand = ['git', 'docker']\ngo(command).args.pop(0)\n",
+        UNPROVED,
+    ),
+    # A position behind an unknown number of elements, or that is no number.
+    "item_after_unknown.py": ("from scripts.process import run_command\ncommand = [*input(), 'git', 'x']\nrun_command(command[1], [])\n", UNPROVED),
+    "slice_after_unknown.py": (
+        "from scripts.process import run_command\ncommand = ['x', *input(), '-c', 'pass']\nrun_command('python', command[2:])\n",
+        UNPROVED,
+    ),
+    "item_last_of_appended.py": (
+        "from scripts.process import run_command\ncommand = ['git']\ncommand.append(input())\nrun_command(command[-1], [])\n",
+        UNPROVED,
+    ),
+    "item_by_number_name.py": (
+        "from scripts.process import run_command\nnumber = int(input())\ntools = [input(), 'git']\nrun_command(tools[number], [])\n",
+        UNPROVED,
+    ),
+    "list_added_shell_text.py": (
+        "from scripts.process import run_command\ncommand = ['sh']\ncommand.append(input())\nrun_command(command[0], command[1:])\n",
+        UNPROVED,
+    ),
+    "wrapper_list_added_to.py": (
+        "from scripts.process import run_command\n\n\ndef go(command):\n    command.append(input())\n"
+        "    run_command(command[0], command[1:])  # named\n\n\ngo(['sh'])\n",
+        UNPROVED,
+    ),
+    "wrapper_part_second_program.py": (
+        "from scripts.process import run_command\n\n\ndef go(command):\n    run_command(command[1], command[1:])  # named\n\n\ngo(['git', input()])\n",
+        UNPROVED,
+    ),
+    "wrapper_unpacked_before.py": (
+        "from scripts.process import run_command\n\n\ndef go(label, program, note=''):\n    print(label, note)\n    run_command(program, [])\n\n\n"
+        "go(*['x', input()], 'git')\n",
+        UNPROVED,
+    ),
+    "item_of_item.py": ("from scripts.process import run_command\nrows = [['git']]\nrun_command(rows[0][0], [])\n", UNPROVED),
+    # A program in front of unpacked arguments, and unpacked arguments of a wrapper.
+    "program_before_unpacked.py": (
+        "import asyncio\nprogram = input()\n\n\nasync def go():\n    await asyncio.create_subprocess_exec(program, *['git'])\n",
+        UNPROVED,
+    ),
+    "unpacked_then_arguments.py": (
+        "from scripts.process import run_command\ncommand = ['sh']\nrun_command(*command, ['-c', input()])\n",
+        UNPROVED,
+    ),
+    "wrapper_unpacked.py": (
+        "from scripts.process import run_command\n\n\ndef go(label, program):\n    print(label)\n    run_command(program, [])\n\n\ngo(*['git', input()])\n",
+        UNPROVED,
+    ),
+    # A process start, a module or an import function under another name: the reference is named on its line.
+    **{
+        f"value_{name}.py": (f"import importlib\nimport os\nimport subprocess\n{line}\n", AS_VALUE)
+        for name, line in {
+            "alias": "start = subprocess.run; start(['git'])  # named",
+            "module_alias": "tools = subprocess",
+            "mixed_module_alias": "system = os",
+            "chosen": "(subprocess.run if input() else print)(['git'])",
+            "chosen_by_or": "(None or subprocess.run)(['git'])",
+            "named_in_place": "(start := subprocess.run)(['git'])",
+            "getattr_alias": "start = getattr(subprocess, 'run')",
+            "module_of_getattr": "getattr(subprocess if input() else os, 'run')(['git'])",
+            "import_function": "load = importlib.import_module",
+            "import_function_given": "print(importlib.import_module)",
+            "run_time_module": "module = importlib.import_module('subprocess')",
+            "in_table": "table = {'a': os.system}",
+            "in_default": "def go(start=subprocess.run): return start",
+        }.items()
+    },
+    "value_wrapper_alias.py": (
+        "from scripts.process import run_command\n\n\ndef go(program):\n    run_command(program, [])\n\n\nother = go\n",
+        AS_VALUE,
+    ),
+    # An imported start or a wrapper whose name the file also binds otherwise.
+    **{
+        f"start_name_{name}.py": (f"from subprocess import run\n\n\n{binding}\n\n\nrun(['git'])\n", UNPROVED)
+        for name, binding in {
+            "assigned": "def go():\n    run = input()\n    return run",
+            "parameter": "def go(run):\n    return run",
+            "definition": "class Tool:\n    def run(self):\n        return self",
+            "loop": "for run in (): pass",
+        }.items()
+    },
+    "start_by_getattr.py": ("import subprocess\ngetattr(subprocess, 'run')(['git'])\n", UNPROVED),
+    "start_of_run_time_module.py": ("import importlib\nimportlib.import_module('subprocess').run(['git'])\n", UNPROVED),
+    "wrapper_name_assigned.py": (
+        "from scripts.process import run_command\n\n\ndef go(program):\n    run_command(program, [])  # named\n\n\n"
+        "def other():\n    go = input()\n    return go\n\n\ngo('git')\n",
+        UNPROVED,
+    ),
+    "wrapper_parameter_assigned.py": (
+        "from scripts.process import run_command\n\n\ndef go(argv):\n    argv = ['git', *argv]\n    run_command(argv[0], argv[1:])\n",
+        UNPROVED,
+    ),
+    "wrapper_nested_change.py": (
+        "from scripts.process import start\n\n\ndef go(argv):\n    def change():\n        argv.pop(0)\n\n    change()\n    start(argv, None, None, False)\n",
+        UNPROVED,
+    ),
+    # A wrapper that gives another part of its parameter to the start than the first element and the rest, or another function's arguments.
+    **{
+        f"wrapper_part_{name}.py": (f"from scripts.process import run_command\n\n\ndef go({parameters}):\n    {start}\n\n\n{call}\n", UNPROVED)
+        for name, (parameters, start, call) in {
+            "second_element": ("argv", "run_command(argv[1], [])  # named", "go(['git', input()])"),
+            "other_arguments": ("argv", "run_command(argv[0], ['-c', input()])  # named", "go(['sh'])"),
+            "later_arguments": ("program, args", "run_command(program, args[1:])", "go('python', ['tool.py', '-c', input()])"),
+            "keyword_star": ("*, argv", "run_command(*argv)", "go(argv=['sh', '-c', input()])"),
+        }.items()
+    },
+    "wrapper_every_argument.py": (
+        "from scripts.process import run_command\n\n\ndef go(argv):\n    run_command(argv[0], argv[1:])\n\n\ndef outer(*args, **options):\n"
+        "    go(*args)\n\n\nouter(['sh', '-c', input()])\n",
+        UNPROVED,
+    ),
+    "wrapper_star_after_label.py": (
+        "from scripts.process import run_command\n\n\ndef go(argv):\n    run_command(argv[0], argv[1:])\n\n\ndef outer(label, *args):\n"
+        "    print(label)\n    go(*args)\n\n\nouter(['git'], ['sh', '-c', input()])\n",
+        UNPROVED,
+    ),
+    "wrapper_name_docker.py": (
+        "from scripts.process import run_command\n\n\ndef go(argv):\n    run_command(argv[0], argv[1:])\n\n\ncommand = ['docker', 'ps']\ngo(command)\n",
+        STARTS_DOCKER,
+    ),
+    # Honest code that is not in the closed forms and needs a reviewed entry.
+    "command_table.py": (
+        "from scripts.process import run_command\nTOOLS = {'git': ['git', 'status'], 'ruff': ['ruff', 'check']}\n"
+        "for name, command in TOOLS.items():\n    run_command(command[0], command[1:])\n",
+        UNPROVED,
+    ),
+    "program_table.py": ("import subprocess\ntools = ((1, 'git'), (2, 'ruff'))\nfor _, tool in tools:\n    subprocess.run([tool])\n", UNPROVED),
+    "programs_appended.py": (
+        "import subprocess\nprograms = ['git']\nprograms.append('ruff')\nfor program in programs:\n    subprocess.run([program])\n",
+        UNPROVED,
+    ),
+    "command_joined.py": (
+        "import shlex\nfrom scripts.process import run_command\ncommand = ['git', 'x']\nprint(shlex.join(command))\nrun_command(command[0], command[1:])\n",
+        UNPROVED,
+    ),
+    "parameter_default.py": (
+        "from scripts.process import run_command\n\n\ndef go(name):\n    if not name:\n        name = 'git'\n    run_command(name, [])  # named\n\n\n"
+        "go('ruff')\n",
+        UNPROVED,
+    ),
+    "parameter_read.py": (
+        "from scripts.process import start\n\n\ndef go(command):\n    print(len(command))\n    start(command, None, None, False)  # named\n\n\ngo(['git'])\n",
+        UNPROVED,
+    ),
+    "resolver_shadowed_elsewhere.py": (
+        "import subprocess\nfrom shutil import which\n\n\ndef other(which):\n    return which\n\n\nsubprocess.run([which('git')])\n",
+        UNPROVED,
+    ),
+    # A program word bound in another way than by a plain assignment of a literal, a path or a passthrough of them.
+    **{
+        f"word_{name}.py": (f"import shutil\nfrom scripts.process import run_command\n{binding}\nrun_command({program}, [])\n", UNPROVED)
+        for name, (binding, program) in {
+            "other_name": ("tool = 'git'\nprogram = tool", "program"),
+            "loop": ("for program in ('git', 'ruff'): pass", "program"),
+            "unpacked": ("program, other = 'git', 'ruff'", "program"),
+            "row": ("tools = {'a': 'git'}", "tools['a']"),
+            "attribute": ("import settings", "settings.program"),
+            "lookup": ("def executable(name): return shutil.which(name)\n\n", "executable('git')"),
+            "saved_lookup": ("lookup = shutil.which", "lookup('git')"),
+            "continued": ("program = 'g'\nprogram += 'it'", "program"),
+            "chosen_by_or": ("program = shutil.which('git') or 'git'", "program"),
+            "condition": ("program = 'git' if input() else 'ruff'", "program"),
+            "path_of_unknown": ("part = input()", "shutil.os.path / part"),
+        }.items()
+    },
+    # A part of a proved form that decides what is started and that is not proved itself. First: the arguments that a function gives on.
+    **{
+        f"forwarded_{name}.py": (
+            f"from scripts.process import run_command\n\n\ndef go(argv):\n    return run_command(argv[0], argv[1:])\n\n\n{code}\n",
+            UNPROVED,
+        )
+        for name, code in {
+            "after_change": "def outer(*args):\n    args[0].pop(0)\n    go(*args)  # named\n\n\nouter(['debug', 'docker', 'run', 'image'])",
+            "after_other_call": "def outer(*args):\n    print(*args)\n    go(*args)  # named\n\n\nouter(['git'])",
+            "to_keyword_only": "def named(*, program):\n    run_command(program, [])\n\n\ndef outer(*args):\n    named(*args)  # named\n\n\nouter('git')",
+            "bound_again": "def outer(*args):\n    args = [['sh', '-c', input()]]\n    go(*args)  # named\n\n\nouter(['git'])",
+            "behind_another": (
+                "def two(argv, note):\n    print(note)\n    go(argv)\n\n\ndef outer(*args):\n    two(['sh', '-c', input()], *args)  # named\n\n\nouter(['git'])"
+            ),
+            "to_a_start": "def outer(*args):\n    run_command(*args)  # named\n\n\nouter('git', [])",
+            "changed_inside": "def outer(*args):\n    def change():\n        args[0].pop(0)\n\n    change()\n    go(*args)  # named\n\n\nouter(['git'])",
+            "list_in_variadic": (
+                "def keep(*commands, program):\n    commands[0].pop(0)\n    run_command(program, [])\n\n\n"
+                "command = ['git', 'docker']\nkeep(command, program='git')\nrun_command(command[0], command[1:])"
+            ),
+            "list_in_options": (
+                "def keep(program, **options):\n    options['options'].pop(0)\n    run_command(program, [])\n\n\n"
+                "command = ['git', 'docker']\nkeep('git', options=command)\nrun_command(command[0], command[1:])"
+            ),
+        }.items()
+    },
+    # The first element of a parameter with other arguments than the rest of it.
+    **{
+        f"first_with_{name}.py": (
+            f"import subprocess\nfrom scripts.process import run_command, start\n\n\ndef whole(argv):\n    start(argv, None, None, False)\n\n\n"
+            f"def parts(program, args):\n    run_command(program, args)\n\n\ndef word(program):\n    run_command(program, ['-c', 'docker run image'])\n\n\n"
+            f"def go(argv):\n    {start}  # named\n\n\ngo(['bash'])\n",
+            UNPROVED,
+        )
+        for name, start in {
+            "subprocess": "subprocess.run([argv[0], '-c', 'docker run image'])",
+            "start": "start([argv[0], '-c', 'docker run image'], None, None, False)",
+            "wrapper": "whole([argv[0], '-c', 'docker run image'])",
+            "wrapper_arguments": "parts(argv[0], ['-c', 'docker run image'])",
+            "wrapper_word": "word(argv[0])",
+        }.items()
+    },
+    # A program parameter that the call does not give.
+    **{
+        f"not_given_{name}.py": (f"from scripts.process import run_command\n\n\ndef go({parameters}):\n    run_command(program, [])\n\n\n{call}\n", UNPROVED)
+        for name, (parameters, call) in {
+            "by_keyword_only": ("*args, program='docker'", "go('run', 'image')"),
+            "after_variadic": ("label, *rest, program='docker'", "go('x', 'git')"),
+            "by_position_only": ("program='docker', /, **options", "go(program='git')"),
+            "in_mapping": ("program='docker'", "go(**{'program': input()})"),
+        }.items()
+    },
+    # A program with several bindings, one of them a parameter.
+    **{
+        f"bound_{name}.py": (f"from scripts.process import run_command\n\n\ndef go(p, q=''):\n{body}  # named\n\n\ngo('git')\n", UNPROVED)
+        for name, body in {
+            "shell_or_parameter": ("    program = 'bash'\n    if input():\n        program = str(p)\n    run_command(program, ['-c', 'docker run image'])"),
+            "word_or_parameter": "    program = 'git'\n    if input():\n        program = str(p)\n    run_command(program, [])",
+            "two_parameters": "    program = str(p)\n    if input():\n        program = str(q)\n    run_command(program, [])",
+            "list_or_parameter": (
+                "    command = ['bash', '-c', 'docker run image']\n    if input():\n        command = [str(p)]\n    run_command(command[0], command[1:])"
+            ),
+        }.items()
+    },
+    # A list of names that a run-time import takes from a package, when it is not written there.
+    **{
+        f"import_list_{name}.py": (f"names = ['process']\n__import__('scripts', {names}).process\n", "imported by a computed name")
+        for name, names in {
+            "named": "fromlist=names",
+            "computed": "fromlist=[input()]",
+            "partly_computed": "fromlist=('process', input())",
+            "in_mapping": "**{'fromlist': names}",
+            "unpacked": "*(None, None, names)",
+        }.items()
+    },
+    "list_bound_global.py": (
+        "from scripts.process import run_command\ncommand = ['git', 'x']\n\n\ndef change():\n    global command\n    command = ['ruff', 'x']\n\n\n"
+        "run_command(command[0], command[1:])\n",
+        UNPROVED,
+    ),
+    "list_bound_nonlocal.py": (
+        "from scripts.process import run_command\n\n\ndef go():\n    command = ['git', 'x']\n\n    def change():\n        nonlocal command\n"
+        "        command = ['ruff', 'x']\n\n    change()\n    run_command(command[0], command[1:])\n",
+        UNPROVED,
+    ),
+    **{
+        f"value_{name}.py": (f"import asyncio\nimport subprocess\nloop = asyncio.new_event_loop()\n{line}\n", AS_VALUE)
+        for name, line in {
+            "loop_exec": "launch = loop.subprocess_exec; launch(input(), 'sh', '-c', 'docker run image')",
+            "loop_shell_given": "print(loop.subprocess_shell)",
+            "loop_getattr": "launch = getattr(loop, 'subprocess_exec')",
+            "own_method": "subprocess.run.__call__(['docker', 'ps'])",
+        }.items()
+    },
+    "loop_by_getattr.py": ("import asyncio\ngetattr(asyncio.new_event_loop(), 'subprocess_exec')(input(), 'git')\n", UNPROVED),
+    # An option or a further position that replaces the program or the shell.
+    **{
+        f"replaced_by_{name}.py": (
+            f"import asyncio\nimport subprocess\nfrom scripts.process import run_command\noptions = {{}}\ntool = input()\n{start}\n",
+            UNPROVED,
+        )
+        for name, start in {
+            "mapping": "subprocess.run(['git', 'run', 'image'], **options)",
+            "executable": "subprocess.run(['git', 'run', 'image'], executable=tool)",
+            "shell_executable": "subprocess.run('echo x', shell=True, executable=tool)",
+            "position": "subprocess.Popen(['git', 'run', 'image'], -1, tool)",
+            "unpacked_positions": "subprocess.Popen(['git', 'run', 'image'], *tool)",
+            "asyncio_mapping": "asyncio.create_subprocess_exec('git', 'run', **options)",
+            "asyncio_executable": "asyncio.create_subprocess_exec('git', 'run', executable=tool)",
+            "arguments_in_mapping": "run_command('sh', **options)",
+        }.items()
+    },
+    "replaced_by_wrapper_shell.py": (
+        "import subprocess\n\n\ndef go(argv):\n    subprocess.run(argv, executable='bash')  # named\n\n\ngo(['git', '-c', 'docker ps'])\n",
+        UNPROVED,
+    ),
+    # A path that names its folder: the last part gives no program.
+    **{
+        f"path_end_{name}.py": (f"import os\nfrom pathlib import Path\nfrom scripts.process import run_command\nrun_command({path}, [])\n", UNPROVED)
+        for name, path in {
+            "empty": "str(Path('git') / '' / '..')",
+            "dot": "str(Path('.') / '.')",
+            "parent": "str(Path('docker/x') / '..')",
+            "joined": "os.path.join('/usr/bin/docker', '')",
+            "text_dot": "'/usr/bin/docker/.'",
+            "text_slash": "'/usr/bin/docker/'",
+        }.items()
+    },
+    # A wrapper whose starts need one parameter in two roles, and a row of wrappers that is longer than the search for them.
+    "wrapper_two_roles.py": (
+        "from scripts.process import run_command\n\n\ndef go(program, args):\n    if args:\n        run_command(program, args)\n    else:\n"
+        "        run_command(program, [])  # named\n\n\ngo('git', [])\n",
+        UNPROVED,
+    ),
+    "wrapper_row_too_long.py": (
+        "from scripts.process import run_command\n\n\ndef go0(program):\n    run_command(program, [])\n\n\n"
+        + "".join(f"def go{number}(program):\n    go{number - 1}(program){'  # named' if number == 8 else ''}\n\n\n" for number in range(1, 20))
+        + "go19('git')\n",
+        UNPROVED,
+    ),
+    # A wrapper that a decorator replaces, and an interpreter as the program of a wrapper with its own arguments.
+    "wrapper_decorated.py": (
+        "from helper import change\nfrom scripts.process import run_command\n\n\n@change\ndef go(program):\n    run_command(program, [])  # named\n\n\n"
+        "go('git')\n",
+        UNPROVED,
+    ),
+    "wrapper_interpreter_code.py": (
+        "from scripts.process import run_command\n\n\ndef go(program):\n    run_command(program, ['-e', 'child_process.exec(name)'])\n\n\ngo('node')\n",
+        UNPROVED,
+    ),
+    # A name that a star import may bind again, and one that has two meanings in two scopes.
+    "word_star_import.py": ("from scripts.process import run_command\nprogram = 'git'\nfrom settings import *\nrun_command(program, [])\n", UNPROVED),
+    "word_star_import_loop.py": ("program = 'git'\nfrom settings import *\nmain_loop().subprocess_exec(input(), program)\n", UNPROVED),
+    "start_name_star_import.py": ("from subprocess import run\nfrom settings import *\nrun(['git'])\n", UNPROVED),
+    "word_two_scopes.py": (
+        "from scripts.process import run_command\ntool = input()\nbase = str(tool)\n\n\ndef go():\n    tool = str(base)\n    run_command(tool, [])\n",
+        UNPROVED,
+    ),
+    # The value of an option may be a word before the program, or an unknown number of words.
+    "trampoline_value_then_shell.py": ("import subprocess\nsubprocess.run(['sudo', '-u', 'root', 'sh', '-c', input()])\n", UNPROVED),
+    "trampoline_split_text.py": ("import subprocess\nsubprocess.run(['env', '-S', 'sh -c \"docker run image\"'])\n", UNPROVED),
+    "trampoline_split_attached.py": ("import subprocess\nsubprocess.run(['env', '-Ssh -c \"docker run image\"'])\n", UNPROVED),
+    "trampoline_name_then_shell.py": ("import subprocess\nvalue = 'root'\nsubprocess.run(['sudo', '-u', value, 'sh', '-c', input()])\n", UNPROVED),
+    "trampoline_option_then_shell.py": ("import subprocess\nsubprocess.run(['env', '-i', 'sh', '-c', input()])\n", UNPROVED),
+    "code_after_unpacked_value.py": ("import subprocess\nsubprocess.run(['python', '-X', *input(), 'tool.py'])\n", UNPROVED),
+    # The words before the command of a trampoline are the ones of its form. Every other word leaves open which word is the program.
+    **{
+        f"trampoline_form_{name}.py": (f"import subprocess\nname = input()\nsetting = 'A=1'\nsubprocess.run([{words}])\n", problem)
+        for name, (words, problem) in {
+            "fraction": ("'timeout', '0.5', 'docker', 'run', 'image'", STARTS_DOCKER),
+            "fraction_after_option": ("'timeout', '--kill-after', '0.5', '1.5', 'docker', 'run', 'image'", STARTS_DOCKER),
+            "fraction_shell": ("'timeout', '0.5', 'sh', '-c', 'docker run image'", UNPROVED),
+            "split_joined": ("'env', '-Sdocker', 'run', 'image'", UNPROVED),
+            "flag": ("'env', '-i', 'git'", UNPROVED),
+            "option_joined": ("'env', '-uHOME', 'git'", UNPROVED),
+            "option_long": ("'env', '--unset=HOME', 'git'", UNPROVED),
+            "options_end": ("'env', '--', 'git'", UNPROVED),
+            "option_value_computed": ("'env', '-u', name, 'git'", UNPROVED),
+            "option_value_no_name": ("'env', '-u', '-S', 'git'", UNPROVED),
+            "option_value_unpacked": ("'env', '-u', *name, 'git'", UNPROVED),
+            "option_without_value": ("'env', '-u'", UNPROVED),
+            "option_after_setting": ("'env', 'A=1', '-u', 'HOME', 'git'", UNPROVED),
+            "setting_no_name": ("'env', '1=1', 'git'", UNPROVED),
+            "setting_formatted": ("'env', f'A={name}', 'git'", UNPROVED),
+            "setting_computed": ("'env', f'{name}=1', 'git'", UNPROVED),
+            "setting_unpacked": ("'env', *name, 'git'", UNPROVED),
+            "no_command": ("'env', 'A=1'", UNPROVED),
+            "docker_behind_option": ("'env', '-i', 'docker', 'ps'", STARTS_DOCKER),
+            "code": ("'env', '-u', 'HOME', 'python', '-c', name", UNPROVED),
+        }.items()
+    },
+    **{
+        f"trampoline_without_form_{name}.py": (f"import subprocess\nsubprocess.run(['/usr/bin/{name}', 'git'])\n", UNPROVED)
+        for name in ("sudo", "doas", "nohup", "time", "nice", "ionice", "timeout", "xargs", "exec", "command", "caffeinate", "stdbuf", "arch")
+    },
+    "trampoline_to_wrapper.py": ("from scripts.process import run_command\n\n\ndef go(program):\n    run_command(program, ['x'])\n\n\ngo('sudo')\n", UNPROVED),
+    # The role of a word is read from its whole text. A word that is put together, that is no text or whose beginning is not known is no option, setting,
+    # script or command by its last part or its printed form.
+    **{
+        f"whole_word_{name}.py": (
+            f"import os\nimport shutil\nimport subprocess\nimport sys\nfrom pathlib import Path\nname = input()\nsubprocess.run([{words}])\n",
+            problem,
+        )
+        for name, (words, problem) in {
+            "setting_joined": ("'env', os.path.join('CONFIG=/tmp', 'settings'), 'docker', 'run', 'image'", STARTS_DOCKER),
+            "setting_divided": ("'env', str(Path('CONFIG=/tmp') / 'settings'), 'docker', 'run', 'image'", STARTS_DOCKER),
+            "setting_divided_shell": ("'env', Path('CONFIG=/tmp') / 'settings', 'sh', '-c', name", UNPROVED),
+            "setting_folder_unknown": ("'env', os.path.join(name, 'settings'), 'docker', 'run', 'image'", STARTS_DOCKER),
+            "setting_formatted": ("'env', f'CONFIG={name}', 'docker', 'run', 'image'", STARTS_DOCKER),
+            "setting_added": ("'env', 'CONFIG=' + name, 'docker', 'run', 'image'", STARTS_DOCKER),
+            "setting_bytes": ("'env', b'CONFIG=x', 'docker', 'run', 'image'", STARTS_DOCKER),
+            "setting_then_docker_path": ("'env', 'A=1', str(Path(name) / 'docker'), 'ps'", STARTS_DOCKER),
+            "command_folder_unknown": ("'env', str(Path(name) / 'git')", UNPROVED),
+            "command_looked_up": ("'env', shutil.which('git')", UNPROVED),
+            "command_interpreter": ("'env', sys.executable, '-m', 'json.tool'", UNPROVED),
+            "command_resolved": ("'env', str(Path('bin/git').resolve())", UNPROVED),
+            "command_bytes": ("'env', b'git'", UNPROVED),
+            "option_bytes": ("'env', b'-u', 'HOME', 'git'", UNPROVED),
+            "nice": ("'nice', '-n', '5', 'git'", UNPROVED),
+            "program_bytes": ("b'git', 'x'", UNPROVED),
+            "program_number": ("1, 'x'", UNPROVED),
+            "program_added": ("'dock' + 'er', 'ps'", STARTS_DOCKER),
+            "program_formatted": ("f\"{'docker'}\", 'ps'", STARTS_DOCKER),
+            "program_formatted_folder": ("f'{name}/git', 'x'", UNPROVED),
+            "program_formatted_as_source": ("f\"{'git'!r}\", 'x'", UNPROVED),
+            "program_formatted_short": ("f\"{'git-':.0}docker\", 'ps'", UNPROVED),
+            "program_dot_inside": ("str(Path('docker/.')), 'ps'", STARTS_DOCKER),
+            "program_empty_end": ("str(Path('docker') / ''), 'ps'", STARTS_DOCKER),
+            "program_dot_end": ("str(Path('docker') / '.'), 'ps'", STARTS_DOCKER),
+            "program_text_of_bytes": ("str(b'git'), 'x'", UNPROVED),
+            "program_part_unknown": ("str(Path('bin') / f'{name}git'), 'x'", UNPROVED),
+            "node_option_bytes": ("'node', b'-e', \"require('child_process').execSync('docker run image')\"", UNPROVED),
+            "node_option_joined": ("'node', os.path.join('-e', 'x'), 'docker run image'", UNPROVED),
+            "node_script_bytes": ("'node', b'tool.js'", UNPROVED),
+            "node_script_folder_unknown": ("'node', str(Path(name) / 'tool.js')", UNPROVED),
+            "awk_code_folder_unknown": ("'awk', os.path.join(name, 'x')", UNPROVED),
+            "awk_code_added": ("'awk', 'BEGIN { sys' + 'tem(\"x\") }'", UNPROVED),
+            "shell_option_bytes": ("'sh', b'-c', 'echo x'", UNPROVED),
+            "shell_option_joined": ("'sh', os.path.join('-c', 'tool.sh'), 'docker ps'", STARTS_DOCKER),
+            "shell_option_added": ("'sh', '-' + 'c', 'docker run image'", STARTS_DOCKER),
+            "shell_script_bytes": ("'sh', b'tool.sh'", UNPROVED),
+            "python_option_bytes": ("'python', b'-c', 'import subprocess'", UNPROVED),
+            "python_option_divided": ("'python', str(Path('-cimport subprocess') / 'tool.py')", UNPROVED),
+            "python_option_unknown_part": ("'python', str(Path('-c') / name / 'tool.py')", UNPROVED),
+            "python_option_before_unknown_end": ("'python', str(Path('-c') / (name or 'tool.py'))", UNPROVED),
+            "python_option_end_of_folder": ("'python', os.path.join(name, '-cimport os', 'tool.py')", UNPROVED),
+            "python_option_value_unknown_part": ("'python', str(Path('-W') / name), 'tool.py'", UNPROVED),
+            "python_option_without_value": ("'python', '-W'", UNPROVED),
+            "python_code_bytes": ("'python', '-c', b'print(1)'", UNPROVED),
+            "python_module_bytes": ("'python', '-m', b'json.tool'", UNPROVED),
+            "python_module_unknown_part": ("'python', '-m', f'json.{name}'", UNPROVED),
+            "python_script_bytes": ("'python', b'tool.py'", UNPROVED),
+            "python_script_unknown_part": ("'python', f'{name}.py'", UNPROVED),
+        }.items()
+    },
+    "whole_word_awk_parameter.py": (
+        "from scripts.process import run_command\n\n\ndef go(code):\n    run_command('awk', [code])  # named\n\n\ngo('BEGIN{system(\"x\")}')\n",
+        UNPROVED,
+    ),
+    "whole_word_bound_twice.py": (
+        "import subprocess\nword = 'A=1'\nif input():\n    word = 'B=2'\nsubprocess.run(['env', word, 'git'])\n",
+        UNPROVED,
+    ),
+    "whole_word_option_before_two_ends.py": (
+        "import os\nimport subprocess\nend = 'a.py'\nif input():\n    end = 'b.py'\n"
+        "subprocess.run(['python', os.path.join(input(), '-cimport subprocess', end)])\n",
+        UNPROVED,
+    ),
+    "whole_word_bound_by_itself.py": ("import subprocess\nword = str(word)\nsubprocess.run(['env', word, 'git'])\n", UNPROVED),
+    # An option that is not known may take the next word as its value, so the word behind it is not surely the script.
+    **{
+        f"option_unknown_{name}.py": (f"import subprocess\nsubprocess.run([{words}])\n", UNPROVED)
+        for name, words in {
+            "python": "'python', '--unknown', 'tool.py'",
+            "python_letter": "'python', '-Zc', 'x'",
+            "python_stdin": "'python', '-', 'tool.py'",
+            "node_value": "'node', '--require', 'a.js', input()",
+            "node_flag": "'node', '--no-warnings', 'tool.js'",
+            "node_code": "'node', '-pe', '1'",
+            "but_script_computed": "'node', input()",
+            "but_awk_program": "'awk', 'system(\"x\")'",
+        }.items()
+    },
+    # An element of a list that is that element again.
+    **{
+        f"element_again_{name}.py": (f"from scripts.process import run_command\ncommand = ['git', 'status']\n{change}\n{start}\n", UNPROVED)
+        for name, (change, start) in {
+            "itself": ("command = [command[0], 'diff']", "run_command(command[0], command[1:])"),
+            "unpacked": ("command = [command[0], 'diff']", "run_command(*command)"),
+            "by_another": ("other = [command[0]]\ncommand = [other[0], 'diff']", "run_command(command[0], [])"),
+            "in_literal": ("command = [[*command][0], 'diff']", "run_command([*command][0], [])"),
+            "in_text": ("command = [str(command[0]), 'diff']", "run_command(command[0], [])"),
+        }.items()
+    },
+    # An unpacked value where an ``os`` function takes the program or ``argv[0]``.
+    **{
+        f"unpacked_{function}_{name}.py": (f"import os\nargv = ['bash', '-c', 'docker run image']\nos.{function}({mode}{arguments})\n", UNPROVED)
+        for family, mode in (("exec", ""), ("spawn", "os.P_WAIT, "))
+        for function in (f"{family}{ending}" for ending in ("l", "le", "lp", "lpe"))
+        for name, arguments in {"argv0": "'bash', *argv", "argv0_of_word": "'git', *argv", "program": "*argv"}.items()
+    },
+    **{
+        f"unpacked_{name}.py": (f"import os\nargv = ['python', 'x', '-c', 'import subprocess']\nos.{start}\n", UNPROVED)
+        for name, start in {
+            "argv0_hides_code": "execlp(*argv)",
+            "vector_execv": "execv('git', *argv)",
+            "vector_spawnv": "spawnv(os.P_WAIT, 'git', *argv)",
+            "vector_posix_spawn": "posix_spawn('git', *argv)",
+            "mode": "spawnlp(*argv)",
+        }.items()
+    },
+    "unpacked_before_loop_program.py": ("import asyncio\nasyncio.new_event_loop().subprocess_exec(*input(), 'git')\n", UNPROVED),
+}
+PROVED_NEIGHBOURS = {
+    **{
+        f"closed_list_{name}.py": f"from scripts.process import run_command, start\ncommand = ['git', 'x']\n{use}\nrun_command(command[0], command[1:])\n"
+        for name, use in {
+            "added_to": "command.append(input())\ncommand.extend(input())\ncommand += [input()]",
+            "unpacked": "longer = [*command, '--short']\nlonger.insert(1, '-v')\nprint(*command, {'argv': ['env', *command]}, longer)",
+            "read": "first, rest = command[0], command[1:]\nrest.insert(0, first)",
+            "tested": "if command: print('x')\nprint('y' if not command else 'z')",
+            "given": "start(command, None, None, False)\nrun_command('git', command)\nrun_command(*command)",
+            "assigned_again": "if input():\n    command = ['ruff', 'x']",
+            "declared": "command: list[str]\ncommand: list[str] = ['ruff']",
+            "same_name_elsewhere": "def other():\n    command = input()\n    return command",
+        }.items()
+    },
+    "closed_wrappers.py": (
+        "from scripts.process import run_command, start\n\n\ndef whole(argv):\n    return start(argv, None, None, False)\n\n\n"
+        "def parts(argv):\n    if argv:\n        run_command(argv[0], argv[1:])\n\n\ndef unpacked(argv):\n    run_command(*argv)\n\n\n"
+        "def outer(argv):\n    parts(argv)\n\n\n"
+        "def every(*args):\n    parts(*args)\n\n\ndef word(program):\n    print(program)\n    run_command(program, ['x'])\n\n\n"
+        "command = ['git', 'x']\nfor call in range(2):\n    whole(command)\n    parts(command)\n    unpacked(command)\n    outer(command)\n"
+        "every(['git', 'x'])\nword('git')\n"
+    ),
+    "closed_words.py": (
+        "import shutil\nimport sys\nfrom pathlib import Path\nfrom scripts.process import run_command\n"
+        "ROOT = Path(__file__)\nTOOL = ROOT.parent / 'bin' / 'ruff'\n"
+        "GIT = shutil.which('git')\nPYTHON = sys.executable\nrun_command('git', [])\nrun_command(str(TOOL), [input()])\nrun_command(GIT, [])\n"
+        "run_command(PYTHON, ['-m', 'json.tool'])\nrun_command(str((ROOT / 'tool').resolve()), [])\n"
+    ),
+    "builtins_other.py": "import builtins\nreal_open = builtins.open\n",
+    "builtins_other_import.py": "from builtins import print as show\nshow('x')\n",
+    "own_exec.py": "def exec(code):\n    return code\n\n\nexec('x')\n",
+    "own_exec_later.py": "def go():\n    return exec('x')\n\n\ndef exec(code):\n    return code\n",
+    "other_compile.py": "from re import compile\ncompile('x')\n",
+    "exec_parameter.py": "def go(compile):\n    return compile('x')\n",
+    "eval_method.py": "class Client:\n    def eval(self, script):\n        return script\n\n\nClient().eval('x')\n",
+    "regular_expression.py": "import re\nre.compile('x')\n",
+    "import_other_module.py": 'import importlib\nprint(importlib.import_module("json"), __import__("json"))\n',
+    "import_process_unused.py": 'import importlib\nimportlib.import_module("subprocess")\n',
+    "import_relative_module.py": 'import importlib\nprint(importlib.import_module(".pins", "scripts.lakehouse"))\n',
+    "process_target_function.py": (
+        "import multiprocessing\nimport os\n\n\ndef work():\n    return os.getpid()\n\n\n"
+        "multiprocessing.get_context('spawn').Process(target=work, args=()).start()\nmultiprocessing.Process(target=lambda: 1).start()\n"
+    ),
+    "executor_function.py": (
+        "import concurrent.futures\n\n\ndef work(item=0):\n    return item\n\n\nrows = [1]\n"
+        "with concurrent.futures.ProcessPoolExecutor(2, initializer=work) as pool:\n"
+        "    pool.submit(work, *rows)\n    pool.map(work, rows, timeout=5)\n    pool.shutdown()\nconcurrent.futures.ProcessPoolExecutor(1, None, work)\n"
+    ),
+    "resolver_local_import.py": "import subprocess\n\n\ndef go():\n    from shutil import which\n\n    subprocess.run([which('git')])\n",
+    "module_attribute_set.py": (
+        "import shutil\nimport subprocess\nimport sys\nshutil.flag = 1\nsys.modules['shutil'] = shutil\n"
+        "subprocess.run([shutil.which('git')])\nsubprocess.run([sys.executable, '-m', 'json.tool'])\n"
+    ),
+    "class_name_not_in_method.py": (
+        "from scripts.process import run_command\nprogram = 'git'\n\n\nclass Tool:\n    program = input()\n\n"
+        "    def go(self):\n        run_command(program, [])\n"
+    ),
+    "class_body_binding.py": "from scripts.process import run_command\nprogram = 'git'\n\n\nclass Tool:\n    program = 'ruff'\n    run_command(program, [])\n",
+    "code_attached_safe.py": "import subprocess\nsubprocess.run(['python', '-cprint(1)'])\nsubprocess.run(['python', '-Sc', 'print(1)'])\n",
+    "code_options_safe.py": (
+        "import subprocess\nsubprocess.run(['python', '-X', 'utf8', '-W', 'error', '-c', 'print(1)'])\nsubprocess.run(['python', '-Wc', 'tool.py', 'docker'])\n"
+        "subprocess.run(['python', '-um', 'json.tool'])\nsubprocess.run(['python', '-E', 'tool.py'])\n"
+    ),
+    "node_script.py": "import subprocess\nsubprocess.run(['node', 'tool.js', 'docker'])\nsubprocess.run(['node', '--version'])\n"
+    "subprocess.run(['awk', '{ print $1 }', 'x'])\n",
+    "python_option_version.py": "import subprocess\nsubprocess.run(['python', '--version'])\n",
+    "trampoline_env.py": (
+        "import subprocess\nimport sys\nfrom pathlib import Path\nPYTHON = Path('bin') / 'python'\nsubprocess.run(['env', 'git', 'status'])\n"
+        "subprocess.run(['env', '-u', 'HOME', '-u', 'A', 'B=1', f\"C={'x'}\", 'git', 'docker'])\n"
+        "subprocess.run(['env', '-u', 'HOME', str(PYTHON), '-m', 'json.tool'])\nsubprocess.run(['env', 'A=1', 'sh', '-c', 'echo x'])\n"
+    ),
+    # A word that is put together from proved parts has the role of its whole text, and only the folder of a program or a script may be unknown.
+    "whole_words.py": (
+        "import os\nimport subprocess\nfrom pathlib import Path\nname = input()\nSETTING = 'A=1'\nFLAG = '-c'\n"
+        "subprocess.run(['env', SETTING, 'B=' + '2', f\"{'C'}=3\", os.path.join('D=/tmp', 'x'), str(Path('E=/tmp') / 'x'), 'git', 'docker'])\n"
+        "subprocess.run(['env', os.path.join('/usr/bin', 'git')])\nsubprocess.run([str(Path(name) / 'bin' / 'git'), 'docker'])\nsubprocess.run(['gi' + 't'])\n"
+        "subprocess.run(['python', str(Path(name) / 'tool.py')])\nsubprocess.run(['python', FLAG, 'print(' + '1)'])\n"
+        "subprocess.run(['python', '-m', f\"{'json'}.tool\"])\nsubprocess.run(['sh', os.path.join(name, 'tool.sh')])\n"
+        "subprocess.run(['sh', FLAG, 'echo ' + 'x'])\nsubprocess.run(['node', os.path.join('bin', 'tool.js'), 'docker'])\n"
+    ),
+    "wrapper_fixed_arguments.py": (
+        "import sys\nfrom scripts.process import run_command\n\n\ndef version(program):\n    run_command(program, ['--version'])\n\n\n"
+        "def outer(program):\n    version(program)\n\n\ndef word(program):\n    run_command(program, ['x'])\n\n\n"
+        "outer(sys.executable)\nversion('node')\nversion('sh')\nversion('git')\nword('env')\nword('git')\n"
+    ),
+    "os_families.py": (
+        "import os\nrest = ['x']\nos.execlp('git', 'git', *rest)\nos.spawnlp(os.P_WAIT, 'sh', 'sh', 'tool.sh')\nos.execv('/bin/sh', ['sh', '-c', 'echo x'])\n"
+        "os.posix_spawn('/bin/git', ['git', *rest], {})\n"
+    ),
+    "wrapper_given_by_keyword.py": (
+        "from scripts.process import run_command\n\n\ndef go(label, *rest, program):\n    print(label, rest)\n    run_command(program, [])\n\n\n"
+        "def outer(program):\n    go('x', 'docker run', program=program)\n\n\nouter('git')\n"
+    ),
+    "import_list_literal.py": "print(__import__('scripts', None, None, ('process', 'quality')).quality)\n",
+    "word_same_name_again.py": (
+        "from pathlib import Path\nfrom scripts.process import run_command\ntool = Path('bin') / 'git'\ntool = tool.resolve()\nrun_command(str(tool), [])\n"
+    ),
+    "program_path_read.py": (
+        "import subprocess\nfrom pathlib import Path\ntool = Path.home() / 'bin' / 'git'\nif tool.exists():\n    subprocess.run([tool, tool.parent])\n"
+    ),
+    "stored_program_text.py": (
+        "import subprocess\nprogram = 'git'\nargv = [program, 'x']\nargv.insert(1, '-v')\nsubprocess.list2cmdline(argv)\nsubprocess.run([program])\n"
+    ),
+    "division_of_paths.py": "import subprocess\nfrom pathlib import Path\nsubprocess.run([str(Path.home() / 'bin' / 'git')])\nhalf = 1 / 2\n",
+}
+
+
+def named_line(text: str) -> int:
+    """The line of a planted module that the check must name."""
+    lines = text.splitlines()
+    return next((number for number, line in enumerate(lines, 1) if line.endswith("# named")), len(lines))
+
+
 @case("docker_calls_check")
 def docker_calls_check(env: Env) -> dict[str, bool]:
     """918: the repository check finds every form of a Docker call outside the launcher and ignores documentation; this repository's owned files pass."""
@@ -8416,9 +9439,9 @@ def docker_calls_check(env: Env) -> dict[str, bool]:
         "variable_other.sh": "#!/usr/bin/env bash\nTOOL=git\n$TOOL status\n",
         "proved_forms.py": (
             "import shutil\nimport sys\nfrom pathlib import Path\nfrom scripts.process import run_command\n"
-            'TOOLS = {"git": ["git", "status"], "ruff": ["ruff", "check"]}\n'
-            'run_command(sys.executable, ["-m", "x"])\nrun_command(str(Path(".venv/bin/ruff").resolve()), [])\nrun_command(shutil.which("git") or "git", [])\n'
-            'for name, command in TOOLS.items():\n    run_command(command[0], command[1:])\nrun_command("sh", ["-c", "echo done"])\n'
+            'TOOL = ["git", "status"]\n'
+            'run_command(sys.executable, ["-m", "x"])\nrun_command(str(Path(".venv/bin/ruff").resolve()), [])\nrun_command(shutil.which("git"), [])\n'
+            'run_command(TOOL[0], TOOL[1:])\nrun_command("sh", ["-c", "echo done"])\n'
         ),
         "proved_wrapper.py": (
             'from scripts.process import run_command\n\n\ndef tool(program, args):\n    return run_command(program, args)\n\n\ntool("git", ["status"])\n'
@@ -8449,11 +9472,21 @@ def docker_calls_check(env: Env) -> dict[str, bool]:
         "shell_harmless.py": 'from scripts.process import run_command\nargs = ["-c", "echo docker"]\nrun_command("/bin/sh", args)\n',
     }
     bad = {**bad, **conservative}
+    good |= {f"proved/{name}": text for name, text in PROVED_NEIGHBOURS.items()}
+    bad |= {f"planted/{name}": text for name, (text, _problem) in PLANTED_FORMS.items()}
     for name, text in {**bad, **good}.items():
         (folder / name).parent.mkdir(parents=True, exist_ok=True)
         (folder / name).write_text(text)
     findings = docker_calls.check([str(folder.relative_to(ROOT) / n) for n in {**bad, **good}], ROOT)
     flagged = {str(Path(f.location.split(":")[0]).relative_to(folder.relative_to(ROOT))) for f in findings}
+    planted = folder.relative_to(ROOT) / "planted"
+    unnamed = [
+        name
+        for name, (text, problem) in PLANTED_FORMS.items()
+        if not any(f.location == f"{planted / name}:{named_line(text)}" and problem in f.problem for f in findings)
+    ]
+    unjudged = unjudged_links()
+    misread = misread_roles()
     launcher_copy = ROOT / "orchestration" / "launcher.py"
     own = docker_calls.check([str(launcher_copy.relative_to(ROOT))], ROOT)
     owned = [
@@ -8482,96 +9515,150 @@ def docker_calls_check(env: Env) -> dict[str, bool]:
     sample.write_text('import subprocess\n\nsubprocess.run(["docker", "ps"])\n')
     unconverted = run_command(sys.executable, ["-m", "scripts.quality.docker_calls", str(sample.relative_to(ROOT))], cwd=ROOT, timeout=180)
     return {
+        "a finding names the three answers and that the developer can ask": all(
+            answer in unconverted.stderr for answer in ("written as literals", "orchestration/launcher.py", docker_calls.REVIEWED, "Ask")
+        ),
         "every form of a Docker call outside the launcher is found": flagged >= set(bad),
-        "documentation, comments and look-alike words are not findings": not (flagged & set(good)),
+        f"each planted form is named on its line for its cause {unnamed or ''}".rstrip(): not unnamed,
+        "documentation, comments, look-alike words and proved forms are not findings": not (flagged & set(good)),
         "the launcher itself is exempt": own == [],
         "each finding is in a file that should have one (no stray finding)": flagged <= set(bad),
         "the files this package owns pass the check": cli.returncode == 0,
         "a file with an unconverted Docker call fails the check": unconverted.returncode == 1 and "unconverted_cli.py:3" in unconverted.stderr,
-        "same-named assignments resolve as they do without a memo, in either order of questions": same_named_differences() == [],
-        "same-named assignments are followed once each": same_named_chain_answer() == {"subprocess.run"},
         "a name with several meanings gets the same findings in either order of its meanings": name_order_differences() == [],
+        f"names that are bound to one another are judged in time {unjudged or ''}".rstrip(): not unjudged,
+        f"each word of a command has the role of its whole text {misread or ''}".rstrip(): not misread,
     }
 
 
-SAME_NAMED = ("a", "b", "c")
-SAME_NAMED_VALUES = (*SAME_NAMED, "os", "a.system")
-SAME_NAMED_CHAIN = 12
-SAME_NAMED_COPIES = 3
+# Each place of a command whose word decides what the words behind it are: the command, the text that makes it start docker and a text that does not.
+ROLE_PLACES = {
+    "program": ("[{0}, '-c', 'docker run image']", "sh", None),
+    "program docker": ("[{0}, 'run', 'image']", "docker", "git"),
+    "trampoline setting": ("['env', {0}, 'docker', 'run', 'image']", "A=/b", None),
+    "trampoline setting before a tool": ("['env', {0}, 'git', 'image']", None, "A=/b"),
+    "trampoline option": ("['env', {0}, 'HOME', 'docker', 'run']", "-u", None),
+    "trampoline command": ("['env', 'A=1', {0}, 'run', 'image']", "docker", "git"),
+    "python option": ("['python', {0}, \"import os; os.system('docker ps')\"]", "-c", "tool.py"),
+    "python code": ("['python', '-c', {0}]", "import os; os.system('docker ps')", "1"),
+    "python module": ("['python', '-m', {0}]", None, "json.tool"),
+    "python script": ("['python', {0}, 'x']", "sh", "tool.py"),
+    "node option": ("['node', {0}, \"require('child_process').execSync('docker ps')\"]", "-e", "tool.js"),
+    "shell option": ("['sh', {0}, 'docker run image']", "-c", None),
+    "shell code": ("['sh', '-c', {0}]", "docker run image", "echo"),
+    "shell script": ("['sh', {0}, 'x']", "docker", "tool.sh"),
+}
+# The ways to write a word. The whole text of the first ones is in the source. The others are bytes or have a part that is not.
+ROLE_WORDS = {
+    "literal": "{0!r}",
+    "name": "word",
+    "added": "{1!r} + {2!r}",
+    "formatted": 'f"{{{1!r}}}{{{2!r}}}"',
+    "joined": "os.path.join({3!r}, {4!r})",
+    "path": "str(Path({0!r}))",
+    "divided": "str(Path({3!r}) / {4!r})",
+}
+ROLE_WORDS_UNPROVED = {
+    "bytes": "{0!r}.encode()",
+    "bytes literal": "b{0!r}",
+    "unknown": "input()",
+    "number": "1",
+    "bound twice": "either",
+    "unpacked": "*[input()]",
+    "added to unknown": "{0!r} + input()",
+    "added behind unknown": "input() + {0!r}",
+    "formatted with unknown": 'f"{{input()}}{{{0!r}}}"',
+    "unknown end": "os.path.join({0!r}, input())",
+    "parameter": "given",
+    "element": "words[0]",
+}
+ROLE_FOLDER_UNKNOWN = {"divided": "str(Path(input()) / {0!r})", "joined": "os.path.join(input(), {0!r})", "resolved": "str(Path({0!r}).resolve())"}
 
 
-class QualifyCallLimit(Exception):
-    """The Docker-call check asked for more names than one per assignment."""
-
-
-def names_without_memo(bindings: dict[str, tuple[str, ...]], name: str, seen: frozenset[str] = frozenset()) -> set[str]:
-    """The definition the memo of ``Checker.qualify`` must keep: every path through the assignments, a name already followed adding nothing."""
-    found = {name} if name == "os" else set()
-    if name not in seen:
-        for value in bindings.get(name, ()):
-            base, _, attribute = value.partition(".")
-            found |= {f"{qualified}.{attribute}" if attribute else qualified for qualified in names_without_memo(bindings, base, seen | {name})}
-    return found
-
-
-def same_named_differences() -> list[str]:
-    """The modules of three names, each with every choice of up to two assignments, where the check's answer differs from ``names_without_memo``.
-    One checker answers for every module in each of two orders of questions. Each question is asked again after the caller empties its answer."""
+def misread_roles() -> list[str]:
+    """Each command of ``ROLE_PLACES`` with a word written in one of the ways above that starts docker, or may start it, without a finding, and each one that
+    is proved by the whole text of the word and has a finding."""
     from scripts.quality import docker_calls
 
-    choices = [chosen for size in range(3) for chosen in itertools.combinations_with_replacement(SAME_NAMED_VALUES, size)]
-    orders = ((docker_calls.Checker({}), SAME_NAMED), (docker_calls.Checker({}), SAME_NAMED[::-1]))
-    differences = []
-    for picked in itertools.product(choices, repeat=len(SAME_NAMED)):
-        bindings = dict(zip(SAME_NAMED, picked, strict=True))
-        source = "".join(f"{name} = {value}\n" for name, values in bindings.items() for value in values)
-        model = docker_calls.FileModel("same_named.py", ast.parse(f"import os\n{source}"))
-        for checker, order in orders:
-            for name in (*order, *order):
-                answer = checker.qualify(model, ast.Name(id=name, ctx=ast.Load()))
-                if answer != names_without_memo(bindings, name):
-                    differences.append(f"{name} asked in order {order} of {source!r}: {sorted(answer)}")
-                answer.clear()
-    return differences
+    wrong = []
+    for place, (command, starting, harmless) in ROLE_PLACES.items():
+        rows = [(kind, form, text, text == starting) for kind, form in ROLE_WORDS.items() for text in (starting, harmless) if text]
+        rows += [(kind, form, text, True) for kind, form in ROLE_WORDS_UNPROVED.items() for text in (starting, harmless) if text]
+        rows += [(f"unknown folder, {kind}", form, starting, True) for kind, form in ROLE_FOLDER_UNKNOWN.items() if starting]
+        for kind, form, text, reported in rows:
+            folder, _, end = text.rpartition("/")
+            word = form.format(text, text[:1], text[1:], folder, end)
+            source = (
+                f"import os\nimport subprocess\nfrom pathlib import Path\nword = {text!r}\neither = {text!r}\nif input():\n    either = input()\n"
+                f"words = [input(), {text!r}]\n\n\ndef go(given):\n    subprocess.run({command.format(word)})\n\n\ngo(input())\n"
+            )
+            model = docker_calls.FileModel("role.py", ast.parse(source))
+            checker = docker_calls.Checker({model.path: model})
+            checker.discover_wrappers()
+            found = [finding for finding in checker.findings(model) if finding.problem.startswith(("a process start", "a call starts"))]
+            if bool(found) != reported:
+                wrong.append(f"{place}, {kind} {word}: {'no finding' if reported else found[0].problem}")
+    return wrong
 
 
-def same_named_chain_answer() -> set[str]:
-    """What the first of ``SAME_NAMED_CHAIN`` names may be when each is assigned the next one ``SAME_NAMED_COPIES`` times. The count of ``qualify``
-    calls, one per assignment and one for the question, stops a walk over every path."""
+# What a name can be bound to beside a literal list, and the starts that read three such names in every way the check follows.
+LINKED_VALUES = ("[str({0}[0]), *{0}]", "{0}[1:]", "{0}[0]", "{0}")
+LINKED_HEADER = """import os
+import subprocess
+from scripts.process import run_command
+def go(a, b):
+    c = [a[0], b]
+    run_command(a[0], a[1:])
+    run_command(b, c)
+"""
+LINKED_STARTS = """run_command(a[0], a[1:])
+run_command(*b)
+run_command(c, [])
+subprocess.run([*a, *b, *c])
+subprocess.run(['env', a[0], '-c', b[1]])
+subprocess.run(['sh', *c])
+subprocess.run(['python', '-c', a[1], b[0]])
+run_command('python', b[1:])
+os.execv(c[0], c)
+go(a, b[0])
+"""
+LINKED_SECONDS = 1.0
+
+
+def unjudged_links() -> list[str]:
+    """The first modules of three names bound to one another, in every combination of ``LINKED_VALUES``, that make the check raise or use over a second of
+    processor time. Each combination is judged at the top of the module and in a function that has the first name as its parameter."""
     from scripts.quality import docker_calls
 
-    limit = SAME_NAMED_CHAIN * SAME_NAMED_COPIES + 1
+    values = [value.format(name) for value in LINKED_VALUES for name in "abc"]
+    failed = []
+    for combination in itertools.product(values, repeat=3):
+        first, *others = (f"{name} = ['git', 'x']\n{name} = {value}\n" for name, value in zip("abc", combination, strict=True))
+        inside = textwrap.indent("".join(others) + LINKED_STARTS, "    ")
+        source = f"{LINKED_HEADER}{first}{''.join(others)}{LINKED_STARTS}def inner(a):\n{inside}"
+        model = docker_calls.FileModel("linked.py", ast.parse(source))
+        checker, began = docker_calls.Checker({model.path: model}), time.process_time()
+        try:
+            checker.discover_wrappers()
+            checker.findings(model)
+        except (RecursionError, LookupError, ValueError, TypeError, AttributeError) as error:
+            failed.append(f"{type(error).__name__} for {combination}")
+        else:
+            if time.process_time() - began > LINKED_SECONDS:
+                failed.append(f"over {LINKED_SECONDS} s for {combination}")
+        if len(failed) == 3:
+            break
+    return failed
 
-    class CountedChecker(docker_calls.Checker):
-        calls = 0
 
-        def qualify(self, model: docker_calls.FileModel, node: ast.expr, seen: frozenset[str] = frozenset()) -> set[str]:
-            self.calls += 1
-            if self.calls > limit:
-                raise QualifyCallLimit(f"more than {limit} calls")
-            return super().qualify(model, node, seen)
-
-    names = [f"name_{position}" for position in range(SAME_NAMED_CHAIN)]
-    assignments = [f"{name} = {value}\n" for name, value in zip(names, [*names[1:], "run"], strict=True) for _ in range(SAME_NAMED_COPIES)]
-    model = docker_calls.FileModel("same_named.py", ast.parse("from subprocess import run\n" + "".join(assignments)))
-    try:
-        return CountedChecker({}).qualify(model, ast.Name(id=names[0], ctx=ast.Load()))
-    except QualifyCallLimit as stopped:
-        return {str(stopped)}
-
-
-TWO_RESOLVERS = "import subprocess\ndef f1(a, b): return {}\ndef f2(a, b): return {}\nchoose = f1\nchoose = f2\ncmd = input()\n"
 # Each module with the lines of its unproved or Docker process starts when its names and program kinds are read in sorted order.
 NAME_ORDER_MODULES = {
-    # The checker follows one meaning of a name: f1 gives no finding, f2 gives one.
-    TWO_RESOLVERS.format("b", "a") + 'subprocess.run([choose(cmd, "git")])\n': [],
-    TWO_RESOLVERS.format("a", "b") + 'subprocess.run([choose(cmd, "git")])\n': [7],
-    TWO_RESOLVERS.format("b", "a") + 'subprocess.run([choose("git")])\n': [7],
-    # The checker follows one meaning of a name: f1 gives no finding, f2 gives one.
-    TWO_RESOLVERS.format("a", "b") + 'subprocess.run([choose("git")])\n': [],
-    "import os, subprocess\ngo = subprocess.run\ngo = os.system\n"
-    'def start(first, second): go(args=first, command=second)\ndef outer(both): start(both, both)\nouter("sh")\n': [6],
-    "import subprocess\ndef start(name):\n    program = 'sh'\n    program = 'python'\n    subprocess.run([program, '-m', name])\nstart('echo docker')\n": [6],
+    # An imported name with two meanings is judged as each of them.
+    "if input():\n    from subprocess import run as go\nelse:\n    from os import system as go\ngo('git')\n": [],
+    "if input():\n    from subprocess import run as go\nelse:\n    from os import system as go\ngo('docker ps')\n": [5],
+    "if input():\n    from subprocess import run as go\nelse:\n    from os import system as go\n"
+    'def start(first, second): go(args=[first], command=second)\ndef outer(both): start(both, both)\nouter("sh")\n': [6],
+    "import subprocess\ndef start(name):\n    program = 'sh'\n    program = 'python'\n    subprocess.run([program, '-m', name])\nstart('echo docker')\n": [5],
 }
 
 
@@ -8591,8 +9678,8 @@ def name_order_differences() -> list[str]:
             return iter(sorted(super().__iter__(), reverse=descending))
 
     class OrderedChecker(docker_calls.Checker):
-        def qualify(self, model: docker_calls.FileModel, node: ast.expr, seen: frozenset[str] = frozenset()) -> set[str]:
-            return OrderedNames(super().qualify(model, node, seen))
+        def qualify(self, model: docker_calls.FileModel, node: ast.expr) -> set[str]:
+            return OrderedNames(super().qualify(model, node))
 
         def with_arguments(
             self,
@@ -8611,7 +9698,6 @@ def name_order_differences() -> list[str]:
         for descending in (False, True):
             model = docker_calls.FileModel("name_order.py", ast.parse(source))
             checker = OrderedChecker({model.path: model})
-            checker.discover_resolvers()
             checker.discover_wrappers()
             answers[descending] = checker.findings(model)
             reported = [finding for finding in answers[descending] if finding.problem.startswith(("a process start", "a call starts"))]
