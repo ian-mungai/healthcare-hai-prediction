@@ -352,7 +352,7 @@
         "scripts/infrastructure/render_platform_config.py": "sha256:9b4bf42c489d6ffe164e7fa65cf417a9f308e88ecf6277230f7cde3054882fea",
         "scripts/infrastructure/render_project_config.py": "sha256:04eb02b88c5465f1e8873859d9900ea3806196ebe68cebd1a0a16c3f17f77361",
         "scripts/infrastructure/secret_store.py": "sha256:17c308ca4812d1cab99681f8bfc34676923ec15cf7df6cf347f1e8f6799dc687",
-        "scripts/infrastructure/services_apply.py": "sha256:dd1dcee0fcc40f16eac189806a3e94306d6c9b175efc494198c05466f960af12",
+        "scripts/infrastructure/services_apply.py": "sha256:1925eacd302490f1c1a812d099c15a6f8b885e7e20f2a09075345117434b60df",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
       },
       "reason": "run_wrapper runs bash with the fixed script scripts/infrastructure/terraform.sh. The arguments after it are the stack options, plan or apply and their fixed flags, and the path of the saved plan, built in this file. terraform.sh is a tracked shell file that this check reads itself, and it calls Terraform and Python modules, never Docker"
@@ -400,11 +400,11 @@
     },
     {
       "path": "scripts/infrastructure/services_apply.py",
-      "line": 1046,
+      "line": 1047,
       "code_sha256": "3ceba3be999ca17624a8a9c35ccc676a22da14148dbb37ceaaf8f6b46ffa3bf5",
       "problem": "is used as a value",
       "occurrences": 1,
-      "file_sha256": "dd1dcee0fcc40f16eac189806a3e94306d6c9b175efc494198c05466f960af12",
+      "file_sha256": "1925eacd302490f1c1a812d099c15a6f8b885e7e20f2a09075345117434b60df",
       "dependencies": {
         "orchestration/ecs_adapter.py": "sha256:1904b3c81b2936a35e42a107872c7ac069598b3c1366685d24508acd3b4c5028",
         "orchestration/ecs_preflight.py": "sha256:d97a1b8544352c09ac6f4683fa4ac024db7cb307d03007be05a929e4ef049c32",
@@ -479,7 +479,7 @@
       "code_sha256": "31df13bbd38b806ec10b83328e469066a44abb27722e6e02f3effa919c07c797",
       "problem": "whose program the check cannot prove",
       "occurrences": 1,
-      "file_sha256": "fba5831751f62c4a6ba42937f13860ecca348eca919785ab85be8bc024ef2010",
+      "file_sha256": "ef4d34111ccabeef704917252f4107b974c54e71087569095ece9f742392a9a0",
       "dependencies": {
         "orchestration/code_digest.py": "sha256:82ff99594992447fcf22996d8fbd5ae59fa709a0761bb08bff87dcd881f0c417",
         "orchestration/launcher.py": "sha256:98818e150bbba2090e43f4aeddc8f04c1edb90b385c82c1677f8abd053e43ee2",
@@ -522,7 +522,7 @@
       "file_sha256": "ac3d1e8fb11a07f2486e8883ddf64cf2e73c031b5a2dcaca0b4fa0f30d33ee97",
       "dependencies": {
         "orchestration/launcher.py": "sha256:98818e150bbba2090e43f4aeddc8f04c1edb90b385c82c1677f8abd053e43ee2",
-        "scripts/lakehouse/run_launcher_e2e.py": "sha256:fba5831751f62c4a6ba42937f13860ecca348eca919785ab85be8bc024ef2010",
+        "scripts/lakehouse/run_launcher_e2e.py": "sha256:ef4d34111ccabeef704917252f4107b974c54e71087569095ece9f742392a9a0",
         "scripts/lakehouse/run_lock.py": "sha256:33df7b8211ace439c013e1daf8099081eeb0c12aed2505fd87508426e8566db6",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
       },

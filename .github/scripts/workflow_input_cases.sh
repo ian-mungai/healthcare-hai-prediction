@@ -677,7 +677,7 @@ check "a workflow that fetches the workbooks for every job is refused" workbook_
 check "a shard job that lacks the workbooks it reads is refused" workbook_plant_is_refused "['ci.yml=acquisition_shard']" ci.yml '/^  acquisition_shard:$/ {inside = 1} /^  acquisition:$/ {inside = 0} !(inside && /GIT_CONFIG_COUNT: "0"/)'
 check "a combine job that lacks the workbooks its seed check reads is refused" workbook_plant_is_refused "['ci.yml=acquisition']" ci.yml '/^  acquisition:$/ {inside = 1} !(inside && /GIT_CONFIG_COUNT: "0"/)'
 check "a staging job that lacks the workbooks it packs is refused" workbook_plant_is_refused "['stage_code.yml=stage']" stage_code.yml '{print} /^    env:$/ {print "      GIT_CONFIG_COUNT: \"1\"\n      GIT_CONFIG_KEY_0: lfs.fetchexclude\n      GIT_CONFIG_VALUE_0: config/acquisition/bootstrap_seed/manual_units/HUD_XLSX__*"}'
-check "a pattern that also leaves out the AHRQ files is refused" workbook_plant_is_refused 'leaves out 60 seed files' ci.yml '{sub(/HUD_XLSX__\*/, "[AH]*"); print}'
+check "a pattern that also leaves out the AHRQ and HHS files is refused" workbook_plant_is_refused 'leaves out 61 seed files' ci.yml '{sub(/HUD_XLSX__\*/, "[AH]*"); print}'
 check "a pattern that leaves the HUD workbooks in is refused" workbook_plant_is_refused 'leaves out 6 seed files' push_image.yml '{sub(/HUD_XLSX__\*/, "HUD__*"); print}'
 check "a pattern that leaves the WONDER copies in is refused" workbook_plant_is_refused 'leaves out 44 seed files' ci.yml '{sub(/,[^,]*WONDER_EXPORT__\*/, ""); print}'
 check "another Git setting is refused" workbook_plant_is_refused 'sets another Git setting' ci.yml '{sub(/lfs\.fetchexclude/, "lfs.fetchinclude"); print}'

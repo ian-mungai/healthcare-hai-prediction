@@ -6942,7 +6942,12 @@ def role_session_history(env: Env) -> dict[str, bool]:
     session keys. The real AWS command runs as the session runner's child on a temporary HOME against a loopback stand-in: the ordinary child saves
     the keys; the runner refuses before any STS request when the profile enables history in the config or the credentials file or sets it as a section, and
     goes through when history is off. The real ``~/.aws`` is never touched."""
-    settings = {"aws_profile": sts_stand_in.WIRE_PROFILE, "aws_region": sts_stand_in.WIRE_REGION, "expected_account_id": sts_stand_in.ACCOUNT}
+    settings = {
+        "aws_profile": sts_stand_in.WIRE_PROFILE,
+        "aws_region": sts_stand_in.WIRE_REGION,
+        "expected_account_id": sts_stand_in.ACCOUNT,
+        "project_name": pipeline_session.DEFAULT_PROJECT,
+    }
     out: dict[str, bool] = {}
 
     def attempt(name: str, history: str | None, in_credentials: bool = False, guarded: bool = True) -> tuple[Any, sts_stand_in.WireSts, bytes]:

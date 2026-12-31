@@ -842,17 +842,17 @@ class SilverRun:
 def silver_replay_follows_the_staged_code_of_the_run() -> None:
     """The replay of a succeeded silver run is judged by the declaration files of its own staged code archive, which must hash to the code digest of the launch
     claim, and by the Git revision that archive carries: the pin policy, the bronze table map, the silver sources and the silver publish contract of the
-    revision that ran, never today's files. A run from before the stored copies were pinned replays with its 75 pins, an earlier table map and publish
+    revision that ran, never today's files. A run from before the stored copies were pinned replays with its own pins, an earlier table map and publish
     contract replay with their own tables, and an identity record that names another revision, other bytes or no archive is refused by its key. The launch
     outcome is read first: a failed attempt needs no identity record (it may have failed before it pinned)."""
     stored_copies = glue("bronze", "stored_copies")["name"]
     legacy = SilverRun({PINS_CODE: ""})
     lines = legacy.replay()
-    require(len(lines) > 0 and stored_copies not in "".join(lines), "a run of the revision before the stored copies were pinned replays with its 75 pins")
+    require(len(lines) > 0 and stored_copies not in "".join(lines), "a run of the revision before the stored copies were pinned replays with its own pins")
     earlier = SilverRun({PINS_CODE: 'PINNED_ALWAYS = ("file_metadata", "stored_copies")\n'})
     require(
         any(stored_copies in json.dumps(json.loads(line)["inputs"]) for line in earlier.replay()),
-        "a run that pinned the stored copies replays with its 76 pins",
+        "a run that pinned the stored copies replays with its own pins",
     )
     require(
         any(stored_copies in json.dumps(json.loads(line)["inputs"]) for line in SilverRun().replay()), "a run of this revision replays with its full pin set"
@@ -1102,13 +1102,15 @@ def silver_replay_of_a_failed_attempt_never_reads_the_times_record() -> None:
 
 def silver_launch_lineage_follows_the_staged_code_of_the_run() -> None:
     """The step that Airflow runs after a succeeded silver job (the table events and the run facet) judges the run by its own staged code, as the replay does:
-    a run of the revision before the stored copies were pinned, launched while this code is live, gives its events with its 75 pins."""
+    a run of the revision before the stored copies were pinned, launched while this code is live, gives its events with its own pins."""
     from orchestration import airflow_steps
     from orchestration.interface import SubmissionRequest
 
     current = declared_today("silver")
     legacy = SilverRun({PINS_CODE: ""})
-    require(len(legacy.declared["inputs"]) == len(current["inputs"]) - 3, "the stored copies and the two tables of the silver tests are pinned bronze tables")
+    pinned, pinned_today = ({item["name"].split(".")[-1] for item in declared["inputs"]} for declared in (legacy.declared, current))
+    expected = (pinned_today - set(manifest_source.from_checkout(ROOT, REVISION).pin_policy)) | {"file_metadata"}
+    require(pinned == expected, f"the earlier revision pins the file metadata and no other loader table: {sorted(pinned ^ expected)}")
     run, bucket = RUN_OF["silver"], legacy.bucket
     store = S3LaunchStore(bucket, BUCKET, PREFIX)
     evidence = ecs_lineage.S3Evidence(bucket, BUCKET)

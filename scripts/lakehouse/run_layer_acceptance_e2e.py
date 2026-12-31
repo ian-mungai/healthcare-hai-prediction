@@ -30,6 +30,8 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
+import yaml
+
 from orchestration import run_manifest
 from orchestration.training_contract import model_features_run_id
 from scripts.features import feast_job, feast_sets, feature_schema, feature_sets, features_input
@@ -1779,7 +1781,11 @@ def archive_cases(work: Path) -> dict[str, bool]:
     checks["the tables of the archive's contract are the reference, not the checkout's"] = code == 1 and NAMES["sets"] in failed
     env = make(work, "archive_legacy_pins", replace(spec("silver", SILVER_RUN, "a"), legacy_pins=True), checked=False)
     code, failed, _ = accept(env)
-    checks["a run of the revision before the stored copies were pinned passes with its 75-table pin"] = code == 0 and not failed and len(env.spec.pinned) == 75
+    # Read without the parser under test, which also makes the pin of the fixture.
+    declared = {table["name"] for source in yaml.safe_load(frozen_text(manifest_source.SOURCES))["sources"] for table in source["tables"]}
+    mapped = {entry["table"] for entry in frozen(manifest_source.BRONZE_MAP)["tables"]}
+    expected = ((mapped & declared) | {"file_metadata"}) - set(LEGACY_UNPINNED)
+    checks["a run of the revision before the stored copies were pinned passes with its own pin"] = code == 0 and not failed and set(env.spec.pinned) == expected
     env = make(work, "archive_current_short_pin", spec("silver", SILVER_RUN, "a"), checked=False)
     edit(env.evidence / "pins.json", lambda d: d.pop("stored_copies"))
     code, failed, _ = accept(env)
