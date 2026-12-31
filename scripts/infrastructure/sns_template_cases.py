@@ -482,6 +482,7 @@ def real_label_sets(root: Path) -> dict[str, list[dict[str, str]]]:
 
     sets: dict[str, list[dict[str, str]]] = {
         "airflow_dag_run_failed": [{"dag_id": name} for name in sorted(dag_ids(root))],
+        "airflow_scheduled_dag_paused": [{"dag_id": name} for name in sorted(dag_ids(root))],
         "airflow_task_failed": [{"dag_id": name, "task_id": task} for name in sorted(dag_ids(root)) for task in declared_task_ids(root, name)],
         "promotion_rolled_back": [{"hai_type": key} for key in training_contract.HAI_TYPES],
         "api_version_not_production": [{"hai_type": key} for key in training_contract.HAI_TYPES],
@@ -608,6 +609,11 @@ WORDING = {
     "airflow_dag_run_failed": {
         "recovered": "No failed run of this DAG is reported in the last hour.",
         "next_step": "Fix the cause, then rerun the failed task if the run still needs repair.",
+    },
+    "airflow_scheduled_dag_paused": {
+        "recovered": "no longer reported as paused",
+        "affects": "The ingestion_dag captures the source files of the month.",
+        "next_step": "bash scripts/open_ui.sh airflow",
     },
     "host_job_room_low": {"recovered": "The idle-host placement warning is no longer met."},
     "polaris_server_errors": {"recovered": "The recorded server-error count is no longer above three in ten minutes."},

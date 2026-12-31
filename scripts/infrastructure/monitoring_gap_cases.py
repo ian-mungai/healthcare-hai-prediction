@@ -163,6 +163,7 @@ def a_bad_opensearch_answer_is_a_source_error(root: Path) -> dict[str, bool]:
     return {
         "an unknown status word is an error": fails(body={"status": "purple"}),
         "a body that is not JSON is an error": fails(raw=b"<html>"),
+        "a status that is there twice is an error": fails(raw=b'{"status": "red", "status": "green"}'),
         "a body without a status is an error": fails(body={"cluster_name": "x"}),
         "a server error is an error": fails(status=503, raw=b"nope"),
         "a closed port is an error": refused_port,

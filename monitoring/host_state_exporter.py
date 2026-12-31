@@ -2,12 +2,14 @@
 
     python -m monitoring.host_state_exporter [--listen 127.0.0.1:9103] [--interval 120]
 
-The monitoring task runs it from the code checkout in the Airflow image (boto3 and the standard library only). Two sources are read on a timer by a background
-thread, and a scrape only renders the last result, so Prometheus never waits for AWS:
+The monitoring task runs it from the code checkout in the Airflow image (boto3 and the standard library only). The sources are read on a timer by background
+threads, and a scrape only renders the last result, so Prometheus never waits for AWS:
 
 - ``host``: the container instances of the cluster (``ecs:ListContainerInstances`` and ``ecs:DescribeContainerInstances``) and the running tasks
   (``ecs:ListTasks``). These are the numbers the launcher places a job by, not stored records. Only ACTIVE instances count.
 - ``openmetadata``: the ``/healthcheck`` of the OpenMetadata admin port on loopback, the path the ECS health check of that service already uses.
+- ``airflow``: the DAG list of the Airflow API on loopback, for the DAGs that have a schedule and are paused. The DAG files of the checkout
+  (``monitoring/scheduled_dags.py``) say which DAGs those are. This source is read in a thread of its own.
 
 A source that fails is marked down (``host_state_exporter_source_up`` 0, ``host_state_exporter_source_errors_total`` up by one) and its series are
 dropped, so a panel shows no data and the alert fires; old numbers are never served as current. Every series is in ``CATALOG`` with a closed label set,
@@ -42,11 +44,15 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import urlparse
 
+from monitoring.scheduled_dags import DAG_ID, scheduled_dags
+
 LISTEN = "127.0.0.1:9103"
 INTERVAL_SECONDS = 120.0
 OM_TIMEOUT_SECONDS = 5.0
 DEFAULT_OM_URL = "http://127.0.0.1:8586/healthcheck"
-SOURCES = ("host", "services", "probes", "disk", "openmetadata", "opensearch", "bootstrap")
+OWN_THREAD = ("airflow",)  # the sources that are read in a thread of their own, so that a slow answer does not hold up the others
+PRODUCTION_SUFFIX = "_prod"  # how the ECS service names of the production set end
+SOURCES = ("host", "services", "probes", "disk", "openmetadata", "opensearch", "bootstrap", "airflow")
 BOOTSTRAP_TASK_NAMES = ("code_fetch", "polaris_bootstrap", "openmetadata_bootstrap", "catalog_setup")
 CHECK_NAME = re.compile(r"[a-z][a-z0-9_]{0,40}")
 NAME = re.compile(r"[a-z][a-z0-9_]{0,40}")
@@ -59,6 +65,7 @@ LABEL_VALUES: dict[str, Callable[[str], bool]] = {
     "stop_code": lambda value: value in (*STOP_CODES, "other"),
     "volume": lambda value: value in ("data", "scratch", "root"),
     "task": lambda value: value in BOOTSTRAP_TASK_NAMES,
+    "dag_id": lambda value: DAG_ID.fullmatch(value) is not None,
 }
 STOPPED_WINDOW = timedelta(hours=1)
 STOPPED_LIMIT = 500
@@ -104,6 +111,11 @@ CATALOG: dict[str, tuple[str, tuple[str, ...], str]] = {
         "gauge",
     ),
     "hai_bootstrap_task_last_run_timestamp_seconds": ("Unix time the latest run of a one-shot bootstrap task stopped.", ("task",), "gauge"),
+    "hai_scheduled_dag_paused": (
+        "1 when a DAG that has a schedule is paused, so Airflow starts no scheduled run of it. A DAG without a schedule has no series.",
+        ("dag_id",),
+        "gauge",
+    ),
     "host_state_exporter_source_up": ("1 when the latest read of the source succeeded.", ("source",), "gauge"),
     "host_state_exporter_source_errors_total": ("Reads of the source that failed since the exporter started.", ("source",), "counter"),
     "host_state_exporter_source_last_success_timestamp_seconds": ("Unix time of the latest successful read of the source.", ("source",), "gauge"),
@@ -112,6 +124,14 @@ CATALOG: dict[str, tuple[str, tuple[str, ...], str]] = {
 
 class SourceError(Exception):
     """A source could not be read or answered something this exporter cannot use."""
+
+
+class MissingDags(SourceError):
+    """The Airflow DAG list lacks DAGs that have a schedule in production. ``names`` comes from the DAG files, never from the answer."""
+
+    def __init__(self, names: Sequence[str]) -> None:
+        super().__init__("the Airflow DAG list lacks a DAG that has a schedule")
+        self.names = tuple(names)
 
 
 @dataclass(frozen=True)
@@ -243,6 +263,14 @@ def host_samples(ecs: Any, cluster: str, job_cap_mib: int | None) -> list[Sample
     return samples
 
 
+def distinct_members(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """An ``object_pairs_hook`` that refuses an object with a repeated name."""
+    found = dict(pairs)
+    if len(found) != len(pairs):
+        raise ValueError("a JSON object repeats a name")
+    return found
+
+
 def openmetadata_samples(url: str, timeout: float = OM_TIMEOUT_SECONDS) -> list[Sample]:
     """The health of OpenMetadata from its admin port. An unhealthy answer (the port answers 500 with the failing checks) is data, not an error."""
     parsed = urlparse(url)
@@ -255,9 +283,9 @@ def openmetadata_samples(url: str, timeout: float = OM_TIMEOUT_SECONDS) -> list[
     finally:
         connection.close()
     try:
-        checks = json.loads(raw)
+        checks = json.loads(raw, object_pairs_hook=distinct_members)
     except ValueError:
-        raise SourceError("the health check answer is not JSON") from None
+        raise SourceError("the health check answer is not JSON or repeats a name") from None
     if not isinstance(checks, dict) or not checks or not all(isinstance(item, dict) and isinstance(item.get("healthy"), bool) for item in checks.values()):
         raise SourceError("the health check answer has no checks with a boolean healthy")
     samples = [Sample("hai_openmetadata_healthy", 1.0 if all(item["healthy"] for item in checks.values()) else 0.0)]
@@ -366,10 +394,11 @@ def disabled_probe_samples(evidently_ui: bool) -> list[Sample]:
 OPENSEARCH_STATUS = {"green": 0.0, "yellow": 1.0, "red": 2.0}
 
 
-def deadline_get(url: str, timeout: float, limit: int = 1024 * 1024) -> tuple[int, bytes]:
+def deadline_get(url: str, timeout: float, limit: int = 1024 * 1024, bearer: str = "") -> tuple[int, bytes]:
     """One HTTP/1.0 GET with one absolute deadline over the connect, the send, the headers and every read of the body, so an answer that trickles in byte by
     byte ends at the deadline like a silent one. The host must be an IP address: a name is refused, so no name lookup runs outside the deadline. There is one
-    connect attempt, with the time that is left. The answer is read to its end and cut at ``limit`` bytes. Raises SourceError."""
+    connect attempt, with the time that is left. The answer is read to its end and cut at ``limit`` bytes. ``bearer`` is sent as the access token of the
+    request; the caller checks that it holds no line break. Raises SourceError."""
     parsed = urlparse(url)
     try:
         address = ipaddress.ip_address(parsed.hostname or "")
@@ -388,7 +417,9 @@ def deadline_get(url: str, timeout: float, limit: int = 1024 * 1024) -> tuple[in
             connection.settimeout(left())
             connection.connect((str(address), parsed.port or 80))
             connection.settimeout(left())
-            connection.sendall(f"GET {parsed.path or '/'} HTTP/1.0\r\nHost: {address}\r\nConnection: close\r\n\r\n".encode("ascii"))
+            target = (parsed.path or "/") + (f"?{parsed.query}" if parsed.query else "")
+            access = f"Authorization: Bearer {bearer}\r\n" if bearer else ""
+            connection.sendall(f"GET {target} HTTP/1.0\r\nHost: {address}\r\n{access}Connection: close\r\n\r\n".encode("ascii"))
             raw = b""
             while len(raw) <= limit:
                 connection.settimeout(left())
@@ -413,12 +444,81 @@ def opensearch_samples(url: str, timeout: float = OM_TIMEOUT_SECONDS) -> list[Sa
     if status != 200:
         raise SourceError(f"HTTP_{status}")
     try:
-        colour = json.loads(raw).get("status")
+        colour = json.loads(raw, object_pairs_hook=distinct_members).get("status")
     except (ValueError, AttributeError):
-        raise SourceError("the cluster health answer is not a JSON object") from None
+        raise SourceError("the cluster health answer is not a JSON object or repeats a name") from None
     if colour not in OPENSEARCH_STATUS:
         raise SourceError("the cluster health answer has no green, yellow or red status")
     return [Sample("hai_opensearch_cluster_status", OPENSEARCH_STATUS[colour])]
+
+
+AIRFLOW_URL = "http://127.0.0.1:8080"
+AIRFLOW_TOKEN = re.compile(r"[A-Za-z0-9_.-]{1,4096}")
+DAG_PAGE_LIMIT = 100  # the most DAGs that one answer of the Airflow API lists by default
+DAG_STATES = {"active": False, "draining": True, "paused": True}  # whether Airflow holds back the scheduled runs of a DAG in this state
+
+
+class ScheduleMemory:
+    """The line that the Airflow source last wrote to the log, empty after a failed read."""
+
+    def __init__(self) -> None:
+        self.said = ""
+
+
+def airflow_answer(url: str, timeout: float, wanted: int, bearer: str = "") -> dict[str, Any]:
+    """The JSON object that the Airflow API answers with the status ``wanted``. No error holds a word of the answer, which can be a token."""
+    status, raw = deadline_get(url, timeout, bearer=bearer)
+    if status != wanted:
+        raise SourceError(f"HTTP_{status}")
+    try:
+        answer = json.loads(raw, object_pairs_hook=distinct_members)
+    except ValueError:
+        raise SourceError("the Airflow answer is not JSON or repeats a name") from None
+    if not isinstance(answer, dict):
+        raise SourceError("the Airflow answer is not a JSON object")
+    return answer
+
+
+def airflow_samples(base: str, memory: ScheduleMemory, timeout: float = OM_TIMEOUT_SECONDS, production: bool = False) -> list[Sample]:
+    """Whether each DAG that has a schedule is held back, from the DAG list of the Airflow API. The API gives everyone on loopback a token without a login.
+    One deadline covers both requests. Only the names of ``scheduled_dags`` are used, so no other text of the answer reaches the log or a series. A list that
+    is empty, not complete or malformed in any row is an error, and so is one that lacks a scheduled DAG in ``production``. Outside production no DAG has a
+    series or is named. One log line names the paused and the active DAGs at the first good read, at a change and after a failure; ``host_session start``
+    reads it (``SCHEDULED_DAGS``)."""
+    said, memory.said = memory.said, ""
+    expected, ends = scheduled_dags(), time.monotonic() + timeout
+    token = airflow_answer(f"{base}/auth/token", ends - time.monotonic(), 201).get("access_token")
+    if not isinstance(token, str) or not AIRFLOW_TOKEN.fullmatch(token):
+        raise SourceError("the Airflow answer has no usable token")
+    answer = airflow_answer(f"{base}/api/v2/dags?limit={DAG_PAGE_LIMIT}", ends - time.monotonic(), 200, token)
+    rows, total = answer.get("dags"), answer.get("total_entries")
+    if not isinstance(rows, list) or not rows or type(total) is not int or total != len(rows):
+        raise SourceError("the Airflow DAG list is empty or not complete")
+    seen: set[str] = set()
+    held: dict[str, bool] = {}
+    for row in rows:
+        name, state = (row.get("dag_id"), row.get("scheduling_state")) if isinstance(row, dict) else (None, None)
+        if not isinstance(name, str) or not DAG_ID.fullmatch(name) or name in seen or not isinstance(state, str) or state not in DAG_STATES:
+            raise SourceError("a row of the Airflow DAG list has no ID of its own or no state")
+        if row.get("is_paused") is not (state == "paused") or "timetable_summary" not in row:
+            raise SourceError("a row of the Airflow DAG list has two pause fields that disagree or no schedule")
+        seen.add(name)
+        schedule = row["timetable_summary"]
+        if schedule is None:
+            continue
+        if not isinstance(schedule, str) or not schedule or name not in expected:
+            raise SourceError("a row of the Airflow DAG list has a schedule that no DAG file gives it")
+        if production:
+            held[name] = DAG_STATES[state]
+    missing = [name for name in expected if name not in held]
+    if production and missing:
+        raise MissingDags(missing)
+    paused, active = (",".join(sorted(name for name, value in held.items() if value is wanted)) or "-" for wanted in (True, False))
+    line = f"event=exporter_scheduled_dags paused={paused} active={active}\n"
+    if line != said:
+        sys.stderr.write(line)
+    memory.said = line
+    return [Sample("hai_scheduled_dag_paused", float(value), {"dag_id": name}) for name, value in sorted(held.items())]
 
 
 class BootstrapMemory:
@@ -528,11 +628,13 @@ def mlflow_relay(url: str, login_phrase: str, timeout: float = PROBE_TIMEOUT_SEC
 
 def collectors(configured: Settings, ecs: Any) -> dict[str, Callable[[], list[Sample]]]:
     """The sources of one exporter: the disk source exists only when the data and scratch folders are named, and reads the root volume when its folder is."""
+    schedules = ScheduleMemory()
     found: dict[str, Callable[[], list[Sample]]] = {
         "host": lambda: host_samples(ecs, configured.cluster, configured.job_cap_mib),
         "services": lambda: service_samples(ecs, configured.cluster, configured.service_names),
         "probes": lambda: probe_samples(probe_table(configured.evidently_ui)) + disabled_probe_samples(configured.evidently_ui),
         "openmetadata": lambda: openmetadata_samples(configured.om_url),
+        "airflow": lambda: airflow_samples(AIRFLOW_URL, schedules, production=configured.service_names.suffix == PRODUCTION_SUFFIX),
     }
     if configured.opensearch_url:
         found["opensearch"] = lambda: opensearch_samples(configured.opensearch_url)
@@ -568,15 +670,16 @@ class Exporter:
         self.errors: dict[str, int] = {name: 0 for name in self.collectors}
         self.succeeded: dict[str, float] = {}
 
-    def refresh(self) -> None:
-        """Read every source once. A source that fails is down and keeps no series; the others are read anyway."""
-        for name, collect in self.collectors.items():
+    def refresh(self, names: Sequence[str] | None = None) -> None:
+        """Read every source, or the named ones, once. A source that fails is down and keeps no series; the others are read anyway."""
+        for name in self.collectors if names is None else names:
             try:
-                found = [sample for sample in collect() if not problem(sample)]
+                found = [sample for sample in self.collectors[name]() if not problem(sample)]
                 ok = True
             except Exception as error:
                 found, ok = [], False
-                sys.stderr.write(f"event=exporter_source_failed source={name} reason={type(error).__name__}\n")
+                missing = f" missing={','.join(error.names)}" if isinstance(error, MissingDags) else ""
+                sys.stderr.write(f"event=exporter_source_failed source={name} reason={type(error).__name__}{missing}\n")
             with self.lock:
                 self.data[name], self.up[name] = found, ok
                 if ok:
@@ -606,7 +709,7 @@ class Exporter:
 
 
 class Running:
-    """A started exporter: the listener, the refresh thread and the way to stop both."""
+    """A started exporter: the listener, the refresh threads and the way to stop them."""
 
     def __init__(self, server: ThreadingHTTPServer, stopped: threading.Event, threads: Sequence[threading.Thread]) -> None:
         self.server, self.stopped, self.threads = server, stopped, threads
@@ -624,7 +727,8 @@ class Running:
 
 
 def serve(exporter: Exporter, host: str, port: int, *, interval: float, relay: Callable[[], tuple[int, bytes]] | None = None) -> Running:
-    """Listen on loopback and read the sources every ``interval`` seconds, the first read at once. Any other address is refused."""
+    """Listen on loopback and read the sources every ``interval`` seconds, the first read at once: those of ``OWN_THREAD`` in a thread each and the others in
+    one. Any other address is refused."""
     if host != "127.0.0.1":
         raise ValueError("the exporter listens on 127.0.0.1 only")
 
@@ -653,14 +757,18 @@ def serve(exporter: Exporter, host: str, port: int, *, interval: float, relay: C
     server.daemon_threads = True
     stopped = threading.Event()
 
-    def refresh_loop() -> None:
+    def refresh_loop(names: Sequence[str]) -> None:
         while not stopped.is_set():
-            exporter.refresh()
+            exporter.refresh(names)
             stopped.wait(interval)
 
+    alone = [name for name in exporter.collectors if name in OWN_THREAD]
     threads = [
         threading.Thread(target=server.serve_forever, name="host_state_exporter_server", daemon=True),
-        threading.Thread(target=refresh_loop, name="host_state_exporter_refresh", daemon=True),
+        *(
+            threading.Thread(target=refresh_loop, args=(names,), name="host_state_exporter_refresh", daemon=True)
+            for names in ([name for name in exporter.collectors if name not in alone], *([name] for name in alone))
+        ),
     ]
     for thread in threads:
         thread.start()

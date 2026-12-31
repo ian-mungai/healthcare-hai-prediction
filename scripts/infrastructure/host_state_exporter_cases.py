@@ -7,6 +7,7 @@ exporter server on loopback and scrape it over HTTP. No AWS service is contacted
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import os
 import re
@@ -15,17 +16,22 @@ import threading
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
+from unittest import mock
 
 from monitoring import host_state_exporter
+from monitoring.scheduled_dags import DAGS, scheduled_dags
 from scripts.infrastructure.metrics_push_cases import quiet, valid_exposition
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CLUSTER = "example-project-dev"
 RELAY_PHRASE = "relay-test-" + "value-4711"
+AIRFLOW_TOKEN = "stand-in." + "token_4711"
+SCHEDULED = scheduled_dags()
 
 
 def instance(status: str = "ACTIVE", cpu: tuple[int, int] = (4096, 1024), memory: tuple[int, int] = (32100, 9388), tasks: int = 2) -> dict[str, Any]:
@@ -140,7 +146,7 @@ class OpenMetadataStandIn:
     def url(self) -> str:
         return f"http://127.0.0.1:{self.server.server_address[1]}/healthcheck"
 
-    def __enter__(self) -> OpenMetadataStandIn:
+    def __enter__(self) -> Self:
         self.thread.start()
         return self
 
@@ -251,6 +257,12 @@ def openmetadata_failures_mark_the_source_down(root: Path) -> dict[str, bool]:
             results["a body that is not JSON is an error"] = False
         except host_state_exporter.SourceError:
             results["a body that is not JSON is an error"] = True
+    with OpenMetadataStandIn(raw=b'{"database": {"healthy": false}, "database": {"healthy": true}}') as stand_in:
+        try:
+            host_state_exporter.openmetadata_samples(stand_in.url, 3.0)
+            results["a check that is there twice is an error"] = False
+        except host_state_exporter.SourceError:
+            results["a check that is there twice is an error"] = True
     with OpenMetadataStandIn(body={"database": {"healthy": "yes"}}) as stand_in:
         try:
             host_state_exporter.openmetadata_samples(stand_in.url, 3.0)
@@ -436,10 +448,10 @@ def ecs_client_has_hard_timeouts(root: Path) -> dict[str, bool]:
 def catalog_has_a_help_text_and_closed_labels(root: Path) -> dict[str, bool]:
     return {
         "every metric has a help text": all(text.strip() for text, _, _ in host_state_exporter.CATALOG.values()),
-        "the only label names are source, check, service, stop_code, probe, volume and task": {
+        "the only label names are source, check, service, stop_code, probe, volume, task and dag_id": {
             label for _, labels, _ in host_state_exporter.CATALOG.values() for label in labels
         }
-        <= {"source", "check", "service", "stop_code", "probe", "volume", "task"},
+        <= {"source", "check", "service", "stop_code", "probe", "volume", "task", "dag_id"},
         "metric names are valid": all(re.fullmatch(r"[a-z][a-z0-9_]*", name) for name in host_state_exporter.CATALOG),
         "counters end in _total": all(name.endswith("_total") == (kind == "counter") for name, (_, _, kind) in host_state_exporter.CATALOG.items()),
     }
@@ -697,8 +709,268 @@ def the_command_builds_every_source(root: Path) -> dict[str, bool]:
     names = set(host_state_exporter.collectors(configured, FakeEcs([])))
     without_disk = set(host_state_exporter.collectors(host_state_exporter.settings({"ECS_CLUSTER": CLUSTER, "AWS_REGION": "us-west-2"}), FakeEcs([])))
     return {
-        "five sources with the disk paths set": names == {"host", "services", "probes", "disk", "openmetadata"},
+        "six sources with the disk paths set": names == {"host", "services", "probes", "disk", "openmetadata", "airflow"},
         "no disk source without its paths": "disk" not in without_disk,
+    }
+
+
+class AirflowStandIn(OpenMetadataStandIn):
+    """A loopback Airflow API: ``/auth/token`` gives a token without a login (201), and ``/api/v2/dags`` lists ``dags`` to that token only. ``list_body``
+    replaces the whole list answer and ``token_status`` the status of the token answer."""
+
+    def __init__(self, dags: list[dict[str, Any]]) -> None:
+        super().__init__()
+        self.dags, self.token_status, self.token = dags, 201, AIRFLOW_TOKEN
+        self.list_body: Any = None
+        stand_in = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                stand_in.paths.append(self.path)
+                time.sleep(stand_in.delay)
+                answer: Any
+                if self.path == "/auth/token":
+                    status, answer = stand_in.token_status, {"access_token": stand_in.token}
+                elif self.path != "/api/v2/dags?limit=100":
+                    status, answer = 404, {}
+                elif self.headers.get("Authorization") != f"Bearer {stand_in.token}":
+                    status, answer = 401, {}
+                else:
+                    status, answer = 200, stand_in.list_body
+                    if answer is None:
+                        answer = {"dags": stand_in.dags, "total_entries": len(stand_in.dags)}
+                payload = answer if isinstance(answer, bytes) else json.dumps(answer).encode()
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                with contextlib.suppress(OSError):  # the reader may have passed its deadline
+                    self.wfile.write(payload)
+
+            def log_message(self, format: str, *args: Any) -> None:
+                return
+
+        self.server.RequestHandlerClass = Handler
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.server.server_address[1]}"
+
+
+def dag(name: str, state: str = "active", schedule: str | None = "0 6 1 * *") -> dict[str, Any]:
+    """One row of the Airflow DAG list: ``schedule`` is null for a DAG that only a person starts."""
+    return {"dag_id": name, "is_paused": state == "paused", "scheduling_state": state, "timetable_summary": schedule}
+
+
+def airflow_exporter(stand_in: AirflowStandIn, environment: str = "prod") -> host_state_exporter.Exporter:
+    """The Airflow source as the command builds it for a set of ``environment``, with the address of the stand-in."""
+    configured = host_state_exporter.settings({"ECS_CLUSTER": CLUSTER, "AWS_REGION": "us-west-2", "ECS_SERVICE_SUFFIX": f"_{environment}"})
+    source = host_state_exporter.collectors(configured, FakeEcs([]))["airflow"]
+
+    def read() -> list[host_state_exporter.Sample]:
+        with mock.patch.object(host_state_exporter, "AIRFLOW_URL", stand_in.url):
+            return source()
+
+    return host_state_exporter.Exporter({"airflow": read})
+
+
+def paused_series(found: dict[tuple[str, tuple[tuple[str, str], ...]], float]) -> dict[str, float]:
+    return {dict(labels)["dag_id"]: value for (name, labels), value in found.items() if name == "hai_scheduled_dag_paused"}
+
+
+AIRFLOW_UP = ("host_state_exporter_source_up", (("source", "airflow"),))
+
+
+def the_scheduled_dags_follow_the_dag_files(root: Path) -> dict[str, bool]:
+    """The expected set comes from the DAG files: a new file with a schedule joins it, and a file that could hide one is refused."""
+    calls_a_schedule = {path.stem for path in DAGS.glob("*.py") if re.search(r"schedule_for\(os\.environ\)", path.read_text(encoding="utf-8"))}
+    with tempfile.TemporaryDirectory() as directory:
+        folder = Path(directory)
+        (folder / "off_dag.py").write_text('with DAG(dag_id="off_dag", schedule=None) as dag:\n    pass\nDAG(dag_id="bare_dag")\n', encoding="utf-8")
+        refused: dict[str, bool] = {}
+
+        def is_refused() -> bool:
+            try:
+                scheduled_dags(folder)
+            except ValueError:
+                return True
+            return False
+
+        refused["a folder without a scheduled DAG is refused"] = is_refused()
+        (folder / "new_dag.py").write_text('with DAG(dag_id="new_dag", schedule=timetable() if SCHEDULE else None) as dag:\n    pass\n', encoding="utf-8")
+        joined = scheduled_dags(folder)
+        extra = folder / "extra_dag.py"
+        for name, text in {
+            "a scheduled DAG without a literal ID": 'DAG(dag_id=NAME, schedule="@daily")\n',
+            "a file without a DAG": "build()\n",
+            "a file that is not Python": "with DAG(\n",
+            "a DAG whose options are expanded": 'DAG(dag_id="extra_dag", **{"schedule": "@daily"})\n',
+            "a DAG with an option by position": 'DAG("extra_dag", None, "@daily")\n',
+        }.items():
+            extra.write_text(text, encoding="utf-8")
+            refused[f"{name} is refused"] = is_refused()
+    return {
+        "the set is the DAGs whose file asks for the production schedule": set(SCHEDULED) == calls_a_schedule != set(),
+        "a new DAG file with a schedule joins and one without does not": joined == ("new_dag",),
+        "the folder is the one of the checkout": DAGS.name == "dags" and (DAGS.parent / "monitoring" / "scheduled_dags.py").is_file(),
+        **refused,
+    }
+
+
+def every_dag_with_a_schedule_reports_whether_it_is_paused(root: Path) -> dict[str, bool]:
+    unscheduled, names = dag("pipeline_dag", "paused", None), ",".join(SCHEDULED)
+    states = {name: "draining" if index else "paused" for index, name in enumerate(SCHEDULED)}
+    with AirflowStandIn([*map(dag, SCHEDULED), unscheduled]) as stand_in:
+        exporter = airflow_exporter(stand_in)
+        all_on, said = quiet(lambda: collected(exporter))
+        _, repeated = quiet(lambda: collected(exporter))
+        stand_in.dags = [*(dag(name, state) for name, state in states.items()), unscheduled]
+        paused, changed = quiet(lambda: collected(exporter))
+        text = exporter.render()
+        stand_in.dags = [*(dag(name, "paused", None) for name in SCHEDULED), unscheduled]
+        none, without = quiet(lambda: collected(airflow_exporter(stand_in, "dev")))
+    return {
+        "a scheduled DAG that is on is 0": paused_series(all_on) == dict.fromkeys(SCHEDULED, 0),
+        "a paused one and one that only ends its open runs are 1": paused_series(paused) == dict.fromkeys(SCHEDULED, 1),
+        "outside production no DAG has a schedule, so none has a series and the source is up": paused_series(none) == {} and none[AIRFLOW_UP] == 1,
+        "the series is in the exposition": f'hai_scheduled_dag_paused{{dag_id="{SCHEDULED[0]}"}} 1' in text and valid_exposition(text),
+        "the first read is one log line": said == f"event=exporter_scheduled_dags paused=- active={names}\n",
+        "an unchanged answer is not logged again": repeated == "",
+        "a changed answer is logged": changed == f"event=exporter_scheduled_dags paused={names} active=-\n",
+        "no scheduled DAG is logged as such": without == "event=exporter_scheduled_dags paused=- active=-\n",
+        "the token is in no output": AIRFLOW_TOKEN not in text + said + changed,
+    }
+
+
+def an_airflow_answer_that_cannot_be_used_is_a_source_error(root: Path) -> dict[str, bool]:
+    rows = [dag(name, "paused") for name in SCHEDULED]
+    row, others, size = rows[0], rows[1:], len(rows)
+
+    def listed(*found: Any, total: Any = None) -> dict[str, Any]:
+        return {"body": {"dags": list(found), "total_entries": len(found) if total is None else total}}
+
+    answers: dict[str, dict[str, Any]] = {
+        "a refused token": {"token_status": 403},
+        "a token that is no plain word": {"token": "a\r\nX: b"},
+        "a token that is a number": {"token": 7},
+        "a list that is not JSON": {"body": b"<html>"},
+        "a list that is no object": {"body": rows},
+        "an empty list, so no DAG was read yet": listed(),
+        "a number in place of the list": {"body": {"dags": size, "total_entries": size}},
+        "a list that is not complete": listed(*rows, total=size + 1),
+        "a count that is no whole number": listed(*rows, total=float(size)),
+        "a count that is true": listed(dag("pipeline_dag", schedule=None), total=True) | {"environment": "dev"},
+        "a number in place of a DAG": listed(*rows, 7),
+        "a DAG without a name": listed({key: value for key, value in row.items() if key != "dag_id"}, *others),
+        "a DAG with an empty name": listed(*rows, dag("", schedule=None)),
+        "a DAG without a schedule whose name is no DAG ID": listed(*rows, dag("pipeline dag", schedule=None)),
+        "a field that is there twice, on and then paused": {
+            "body": json.dumps(listed(*rows)["body"]).replace('"scheduling_state"', '"scheduling_state": "active", "scheduling_state"', 1).encode()
+        },
+        "a paused DAG that is also said to be on": listed({**row, "is_paused": False}, *others),
+        "a DAG that is on and also said to be paused": listed({**row, "scheduling_state": "active"}, *others),
+        "a DAG that ends its open runs and is also said to be paused": listed({**row, "scheduling_state": "draining"}, *others),
+        "a DAG that is listed twice, paused and then on": listed(*rows, dag(row["dag_id"])),
+        "a DAG without a schedule that is listed twice": listed(*rows, *[dag("pipeline_dag", schedule=None)] * 2),
+        "a DAG with an unknown state": listed({**row, "is_paused": False, "scheduling_state": "asleep"}, *others),
+        "a DAG with a state that is a list": listed({**row, "is_paused": False, "scheduling_state": ["paused"]}, *others),
+        "a DAG that says nothing of its schedule": listed({key: value for key, value in row.items() if key != "timetable_summary"}, *others),
+        "a schedule that is an object": listed({**row, "timetable_summary": {"cron": "0 0 1 * *"}}, *others),
+        "a schedule that is empty": listed({**row, "timetable_summary": ""}, *others),
+        "a schedule on a DAG whose file gives it none": listed(*rows, dag("pipeline_dag")),
+        "the token as the name of a scheduled DAG": listed(*rows, dag(AIRFLOW_TOKEN)),
+    }
+    results: dict[str, bool] = {}
+    unsent = ("a refused token", "a token that is no plain word", "a token that is a number")
+    with AirflowStandIn(rows) as stand_in:
+        for name, answer in answers.items():
+            stand_in.token_status, stand_in.token, stand_in.list_body = answer.get("token_status", 201), answer.get("token", AIRFLOW_TOKEN), answer.get("body")
+            stand_in.paths.clear()
+            exporter = airflow_exporter(stand_in, answer.get("environment", "prod"))
+            found, said = quiet(partial(collected, exporter))
+            results[f"{name} marks the source down"] = found[AIRFLOW_UP] == 0 and paused_series(found) == {}
+            results[f"{name} is logged by its kind only"] = said == "event=exporter_source_failed source=airflow reason=SourceError\n"
+            results[f"{name}: the list is asked for only with a usable token"] = len(stand_in.paths) == (1 if name in unsent else 2)
+            results[f"{name}: no text of the answer is in the metrics"] = AIRFLOW_TOKEN not in exporter.render()
+    return results
+
+
+def a_reading_without_an_expected_dag_changes_no_other_series(root: Path) -> dict[str, bool]:
+    """In production every scheduled DAG is in a reading or none is: the alert would take one missing series beside another for a recovery."""
+    first, *others = SCHEDULED
+    checks: dict[str, bool] = {}
+    with AirflowStandIn([dag(name, "paused") for name in SCHEDULED]) as stand_in:
+        exporter = airflow_exporter(stand_in)
+        whole, _ = quiet(lambda: collected(exporter))
+        for name, rows in {"is not listed": [], "is listed without its schedule": [dag(first, "paused", None)]}.items():
+            stand_in.dags = [*rows, *(dag(other, "paused") for other in others), dag("pipeline_dag", schedule=None)]
+            found, said = quiet(lambda: collected(exporter))
+            checks[f"a scheduled DAG that {name} marks the source down"] = found[AIRFLOW_UP] == 0
+            checks[f"a scheduled DAG that {name} leaves no series of the others alone"] = paused_series(found) == {}
+            checks[f"a scheduled DAG that {name} is named in the log"] = (
+                said == f"event=exporter_source_failed source=airflow reason=MissingDags missing={first}\n"
+            )
+        outside, without = quiet(lambda: collected(airflow_exporter(stand_in, "dev")))
+    return checks | {
+        "the whole reading has every series": paused_series(whole) == dict.fromkeys(SCHEDULED, 1),
+        "outside production no DAG is expected and a paused one that has a schedule has no series": outside[AIRFLOW_UP] == 1 and paused_series(outside) == {},
+        "outside production a paused DAG that has a schedule is not logged as such": without == "event=exporter_scheduled_dags paused=- active=-\n",
+    }
+
+
+def the_two_airflow_requests_share_one_deadline(root: Path) -> dict[str, bool]:
+    def read(timeout: float) -> bool:
+        with AirflowStandIn([*map(dag, SCHEDULED)]) as stand_in:
+            stand_in.delay = 0.7
+            try:
+                return bool(host_state_exporter.airflow_samples(stand_in.url, host_state_exporter.ScheduleMemory(), timeout, production=True))
+            except host_state_exporter.SourceError:
+                return False
+
+    return {"two answers that are each in time and together late fail": not read(1.0), "the same answers within the deadline are read": read(30.0)}
+
+
+def a_slow_airflow_does_not_slow_the_other_sources(root: Path) -> dict[str, bool]:
+    gate, paced, reads = threading.Event(), threading.Event(), {"host": 0, "airflow": 0}
+
+    def slow() -> list[host_state_exporter.Sample]:
+        reads["airflow"] += 1
+        gate.wait(30)
+        return []
+
+    def quick() -> list[host_state_exporter.Sample]:
+        reads["host"] += 1
+        if reads["host"] == 3:
+            paced.set()
+        return []
+
+    running = host_state_exporter.serve(host_state_exporter.Exporter({"airflow": slow, "host": quick}), "127.0.0.1", 0, interval=0.01)
+    try:
+        kept = paced.wait(10)
+        waiting = reads["airflow"]
+    finally:
+        gate.set()
+        running.stop()
+    return {
+        "another source is read again and again while Airflow has not answered": kept and waiting == 1,
+        "every thread has ended after the stop": not any(thread.is_alive() for thread in running.threads),
+    }
+
+
+def a_failed_airflow_read_drops_the_series_and_the_next_good_one_is_logged_again(root: Path) -> dict[str, bool]:
+    paused = dict.fromkeys(SCHEDULED, 1)
+    with AirflowStandIn([dag(name, "paused") for name in SCHEDULED]) as stand_in:
+        exporter = airflow_exporter(stand_in)
+        first, line = quiet(lambda: collected(exporter))
+        stand_in.token_status = 403
+        failed, _ = quiet(lambda: collected(exporter))
+        stand_in.token_status = 201
+        again, repeated = quiet(lambda: collected(exporter))
+    closed, _ = quiet(lambda: collected(exporter))
+    return {
+        "the first read has the series": paused_series(first) == paused,
+        "a failed read serves no old state": paused_series(failed) == {} and failed[AIRFLOW_UP] == 0,
+        "the read after a failure says the same state again": line == repeated != "" and paused_series(again) == paused,
+        "an unreachable Airflow marks the source down": paused_series(closed) == {} and closed[AIRFLOW_UP] == 0,
     }
 
 
@@ -876,6 +1148,15 @@ CASES: dict[str, Callable[[Path], dict[str, bool]]] = {
     "exporter_the_real_disk_reader_reads_a_real_folder": the_real_disk_reader_reads_a_real_folder,
     "exporter_settings_gain_the_prefix_and_the_two_disk_paths": settings_gain_the_prefix_and_the_two_disk_paths,
     "exporter_the_command_builds_every_source": the_command_builds_every_source,
+    "exporter_the_scheduled_dags_follow_the_dag_files": the_scheduled_dags_follow_the_dag_files,
+    "exporter_a_reading_without_an_expected_dag_changes_no_other_series": a_reading_without_an_expected_dag_changes_no_other_series,
+    "exporter_the_two_airflow_requests_share_one_deadline": the_two_airflow_requests_share_one_deadline,
+    "exporter_a_slow_airflow_does_not_slow_the_other_sources": a_slow_airflow_does_not_slow_the_other_sources,
+    "exporter_every_dag_with_a_schedule_reports_whether_it_is_paused": every_dag_with_a_schedule_reports_whether_it_is_paused,
+    "exporter_an_airflow_answer_that_cannot_be_used_is_a_source_error": an_airflow_answer_that_cannot_be_used_is_a_source_error,
+    "exporter_a_failed_airflow_read_drops_the_series_and_the_next_good_one_is_logged_again": (
+        a_failed_airflow_read_drops_the_series_and_the_next_good_one_is_logged_again
+    ),
     "exporter_the_relay_serves_only_the_mlflow_metrics_text_with_the_admin_credential": the_relay_serves_only_the_mlflow_metrics_text_with_the_admin_credential,
     "exporter_a_refusing_or_unreachable_mlflow_gives_an_empty_502_and_no_credential": a_refusing_or_unreachable_mlflow_gives_an_empty_502_and_no_credential,
     "exporter_the_relay_never_logs_or_writes_the_credential": the_relay_never_logs_or_writes_the_credential,

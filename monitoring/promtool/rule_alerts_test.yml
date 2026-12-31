@@ -2024,6 +2024,38 @@ tests:
     - exp_labels:
         severity: warning
         task: polaris_bootstrap
+- name: one_scheduled_dag_of_two_is_paused
+  interval: 30s
+  input_series:
+  - series: hai_scheduled_dag_paused{job="host_state_exporter",instance="127.0.0.1:9103",dag_id="ingestion_dag"}
+    values: 1+0x30
+  - series: hai_scheduled_dag_paused{job="host_state_exporter",instance="127.0.0.1:9103",dag_id="ingestion_retry_dag"}
+    values: 0+0x30
+  alert_rule_test:
+  - eval_time: 15m
+    alertname: AirflowScheduledDagPaused
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        dag_id: ingestion_dag
+- name: every_scheduled_dag_is_on
+  interval: 30s
+  input_series:
+  - series: hai_scheduled_dag_paused{job="host_state_exporter",instance="127.0.0.1:9103",dag_id="ingestion_dag"}
+    values: 1+0x10 0+0x20
+  - series: hai_scheduled_dag_paused{job="host_state_exporter",instance="127.0.0.1:9103",dag_id="ingestion_retry_dag"}
+    values: 0+0x30
+  alert_rule_test:
+  - eval_time: 15m
+    alertname: AirflowScheduledDagPaused
+- name: only_dags_without_a_schedule
+  interval: 30s
+  input_series:
+  - series: host_state_exporter_source_up{job="host_state_exporter",instance="127.0.0.1:9103",source="airflow"}
+    values: 1+0x30
+  alert_rule_test:
+  - eval_time: 15m
+    alertname: AirflowScheduledDagPaused
 - name: one_model_api_of_two_fails
   interval: 30s
   input_series:

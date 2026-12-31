@@ -28,6 +28,7 @@ from scripts.infrastructure import (
     host_session_dev_failure_cases,
     host_session_entry_cases,
     host_session_group_signal,
+    host_session_paused_dags_cases,
     host_session_prometheus_cases,
     host_session_refresh_cases,
     host_session_restore_cases,
@@ -1643,7 +1644,7 @@ def load_names_reads_the_jobs_outputs_for_start_only() -> dict[str, bool]:
         "ec2_capacity_provider_name": {"value": PROVIDER},
         "project_tag": {"value": PROJECT},
         "host_private_ip": {"value": HOST_ADDRESS},
-        "log_group_names": {"value": {"airflow": LOG_GROUP, "polaris": "other"}},
+        "log_group_names": {"value": {"airflow": LOG_GROUP, "polaris": "other", "monitoring": "stand-in-monitoring-log-group"}},
     }
     services = {
         "service_names": {"value": {"airflow_scheduler": "a", "polaris": "p", "postgres": "q"}},
@@ -1694,7 +1695,8 @@ def load_names_reads_the_jobs_outputs_for_start_only() -> dict[str, bool]:
         == {module.PLATFORM_DIRECTORY, module.SERVICES_DIRECTORY, module.JOBS_DIRECTORY},
         "the features task, the address and the log group come from the outputs": full.reload == ReloadTask(RELOAD_FAMILY, variables)
         and full.host_address == HOST_ADDRESS
-        and full.log_group == LOG_GROUP,
+        and full.log_group == LOG_GROUP
+        and full.monitoring_log_group == "stand-in-monitoring-log-group",
         "a null host_run_tasks, a missing features task, no feast container and an older feast container without RELEASE_MODEL are no reload task": (
             off.reload,
             missing.reload,
@@ -1703,7 +1705,8 @@ def load_names_reads_the_jobs_outputs_for_start_only() -> dict[str, bool]:
         )
         == (None, None, None, None),
         "a features task whose family is no ECS family name is no reload task": malformed == [None] * 6,
-        "a platform without the two outputs loads, so stop and status never wait on them": bare.host_address == "" and bare.log_group == "",
+        "a platform without the two outputs loads, so stop and status never wait on them": bare.host_address == ""
+        and bare.log_group == bare.monitoring_log_group == "",
         "the jobs log group is the one the jobs stack requires, from the project name and environment, for start only": named.jobs_log_group
         == "stand_in_jobs_dev"
         and unnamed.jobs_log_group == ""
@@ -1807,5 +1810,6 @@ CASES.update(host_session_dev_failure_cases.CASES)
 CASES.update(host_session_entry_cases.CASES)
 CASES.update(host_session_prometheus_cases.CASES)
 CASES.update(host_session_catalog_cases.CASES)
+CASES.update(host_session_paused_dags_cases.CASES)
 CASES.update(host_off_apply_cases.CASES)
 CASES.update(DEPLOYED_REVISION_CASES)

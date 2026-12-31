@@ -2,6 +2,8 @@
 
 Run ``.venv/bin/python -m scripts.quality.container_mounts [--root <checkout>]`` in pre-commit and CI.
 Compose volumes, launcher Mount calls, job tables and pipeline JobSpec declarations remain the mount and entry-point authority.
+The mounts that only Terraform declares are not read here: the tests of ``infra/services/tests`` name them, such as the monitoring package and the DAG files
+of the host state exporter (``monitoring.tftest.hcl``).
 """
 
 from __future__ import annotations

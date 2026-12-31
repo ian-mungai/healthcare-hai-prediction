@@ -93,6 +93,11 @@
       "why": "reviewed: the globs at infra/services/scripts/pg_backup_upload.py:213 and :215 list only set folders under BACKUP_DIR, the backup folder of the host that the Postgres backup service mounts: uploaded ones (*.uploaded) whose removal stopped half way, to remove them, and finished ones (*.ready), to upload them; they list no repository folder and the script reads no file of the repository checkout that the launcher suite runs from"
     },
     {
+      "module": "monitoring/scheduled_dags.py",
+      "pattern": "^dags/[^/]+\\.py$",
+      "why": "reviewed: scheduled_dags lists the DAG files with glob at monitoring/scheduled_dags.py:22 and parses each one; its folder argument is by default the checkout's own dags folder and no caller of the launcher suite passes another"
+    },
+    {
       "module": "orchestration/airflow_steps.py",
       "pattern": null,
       "why": "reviewed: folder_bytes walks (os.walk at orchestration/airflow_steps.py:158) only the family scratch folders under HAI_LAUNCH_SCRATCH_PATH, the host scratch volume mounted read-only into the Airflow container, to count their allocated bytes; it lists no repository folder and reads no file contents"
@@ -451,6 +456,7 @@
   "inventory_sites": {
     "infra/services/scripts/code_fetch.py": 2,
     "infra/services/scripts/pg_backup_upload.py": 2,
+    "monitoring/scheduled_dags.py": 1,
     "orchestration/airflow_steps.py": 1,
     "orchestration/code_digest.py": 3,
     "orchestration/launcher.py": 9,
@@ -1574,6 +1580,8 @@
     "infra/tests/storage.tftest.hcl",
     "infra/variables.tf",
     "infra/versions.tf",
+    "monitoring/__init__.py",
+    "monitoring/scheduled_dags.py",
     "orchestration/__init__.py",
     "orchestration/airflow_steps.py",
     "orchestration/archive_reader.py",

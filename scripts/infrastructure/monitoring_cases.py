@@ -1094,6 +1094,23 @@ def rule_is_paused(root: Path) -> dict[str, bool]:
     return reported(root, lambda tree: edit(tree, RULES_AIRFLOW, "execErrState: Error", "execErrState: Error\n        isPaused: true"), "is paused")
 
 
+def paused_dag_rule_clears_on_a_missing_value(root: Path) -> dict[str, bool]:
+    """Without a value or with a failed query the alert on a paused DAG must stay as it was: any other setting tells a recovery that nobody saw."""
+    checks: dict[str, bool] = {}
+    for state, other in (("noDataState", "OK"), ("execErrState", "Error")):
+        found = reported(root, partial(edit, relative=RULES_AIRFLOW, old=f"{state}: KeepLast", new=f"{state}: {other}"), f"{state} must be KeepLast")
+        checks |= {f"{state} {other}: {name}": value for name, value in found.items()}
+    return checks
+
+
+def another_rule_keeps_its_last_state(root: Path) -> dict[str, bool]:
+    return reported(
+        root,
+        lambda tree: edit(tree, RULES_AIRFLOW, "noDataState: OK", "noDataState: KeepLast"),
+        "AirflowSchedulerSilent: noDataState must be one of OK, Alerting, NoData, Error",
+    )
+
+
 def rule_duration_is_not_valid(root: Path) -> dict[str, bool]:
     return reported(root, lambda tree: edit(tree, RULES_AIRFLOW, "for: 10m", "for: 10 minutes"), "10 minutes")
 
@@ -1383,6 +1400,8 @@ CASES: dict[str, Callable[[Path], dict[str, bool]]] = {
     "rule_condition_names_a_missing_step": rule_condition_names_a_missing_step,
     "rule_reads_an_unprovisioned_datasource": rule_reads_an_unprovisioned_datasource,
     "rule_is_paused": rule_is_paused,
+    "paused_dag_rule_clears_on_a_missing_value": paused_dag_rule_clears_on_a_missing_value,
+    "another_rule_keeps_its_last_state": another_rule_keeps_its_last_state,
     "rule_duration_is_not_valid": rule_duration_is_not_valid,
     "rule_names_another_receiver": rule_names_another_receiver,
     "rule_file_has_no_rules": rule_file_has_no_rules,

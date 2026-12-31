@@ -85,6 +85,8 @@ CONTACT_NAME = "hai_sns"
 TOPIC_REFERENCE = "${ALERTS_TOPIC_ARN}"
 STATIC_CREDENTIALS = ("access_key", "secret_key", "profile", "role_arn")
 STATES = ("OK", "Alerting", "NoData", "Error")
+# The rule on a paused DAG tells its recovery only from a value that says so: without a value or with a failed query it stays as it was.
+KEEPS_LAST_STATE = "AirflowScheduledDagPaused"
 DATASOURCE = f"{MONITORING}/grafana/provisioning/datasources/prometheus.yml"
 PROVIDER = f"{MONITORING}/grafana/provisioning/dashboards/dashboards.yml"
 DASHBOARDS = f"{MONITORING}/grafana/dashboards"
@@ -325,6 +327,7 @@ STOP_SERIES: dict[str, dict[str, dict[str, str]]] = {
 RULE_ALERT_TITLES = (
     "AirflowTaskFailed",
     "AirflowDagRunFailed",
+    "AirflowScheduledDagPaused",
     "LineageDeliveryFailing",
     "RootDiskLow",
     "PublisherFilesMissingAfterRetry",
@@ -367,6 +370,9 @@ RULE_ALERT_SCENARIOS = (
     "alert_labels_name_what_failed",
     "one_exporter_of_two_reports_the_failure",
     "setup_task_that_never_ran",
+    "one_scheduled_dag_of_two_is_paused",
+    "every_scheduled_dag_is_on",
+    "only_dags_without_a_schedule",
     "one_model_api_of_two_fails",
     "problem_of_an_older_run_stays_silent",
     "drift_of_two_models_names_each_model",
@@ -904,9 +910,10 @@ def alert_problems(
                 problems.extend(notice_annotation_problems(where, rule.get("annotations", {}), dashboard_titles(root)))
                 if "for" in rule and not DURATION.match(str(rule["for"])):
                     problems.append(f"{where} has the duration {rule['for']}, which is not a whole number of seconds, minutes or hours")
+                allowed = ("KeepLast",) if name == KEEPS_LAST_STATE else STATES
                 for state in ("noDataState", "execErrState"):
-                    if rule.get(state) not in STATES:
-                        problems.append(f"{where}: {state} must be one of {', '.join(STATES)}")
+                    if rule.get(state) not in allowed:
+                        problems.append(f"{where}: {state} must be {'one of ' if len(allowed) > 1 else ''}{', '.join(allowed)}")
                 if rule.get("isPaused"):
                     problems.append(f"{where} is paused, so it never alerts")
                 routed = (rule.get("notification_settings") or {}).get("receiver")

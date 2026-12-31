@@ -53,6 +53,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
+from monitoring.scheduled_dags import scheduled_dags
 from orchestration.ecs_adapter import FamilyNames
 from orchestration.training_contract import CODE_RUN, MODEL_NAMES, compose_run_id, new_run_hex
 from scripts import data_key
@@ -147,6 +148,13 @@ SETUP_LOG_SECONDS = 180  # how long the reading of the log of a finished setup m
 FAILURE_LOG_SECONDS = 120  # how long the logs of all failed tasks together may be read for their reasons, after everything else is done
 CODE_LOG_CONTAINER = "code_fetch"  # the container name is also the awslogs stream prefix of the code task
 POSTGRES_COMPONENT = "postgres"  # the log group component of the postgres task (infra/services/main.tf container_component)
+MONITORING_COMPONENT = "monitoring"  # the service and the log group component of the monitoring task (infra/services/main.tf container_component)
+STATE_EXPORTER = "host_state_exporter"  # the container of the monitoring task that reads the DAG list, and its awslogs stream prefix
+DAG_NAMES = r"[\w.-]+(?:,[\w.-]+)*"
+SCHEDULED_DAGS = re.compile(rf"event=exporter_scheduled_dags paused=(-|{DAG_NAMES}) active=(-|{DAG_NAMES})", re.ASCII)
+SCHEDULED_DAGS_FAILED = re.compile(rf"event=exporter_source_failed source=airflow reason=\w+(?: missing=(?P<missing>{DAG_NAMES}))?", re.ASCII)
+OTHER_SOURCE = re.compile(r"event=exporter_(?:relay_failed|source_failed source=(?!airflow )\w+) reason=\w+", re.ASCII)  # the other lines of the exporter
+SCHEDULED_DAGS_SECONDS = 300  # two readings of the exporter, which reads every 120 seconds, and the log delay
 LOG_COMPONENT = "airflow"  # the log group component of the code one-shot (infra/services/main.tf container_component)
 ONLINE_RELOAD = "online_reload"
 ONLINE_RELOAD_SECONDS = 2400  # the features task: code fetch, then the load of one set (feast_job.JOB_SECONDS is 1800)
@@ -436,7 +444,8 @@ class Names:
     host's private address (the Polaris endpoint the task is given) and the log group of the code one-shot (where its identity line is read). They are empty
     when the outputs are missing or the command does not read them, and a command that needs one refuses by name when it is empty. ``jobs_log_group`` is the
     jobs log group of the project and environment (the name that the jobs stack requires), where the result line of a reload is read; it is empty for a command
-    that does not start or when the settings name no project, and then a reload's result is reported as unknown."""
+    that does not start or when the settings name no project, and then a reload's result is reported as unknown. ``monitoring_log_group`` is the log group of
+    the monitoring task; it is empty without the monitoring stack, and then ``start`` reports the paused DAGs as unknown."""
 
     cluster: str
     group: str
@@ -451,6 +460,7 @@ class Names:
     jobs_log_group: str = ""
     code_record_bucket: str = ""
     postgres_log_group: str = ""
+    monitoring_log_group: str = ""
 
 
 def tolerant_runner(*args: Any, **kwargs: Any) -> CompletedProcess[str]:
@@ -547,6 +557,11 @@ def load_names(settings: dict[str, str], remaining: Callable[[], float] | None =
             raise ConfigurationError(f"The one_shot_run_task output has no {key} task.")
     jobs = terraform_document(JOBS_DIRECTORY, ["output", "-json"], settings, "The jobs outputs could not be read.", **limit(remaining)) if reload else {}
     address, groups = (platform.get(name, {}).get("value") for name in ("host_private_ip", "log_group_names"))
+
+    def log_group(component: str) -> str:
+        name = groups.get(component) if isinstance(groups, dict) else None
+        return name if isinstance(name, str) else ""
+
     return Names(
         cluster=output_value(platform, "cluster_name", str),
         group=output_value(platform, "host_autoscaling_group_name", str),
@@ -557,10 +572,11 @@ def load_names(settings: dict[str, str], remaining: Callable[[], float] | None =
         state_serial=services_state_serial(settings, remaining) if serial else None,
         reload=reload_task(jobs),
         host_address=address if isinstance(address, str) else "",
-        log_group=groups.get(LOG_COMPONENT, "") if isinstance(groups, dict) and isinstance(groups.get(LOG_COMPONENT), str) else "",
+        log_group=log_group(LOG_COMPONENT),
         jobs_log_group=jobs_log_group(settings) if reload else "",
         code_record_bucket=settings.get("data_bucket_name", ""),
-        postgres_log_group=groups.get(POSTGRES_COMPONENT, "") if isinstance(groups, dict) and isinstance(groups.get(POSTGRES_COMPONENT), str) else "",
+        postgres_log_group=log_group(POSTGRES_COMPONENT),
+        monitoring_log_group=log_group(MONITORING_COMPONENT),
     )
 
 
@@ -1911,7 +1927,7 @@ class Session:
         from a snapshot: its databases have data, but S3 may hold later commits. The marker is written before the host turns on. ``new_databases``
         accepts empty databases (the first start of an account, or a wanted new disk with no backup) and skips no other check. When the databases setup then
         says that the catalog database is empty, there is no catalog to reload from: the start ends in success after the services and names the commands that
-        make the catalog, with the reload last (``name_catalog_commands``)."""
+        make the catalog, with the reload last (``name_catalog_commands``). A start that succeeded ends with the paused DAGs (``report_paused_dags``)."""
         self.refuse_missing_inputs(code)
         if catalog_recovery:
             try:
@@ -1936,6 +1952,66 @@ class Session:
         finally:
             if not succeeded:
                 self.stop_after_failure("start", keep_on)
+        self.report_paused_dags()
+
+    def scheduled_dags(self, expected: tuple[str, ...]) -> tuple[list[str], list[str]] | str:
+        """The paused and the active DAGs of ``expected`` from the newest line of the running host state exporter, or why that line does not tell them. Only
+        whole lines about another source are passed over: a line that is cut or malformed is never replaced by an older good one."""
+        tasks = self.listed("--service-name", self.names.services[MONITORING_COMPONENT])
+        if len(tasks) != 1:
+            raise HostSessionError(f"the monitoring service has {len(tasks)} running tasks instead of one")
+        stream = f"{STATE_EXPORTER}/{STATE_EXPORTER}/{tasks[0].rsplit('/', 1)[-1]}"
+        lines = [str(event.get("message", "")).strip() for event in self.log_events(self.names.monitoring_log_group, stream) or []]
+        newest = next((line for line in reversed(lines) if OTHER_SOURCE.fullmatch(line) is None), None)
+        if newest is None:
+            return "the exporter has not read the DAG list yet"
+        if failed := SCHEDULED_DAGS_FAILED.fullmatch(newest):
+            named = (failed["missing"] or "").split(",")
+            missing = [name for name in expected if name in named]
+            return f"the DAG list lacks {', '.join(missing)}" if missing else "the newest reading of the DAG list failed"
+        found = SCHEDULED_DAGS.fullmatch(newest)
+        if found is None:
+            return "the newest line of the exporter is not a whole reading"
+        paused, active = ([] if names == "-" else names.split(",") for names in found.groups())
+        if missing := [name for name in expected if name not in (*paused, *active)]:
+            return f"the newest reading lacks {', '.join(missing)}"
+        return (paused, active) if sorted(paused + active) == sorted(expected) else "the newest reading names other DAGs than the DAG files"
+
+    def paused_dags(self) -> str:
+        """What the report says: the paused DAGs, none, or unknown with the reason."""
+        look, problem = "open Airflow with: bash scripts/open_ui.sh airflow", ""
+
+        def reading() -> tuple[list[str], list[str]] | None:
+            nonlocal problem
+            found = self.scheduled_dags(expected)
+            problem = f" ({found})" if isinstance(found, str) else ""
+            return None if isinstance(found, str) else found
+
+        try:
+            expected = scheduled_dags()
+            if MONITORING_COMPONENT not in self.names.services or not self.names.monitoring_log_group:
+                raise HostSessionError("the stack has no monitoring service or no monitoring log group")
+            paused, active = self.wait("a reading of the DAG list by the host state exporter", reading, SCHEDULED_DAGS_SECONDS, POLL_SECONDS)
+        except (HostSessionError, ValueError, KeyboardInterrupt, TerminationRequested) as error:
+            reason = f"{error}{problem}" if isinstance(error, (HostSessionError, ValueError)) else "the reading was interrupted"
+            return f"unknown: {reason}. A DAG that has a schedule can be paused, and its runs are then skipped. To look, {look}"
+        if not paused:
+            return f"none; on: {', '.join(active)}"
+        return (
+            f"{', '.join(paused)}: paused although a schedule is set, so Airflow skips every scheduled run. Nothing failed and nothing was "
+            f"started. To switch a DAG on, {look}, open the DAG and use the switch beside its name. Airflow can then start the last missed run at once"
+        )
+
+    def report_paused_dags(self) -> None:
+        """Name every DAG that has a schedule and is paused, at the end of a production start. Only production has schedules (``ingestion_schedule``), so
+        another set is not read. This changes nothing and fails nothing: what cannot be read is unknown, and a closed output is passed over."""
+        if self.environment != PRODUCTION:
+            return
+        restore = self.safe_report()
+        try:
+            self.step("paused_dags", self.paused_dags())
+        finally:
+            restore()
 
     def name_catalog_commands(self) -> None:
         """Say that the catalog does not exist yet and print the commands that make it and then reload the online store, in their order."""

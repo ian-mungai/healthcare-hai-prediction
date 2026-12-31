@@ -2,6 +2,8 @@
 # The notification policy (policies.yml) sends every alert to the one contact point (contact_points.yml), so no rule names a receiver.
 # The two failure rules add up the events that Prometheus records once each (monitoring/prometheus/counter_events.yml). scripts/infrastructure/counter_events.py
 # builds their queries and says what they cannot see.
+# The paused DAG rule keeps its last state while the DAG list cannot be read, so a missing value never reads as a DAG that is on again. Only a set whose DAGs have
+# a schedule (ENVIRONMENT=prod) has the series.
 apiVersion: 1
 
 groups:
@@ -182,4 +184,48 @@ groups:
           resolved_next: 'Open Airflow and check that the DAG imports and that its intended run exists.'
           affects: 'The DAG in the broken file does not run until its file imports.'
           next_step: 'Open Airflow and read the import error it lists. Fix the DAG file.'
+          dashboard: 'HAI overview'
+
+      - uid: airflow_scheduled_dag_paused
+        title: AirflowScheduledDagPaused
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: hai_prometheus
+            model:
+              refId: A
+              expr: 'max by (dag_id) (hai_scheduled_dag_paused == bool 1)'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings: {mode: dropNN}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: gt, params: [0]}
+        noDataState: KeepLast
+        execErrState: KeepLast
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: A DAG that has a schedule has been paused for an hour.
+          headline: 'Scheduled DAG is paused'
+          recovered: 'This DAG is no longer reported as paused. It may also have lost its schedule or been removed.'
+          resolved_affects: 'The runs that were due while the DAG was paused may have been skipped.'
+          resolved_next: 'Open the DAG in Airflow and check that the run that was due exists. Start it by hand if it is missing.'
+          affects: 'Airflow skips every scheduled run of this DAG while it is paused. The ingestion_dag captures the source files of the month. The ingestion_retry_dag fetches the files that were missing.'
+          next_step: 'Run bash scripts/open_ui.sh airflow. Open the DAG named in Details and switch it on. Airflow can then start the last missed run at once.'
           dashboard: 'HAI overview'

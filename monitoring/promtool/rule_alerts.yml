@@ -24,6 +24,10 @@ groups:
     expr: (max(airflow_dag_processing_import_errors > bool 0)) > 0
     labels:
       severity: warning
+  - alert: AirflowScheduledDagPaused
+    expr: (max by (dag_id) (hai_scheduled_dag_paused == bool 1)) > 0
+    labels:
+      severity: warning
   - alert: HostStateSourceDown
     expr: (max by (source) (host_state_exporter_source_up == bool 0)) > 0
     labels:

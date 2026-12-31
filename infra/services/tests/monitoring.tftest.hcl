@@ -691,6 +691,7 @@ run "state_and_configuration_mounts" {
     condition = {
       for volume in aws_ecs_task_definition.service["monitoring"].volume : volume.name => volume.host_path
       } == {
+      code_dags                            = "/mnt/example-data/repo/dags"
       code_monitoring_grafana_dashboards   = "/mnt/example-data/repo/monitoring/grafana/dashboards"
       code_monitoring_grafana_provisioning = "/mnt/example-data/repo/monitoring/grafana/provisioning"
       code_monitoring_package              = "/mnt/example-data/repo/monitoring"
@@ -820,9 +821,10 @@ run "the_host_exporter_gets_the_cluster_the_region_and_the_job_cap_and_no_creden
     condition = (
       jsondecode(aws_ecs_task_definition.service["monitoring"].container_definitions)[5].readonlyRootFilesystem
       && contains(jsondecode(aws_ecs_task_definition.service["monitoring"].container_definitions)[5].mountPoints, { sourceVolume = "code_monitoring_package", containerPath = "/opt/hai/monitoring", readOnly = true })
+      && contains(jsondecode(aws_ecs_task_definition.service["monitoring"].container_definitions)[5].mountPoints, { sourceVolume = "code_dags", containerPath = "/opt/hai/dags", readOnly = true })
       && jsondecode(aws_ecs_task_definition.service["monitoring"].container_definitions)[5].linuxParameters.capabilities.drop == ["ALL"]
     )
-    error_message = "The host exporter has a read-only root file system, a read-only code mount and no capability."
+    error_message = "The host exporter has a read-only root file system, read-only mounts of its code and of the DAG files and no capability."
   }
 }
 

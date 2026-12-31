@@ -825,6 +825,42 @@ PLANTS: dict[str, tuple[str, str]] = {
         '(service["desiredCount"], service["runningCount"], service["pendingCount"]) == (0, 0, 0)',
         '(service["runningCount"], service["pendingCount"]) == (0, 0)',
     ),
+    "reports paused DAGs in a set that has no schedule": ("if self.environment != PRODUCTION:\n            return\n        restore", "restore"),
+    "takes a reading that lacks a scheduled DAG": ("if missing := [name for name in expected if name not in (*paused, *active)]:", "if missing := []:"),
+    "takes a reading that names a DAG twice or another DAG": ("if sorted(paused + active) == sorted(expected) else", "if paused or active else"),
+    "takes a good reading of the DAG list although a later one failed": (
+        "if OTHER_SOURCE.fullmatch(line) is None)",
+        "if SCHEDULED_DAGS.fullmatch(line))",
+    ),
+    "takes the oldest reading of the DAG list": ("for line in reversed(lines) if OTHER_SOURCE", "for line in lines if OTHER_SOURCE"),
+    "takes a failure of another source for one of the DAG list": ("if OTHER_SOURCE.fullmatch(line) is None)", "if line)"),
+    "takes a line that only begins like a reading of the DAG list": ("found = SCHEDULED_DAGS.fullmatch(", "found = SCHEDULED_DAGS.match("),
+    "does not name the DAG that a failed reading lacks": ('named = (failed["missing"] or "").split(",")', "named: list[str] = []"),
+    "fails a start whose expected DAGs cannot be read": (
+        "except (HostSessionError, ValueError, KeyboardInterrupt, TerminationRequested) as error:",
+        "except (HostSessionError, KeyboardInterrupt, TerminationRequested) as error:",
+    ),
+    "reads the DAG list of one of two monitoring tasks": (
+        'if len(tasks) != 1:\n            raise HostSessionError(f"the monitoring',
+        'if not tasks:\n            raise HostSessionError(f"the monitoring',
+    ),
+    "reads a monitoring log that the stack does not have": (" or not self.names.monitoring_log_group:", ":"),
+    "fails a start whose DAG list cannot be read": (
+        "except (HostSessionError, ValueError, KeyboardInterrupt, TerminationRequested) as error:",
+        "except (ValueError, KeyboardInterrupt, TerminationRequested) as error:",
+    ),
+    "fails a start whose reading of the DAG list is interrupted": (
+        "except (HostSessionError, ValueError, KeyboardInterrupt, TerminationRequested) as error:",
+        "except (HostSessionError, ValueError) as error:",
+    ),
+    "fails a start whose report of the paused DAGs meets a closed output": (
+        'restore = self.safe_report()\n        try:\n            self.step("paused_dags"',
+        'restore = lambda: None\n        try:\n            self.step("paused_dags"',
+    ),
+    "keeps the safe writer after the report of the paused DAGs": (
+        'self.step("paused_dags", self.paused_dags())\n        finally:\n            restore()',
+        'self.step("paused_dags", self.paused_dags())\n        finally:\n            pass',
+    ),
     "does not name the call of a wrong answer": ('WrongAnswer(f"ecs {operation}: {problem}")', "WrongAnswer(problem)"),
 }
 

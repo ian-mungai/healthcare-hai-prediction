@@ -8,6 +8,7 @@ locals {
     code_monitoring_prometheus           = "${local.code_path}/monitoring/prometheus"
     code_monitoring_statsd               = "${local.code_path}/monitoring/statsd"
     code_monitoring_package              = "${local.code_path}/monitoring"
+    code_dags                            = "${local.code_path}/dags"
     grafana_data                         = "${var.data_mount_path}/grafana"
     host_data                            = var.data_mount_path
     host_root                            = "/usr/share"
@@ -189,7 +190,7 @@ locals {
       logConfiguration = lookup(local.log_configuration, "pushgateway", null)
     }),
     # Live reads of the host capacity (ECS) and of the OpenMetadata health, exposed on loopback (monitoring/host_state_exporter.py). It runs from the code checkout in the
-    # Airflow image and reads AWS with the task role.
+    # Airflow image and reads AWS with the task role. The DAG files tell it which DAGs have a schedule (monitoring/scheduled_dags.py).
     merge(local.container_defaults, {
       name                   = "host_state_exporter"
       image                  = lookup(local.image, "airflow", "")
@@ -219,6 +220,7 @@ locals {
       secrets = var.mlflow_enabled ? [{ name = "MLFLOW_ADMIN_PASSWORD", valueFrom = local.secret_arn["mlflow_admin_password"] }] : []
       mountPoints = [
         { sourceVolume = "code_monitoring_package", containerPath = "/opt/hai/monitoring", readOnly = true },
+        { sourceVolume = "code_dags", containerPath = "/opt/hai/dags", readOnly = true },
         { sourceVolume = "host_data", containerPath = "/host/data", readOnly = true },
         { sourceVolume = "host_root", containerPath = "/host/root", readOnly = true },
       ]
