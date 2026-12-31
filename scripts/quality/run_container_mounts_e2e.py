@@ -94,6 +94,8 @@ def scenarios(source: dict[str, str]) -> list[Case]:
     """Define observable import and mount failures before the checker implementation."""
     engine = "scripts/lakehouse/ecs_engine.py"
     engine_code = "from orchestration.pipeline_protocol import PipelineError\n"
+    # Every Spark container mounts scripts and orchestration, and none mounts the feature store.
+    outside_spark = "feature_store.definitions"
     helper = "scripts/lakehouse/mount_helper.py"
     runtime_import = injected(source[RUNTIME], "import orchestration.training_contract")
     if source[ORCHESTRATION].count(CONTRACT_BIND) != 4:
@@ -292,8 +294,8 @@ def scenarios(source: dict[str, str]) -> list[Case]:
         ),
         Case(
             "past_spark_engine",
-            {session: injected(source[session], "from scripts.lakehouse import ecs_engine"), engine: engine_code},
-            messages=(engine, "orchestration.pipeline_protocol", "container launcher:spark/"),
+            {session: injected(source[session], "from scripts.lakehouse import ecs_engine"), engine: f"import {outside_spark}\n"},
+            messages=(engine, outside_spark, "container launcher:spark/"),
         ),
         Case(
             "transitive_relative_import",
@@ -588,10 +590,10 @@ def scenarios(source: dict[str, str]) -> list[Case]:
                         source[LAUNCHER],
                         "GOLD_JOBS: dict[str, dict[str, Any]] = {\n",
                         "GOLD_JOBS: dict[str, dict[str, Any]] = {\n"
-                        '    "synthetic_gold": {"module": "orchestration.pipeline_protocol", "step": None, "principal": "writer", "sealed": False},\n',
+                        f'    "synthetic_gold": {{"module": "{outside_spark}", "step": None, "principal": "writer", "sealed": False}},\n',
                     )
                 },
-                messages=("orchestration.pipeline_protocol", "container launcher:spark/synthetic_gold"),
+                messages=(outside_spark, "container launcher:spark/synthetic_gold"),
             ),
             Case(
                 "unreferenced_entry_function",

@@ -68,6 +68,8 @@ PROCESS_MODULE = "sub" + "process"
 LAUNCHER_SOURCE = (ROOT / "scripts" / "process.py").read_text()
 CI_SOURCE = (ROOT / "scripts" / "ci" / "groups" / "python_lint.sh").read_text()
 ALLOWLIST = ".privacy_allowlist"
+# The privacy scan reads .env with the project configuration renderer, which imports these files.
+PRIVACY_SCAN_FILES = ("orchestration/__init__.py", "orchestration/interface.py")
 # The scratch repository holds none of the documents that an entry's path-absent expiry waits on, so the copy makes those entries permanent.
 ALLOWLIST_SOURCE = re.sub(r" -- expires-when path-absent:\S+$", " -- permanent", (ROOT / ALLOWLIST).read_text(), flags=re.MULTILINE)
 VENDOR_ADDRESS = "noreply" + "@" + "anthropic.com"  # The attribution check matches this vendor address.
@@ -6035,6 +6037,8 @@ def scratch_repo(root: Path, case: Case) -> Path:
         listed = [path for path in listed if path.startswith("scripts/")]
     if case.hook == "task-ids":
         listed += TASK_IDS_FILES
+    if case.hook == "privacy-scan":
+        listed += PRIVACY_SCAN_FILES
     for relative in [*COPIED, *listed]:
         if (ROOT / relative).is_file():
             (repo / relative).parent.mkdir(parents=True, exist_ok=True)
