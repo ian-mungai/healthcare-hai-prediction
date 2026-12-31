@@ -201,9 +201,10 @@ def test_the_doc_of_a_dag_that_names_models_shows_their_names(loaded: dict[str, 
     check(all(training_contract.model_label(model) in doc for model in models), "a DAG doc lacks the label of a model it names")
 
 
-def test_the_drift_log_line_names_the_model_with_its_name(loaded: dict[str, dict[str, Any]]) -> None:
-    line = loaded["drift_monitoring_dag"]["skip_line"]("m2", "HAI_1", "no_features")
-    check(line == "no training of m2 (Elastic Net) for HAI_1: no_features", "the drift log line is wrong")
+def test_the_drift_log_line_names_the_judge_with_its_name(loaded: dict[str, dict[str, Any]]) -> None:
+    line = loaded["drift_monitoring_dag"]["verdict_line"]("features_c693ea4b", "HAI_1", training_contract.TypeVerdict(False, "not_drifted", "m2"))
+    wanted = "no training on features_c693ea4b for HAI_1: not_drifted (the drift check of its Production model, m2 (Elastic Net))"
+    check(line == wanted, "the drift log line is wrong")
 
 
 def test_the_graph_rules_accept_every_shipped_dag(loaded: dict[str, dict[str, Any]]) -> None:
@@ -301,33 +302,38 @@ def drift_namespace(context: dict[str, Any] | None = None, recorded: dict[str, C
     return run_dag_file("drift_monitoring_dag", recorded=recorded, context=context)
 
 
-def test_the_drift_decision_logs_the_name_of_each_model_it_skips(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
-    params = {"run_id": RUN, "mlflow": "aws", "model": "m3", "features_run": RUN}
+def test_the_drift_decision_logs_the_name_of_the_judge_of_each_type(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    features = training_contract.model_features_run_id("features_c693ea4b", "m3")
+    params = {"run_id": training_contract.model_drift_run_id(features), "mlflow": "aws", "model": "m3", "features_run": features}
     recorded: dict[str, Callable[..., Any]] = {}
     drift_namespace({"params": params, "ti": mock.Mock()}, recorded)
-    record = {"hai_type": "HAI_1", "triggered": False, "skip_reason": "no_features"}
-    gate = training_contract.decide_drift_gate("m3", {"monitored": ["HAI_1"], "unmonitored": {}}, {"HAI_1": record})
-    marker = {"model": "m3", "gate": gate, "monitored": ["HAI_1"], "unmonitored": {}}
+    types = list(training_contract.HAI_TYPES)
+    records: list[dict[str, Any]] = [{"hai_type": hai_type, "triggered": False, "skip_reason": "no_new_window"} for hai_type in types]
+    baseline = {"monitored": types, "unmonitored": {}, "production": dict.fromkeys(types, "m3")}
+    gate = training_contract.decide_drift_gate("m3", baseline, {record["hai_type"]: record for record in records})
+    marker = {"model": "m3", "gate": gate, **baseline}
     decide = recorded["decide"]
     monkeypatch.setenv("HAI_LAUNCH_BUCKET", "synthetic-bucket")
     with (
-        mock.patch.dict(decide.__globals__, {"read_marker": lambda s3, bucket, run, deadline: (marker, [record]), "s3_client": lambda: None}),
+        mock.patch.dict(decide.__globals__, {"read_marker": lambda s3, bucket, run, deadline: (marker, records), "s3_client": lambda: None}),
+        mock.patch.object(decide.__globals__["dag_runtime"], "launch_module", lambda: SimpleNamespace(bind_verdict=lambda *_: None)),
         caplog.at_level(logging.INFO),
     ):
         requests = decide()
-    check(requests == [], "a gate that trains no type started a training run")
-    check("no training of m3 (Mixed effects) for HAI_1: no_features" in caplog.text, f"the decision logged no name beside the key: {caplog.text!r}")
+    check(requests == [], "a base that trains no type started a training run")
+    wanted = [f"for {hai_type}: no_new_window (the drift check of its Production model, m3 (Mixed effects))" for hai_type in types]
+    check(all(line in caplog.text for line in wanted), f"the decision logged no name beside the key: {caplog.text!r}")
 
 
 def test_the_drift_reader_names_the_models_it_refuses() -> None:
-    gate_types = drift_namespace()["gate_types"]
+    checked_gate = drift_namespace()["checked_gate"]
     gate = {"kind": "drift_gate", "model": "m3"}
     with pytest.raises(RuntimeError, match=r"another model, m3 \(Mixed effects\), not m2 \(Elastic Net\)"):
-        gate_types({"model": "m3", "gate": gate}, "m2", [])
+        checked_gate({"model": "m3", "gate": gate}, "m2", [])
     with pytest.raises(RuntimeError, match=r"another model, m9, not m2 \(Elastic Net\)"):
-        gate_types({"model": "m9", "gate": gate}, "m2", [])
+        checked_gate({"model": "m9", "gate": gate}, "m2", [])
     with pytest.raises(RuntimeError, match=r"no gate decision of m2 \(Elastic Net\)"):
-        gate_types({}, "m2", [])
+        checked_gate({}, "m2", [])
 
 
 def test_the_form_check_names_the_models_in_its_refusal() -> None:

@@ -71,6 +71,16 @@ def reading(what: str, refusal: str) -> Iterator[None]:
         raise CheckError("baseline_unreadable", f"{what} cannot be read: {type(error).__name__}") from None
 
 
+@contextlib.contextmanager
+def naming_production(read: list[str]) -> Iterator[None]:
+    """Give a refusal of the enclosed work the model of the Production version (``CheckError.production``) once ``read`` holds it."""
+    try:
+        yield
+    except CheckError as error:
+        error.production = next(iter(read), None)
+        raise
+
+
 def artifact(store: Any, run_id: str, path: str, scratch: Path) -> dict[str, Any]:
     """Download one JSON artifact of the run."""
     with reading(f"{path} of run {run_id}", "artifact_missing"):
@@ -101,7 +111,7 @@ def fetch(
     """Write the baseline inputs for ``hai_type`` into ``out`` and return what was fetched.
 
     With ``model`` the Production model must come from that model's run. With ``feature_list_sha`` it must have trained on that feature schema. Either mismatch
-    leaves nothing to monitor and is named, so the drift gate can train.
+    leaves nothing to monitor and is named, for the drift gate. A refusal after the manifest was checked carries its model (``CheckError.production``).
     """
     if hai_type not in HAI_TYPES:
         raise CheckError("hai_type_invalid", f"{hai_type} is not one of {', '.join(HAI_TYPES)}")
@@ -111,12 +121,14 @@ def fetch(
     if version is None:
         raise CheckError("no_production_model", f"{registered} has no version under the production alias", NOTHING_TO_MONITOR)
     run_id = str(version.run_id)
-    with tempfile.TemporaryDirectory(prefix="baseline_") as temporary:
+    production: list[str] = []
+    with naming_production(production), tempfile.TemporaryDirectory(prefix="baseline_") as temporary:
         scratch = Path(temporary)
         manifest = artifact(store, run_id, f"extract/manifest_{hai_type}.json", scratch)
         require_manifest(manifest, MANIFEST_RULES, f"the extract manifest of run {run_id}")
         if manifest["hai_type"] != hai_type:
             raise CheckError("manifest_invalid", f"the extract manifest of run {run_id} breaks its contract: hai_type must be {hai_type}")
+        production.append(manifest["model"])
         if model is not None and manifest["model"] != model:
             raise CheckError(
                 "production_model_of_another_model", f"the production model of run {run_id} is {manifest['model']}, not {model}", NOTHING_TO_MONITOR

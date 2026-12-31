@@ -16,17 +16,50 @@ from __future__ import annotations
 import copy
 import hashlib
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
 from botocore.exceptions import ReadTimeoutError
 
-from orchestration.ecs_launch import Clock
+from orchestration.ecs_launch import Clock, Field
 from scripts.orchestration.ecs_fake import ACCOUNT, REGION, TASK_DEFINITION, FakeEcs, client_error
 
 START_TIME = 1_800_000_000.0
 # The writers under test name the data key on every write and refuse without one, so each case names this stand-in key in its environment.
 STAND_IN_DATA_KEY = "arn:aws:kms:us-west-2:" + "1" * 12 + ":key/0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+
+
+def wrong_values(kind: Any) -> list[tuple[str, Any]]:
+    """What a field of ``kind`` may never hold: true, null, a value of another kind and, inside a list or an open object, a Boolean."""
+    found: list[tuple[str, Any]]
+    if isinstance(kind, list):
+        found = [("an object", {}), ("a list of true", [True]), ("a list of numbers", [7])]
+    elif kind is dict:
+        found = [("a list", []), ("true deep inside", {"HAI_1": [{"x": True}]})]
+    elif isinstance(kind, dict):
+        found = [("a list", [])]
+    elif kind is int:
+        found = [("a text", "1"), ("a fraction", 1.5)]
+    elif kind is str:
+        found = [("a number", 1), ("a list", ["x"])]
+    else:
+        found = [("another text", "unknown"), ("another number", 2), ("a list", ["x"])]
+    return [("true", True), ("null", None), *found]
+
+
+def damaged_records(record: Mapping[str, Any], fields: Mapping[str, Field], within: str = "") -> Iterator[tuple[str, str, dict[str, Any]]]:
+    """``record`` with one thing wrong at a time, over every field of the table ``fields`` at every depth: what was done, the name of the field and the damaged
+    record. ``record`` must hold every field: one that it lacks is a ``KeyError``, so no field of the table goes untried."""
+    for name, field in fields.items():
+        shown, value = f"{within}{name}", record[name]
+        if not field.optional:
+            yield "nothing", shown, {key: held for key, held in record.items() if key != name}
+        for label, wrong in wrong_values(field.kind):
+            yield label, shown, {**record, name: wrong}
+        if isinstance(field.kind, dict):
+            yield from ((label, path, {**record, name: held}) for label, path, held in damaged_records(value, field.kind, f"{shown}."))
+    for label, extra in (("a field of no writer", "x"), ("a field of no writer that is true", True)):
+        yield label, f"{within}unlisted", {**record, "unlisted": extra}
 
 
 class FakeClock:

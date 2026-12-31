@@ -1,20 +1,20 @@
 """The Airflow REST API of one pipeline run, in memory, and a loopback server that serves it to the DAG runtime's own signed requests. ``Cluster`` stands in for
-the five Airflow 3 routes that ``orchestration/dag_runtime.py`` calls (create a DAG run, read a DAG run, read a DAG, list the task instances of a run, read
-a value that a task left). It keeps each run's state, moves it from queued to running to its end over fake clock ticks, never starts a run of a paused DAG
-and, when a run succeeds, creates the runs that the shipped DAGs create after it (the features base to the six model features runs, a model features run to
-its drift run, a drift run to its training run when its gate trains, the training run of m1, m2, m4 or m6 (``RESEARCH_MODELS``) to its research run). Those
-four models are the drift training group and train together: the drift run that ends last of m1, m2, m4 and m6 on a base starts all four training runs when
-any of the four gates trains, on ``trained_types`` (the union of the gates). It starts none and fails when the launch claim or the reservation of one of
-their runs binds other settings; otherwise it reserves the four runs (``reservations``) before its trigger creates them. A training run claims its launch
-with its settings when it starts running, as the launch store holds it, unless its launch preflight refuses it: a run of the group trains only with the
-settings of its reservation, and one with none or with other settings fails without a claim. Settings are compared as
-``training_contract.reservation_scope``, so the same HAI types in another order are the same settings. Airflow run settings are never read for the decision.
-The ``decide`` task of a drift run leaves its requests as its return value, and its trigger has one instance for each in that order. Beside it, it leaves its
-decision: ``waited`` when a check of the group had not passed yet, else ``decided``, with the number of requests. A trigger passes on the types its training
-run holds. ``ApiServer`` serves one ``Cluster`` on the loopback port that the runtime reads from ``AIRFLOW_API_PORT`` and refuses a
-request whose bearer token is not an HS512 token signed with the session's JWT secret for the Airflow audience, so the runtime's real request code runs. The
-offline cases (``pipeline_cases.py``) and the real-image DAG runs (``real_image_dags.py``) both use it. The real API server, the scheduler and the host pool
-are not run.
+the five Airflow 3 routes that ``orchestration/dag_runtime.py`` calls (create a DAG run, read a DAG run, read a DAG, list the task instances of a run, read the
+decision that a drift run left). It keeps each run's state, moves it from queued to running to its end over fake clock ticks, never starts a run of a paused DAG
+and, when a run succeeds, creates the runs that the shipped DAGs create after it (the features base to the six model features runs, a model features run to its
+drift run, a drift run to the training runs it asks for, the training run of m1, m2, m4 or m6 (``RESEARCH_MODELS``) to its research run). Every model of a base
+trains the same types, ``trained_types``, once the drift checks of the ``judges`` (the Production models) and of the models that start with it passed; those
+four models start together. A drift run asks for its own model's set of runs, and the run of a judge also for each other set that is ready. It starts none and
+fails when the launch claim or the reservation of a run of the four binds other settings; otherwise it reserves the four runs (``reservations``) before its
+trigger creates them. A training run claims its launch with its settings when it starts running, as the launch store holds it, unless its launch preflight
+refuses it: a run of the group trains only with the settings of its reservation, and one with none or with other settings fails without a claim. Settings are
+compared as ``training_contract.reservation_scope``, so the same HAI types in another order are the same settings. Airflow run settings are never read for the
+decision. The trigger of a drift run has one instance for each request of its ``decide`` and keeps the run ID and the settings that each ran with. The
+``decide`` leaves its decision, ``over``, ``waited`` or ``decided`` as the real one, with the number of requests and whether the judges found that no type
+trains. A trigger passes on the types its training run holds. ``ApiServer`` serves one ``Cluster`` on the loopback port that the runtime reads from
+``AIRFLOW_API_PORT`` and refuses a request whose bearer token is not an HS512 token signed with the session's JWT secret for the Airflow audience, so the
+runtime's real request code runs. The offline cases (``pipeline_cases.py``) and the real-image DAG runs (``real_image_dags.py``) both use it. The real API
+server, the scheduler and the host pool are not run.
 """
 
 from __future__ import annotations
@@ -63,15 +63,16 @@ class Cluster:
         self.unregistered: set[str] = set()
         self.failing: set[tuple[str, str]] = set()
         self.slow: dict[tuple[str, str], int] = {}
-        self.no_training: set[str] = set()
-        self.trained_types: list[str] = list(contract.HAI_TYPES)  # the types a training run is started for: the union of the drift training group's gates
+        self.trained_types: list[str] = list(contract.HAI_TYPES)  # the types that every model of a base trains; none when nothing drifted
+        self.judges: tuple[str, ...] = contract.PROMOTION_MODELS  # the Production models, whose drift checks say which types train
         self.refused: set[tuple[str, str]] = set()  # child runs whose mapped trigger instance fails and creates nothing
         self.failed_decides: set[tuple[str, str]] = set()  # drift runs whose drift check passes and whose decision then fails
         self.silent: set[tuple[str, str, str]] = set()  # task instances that the listing of a run leaves out
         self.no_request: set[str] = set()  # training runs whose research request is gone, so their trigger mapped none and is skipped
-        self.returned: dict[tuple[str, str, str], Any] = {}  # the return value that a task left (its XCom)
-        self.decisions: dict[tuple[str, str], Any] = {}  # what the decide task of a drift run left beside its return value (its second XCom)
+        self.returned: dict[tuple[str, str, str], Any] = {}  # the requests that a decide task returned to its trigger
+        self.decisions: dict[tuple[str, str], Any] = {}  # what the decide task of a drift run left beside its requests
         self.task_states: dict[tuple[str, str, str], list[str | None]] = {}
+        self.rendered: dict[tuple[str, str, str], list[dict[str, Any]]] = {}  # the fields of each instance of a mapped trigger, as it ran with them
         self.unmapped: set[tuple[str, str, str]] = set()  # trigger tasks that mapped no request: Airflow keeps one skipped instance with map index -1
         self.log: list[tuple[Any, ...]] = []
         self.calls: list[tuple[str, str]] = []
@@ -134,30 +135,21 @@ class Cluster:
             parts = contract.run_id_parts(run)
             name = next(item for item, value in contract.MODEL_NAMES.items() if value == parts.qualifier)
             base = contract.compose_run_id("features", parts.hex, parts.attempt)
-            trained: tuple[str, ...] = (name,)
-            if name in contract.RESEARCH_MODELS:
-                self.task_states[(dag, run, "drift_run")] = ["success"]
-                drifts = [contract.model_drift_run_id(contract.model_features_run_id(base, item)) for item in contract.RESEARCH_MODELS]
-                passed = all(self.task_states.get((dag, item, "drift_run")) == ["success"] for item in drifts)
-                trained = contract.RESEARCH_MODELS if passed else ()
-            else:
-                self.task_states[(dag, run, "drift_run")] = ["success"]
-            if (dag, run) in self.failed_decides:
-                self.fail_decide(dag, run)
-                return
-            if not trained or set(trained) <= self.no_training:
-                self.decided(dag, run, [], {"outcome": "decided" if trained else "waited", "requests": 0})
-                self.skip_unmapped(dag, run, "trigger_training")
-                return
+            self.task_states[(dag, run, "drift_run")] = ["success"]
+            outcome, trained, quiet = self.decision_of(name, base)
             confs = [{**contract.route_run_conf("training", base, item)[0], "hai_types": list(self.trained_types)} for item in trained]
-            if name in contract.RESEARCH_MODELS and any(self.refuses_group_run(conf) for conf in confs):
+            group = [conf for conf in confs if conf["model"] in contract.RESEARCH_MODELS]
+            if (dag, run) in self.failed_decides or any(self.refuses_group_run(conf) for conf in group):
                 self.fail_decide(dag, run)
                 return
-            if name in contract.RESEARCH_MODELS:
-                for conf in confs:
-                    self.reservations.setdefault(conf["run_id"], self.scope_of(conf))
-            self.decided(dag, run, [{"trigger_run_id": conf["run_id"], "conf": conf} for conf in confs], {"outcome": "decided", "requests": len(confs)})
-            self.trigger(dag, run, "trigger_training", "training_dag", [(conf["run_id"], conf) for conf in confs])
+            for conf in group:
+                self.reservations.setdefault(conf["run_id"], self.scope_of(conf))
+            decision = {"outcome": outcome, "requests": len(confs), "quiet": quiet}
+            self.decided(dag, run, [{"trigger_run_id": conf["run_id"], "conf": conf} for conf in confs], decision)
+            if confs:
+                self.trigger(dag, run, "trigger_training", "training_dag", [(conf["run_id"], conf) for conf in confs])
+            else:
+                self.skip_unmapped(dag, run, "trigger_training")
         elif dag == "training_dag":
             parts = contract.run_id_parts(run)
             name = next(item for item, value in contract.MODEL_NAMES.items() if value == parts.qualifier)
@@ -168,6 +160,26 @@ class Cluster:
                 self.trigger(dag, run, "trigger_research", "research_dag", [(request["trigger_run_id"], request["conf"])])
             else:
                 self.skip_unmapped(dag, run, "trigger_research")
+
+    def decision_of(self, name: str, base: str) -> tuple[str, list[str], bool]:
+        """What the drift run of the model ``name`` decides on ``base``: the outcome for its own model, the models it asks a training for, and whether the
+        judges found that no type trains."""
+
+        def check(model: str) -> str:
+            drift = ("drift_monitoring_dag", contract.model_drift_run_id(contract.model_features_run_id(base, model)))
+            if self.task_states.get((*drift, "drift_run")) == ["success"]:
+                return "passed"
+            return "over" if self.runs.get(drift, {}).get("state") == "failed" else "open"
+
+        sets = [contract.RESEARCH_MODELS, *((model,) for model in contract.MODELS if model not in contract.RESEARCH_MODELS)]
+        own = next(models for models in sets if name in models)
+        needed = {check(model) for model in (*self.judges, *own)}
+        outcome = "over" if "over" in needed else "waited" if "open" in needed else "decided"
+        judged = all(check(judge) == "passed" for judge in self.judges)
+        if not judged or not self.trained_types:
+            return outcome, [], judged
+        ready = [models for models in sets if (models == own or name in self.judges) and all(check(model) == "passed" for model in models)]
+        return outcome, [model for models in ready for model in models], False
 
     def trigger(self, dag: str, run: str, task: str, child_dag: str, children: list[tuple[str, dict[str, Any]]]) -> None:
         """A mapped ``TriggerDagRunOperator`` (``skip_when_already_exists``) with one instance for each request: an instance succeeds when it created its child
@@ -180,6 +192,7 @@ class Cluster:
             else:
                 states.append("success" if self.create(child_dag, child, "dag", conf) else "skipped")
         self.task_states[(dag, run, task)] = states
+        self.rendered[(dag, run, task)] = [{"trigger_dag_id": child_dag, "trigger_run_id": child, "conf": conf} for child, conf in children]
         if "failed" in states:
             self.runs[(dag, run)]["state"] = "failed"
 
@@ -230,13 +243,13 @@ class Cluster:
     # The five routes.
     def __call__(self, method: str, path: str, body: dict[str, Any] | None = None) -> tuple[int, Any]:
         self.calls.append((method, path))
-        value = re.fullmatch(r"/api/v2/dags/([A-Za-z0-9_]+)/dagRuns/([A-Za-z0-9_]+)/taskInstances/decide/xcomEntries/(return_value|decision)", path)
+        value = re.fullmatch(r"/api/v2/dags/([A-Za-z0-9_]+)/dagRuns/([A-Za-z0-9_]+)/taskInstances/decide/xcomEntries/decision", path)
         if value is not None:
-            dag, run, key = value.groups()
-            left = self.returned.get((dag, run, "decide")) if key == "return_value" else self.decisions.get((dag, run))
+            dag, run = value.groups()
+            left = self.decisions.get((dag, run))
             if method != "GET" or left is None:
                 return 404, {}
-            return 200, {"key": key, "value": json.dumps(left)}
+            return 200, {"key": "decision", "value": json.dumps(left)}
         route = re.fullmatch(r"/api/v2/dags/([A-Za-z0-9_]+)(?:/dagRuns(?:/([A-Za-z0-9_]+)(?:/(taskInstances))?)?)?(?:\?.*)?", path)
         if route is None:
             return 404, {}
@@ -269,8 +282,14 @@ class Cluster:
         if dag == "drift_monitoring_dag":
             for task in ("decide", "trigger_training"):
                 states.setdefault(task, ["upstream_failed" if state == "failed" else None])
+        shown = {task: self.rendered.get((dag, run, task), []) if task in expanded else [] for task in states}
         return [
-            {"task_id": task, "state": state, "map_index": index if task in expanded else -1}
+            {
+                "task_id": task,
+                "state": state,
+                "map_index": index if task in expanded else -1,
+                "rendered_fields": shown[task][index] if index < len(shown[task]) else {},
+            }
             for task, held in states.items()
             if (dag, run, task) not in self.silent
             for index, state in enumerate(held)

@@ -479,7 +479,7 @@ def test_an_end_record_with_a_code_that_this_reader_does_not_know_stays_readable
 
     stored = {**CHECK_WITH_REASON, "facts": {"exit_code": 1}, "container": "run", "source": "job"}
     end = {"schema_version": 1, "event": "end", "run_id": "r", "job": "j", "attempt": 1, "at": "2026-01-01T00:00:00+00:00"}
-    raw = json.dumps({**end, "outcome": "failed", "exit_code": 1, "reason": "x", "failure": stored}).encode()
+    raw = json.dumps({**end, "outcome": "failed", "exit_code": 1, "reason": "x", "task_arn": "", "failure": stored}).encode()
     reader_before_the_publisher_codes(monkeypatch)
     read = parse_record(raw, "end")["failure"]
     check(read == {**stored, "codes": ["check_error", "unknown_code"]}, f"the launcher reads the end record with the unknown code named: {read}")

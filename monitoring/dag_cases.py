@@ -2,13 +2,13 @@
 
 The real DAG file runs against stand-ins for ``airflow.sdk``, the standard provider's ``TriggerDagRunOperator`` and ``AirflowSkipException``, as the other
 DAG cases do. The stand-ins record the graph the file declares and keep each task's function, so the cases run the real task bodies with a chosen DAG run
-context. The launch library is stood in by a captured ``launch_step``. The task states that ``decide`` reads of the other group models' drift runs come from
-the in-memory Airflow API of ``scripts/orchestration/airflow_api_fake.py`` through the real runtime readers. The training launches that ``decide`` reads
-come from the real launch store of the Airflow mode cases' rig (``scripts/orchestration/airflow_mode_cases.py``), written by its real preflight and launcher.
-The generic cases use m3, which no other model
-waits for. What this proves: the declared graph, the trigger arguments, the decision from records, the training configuration against the real validators,
-the skip for nothing to monitor and that the four models of the drift training group (m1, m2, m4 and m6) train together. What it does not prove: that
-Airflow accepts the graph, maps the trigger over the list, or starts ``training_dag``. That needs ``airflow dags test`` in the orchestration image.
+context. The launch library is stood in by a captured ``launch_step``. The task states that ``decide`` reads of the other models' drift runs come from the
+in-memory Airflow API of ``scripts/orchestration/airflow_api_fake.py`` through the real runtime readers. The training launches that ``decide`` reads come
+from the real launch store of the Airflow mode cases' rig (``scripts/orchestration/airflow_mode_cases.py``), written by its real preflight and launcher. The
+generic cases use m3, which trains alone, as the Production model of every type. What this proves: the declared graph, the trigger arguments, the decision
+from records, the training configuration against the real validators, that every model of a base trains the types that their Production models' drift records
+name and that the four models of the drift training group (m1, m2, m4 and m6) start together. What it does not prove: that Airflow accepts the graph, maps
+the trigger over the list, or starts ``training_dag``. That needs ``airflow dags test`` in the orchestration image.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ import hashlib
 import http.client
 import importlib
 import importlib.util
+import itertools
 import json
 import logging
 import os
@@ -34,10 +35,12 @@ from botocore.exceptions import EndpointConnectionError, ReadTimeoutError, Respo
 
 from monitoring import drift_gate
 from monitoring.aws_cases import STAND_IN_DATA_KEY, MemoryS3
+from orchestration.ecs_launch import FIELDS, LaunchError
 from orchestration.training_contract import (
     DAG_PARAM_DEFAULTS,
     HAI_TYPES,
     LAUNCH_LANES,
+    MODELS,
     RUN_ID,
     SET_RUN,
     base_run_of,
@@ -53,10 +56,11 @@ from orchestration.training_contract import (
 )
 from scripts import data_key
 from scripts.orchestration.airflow_api_fake import STATE_MODULES, Cluster, State
+from scripts.orchestration.ecs_launch_fake import damaged_records
 
 ROOT = Path(__file__).resolve().parents[1]
 DAG_FILE = ROOT / "dags/drift_monitoring_dag.py"
-DRIFT_RUN = "drift_mixed_effects_0a1b2c3d"
+DRIFT_RUN = "drift_mixed_effects_feed5eed"
 FEATURES_RUN = "features_mixed_effects_feed5eed"
 DRIFT_DAG = "drift_monitoring_dag"
 BUCKET = "bucket-for-tests"
@@ -230,11 +234,15 @@ def bucket_with(
     unmonitored: dict[str, str] | None = None,
     model: str = "m3",
     gated: bool = True,
+    whole: bool = True,
 ) -> MemoryS3:
     """An in-memory bucket as the task's publish phase leaves it: the records, then the marker that names them and, for a run of one model, the gate's
-    decision of that model (``monitoring.drift_gate``)."""
+    decision of that model (``monitoring.drift_gate``). The task judges the six types: a type that the case leaves out has no new window, unless the case
+    wants the gap (``whole``)."""
     s3 = MemoryS3()
-    publish(s3, records, marker=marker, marker_run=marker_run, raw=raw, unmonitored=unmonitored, model=model, gated=gated)
+    named = {*(item["hai_type"] for item in records), *(unmonitored or {})}
+    quiet = [record(hai_type, status="skipped") for hai_type in HAI_TYPES if whole and hai_type not in named]
+    publish(s3, [*records, *quiet], marker=marker, marker_run=marker_run, raw=raw, unmonitored=unmonitored, model=model, gated=gated)
     return s3
 
 
@@ -249,8 +257,10 @@ def publish(
     unmonitored: dict[str, str] | None = None,
     model: str = "m3",
     gated: bool = True,
+    production: dict[str, str] | None = None,
 ) -> None:
-    """Add one drift run's records and marker to the bucket, as the task's publish phase does."""
+    """Add one drift run's records and marker to the bucket, as the task's publish phase does. ``production`` has the model of each type's Production version;
+    without it that is the run's own model for each type that has one."""
     bodies = {f"drift_{item['hai_type']}.json": (json.dumps(item) + "\n").encode() for item in records}
     sums = {name: hashlib.sha256(body).hexdigest() for name, body in bodies.items()}
     bodies.update(raw or {})
@@ -265,8 +275,9 @@ def publish(
             "files": sums,
         }
         if gated:
-            baseline = {"monitored": document["monitored"], "unmonitored": document["unmonitored"]}
-            document |= {"model": model, "gate": drift_gate.decide(model, baseline, {item["hai_type"]: item for item in records})}
+            judged = [*document["monitored"], *(name for name, reason in document["unmonitored"].items() if reason != "no_production_model")]
+            document["production"] = dict.fromkeys(judged, model) if production is None else production
+            document |= {"model": model, "gate": drift_gate.decide(model, document, {item["hai_type"]: item for item in records})}
         s3.put_object(Bucket=BUCKET, Key=f"drift/{drift_run}/_complete.json", Body=json.dumps(document).encode())
 
 
@@ -281,10 +292,16 @@ class Pushes:
 
 
 def decide(module: Any, s3: MemoryS3, *, mlflow: str = "aws", model: str = "m3") -> list[dict[str, Any]]:
-    """Run the real ``decide`` task body for the DRIFT_RUN of one model run's set against the in-memory bucket."""
+    """Run the real ``decide`` task body for the DRIFT_RUN of one model run's set against the in-memory bucket. Airflow holds no other drift run of the
+    base, and no verdict of it is stored."""
     params = {"run_id": DRIFT_RUN, "mode": "real", "mlflow": mlflow, "model": model, "features_run": FEATURES_RUN}
     CONTEXT["context"] = {"params": params, "ti": Pushes()}
-    with mock.patch.dict(os.environ, {"HAI_LAUNCH_BUCKET": BUCKET}), mock.patch.object(module, "s3_client", return_value=s3):
+    with (
+        mock.patch.dict(os.environ, {"HAI_LAUNCH_BUCKET": BUCKET}),
+        mock.patch.object(module, "s3_client", return_value=s3),
+        mock.patch.object(module.dag_runtime, "airflow_call", Cluster()),
+        mock.patch.object(module.dag_runtime, "launch_module", return_value=SimpleNamespace(bind_verdict=lambda *_: None)),
+    ):
         os.environ.pop("DATA_BUCKET_NAME", None)
         result: list[dict[str, Any]] = module.dag.task_dict["decide"].function()
     return result
@@ -341,7 +358,16 @@ def the_docstring_names_the_outcomes(folder: Path) -> Problems:
     marker: every type was refused, or the job passed its deadline."""
     with loaded_dag() as module:
         text = " ".join(str(module.__doc__).split())
-    wanted = ("``checked``", "``skipped``", "``refused``", "``feature_schema_changed``", "group rule", "``every_type_refused``", "``timeout``", "``deadline``")
+    wanted = (
+        "``checked``",
+        "``skipped``",
+        "``refused``",
+        "``feature_schema_changed``",
+        "Production model",
+        "``every_type_refused``",
+        "``timeout``",
+        "``deadline``",
+    )
     return [f"the DAG's text does not name {word}" for word in wanted if word not in text]
 
 
@@ -413,13 +439,6 @@ def quiet_records_start_nothing(folder: Path) -> Problems:
     with loaded_dag() as module:
         requests = decide(module, bucket_with([record("HAI_1"), record("HAI_2", status="skipped"), record("HAI_3")]))
         return [] if requests == [] else [f"quiet records started {requests}"]
-
-
-def a_run_with_nothing_to_monitor_starts_nothing(folder: Path) -> Problems:
-    """Every type unmonitored: the marker names no record. The run ends well and the trigger is skipped."""
-    with loaded_dag() as module:
-        requests = decide(module, bucket_with([]))
-        return [] if requests == [] else [f"an empty marker started {requests}"]
 
 
 def a_model_without_a_production_model_trains_every_type(folder: Path) -> Problems:
@@ -599,9 +618,9 @@ class Answers(Cluster):
         return super().__call__(method, path, body)
 
 
-def last_of_the_group() -> PromotionBase:
+def last_of_the_group(types: Judged | None = None) -> PromotionBase:
     """A base on which the other three drift runs of the group decided and the last one passed its drift check."""
-    world = PromotionBase()
+    world = PromotionBase(types)
     for model in TRAINING_GROUP[:-1]:
         world.run(model)
     world.drift_task(TRAINING_GROUP[-1], "success")
@@ -618,7 +637,7 @@ def a_failed_airflow_read_is_tried_again(folder: Path) -> Problems:
     for fault in faults:
         world.airflow = api = Answers(held, fault)
         try:
-            problems += group_requests_problems(world, world.decide(TRAINING_GROUP[-1]))
+            problems += request_problems(world, world.decide(TRAINING_GROUP[-1]))
         except RuntimeError as error:
             problems.append(f"one failed read ({fault}) ended the decision: {error}")
         problems += ["no read of the Airflow API failed: the case proves nothing"] if api.first else []
@@ -686,10 +705,10 @@ def a_deleted_sibling_run_is_not_waited_for(folder: Path) -> Problems:
                 problems.append(f"{model} asked for {len(requests)} runs before the others ran")
         if not all("no such run yet" in line for line in world.lines if "waiting" in line) or sum("waiting" in line for line in world.lines) != 3:
             problems.append(f"the decisions do not say that they wait for a run that is not there: {world.lines}")
-        problems += group_requests_problems(world, world.run(TRAINING_GROUP[-1]))
+        problems += request_problems(world, world.run(TRAINING_GROUP[-1]))
     world = last_of_the_group()
     world.airflow = Answers(world.airflow, (404, {}))
-    problems += group_requests_problems(world, world.decide(TRAINING_GROUP[-1]))
+    problems += request_problems(world, world.decide(TRAINING_GROUP[-1]))
     return problems
 
 
@@ -726,7 +745,7 @@ def a_task_list_that_does_not_give_the_siblings_check_ends_the_decision(folder: 
         except RuntimeError as error:
             problems += [] if "the task list of" in str(error) else [f"a task list with {what}: the error does not name the list: {error}"]
     world.airflow = ChangedLists(held, list)
-    return problems + group_requests_problems(world, world.decide(TRAINING_GROUP[-1]))
+    return problems + request_problems(world, world.decide(TRAINING_GROUP[-1]))
 
 
 def state_text(state: str | None) -> str:
@@ -747,7 +766,7 @@ def a_sibling_that_is_not_finished_asks_for_the_training_itself(folder: Path) ->
                 problems.append(f"{state_text(state)}: {model} asked for {len(requests)} runs before the check of m2 ended")
         if sum("waiting" in line and waited in line for line in world.lines) != 3:
             problems.append(f"{state_text(state)}: the three do not name the run they wait for: {world.lines}")
-        problems += [f"{state_text(state)}: {problem}" for problem in group_requests_problems(world, world.run("m2"))]
+        problems += [f"{state_text(state)}: {problem}" for problem in request_problems(world, world.run("m2"))]
     return problems
 
 
@@ -758,39 +777,47 @@ def a_sibling_whose_check_ended_without_a_pass_is_not_waited_for(folder: Path) -
     for state in sorted(State.finished - {"success"}):
         world = PromotionBase()
         failed = world.run_failed("m6", state)
-        requests = [request for model in ("m1", "m2", "m4") for request in world.run(model)]
+        requests = [*world.run("m1"), *world.run("m2")]
+        world.lines.clear()
+        requests += world.run("m4")
         if requests or world.trainings:
             problems.append(f"{state}: the group trained: {sorted(world.trainings)}")
-        if any("waiting" in line for line in world.lines[-1:]) or not all(part in world.lines[-1] for part in (failed, state, "new base run")):
-            problems.append(f"{state}: the last decision says {world.lines[-1:]}")
+        if any("waiting" in line for line in world.lines) or not any(all(part in line for part in (failed, state, "new base run")) for line in world.lines):
+            problems.append(f"{state}: the last decision says {world.lines}")
     return problems
 
 
 def a_decision_says_what_it_did(folder: Path) -> Problems:
-    """Beside its requests each ``decide`` leaves what it did: it waited for a check of the group, it was over (a check of the group ended without a pass, or
-    this run is a later attempt) or it decided, with the number of its requests. An empty list of requests alone does not tell these apart."""
+    """Beside its requests each ``decide`` leaves what it did about the training of its own model: it waited for a check, it was over (a check that it needs
+    ended without a pass, or this run is a later attempt) or it decided, with the number of its requests. An empty list of requests alone does not tell these
+    apart. Apart from the outcome it says whether every judge's check passed and no type trains (``quiet``)."""
     problems = []
 
-    def left(world: PromotionBase, model: str, outcome: str, requests: int, attempt: int | None = None) -> None:
+    def left(world: PromotionBase, model: str, outcome: str, requests: int, attempt: int | None = None, quiet: bool = False) -> None:
         world.run(model, attempt=attempt)
         found = world.airflow.decisions[(DRIFT_DAG, drift_run_of_model(model, attempt))]
-        if found != {"outcome": outcome, "requests": requests}:
-            problems.append(f"{model} left {found}, expected {outcome} with {requests} requests")
+        if found != {"outcome": outcome, "requests": requests, "quiet": quiet}:
+            problems.append(f"{model} left {found}, expected {outcome} with {requests} requests and quiet {quiet}")
 
-    for gates, asked in ((LIVE_GATES, 4), (QUIET_GATES, 0)):
-        world = PromotionBase(gates)
+    for types, asked in ((DRIFTED_TYPES, 4), (QUIET_TYPES, 0)):
+        world = PromotionBase(types)
         for model in TRAINING_GROUP[:-1]:
-            left(world, model, "waited", 0)
-        left(world, TRAINING_GROUP[-1], "decided", asked)
+            left(world, model, "waited", 0, quiet=not asked and model == "m4")  # the last judge
+        left(world, TRAINING_GROUP[-1], "decided", asked, quiet=not asked)
         left(world, "m2", "over", 0, attempt=2)
     world = PromotionBase()
     world.run_failed("m6", "failed")
     left(world, "m1", "over", 0)
+    for judge, outcome, quiet in (("m1", "over", True), ("m2", "over", False)):
+        world = PromotionBase(judged(**{hai_type: (judge, "no_new_window") for hai_type in HAI_TYPES}))
+        for model in ("m2", "m6"):
+            world.run_failed(model, "failed")
+        left(world, "m1", outcome, 0, quiet=quiet)
     with loaded_dag() as module:
         for triggered in (True, False):
             requests = decide(module, bucket_with([record("HAI_1", triggered=triggered)]))
             found = CONTEXT["context"]["ti"].left
-            if found != {"decision": {"outcome": "decided", "requests": int(triggered)}} or len(requests) != int(triggered):
+            if found != {"decision": {"outcome": "decided", "requests": int(triggered), "quiet": not triggered}} or len(requests) != int(triggered):
                 problems.append(f"m3 left {found} beside {len(requests)} requests")
     return problems
 
@@ -843,12 +870,15 @@ class SlowAirflow(Answers):
 
 
 def the_reads_of_a_decision_end_before_its_task(folder: Path) -> Problems:
-    """The last drift run of the group reads four markers, their 24 records and three siblings. When every one of these reads loses its first try, the decision
-    still ends within its read limit. When each read takes a minute, no read starts after the limit and the decision fails by name before the task's timeout."""
+    """The last drift run of the group reads its own marker, those of three judges and the records of each, and three siblings. A type whose baseline was
+    refused before its manifest was read has a record in every marker, so four markers hold 15 records. When every one of these reads loses its first try,
+    the decision still ends within its read limit. When each read takes a minute, no read starts after the limit and the decision fails by name before the
+    task's timeout."""
     with loaded_dag() as module:
         limit, timeout = module.READS_LIMIT.total_seconds(), module.dag.task_dict["decide"].settings["execution_timeout"].total_seconds()
     problems = []
-    world = last_of_the_group()
+    unread: Judged = dict.fromkeys(HAI_TYPES[3:], (None, "refused"))
+    world = last_of_the_group({"HAI_1": ("m1", "drifted"), "HAI_2": ("m2", "drifted"), "HAI_3": ("m4", "drifted"), **unread})
     held = world.s3
     for fails_first, seconds in ((False, 60.0), (True, 10.0)):
         world.clock = clock = Clock()
@@ -861,7 +891,7 @@ def the_reads_of_a_decision_end_before_its_task(folder: Path) -> Problems:
         except RuntimeError as error:
             failure = str(error)
         objects = {key for _, key in s3.started}
-        if fails_first and (failure or group_requests_problems(world, requests) or len(objects) != 28 or not limit * 0.8 < clock.now < limit):
+        if fails_first and (failure or request_problems(world, requests) or len(objects) != 19 or not 25 * 15 <= clock.now < limit):
             problems.append(f"with one lost try for each read the decision took {clock.now} s for {len(objects)} objects and ended with {failure!r}")
         if not fails_first and ("limit" not in failure or max(start for start, _ in s3.started) >= limit or clock.now >= timeout):
             problems.append(f"slow reads ended at {clock.now} s with {failure!r}; the limit is {limit} s and the task's timeout {timeout} s")
@@ -929,13 +959,13 @@ def native_decision(objects: dict[str, bytes]) -> Problems:
 def reads_the_native_fixture_records(folder: Path) -> Problems:
     from scripts.orchestration import real_image_dags
 
-    return native_decision(real_image_dags.drift_objects(DRIFT_RUN, "m3"))
+    return native_decision(real_image_dags.drift_objects(DRIFT_RUN, "m3", dict.fromkeys(HAI_TYPES, "m3")))
 
 
 def replays_the_native_fixture_in_its_legacy_shape(folder: Path) -> Problems:
     from scripts.orchestration import real_image_dags
 
-    return native_decision(real_image_dags.drift_objects(DRIFT_RUN, "m3", legacy=True))
+    return native_decision(real_image_dags.drift_objects(DRIFT_RUN, "m3", dict.fromkeys(HAI_TYPES, "m3"), legacy=True))
 
 
 def with_gate(s3: MemoryS3, **changes: Any) -> MemoryS3:
@@ -951,6 +981,14 @@ def with_marker(s3: MemoryS3, **changes: Any) -> MemoryS3:
     """The bucket with top-level fields of the marker changed, as a marker written by another version would hold."""
     key = (BUCKET, f"drift/{DRIFT_RUN}/_complete.json")
     s3.objects[key] = json.dumps({**json.loads(s3.objects[key]), **changes}).encode()
+    return s3
+
+
+def a_marker_without_its_production_models() -> MemoryS3:
+    """The marker of a drift task that ran before drift decided training: it does not say whose Production model each type has."""
+    s3 = bucket_with([record("HAI_1", triggered=True)])
+    key = (BUCKET, f"drift/{DRIFT_RUN}/_complete.json")
+    s3.objects[key] = json.dumps({name: value for name, value in json.loads(s3.objects[key]).items() if name != "production"}).encode()
     return s3
 
 
@@ -1009,11 +1047,23 @@ def launch_step(folder: Path) -> Problems:
     return [] if shape == [("drift_run", "drift_monitoring_dag", "real", {"model": "m3"})] else [f"the launch library received {shape}"]
 
 
-# The gate results of pipeline_c693ea4b: m2 (Elastic Net) trained HAI_2 to HAI_4 only and m4 (Gradient boosting) HAI_1, HAI_3, HAI_5 and HAI_6 only. The m1
-# (OLS baseline) and m6 (Fixed effects) gates are synthetic: quiet.
-LIVE_GATES: dict[str, tuple[str, ...]] = {"m1": (), "m2": ("HAI_2", "HAI_3", "HAI_4"), "m4": ("HAI_1", "HAI_3", "HAI_5", "HAI_6"), "m6": ()}
+type Judged = dict[str, tuple[str | None, str]]
+# The types that a base trains, by what the drift task of their Production model says, or because they have none.
+TRAINING_WORDS = ("drifted", "feature_schema_changed", "no_features", "no_production_model")
+OTHER_MODEL = "production_model_of_another_model"
 LIVE_BASE = "features_c693ea4b"
-QUIET_GATES: dict[str, tuple[str, ...]] = {model: () for model in TRAINING_GROUP}
+
+
+def judged(**changes: tuple[str | None, str]) -> Judged:
+    """The Production model of each type (None: it has none) and what that model's own drift task says of the type. Without ``changes`` every type is quiet,
+    and m1 (OLS baseline), m2 (Elastic Net) and m4 (Gradient boosting) are the Production models."""
+    owners = ("m1", "m2", "m2", "m4", "m4", "m4")
+    return {hai_type: (owner, "no_new_window") for hai_type, owner in zip(HAI_TYPES, owners, strict=True)} | changes
+
+
+QUIET_TYPES = judged()
+# Three judges, each with one type that drifted: the base trains HAI_1, HAI_2 and HAI_4.
+DRIFTED_TYPES = judged(HAI_1=("m1", "drifted"), HAI_2=("m2", "drifted"), HAI_4=("m4", "drifted"), HAI_6=("m4", "not_drifted"))
 
 
 def drift_run_of_model(model: str, attempt: int | None = None, base: str = LIVE_BASE) -> str:
@@ -1021,11 +1071,12 @@ def drift_run_of_model(model: str, attempt: int | None = None, base: str = LIVE_
 
 
 class PromotionBase:
-    """The drift runs of the drift training group on one base: the bucket they publish to, the Airflow API that holds their task states and the training runs
-    that their triggers create. A repeated training run ID is dropped, as the trigger operator's ``skip_when_already_exists`` drops it."""
+    """The drift runs of the models on one base: the bucket they publish to, the Airflow API that holds their task states and the training runs that their
+    triggers create. ``types`` has the one Production model of each type and what its drift task says. A repeated training run ID is dropped, as the trigger
+    operator's ``skip_when_already_exists`` drops it."""
 
-    def __init__(self, gates: dict[str, tuple[str, ...]] | None = None, base: str = LIVE_BASE, bootstrap: bool = False) -> None:
-        self.gates, self.base, self.bootstrap = gates or LIVE_GATES, base, bootstrap
+    def __init__(self, types: Judged | None = None, base: str = LIVE_BASE) -> None:
+        self.types, self.base = types or DRIFTED_TYPES, base
         self.s3, self.airflow = MemoryS3(), Cluster()
         self.trainings: dict[str, dict[str, Any]] = {}
         self.lines: list[str] = []
@@ -1058,14 +1109,19 @@ class PromotionBase:
         return str(conf["run_id"])
 
     def publish_marker(self, model: str, drift: str) -> None:
-        if self.bootstrap:
-            publish(self.s3, [], drift_run=drift, model=model, unmonitored=dict.fromkeys(HAI_TYPES, "no_production_model"))
-            return
-        records = [
-            record(hai_type, run=drift, triggered=True) if hai_type in self.gates[model] else record(hai_type, run=drift, status="skipped")
-            for hai_type in HAI_TYPES
-        ]
-        publish(self.s3, records, drift_run=drift, model=model)
+        """What the drift task of ``model`` publishes: a record of each type whose Production model it is, and why it did not monitor the others."""
+        records: list[dict[str, Any]] = []
+        unmonitored: dict[str, str] = {}
+        for hai_type, (owner, word) in self.types.items():
+            if owner not in (None, model):
+                unmonitored[hai_type] = OTHER_MODEL
+            elif word in ("no_production_model", "feature_schema_changed", "no_features"):
+                unmonitored[hai_type] = word
+            else:
+                status = {"no_new_window": "skipped", "refused": "refused"}.get(word, "checked")
+                records.append(record(hai_type, run=drift, status=status, triggered=word == "drifted"))
+        production = {hai_type: owner for hai_type, (owner, _) in self.types.items() if owner is not None}
+        publish(self.s3, records, drift_run=drift, model=model, unmonitored=unmonitored, production=production)
 
     def drift_task(self, model: str, state: str, attempt: int | None = None) -> str:
         """The drift run of ``model`` as Airflow holds it once its ``drift_run`` task ended in ``state``. A success published its records and marker first."""
@@ -1130,15 +1186,14 @@ class PromotionBase:
         return self.decide(model, attempt) if state == "success" else []
 
 
-def union_of(gates: dict[str, tuple[str, ...]]) -> list[str]:
-    return [hai_type for hai_type in HAI_TYPES if any(hai_type in types for types in gates.values())]
+def trained_types(world: PromotionBase) -> list[str]:
+    return [hai_type for hai_type in HAI_TYPES if world.types[hai_type][1] in TRAINING_WORDS]
 
 
-def group_requests_problems(world: PromotionBase, requests: list[dict[str, Any]]) -> Problems:
-    """The requests of the drift run that started the training: one for each model of the group, from its own drift run, all on the union and the one base."""
-    union = union_of(world.gates)
-    if sorted(request["conf"]["model"] for request in requests) != sorted(TRAINING_GROUP):
-        return [f"the last drift run asked for {[request['conf']['model'] for request in requests]}, not m1, m2, m4 and m6"]
+def request_problems(world: PromotionBase, requests: list[dict[str, Any]], models: tuple[str, ...] = TRAINING_GROUP) -> Problems:
+    """The requests of a drift run: one for each of ``models``, from that model's own drift run, all on the types of the base and the one base."""
+    if [request["conf"]["model"] for request in requests] != list(models):
+        return [f"the drift run asked for {[request['conf']['model'] for request in requests]}, not {list(models)}"]
     problems = []
     for request in requests:
         model = request["conf"]["model"]
@@ -1150,7 +1205,7 @@ def group_requests_problems(world: PromotionBase, requests: list[dict[str, Any]]
             "mode": "real",
             "features_run": features,
             "population": "primary",
-            "hai_types": union,
+            "hai_types": trained_types(world),
             "trigger": f"drift:{drift}",
             "mlflow": "aws",
             "model": model,
@@ -1166,7 +1221,7 @@ def research_parent_problems(world: PromotionBase) -> Problems:
     from scripts.training import research, run_tracking
     from scripts.training.job_failure import JobFailure
 
-    union = [hai_type for hai_type in HAI_TYPES if any(hai_type in conf["hai_types"] for conf in world.trainings.values())]
+    trained = [hai_type for hai_type in HAI_TYPES if any(hai_type in conf["hai_types"] for conf in world.trainings.values())]
     runs = [
         SimpleNamespace(
             info=SimpleNamespace(start_time=0),
@@ -1174,8 +1229,8 @@ def research_parent_problems(world: PromotionBase) -> Problems:
         )
         for run, conf in world.trainings.items()
     ]
-    problems = [] if union == union_of(world.gates) else [f"the training runs cover {union}, not every type a gate trained"]
-    for hai_type in union:
+    problems = [] if trained == trained_types(world) else [f"the training runs cover {trained}, not the types of the base"]
+    for hai_type in trained:
         held = [item for item in runs if hai_type in world.trainings[item.data.tags["run_id"]]["hai_types"]]
         store = SimpleNamespace(search_runs=lambda *arguments, found=held, **settings: found)
         try:
@@ -1198,11 +1253,12 @@ def the_last_group_drift_run_starts_all_four(order: tuple[str, ...]) -> Callable
             if not any("waiting" in line and all(run in line for run in waited) for line in world.lines):
                 problems.append(f"{model} did not name the drift runs {waited} it waits for: {world.lines}")
             world.lines.clear()
-        problems += group_requests_problems(world, world.run(order[-1]))
+        problems += request_problems(world, world.run(order[-1]))
         if sorted(world.trainings) != sorted(trained_run_id(world.base, model) for model in TRAINING_GROUP):
             problems.append(f"the training runs are {sorted(world.trainings)}")
-        if not any("union" in line and all(hai_type in line for hai_type in union_of(world.gates)) for line in world.lines):
-            problems.append(f"the log does not name the union of the four gates: {world.lines}")
+        for hai_type, (judge, word) in world.types.items():
+            if not any(all(part in line for part in (hai_type, word, f"{judge} (")) for line in world.lines):
+                problems.append(f"the log does not name the reason and the judge of {hai_type}: {world.lines}")
         return problems + research_parent_problems(world)
 
     return case
@@ -1224,12 +1280,17 @@ def a_failed_group_drift_check_holds_all_four(folder: Path) -> Problems:
 
 
 def a_hand_started_drift_run_waits_for_the_others(folder: Path) -> Problems:
-    """A drift run of one group model with no run of the others on the base (Airflow holds no such run) trains nothing, whatever its own gate says."""
+    """A drift run started by hand with no other run on the base (Airflow holds no such run) trains nothing, whatever its own gate says, and names the runs it
+    waits for: a group model's the rest of the group, and m3's, which trains alone, the runs of the models that judge a type."""
     world = PromotionBase()
     requests = world.run("m4")
-    named = [drift_run_of_model(model) for model in ("m1", "m2", "m6")]
     problems = [] if requests == [] and not world.trainings else [f"a hand-started drift run trained: {requests}"]
-    return problems + ([] if any(all(run in line for run in named) for line in world.lines) else [f"the log names no run it waits for: {world.lines}"])
+    alone = PromotionBase()
+    problems += [] if alone.run("m3") == [] else ["a hand-started drift run of m3 trained before the judges' checks"]
+    for held, models in ((world, ("m1", "m2", "m6")), (alone, ("m1", "m2", "m4"))):
+        named = [drift_run_of_model(model) for model in models]
+        problems += [] if any(all(run in line for run in named) for line in held.lines) else [f"the log names no run it waits for: {held.lines}"]
+    return problems
 
 
 def a_repeated_drift_run_starts_nothing_new(folder: Path) -> Problems:
@@ -1242,7 +1303,7 @@ def a_repeated_drift_run_starts_nothing_new(folder: Path) -> Problems:
     world.run("m6")
     first = world.run("m4")
     created = dict(world.trainings)
-    problems = group_requests_problems(world, first)
+    problems = request_problems(world, first)
     for model in ("m4", "m2", "m1", "m6"):
         try:
             again = world.decide(model)
@@ -1264,7 +1325,7 @@ def two_drift_runs_that_decide_together_reuse_the_four_runs(folder: Path) -> Pro
     """Two group drift runs end at nearly the same time, so each sees the other three drift checks passed and both decide. The first starts the four training
     runs. The second decides while they are still queued, or already running, and the launch store has no launch of them yet. Each was started with exactly
     the settings the second asks for, so the second asks for the same four runs and fails nothing, the trigger keeps each and starts nothing new, and once the
-    four launch they train one union."""
+    four launch they train the same types."""
     problems = []
     for state in ("queued", "running"):
         world = PromotionBase()
@@ -1295,39 +1356,23 @@ def two_drift_runs_that_decide_together_reuse_the_four_runs(folder: Path) -> Pro
                 problems.append(f"{state}: the kept run {request['trigger_run_id']} is {kept['state']} with {kept['conf']}, not the second request")
         for model in TRAINING_GROUP:
             world.bind_training(model)
-        problems += [f"{state}: {problem}" for problem in group_requests_problems(world, second) + research_parent_problems(world)]
+        problems += [f"{state}: {problem}" for problem in request_problems(world, second) + research_parent_problems(world)]
     return problems
-
-
-def quiet_promotion_gates_start_nothing(folder: Path) -> Problems:
-    world = PromotionBase(QUIET_GATES)
-    requests = [request for model in TRAINING_GROUP for request in world.run(model)]
-    problems = [] if requests == [] else [f"four quiet gates started {requests}"]
-    named = [model for model in TRAINING_GROUP if not any(f"no training of {model} " in line and "no_new_window" in line for line in world.lines)]
-    return problems + ([f"the log does not name the skip reasons of {named}: {world.lines}"] if named else [])
-
-
-def one_gate_of_the_four_trains_all_four(folder: Path) -> Problems:
-    """Only m4 trains HAI_6: m1, m2 and m6, whose own gates are quiet, train it too, and no type that no gate trains is added."""
-    gates = {"m1": (), "m2": (), "m4": ("HAI_6",), "m6": ()}
-    world = PromotionBase(gates)
-    world.run("m4")
-    world.run("m1")
-    world.run("m6")
-    requests = world.run("m2")
-    return group_requests_problems(world, requests) + research_parent_problems(world)
 
 
 def a_later_drift_attempt_trains_none_of_the_four(folder: Path) -> Problems:
     """A first drift check of one group model failed and the other three passed. Its later attempt, which passes last, starts no training of any of the
-    four and logs that the group needs a new base run."""
+    four and logs that the base needs a new base run, also when only its run ID says that it is one (``unnamed``)."""
     problems = []
-    for failed in TRAINING_GROUP:
+    for failed, unnamed in itertools.product(TRAINING_GROUP, (False, True)):
         world = PromotionBase()
         world.run(failed, state="failed")
         requests = [request for model in TRAINING_GROUP if model != failed for request in world.run(model)]
         world.lines.clear()
-        requests += world.run(failed, attempt=2)
+        drift = world.drift_task(failed, "success", attempt=2)
+        if unnamed:
+            del world.airflow.runs[(DRIFT_DAG, drift)]["conf"]["drift_attempt"]
+        requests += world.decide(failed, attempt=2)
         if requests or world.trainings:
             problems.append(f"{failed} attempt 2 started training: {sorted(world.trainings)}")
         later = drift_run_of_model(failed, 2)
@@ -1337,16 +1382,20 @@ def a_later_drift_attempt_trains_none_of_the_four(folder: Path) -> Problems:
 
 
 def a_later_drift_attempt_after_the_training_starts_nothing(folder: Path) -> Problems:
-    """The four trained the union. A later attempt whose gate trains one more type starts no training run of its own: research needs all four on one union."""
-    world = PromotionBase({"m1": (), "m2": (), "m4": ("HAI_6",), "m6": ()})
-    for model in TRAINING_GROUP:
-        world.run(model)
-    before = dict(world.trainings)
-    world.gates = {**world.gates, "m2": ("HAI_1",)}
-    requests = world.run("m2", attempt=2)
-    runs = sorted(run for dag, run in world.airflow.runs if dag == "training_dag")
-    problems = [] if requests == [] and world.trainings == before and runs == sorted(before) else [f"the later attempt started training: {requests} {runs}"]
-    return problems + ([] if any("new base run" in line for line in world.lines) else [f"the log names no new base run: {world.lines}"])
+    """All six trained HAI_6. A later attempt of any model, whose check now finds one more drifted type, starts no training run of its own."""
+    problems = []
+    for retried in MODELS:
+        world = PromotionBase(judged(HAI_6=("m4", "drifted")))
+        for model in MODELS:
+            world.run(model)
+        before = dict(world.trainings)
+        world.types = judged(HAI_6=("m4", "drifted"), HAI_2=("m2", "drifted"))
+        requests = world.run(retried, attempt=2)
+        runs = sorted(run for dag, run in world.airflow.runs if dag == "training_dag")
+        if requests or len(before) != len(MODELS) or world.trainings != before or runs != sorted(before):
+            problems.append(f"{retried}: the later attempt started training: {requests} {runs}, after {sorted(before)}")
+        problems += [] if any("new base run" in line for line in world.lines) else [f"{retried}: the log names no new base run: {world.lines}"]
+    return problems
 
 
 def a_later_base_attempt_trains_all_four(folder: Path) -> Problems:
@@ -1355,18 +1404,18 @@ def a_later_base_attempt_trains_all_four(folder: Path) -> Problems:
     world.run("m2")
     world.run("m1")
     world.run("m6")
-    return group_requests_problems(world, world.run("m4")) + research_parent_problems(world)
+    return request_problems(world, world.run("m4")) + research_parent_problems(world)
 
 
 def training_conf_of(world: PromotionBase, model: str) -> dict[str, Any]:
     """The settings the last drift run gives the training run of ``model``."""
     fixed, _ = route_run_conf("training", world.base, model)
-    return {**fixed, "hai_types": union_of(world.gates)}
+    return {**fixed, "hai_types": trained_types(world)}
 
 
 def a_training_run_with_other_settings_stops_all_four(folder: Path) -> Problems:
     """The launch store holds a launch under one group model's training run ID that trained other settings (other types or another population), reserved
-    for them by an earlier decision. The last drift run asks for none of the four, so no model trains on a union the others lack, and its failure names the
+    for them by an earlier decision. The last drift run asks for none of the four, so no model trains types the others lack, and its failure names the
     run, the name of the setting that differs (never its value) and the new base run. It reads what the launch trained from the launch store, so the same
     holds while Airflow holds no run under that ID and while it holds a failed replacement with the settings of the drift run."""
     problems = []
@@ -1401,16 +1450,16 @@ def a_training_run_with_the_same_settings_is_reused(folder: Path) -> Problems:
     problems = []
     for order in ("same order", "reversed"):
         world = PromotionBase()
-        types = union_of(world.gates)
+        types = trained_types(world)
         if len(types) < 2:
-            problems.append(f"the union {types} has no other order")
+            problems.append(f"the types {types} have no other order")
         run = world.bind_training("m2", hai_types=types if order == "same order" else types[::-1])
         world.airflow.create("training_dag", run, "earlier", {**training_conf_of(world, "m2"), "hai_types": ["HAI_3"], "unexpected": "x"})
         world.run("m1")
         world.run("m2")
         world.run("m6")
         try:
-            problems += group_requests_problems(world, world.run("m4"))
+            problems += request_problems(world, world.run("m4"))
         except RuntimeError as error:
             problems.append(f"{order}: a launch with the same settings was refused: {error}")
     return problems
@@ -1424,12 +1473,18 @@ def reservation_of(world: PromotionBase, model: str) -> dict[str, Any] | None:
     return found
 
 
+def verdict_of(world: PromotionBase) -> dict[str, Any]:
+    """The verdict that the launch store holds for the base."""
+    found = world.launches.preflight.store.run_record(world.base, "drift", "verdict")
+    return dict(found or {})
+
+
 def reserved_scope(world: PromotionBase, model: str, **changes: Any) -> dict[str, Any]:
     """The scope a decision of the group reserves for ``model`` on the base, written out here from the request the last drift run makes."""
     return {
         "model": model,
         "population": "primary",
-        "hai_types": sorted(union_of(world.gates)),
+        "hai_types": sorted(trained_types(world)),
         "mlflow": "aws",
         "base_run": world.base,
         "features_run": model_features_run_id(world.base, model),
@@ -1489,7 +1544,7 @@ def the_decision_reserves_the_four_runs_before_any_trigger(folder: Path) -> Prob
             seen[run] = {model: reservation_of(world, model) for model in TRAINING_GROUP}
 
     world.airflow.on_create = at_trigger
-    problems = group_requests_problems(world, world.decide("m4"))
+    problems = request_problems(world, world.decide("m4"))
     deciding = drift_run_of_model("m4", base=world.base)
     if len(seen) != len(TRAINING_GROUP):
         problems.append(f"the trigger created {sorted(seen)}")
@@ -1503,7 +1558,7 @@ def the_decision_reserves_the_four_runs_before_any_trigger(folder: Path) -> Prob
 
 def two_decisions_at_once_share_one_reservation(folder: Path) -> Problems:
     """Two group drift runs decide at nearly the same time. The second finds the reservations of the first with its own scope, reuses them unchanged and asks
-    for the same four runs, and the four train one union."""
+    for the same four runs, and the four train the same types."""
     world = PromotionBase()
     world.run("m1")
     world.run("m2")
@@ -1523,8 +1578,8 @@ def two_decisions_at_once_share_one_reservation(folder: Path) -> Problems:
     for request in second:
         if refusal := launch_held_training(world, request["conf"]):
             problems.append(f"{request['conf']['model']}: {refusal}")
-    union = sorted(union_of(world.gates))
-    return problems + [f"{model} trained {types}" for model in TRAINING_GROUP if (types := claimed_types(world, model)) != union]
+    expected = trained_types(world)
+    return problems + [f"{model} trained {types}" for model in TRAINING_GROUP if (types := claimed_types(world, model)) != expected]
 
 
 def a_reservation_with_another_scope_stops_all_four(folder: Path) -> Problems:
@@ -1563,12 +1618,12 @@ def a_reservation_with_another_scope_stops_all_four(folder: Path) -> Problems:
 def a_start_that_takes_a_reserved_run_trains_nothing(folder: Path) -> Problems:
     """After the last drift run reserved the four runs, a manual start of one group model takes its training run ID with other HAI types before the trigger
     creates it, so the trigger keeps that run. Its launch preflight refuses it by name (the run, the reserving drift run and the setting name, not the value),
-    so it trains nothing, the other three train the union, and research readiness finds no passed launch of the taken model."""
+    so it trains nothing, the other three train the base's types, and research readiness finds no passed launch of the taken model."""
     return [problem for taken in TRAINING_GROUP for problem in taken_start_problems(taken)]
 
 
 def taken_start_problems(taken: str) -> Problems:
-    world = PromotionBase({"m1": ("HAI_1",), "m2": ("HAI_2",), "m4": (), "m6": ()})
+    world = PromotionBase(judged(HAI_1=("m1", "drifted"), HAI_2=("m2", "drifted")))
     for model in TRAINING_GROUP:
         if model != "m4":
             world.run(model)
@@ -1607,7 +1662,7 @@ def taken_start_problems(taken: str) -> Problems:
 
 def a_reservation_left_by_a_failed_trigger_is_reused(folder: Path) -> Problems:
     """The last drift run reserved the four runs and its trigger then failed before it created any of them. The next decision on the base, with the same
-    scope, reuses the reservations and asks for the same four runs, and the four train the union. A manual start with other settings is still refused."""
+    scope, reuses the reservations and asks for the same four runs, and the four train them. A manual start with other settings is still refused."""
     world = PromotionBase()
     for model in ("m1", "m2", "m6"):
         world.run(model)
@@ -1630,8 +1685,8 @@ def a_reservation_left_by_a_failed_trigger_is_reused(folder: Path) -> Problems:
     for request in again:
         if refusal := launch_held_training(world, request["conf"]):
             problems.append(f"{request['conf']['model']}: {refusal}")
-    union = sorted(union_of(world.gates))
-    return problems + [f"{model} trained {types}" for model in TRAINING_GROUP if (types := claimed_types(world, model)) != union]
+    expected = trained_types(world)
+    return problems + [f"{model} trained {types}" for model in TRAINING_GROUP if (types := claimed_types(world, model)) != expected]
 
 
 def a_training_run_only_airflow_holds_is_judged_at_its_launch(folder: Path) -> Problems:
@@ -1674,7 +1729,7 @@ def a_group_publication_of_another_base_stops_all_four(folder: Path) -> Problems
 
     problems = []
     for taken in ("m6", "m1"):
-        for input_run, named in ((OTHER_GROUP_BASE, f"was built from base run {OTHER_GROUP_BASE}"), (None, "records no base run")):
+        for input_run, named in ((OTHER_GROUP_BASE, f"was built from base run {OTHER_GROUP_BASE}"), ("latest", "records no base run")):
             world = PromotionBase()
             features = research_chain_cases.recorded_as(world.launches, taken, input_run, world.base)
             world.run("m1")
@@ -1779,7 +1834,7 @@ def a_first_check_that_spells_out_attempt_one_takes_part(folder: Path) -> Proble
                 if model == spelled:
                     world.airflow.runs[(DRIFT_DAG, drift)]["conf"] |= {"drift_attempt": 1}
                 requests = world.decide(model)
-            problems += group_requests_problems(world, requests)
+            problems += request_problems(world, requests)
     return problems
 
 
@@ -1792,6 +1847,12 @@ def a_sibling_marker_is_read_and_rechecked(damage: str, detail: str) -> Callable
         key = (BUCKET, f"drift/{drift_run_of_model('m2')}/_complete.json")
         if damage == "missing":
             del world.s3.objects[key]
+        elif damage == "denied":
+            del world.s3.objects[key]
+            world.s3 = DeniedReads(world.s3)
+        elif damage == "old":
+            marker = json.loads(world.s3.objects[key])
+            world.s3.objects[key] = json.dumps({name: value for name, value in marker.items() if name != "production"}).encode()
         else:
             marker = json.loads(world.s3.objects[key])
             marker["gate"] = {**marker["gate"], "train_types": [], "train": False}
@@ -1805,88 +1866,380 @@ def a_sibling_marker_is_read_and_rechecked(damage: str, detail: str) -> Callable
     return case
 
 
-def another_model_asks_airflow_nothing(folder: Path) -> Problems:
-    """m3 and m5 train from their own gate only: ``decide`` reads no other run of Airflow's."""
-    with loaded_dag() as module:
-        with mock.patch.object(module.dag_runtime, "airflow_call", side_effect=AssertionError("m3 asked Airflow")) as asked:
-            requests = decide(module, bucket_with([record("HAI_1", triggered=True)]), model="m3")
-        problems = [] if asked.call_count == 0 else ["decide of m3 asked the Airflow API"]
-        types = [request["conf"]["hai_types"] for request in requests]
-        return problems + ([] if types == [["HAI_1"]] else [f"m3 asked for {types}"])
-
-
 def research_request_problems(world: PromotionBase) -> Problems:
     """The research request that the finished training run of each group model makes (``research_requests``, as ``training_dag`` calls it): one for each of
-    the four, all for one research run on the union of the gates."""
-    union = union_of(world.gates)
+    the four, all for one research run on the types of the base."""
+    types = trained_types(world)
     confs = {}
     for run, conf in world.trainings.items():
+        if conf["model"] not in TRAINING_GROUP:
+            continue
         made = research_requests(conf["model"], run, conf["base_run"], conf["population"], conf["hai_types"], conf["mlflow"])
         confs[conf["model"]] = [request["conf"] for request in made]
     problems = [] if sorted(confs) == sorted(TRAINING_GROUP) else [f"research requests come from {sorted(confs)}, not from m1, m2, m4 and m6"]
     shared = [made[0] for made in confs.values() if len(made) == 1]
     for model, made in sorted(confs.items()):
-        if len(made) != 1 or made[0]["hai_types"] != union or made[0] != shared[0]:
-            problems.append(f"{model}: the research request is {made}, not one request on the union {union} shared by the four")
+        if len(made) != 1 or made[0]["hai_types"] != types or made[0] != shared[0]:
+            problems.append(f"{model}: the research request is {made}, not one request on {types} shared by the four")
     return problems
-
-
-def only_m6s_gate_trains_all_four(folder: Path) -> Problems:
-    """Only m6 trains HAI_2: m1, m2 and m4, whose own gates are quiet, train it too, whichever of the four ends last."""
-    problems: Problems = []
-    for last in TRAINING_GROUP:
-        world = PromotionBase({"m1": (), "m2": (), "m4": (), "m6": ("HAI_2",)})
-        for model in TRAINING_GROUP:
-            if model != last:
-                world.run(model)
-        problems += [f"{last} last: {problem}" for problem in group_requests_problems(world, world.run(last)) + research_request_problems(world)]
-    return problems
-
-
-def only_m1s_gate_trains_m6_too(folder: Path) -> Problems:
-    """Only m1 trains HAI_5: m6, whose own gate is quiet and whose drift run ended first, trains it with m2 and m4."""
-    world = PromotionBase({"m1": ("HAI_5",), "m2": (), "m4": (), "m6": ()})
-    for model in ("m6", "m2", "m4"):
-        world.run(model)
-    problems = group_requests_problems(world, world.run("m1"))
-    m6 = world.trainings.get(trained_run_id(world.base, "m6"), {})
-    return problems + ([] if m6.get("hai_types") == ["HAI_5"] else [f"m6 trains {m6.get('hai_types')}, not HAI_5"]) + research_request_problems(world)
-
-
-def the_research_requests_of_the_four_carry_one_union(folder: Path) -> Problems:
-    """Each gate trains a type that no other gate trains: the research request of each of the four carries the union of the four, not its own gate's types."""
-    world = PromotionBase({"m1": ("HAI_1",), "m2": ("HAI_3",), "m4": ("HAI_5",), "m6": ("HAI_2",)})
-    for model in TRAINING_GROUP:
-        world.run(model)
-    return research_request_problems(world) + research_parent_problems(world)
 
 
 def an_m6_drift_failure_holds_the_promotion_training(folder: Path) -> Problems:
     """The drift check of m6 failed: m1, m2 and m4 train nothing on the base, and the last of them names m6's drift run and the new base run they need."""
     world = PromotionBase()
     world.run("m6", state="failed")
-    requests = [request for model in ("m1", "m2", "m4") for request in world.run(model)]
+    requests = [*world.run("m1"), *world.run("m2")]
+    world.lines.clear()
+    requests += world.run("m4")
     problems = [] if requests == [] and not world.trainings else [f"the promotion models trained although m6's drift check failed: {sorted(world.trainings)}"]
     failed = drift_run_of_model("m6")
-    named = "new base run" in world.lines[-1] and failed in world.lines[-1]
+    named = any("new base run" in line and failed in line for line in world.lines)
     return problems + ([] if named else [f"the last decision does not name {failed} and the new base run: {world.lines}"])
 
 
-def bootstrap_gates_train_every_type_on_all_four(folder: Path) -> Problems:
-    """No model of the group has a Production model: every gate trains every type, so each of the four trains the six types from its own drift run, as each
-    did before m6 joined the group."""
-    world = PromotionBase(dict.fromkeys(TRAINING_GROUP, HAI_TYPES), bootstrap=True)
-    for model in TRAINING_GROUP:
-        world.run(model)
+def a_base_with_no_production_model_trains_every_type_on_all_six(folder: Path) -> Problems:
+    """No type has a Production model, so no model waits for a judge: m3 and m5 train the six types from their own decision, before any other run started, and
+    the group trains them once its four checks passed."""
+    world = PromotionBase(dict.fromkeys(HAI_TYPES, (None, "no_production_model")))
+    problems = [problem for model in ("m3", "m5") for problem in request_problems(world, world.run(model), (model,))]
+    problems += [f"{model} did not wait for the group" for model in ("m1", "m2", "m4") if world.run(model)]
+    world.run("m6")
     wanted = {
         trained_run_id(world.base, model): {
             **route_run_conf("training", world.base, model)[0],
             "hai_types": list(HAI_TYPES),
             "trigger": f"drift:{drift_run_of_model(model)}",
         }
-        for model in TRAINING_GROUP
+        for model in MODELS
     }
-    return [] if world.trainings == wanted else [f"the bootstrap training runs are {world.trainings}, not {wanted}"]
+    return problems + ([] if world.trainings == wanted else [f"the bootstrap training runs are {world.trainings}, not {wanted}"])
+
+
+def left_by(world: PromotionBase, model: str) -> tuple[str, int] | None:
+    """What the ``decide`` of ``model`` left: its outcome and how many trainings it asked for."""
+    found = world.airflow.decisions.get((DRIFT_DAG, drift_run_of_model(model, base=world.base)))
+    return None if found is None else (found["outcome"], found["requests"])
+
+
+def no_drift_trains_nothing(folder: Path) -> Problems:
+    """The judge of each type says that it did not drift, so a new base on unchanged data trains nothing: every one of the six decisions, made after all six
+    checks passed, is a decision for no training, and each names every type with its reason and its judge."""
+    problems = []
+    for types in (QUIET_TYPES, judged(HAI_1=("m2", "no_new_window")), judged(HAI_1=("m2", "not_drifted"), HAI_6=("m3", "not_drifted"))):
+        world = PromotionBase(types)
+        for model in MODELS:
+            world.drift_task(model, "success")
+        for model in MODELS:
+            world.lines.clear()
+            if requests := world.decide(model):
+                problems.append(f"{model} asked for {[(request['conf']['model'], request['conf']['hai_types']) for request in requests]}")
+            if left_by(world, model) != ("decided", 0):
+                problems.append(f"{model} left {left_by(world, model)}")
+            for hai_type, (judge, word) in types.items():
+                if not any(all(part in line for part in ("no training", hai_type, word, f"{judge} (")) for line in world.lines):
+                    problems.append(f"{model} does not name the reason and the judge of {hai_type}: {world.lines}")
+    return problems
+
+
+def a_type_that_its_judge_trains_is_trained_by_all_six(folder: Path) -> Problems:
+    """One type trains, because its judge says that it drifted, that its features changed or that its Production model has no features, or because it has no
+    Production model. All six models train exactly that type, whichever model is the judge and in both orders of the runs, and the research request of each
+    group model carries it."""
+    problems = []
+    for hai_type, judge, word in (
+        ("HAI_1", "m2", "drifted"),
+        ("HAI_6", "m4", "feature_schema_changed"),
+        ("HAI_3", None, "no_production_model"),
+        ("HAI_5", "m1", "no_features"),
+        ("HAI_2", "m6", "drifted"),
+        ("HAI_4", "m5", "drifted"),
+    ):
+        for order in (MODELS, tuple(reversed(MODELS))):
+            world = PromotionBase(judged(**{hai_type: (judge, word)}))
+            asked = [request for model in order for request in world.run(model)]
+            asked.sort(key=lambda request: MODELS.index(request["conf"]["model"]))
+            found = request_problems(world, asked, MODELS) + research_request_problems(world) + research_parent_problems(world)
+            problems += [f"{hai_type} {word}, {order[0]} first: {problem}" for problem in found]
+    return problems
+
+
+def each_set_is_asked_for_once_its_checks_and_the_judges_passed(folder: Path) -> Problems:
+    """m2 judges every type and HAI_1 drifted. m3 passes first and waits for its judge. m2 passes while m6 is still open, so it asks for m3 alone and waits
+    with its own group. m6 completes the group and asks for the four, and m5 asks for itself."""
+    world = PromotionBase({**dict.fromkeys(HAI_TYPES, ("m2", "no_new_window")), "HAI_1": ("m2", "drifted")})
+    problems: Problems = []
+    for model, asked, outcome in (
+        ("m1", (), "waited"),
+        ("m3", (), "waited"),
+        ("m4", (), "waited"),
+        ("m2", ("m3",), "waited"),
+        ("m6", TRAINING_GROUP, "decided"),
+        ("m5", ("m5",), "decided"),
+    ):
+        world.lines.clear()
+        problems += [f"{model}: {problem}" for problem in request_problems(world, world.run(model), asked)]
+        if left_by(world, model) != (outcome, len(asked)):
+            problems.append(f"{model} left {left_by(world, model)}, expected {outcome} with {len(asked)} requests")
+        waits = {"m1": ("m2", "m4", "m6"), "m3": ("m2",), "m4": ("m2", "m6"), "m2": ("m6",)}.get(model, ())
+        named = [line for line in world.lines if "waiting" in line]
+        if len(named) != bool(waits) or not all(drift_run_of_model(other) in line for line in named for other in waits):
+            problems.append(f"{model} does not name the runs of {waits} that it waits for: {world.lines}")
+    return problems
+
+
+def a_judge_that_trains_alone_asks_for_the_group(folder: Path) -> Problems:
+    """Any of the six models can be a type's Production model. When m3 is, the group waits for it, and its run, which ends last, asks for all six."""
+    world = PromotionBase(judged(HAI_5=("m3", "drifted")))
+    problems = [f"{model} trained before its judge's check: {requests}" for model in MODELS if model != "m3" and (requests := world.run(model))]
+    problems += request_problems(world, world.run("m3"), (*TRAINING_GROUP, "m3", "m5"))
+    if any(reservation_of(world, model) is None for model in TRAINING_GROUP):
+        problems.append("the judge asked for the four and reserved none of them")
+    return problems
+
+
+def a_failed_check_of_a_judge_stops_every_model(folder: Path) -> Problems:
+    """The check of a judge ended without a pass, so nothing says whether its types drifted: no model trains any type on the base, those of the other judges
+    among them. Each decision is over and warns with the type, the judge's run and the new base run."""
+    problems = []
+    for judge, hai_type in (("m2", "HAI_2"), ("m3", "HAI_5")):
+        for state in ("failed", "upstream_failed"):
+            types = judged(HAI_1=("m1", "drifted"), HAI_5=("m3" if judge == "m3" else "m4", "drifted"))
+            world = PromotionBase(types)
+            failed = world.run_failed(judge, state)
+            for model in (model for model in MODELS if model != judge):
+                world.lines.clear()
+                if requests := world.run(model):
+                    problems.append(f"{judge} {state}: {model} asked for {len(requests)} runs")
+                if left_by(world, model) != ("over", 0):
+                    problems.append(f"{judge} {state}: {model} left {left_by(world, model)}")
+                if not any(all(part in line for part in (hai_type, failed, state, "new base run")) for line in world.lines):
+                    problems.append(f"{judge} {state}: {model} does not name the type, the run and the new base run: {world.lines}")
+    return problems
+
+
+def a_failed_check_of_a_model_that_judges_nothing_stops_its_own_set(folder: Path) -> Problems:
+    """The check of m6, which judges no type, failed: none of the four trains, and m3 and m5 train the types of the base. The check of m3 failed: only m3
+    trains nothing. So it is in both orders, also when m3 waited and a judge asks for it."""
+    problems = []
+    for failed, asked in (("m6", ("m3", "m5")), ("m3", (*TRAINING_GROUP, "m5"))):
+        for order in (MODELS, tuple(reversed(MODELS))):
+            world = PromotionBase()
+            world.run_failed(failed, "failed")
+            requests = [request for model in order if model != failed for request in world.run(model)]
+            requests.sort(key=lambda request: asked.index(request["conf"]["model"]) if request["conf"]["model"] in asked else len(asked))
+            problems += [f"{failed} failed, {order[0]} first: {problem}" for problem in request_problems(world, requests, asked)]
+            outcomes = {model: found[0] for model in MODELS if (found := left_by(world, model))}
+            if failed == "m6" and any(
+                outcomes[model] != ("over" if model in TRAINING_GROUP else "decided") for model in outcomes if model != "m3" and model != "m5"
+            ):
+                problems.append(f"{failed} failed: the decisions are {outcomes}")
+    return problems
+
+
+def a_judge_whose_marker_names_another_model_is_refused(folder: Path) -> Problems:
+    """The Production version of HAI_1 changed between two checks: this run found m2 as its model and m2's own run found m4. No run judged the type, so the
+    decision fails by name and asks for a new base run."""
+    problems = []
+    for decider in ("m3", "m1"):
+        world = PromotionBase(judged(HAI_1=("m4", "no_new_window")))
+        for model in ("m2", "m4", "m6"):
+            world.drift_task(model, "success")
+        world.types = judged(HAI_1=("m2", "drifted"))
+        try:
+            requests = world.run(decider)
+        except RuntimeError as error:
+            problems += [] if all(part in str(error) for part in ("HAI_1", "m2 (", "new base run")) else [f"{decider}: the error names too little: {error}"]
+        else:
+            problems.append(f"{decider} decided on a type that no run judged and asked for {len(requests)} runs")
+    return problems
+
+
+def a_production_model_that_changes_between_two_decisions_splits_no_base(folder: Path) -> Problems:
+    """m1 and m2 are the Production models when m1, m3, m5 and m2 decide, so the list of types of the base is set and m3 and m5 train it, or nothing. Then the
+    Production version of HAI_2, or of HAI_3 too, moves to m4, whose own run names itself. The last decision of the group would give another list: it fails by
+    name, asks for no run and reserves none. A move that leaves the list as it was stops nothing."""
+    problems = []
+    before = {"HAI_1": ("m1", "drifted"), **dict.fromkeys(HAI_TYPES[1:], ("m2", "no_new_window"))}
+    for label, word, moved, refused in (
+        ("the drifted type became quiet", "drifted", {"HAI_2": ("m4", "no_new_window")}, True),
+        ("the quiet type drifted", "no_new_window", {"HAI_2": ("m4", "drifted")}, True),
+        ("another type drifted", "drifted", {"HAI_2": ("m4", "no_new_window"), "HAI_3": ("m4", "drifted")}, True),
+        ("the type drifted for both", "drifted", {"HAI_2": ("m4", "drifted")}, False),
+    ):
+        for first in ("drifted", "no_new_window"):
+            world = PromotionBase({**before, "HAI_1": ("m1", first), "HAI_2": ("m2", word)})
+            types = trained_types(world)
+            asked = [request["conf"] for model in ("m1", "m3", "m5", "m2") for request in world.run(model)]
+            if [conf["model"] for conf in asked if conf["hai_types"] == types] != (["m3", "m5"] if types else []):
+                problems.append(f"{label}, HAI_1 {first}: the first decisions asked for {asked}")
+            world.types = {**world.types, **moved}
+            world.run("m6")
+            try:
+                requests = world.run("m4")
+            except RuntimeError as error:
+                if not refused or not all(part in str(error) for part in (*moved, "m2 (", "m4 (", drift_run_of_model("m2"), "new base run")):
+                    problems.append(f"{label}, HAI_1 {first}: the error is not the refusal, or it names too little: {error}")
+            else:
+                if refused:
+                    lists = {tuple(request["conf"]["hai_types"]) for request in requests}
+                    problems.append(f"{label}, HAI_1 {first}: m3 and m5 have {types} and the four were asked for {lists or 'nothing'}")
+                elif [request["conf"]["model"] for request in requests if request["conf"]["hai_types"] == types] != [*TRAINING_GROUP, "m3", "m5"]:
+                    problems.append(f"{label}, HAI_1 {first}: the four were not asked for: {requests}")
+            stored = verdict_of(world)
+            judges = {"HAI_1": "m1", **dict.fromkeys(HAI_TYPES[1:], "m2")}
+            if [stored.get(name) for name in ("judges", "hai_types", "drift_run")] != [judges, types, drift_run_of_model("m2")]:
+                problems.append(f"{label}, HAI_1 {first}: the stored verdict is {stored}")
+            if refused and any(reservation_of(world, model) for model in TRAINING_GROUP):
+                problems.append(f"{label}, HAI_1 {first}: a training run of the four is reserved")
+    return problems
+
+
+def named_problems(label: str, key: str, name: str, step: Callable[[], Any]) -> Problems:
+    """What is wrong when ``step`` does not stop with a launch record error that names the record ``key`` and what does not fit (``name``)."""
+    try:
+        return [f"{label}: nothing stopped it, and it gave {step()}"]
+    except (LaunchError, RuntimeError) as error:
+        named = isinstance(error, LaunchError) and key in str(error) and name in str(error)
+        return [] if named else [f"{label}: the error is not the record's, or it does not name {name}: {error}"]
+
+
+def a_stored_verdict_that_cannot_be_read_stops_the_next_decision(folder: Path) -> Problems:
+    """m1 judges every type and decided first. When a field of the stored verdict of the base is damaged, over every field of the record table, or the verdict
+    does not fit its base or its key, the decision of m3 fails and names the record and the field, because nothing says which types the base trains. The
+    undamaged verdict lets m3 ask for its training."""
+    world = PromotionBase({hai_type: ("m1", "drifted" if hai_type == "HAI_1" else "no_new_window") for hai_type in HAI_TYPES})
+    world.run("m1")
+    world.drift_task("m3", "success")
+    rig, record = world.launches, verdict_of(world)
+    key, judges, other = rig.preflight.store.run_key(world.base, "drift", "verdict"), record["judges"], "another run, job, attempt or event"
+    unfit: list[tuple[str, str, dict[str, Any]]] = [
+        ("another attempt of the base", "drift_run", {**record, "run_id": "features_deadbeef_9"}),
+        ("the whole verdict of another base", other, {**record, "run_id": "features_deadbeef", "drift_run": "drift_ols_deadbeef"}),
+        ("another job", other, {**record, "job": "serve"}),
+        ("a drift run of another base", "drift_run", {**record, "drift_run": "drift_elastic_net_deadbeef_9"}),
+        ("an empty list of judges", "judges", {**record, "judges": {}}),
+        ("a type without its judge", "judges", {**record, "judges": dict(list(judges.items())[1:])}),
+        ("an unknown judge", "judges", {**record, "judges": {**judges, "HAI_1": "m9"}}),
+    ]
+    problems = []
+    for label, name, damaged in [*damaged_records(record, FIELDS["verdict"]), *unfit]:
+        rig.records.objects[key] = json.dumps(damaged).encode()
+        problems += named_problems(f"{name}, {label}", key, name, lambda: world.decide("m3"))
+    rig.records.objects[key] = b"{"
+    problems += named_problems("no JSON", key, "not JSON", lambda: world.decide("m3"))
+    if world.trainings:
+        problems.append(f"training runs {sorted(world.trainings)}")
+    rig.records.objects[key] = json.dumps(record).encode()
+    return problems + request_problems(world, world.decide("m3"), ("m3",))
+
+
+def a_stored_reservation_that_does_not_fit_stops_the_decision_and_the_launch(folder: Path) -> Problems:
+    """The launch store holds the reservation of m1's training run with one damaged field, over every field of the record table, or with a drift run that is no
+    first drift run of its base. The last drift run asks for none of the four and reserves no other, and the launch of the reserved run is refused, both with
+    the record and the field. The undamaged reservation, which the first drift run of another model of the base wrote, lets the four train."""
+    world = PromotionBase()
+    for model in ("m1", "m2", "m6"):
+        world.run(model)
+    world.drift_task("m4", "success")
+    rig, first = world.launches, drift_run_of_model("m2", base=world.base)
+    run = put_reservation(world, "m1", reserved_scope(world, "m1"), first)
+    key = rig.preflight.store.run_key(run, training_family(rig.preflight.host["jobs"], "m1"), "reservation")
+    record, conf = json.loads(rig.records.objects[key]), training_conf_of(world, "m1")
+    scope = record["scope"]
+    unfit: list[tuple[str, str, dict[str, Any]]] = [
+        ("the same model on another base", "drift_run", {**record, "drift_run": "drift_ols_deadbeef"}),
+        ("a later attempt", "drift_run", {**record, "drift_run": f"{first}_2"}),
+        ("a training run", "drift_run", {**record, "drift_run": run}),
+        ("no base run", "scope.base_run", {**record, "scope": {name: value for name, value in scope.items() if name != "base_run"}}),
+        ("a base that is a model's features run", "scope.base_run", {**record, "scope": {**scope, "base_run": scope["features_run"]}}),
+    ]
+    problems = []
+    for label, name, damaged in [*damaged_records(record, FIELDS["reservation"]), *unfit]:
+        rig.records.objects[key] = json.dumps(damaged).encode()
+        problems += named_problems(f"decision: {name}, {label}", key, name, lambda: world.decide("m4"))
+        problems += named_problems(f"launch: {name}, {label}", key, name, lambda: launch_held_training(world, conf))
+    del rig.records.objects[key]
+    written = [model for model in TRAINING_GROUP if reservation_of(world, model) is not None]
+    if written or world.trainings:
+        problems.append(f"reservations of {written} and training runs {sorted(world.trainings)}")
+    rig.records.objects[key] = json.dumps(record).encode()
+    requests = world.decide("m4")
+    problems += request_problems(world, requests)
+    return problems + [f"{request['conf']['model']}: {refusal}" for request in requests if (refusal := launch_held_training(world, request["conf"]))]
+
+
+def a_judges_run_of_another_features_run_is_refused(folder: Path) -> Problems:
+    """The run under the ID of m2's first check on the base features_<hex>_2 checked another features run, as a second attempt. m2 judges a type, so the
+    decision of m3 fails by name, whether that check passed or still runs."""
+    problems = []
+    for state in ("success", "running"):
+        world = PromotionBase(base="features_deadbeef_2")
+        for model in ("m1", "m4"):
+            world.drift_task(model, "success")
+        aliased = world.drift_task("m2", state)
+        world.airflow.runs[(DRIFT_DAG, aliased)]["conf"] |= {"features_run": model_features_run_id("features_deadbeef", "m2"), "drift_attempt": 2}
+        try:
+            requests = world.run("m3")
+        except RuntimeError as error:
+            if not all(part in str(error) for part in (aliased, "(features_run, drift_attempt)", "new base run")):
+                problems.append(f"{state}: the refusal names too little: {error}")
+        else:
+            problems.append(f"{state}: m3 decided on another run of its judge and asked for {len(requests)} runs")
+    return problems
+
+
+def a_wrong_run_of_a_model_that_trains_alone_stops_only_that_model(folder: Path) -> Problems:
+    """The run under the ID of m3's first check is a later attempt, or was deleted after its check passed. m3 judges no type: the decision of the last judge
+    asks for every other model, warns about m3's run and does not ask for m3."""
+    problems = []
+    for wrong in ("later attempt", "deleted"):
+        world = PromotionBase()
+        for model in MODELS:
+            if model != "m4":
+                world.run(model)
+        run = drift_run_of_model("m3")
+        if wrong == "deleted":
+            del world.airflow.runs[(DRIFT_DAG, run)]
+        else:
+            world.airflow.runs[(DRIFT_DAG, run)]["conf"] |= {"drift_attempt": 2}
+        try:
+            problems += [f"{wrong}: {problem}" for problem in request_problems(world, world.run("m4"), (*TRAINING_GROUP, "m5"))]
+        except RuntimeError as error:
+            problems.append(f"{wrong}: the wrong run of m3 stopped the other models: {error}")
+        problems += [] if any(run in line and "new base run" in line for line in world.lines) else [f"{wrong}: the log does not name {run}: {world.lines}"]
+    return problems
+
+
+def a_type_that_its_judge_refused_trains_nowhere(folder: Path) -> Problems:
+    """The judge's record of HAI_2 is refused, also when no model's check could read who the judge is. No model trains HAI_2, HAI_1 still trains, and the log
+    of every decision that asks for a training warns with the type and the reason."""
+    problems = []
+    for judge in ("m2", None):
+        world = PromotionBase(judged(HAI_1=("m1", "drifted"), HAI_2=(judge, "refused")))
+        for model in MODELS:
+            world.drift_task(model, "success")
+        for model in MODELS:
+            world.lines.clear()
+            requests = world.decide(model)
+            types = [request["conf"]["hai_types"] for request in requests]
+            if not types or any(found != ["HAI_1"] for found in types):
+                problems.append(f"judge {judge}: {model} asked for {types}")
+            if not any("refused HAI_2" in line and "feature_all_missing" in line for line in world.lines):
+                problems.append(f"judge {judge}: no warning of {model} names HAI_2 and its reason: {world.lines}")
+    return problems
+
+
+def a_repeated_decision_of_a_judge_asks_for_the_same_runs(folder: Path) -> Problems:
+    """All six trained. A repeat of the decision of a judge asks for runs that exist, with their settings, and creates none. So does the repeat of any other
+    model, for its own set."""
+    world = PromotionBase()
+    for model in MODELS:
+        world.run(model)
+    created = dict(world.trainings)
+    problems = [] if len(created) == len(MODELS) else [f"the training runs are {sorted(created)}"]
+    for model, asked in (("m2", (*TRAINING_GROUP, "m3", "m5")), ("m6", TRAINING_GROUP), ("m3", ("m3",)), ("m5", ("m5",))):
+        problems += [f"the repeat of {model}: {problem}" for problem in request_problems(world, world.decide(model), asked)]
+    return problems + ([] if world.trainings == created else [f"a repeat created more training runs: {sorted(world.trainings)}"])
 
 
 def cases() -> list[tuple[str, Callable[[Path], Problems]]]:
@@ -1896,7 +2249,8 @@ def cases() -> list[tuple[str, Callable[[Path], Problems]]]:
         ("dag_one_drifted_type_starts_one_training_run", one_drifted_type_starts_one_training_run),
         ("dag_drifted_types_share_one_training_run", several_drifted_types_share_one_run),
         ("dag_quiet_records_start_nothing", quiet_records_start_nothing),
-        ("dag_nothing_to_monitor_starts_nothing", a_run_with_nothing_to_monitor_starts_nothing),
+        ("dag_refuses_a_marker_that_judges_no_type", refuses("does not judge HAI_1", lambda: bucket_with([], whole=False))),
+        ("dag_refuses_a_marker_that_leaves_a_type_out", refuses("does not judge HAI_2", lambda: bucket_with([record("HAI_1")], whole=False))),
         ("dag_decision_repeats", decision_repeats),
         ("dag_a_model_without_a_production_model_trains_every_type", a_model_without_a_production_model_trains_every_type),
         ("dag_a_changed_schema_trains_beside_a_drifted_type", a_changed_schema_trains_beside_a_drifted_type),
@@ -1980,7 +2334,12 @@ def cases() -> list[tuple[str, Callable[[Path], Problems]]]:
             "dag_refuses_skip_reasons_that_differ_from_the_decisions",
             refuses("inconsistent", lambda: with_gate(bucket_with([record("HAI_1")]), skip_reasons={})),
         ),
-        ("dag_refuses_a_gate_of_another_schema", refuses("inconsistent", lambda: with_gate(bucket_with([record("HAI_1")]), schema=2))),
+        ("dag_refuses_a_gate_of_another_schema", refuses("inconsistent", lambda: with_gate(bucket_with([record("HAI_1")]), schema=1))),
+        ("dag_refuses_a_marker_without_its_production_models", refuses("before drift decided training", a_marker_without_its_production_models)),
+        (
+            "dag_refuses_a_marker_that_names_another_production_model",
+            refuses("Production model of HAI_1", lambda: with_marker(bucket_with([record("HAI_1")]), production={"HAI_1": "m2"})),
+        ),
         (
             "dag_refuses_a_gate_that_trains_a_type_no_record_covers",
             refuses("inconsistent", lambda: with_gate(valid_marker(), train_types=["HAI_1", "HAI_3"])),
@@ -2006,7 +2365,10 @@ def cases() -> list[tuple[str, Callable[[Path], Problems]]]:
         ("dag_refuses_a_run_without_its_marker", refuses("not complete", lambda: bucket_with([record("HAI_1")], marker=False))),
         ("dag_refuses_a_marker_of_another_run", refuses("another run", lambda: bucket_with([record("HAI_1")], marker_run="drift_elastic_net_ffffffff"))),
         ("dag_refuses_a_changed_record", refuses("changed", a_changed_record)),
-        ("dag_refuses_an_unreadable_record", refuses("unreadable", lambda: bucket_with([record("HAI_1")], raw={"drift_HAI_2.json": b"{not json"}))),
+        (
+            "dag_refuses_an_unreadable_record",
+            refuses("unreadable", lambda: bucket_with([record("HAI_1")], raw={"drift_HAI_2.json": b"{not json"}, whole=False)),
+        ),
         ("dag_refuses_a_skipped_record_that_triggers", refuses("inconsistent", lambda: bucket_with([record("HAI_1", status="skipped", triggered=True)]))),
         (
             "dag_refuses_a_sensitivity_record_that_triggers",
@@ -2020,17 +2382,12 @@ def cases() -> list[tuple[str, Callable[[Path], Problems]]]:
         ("dag_m4_first_the_last_drift_run_starts_all_four", the_last_group_drift_run_starts_all_four(("m4", "m1", "m6", "m2"))),
         ("dag_m1_last_the_last_drift_run_starts_all_four", the_last_group_drift_run_starts_all_four(("m2", "m4", "m6", "m1"))),
         ("dag_m6_last_the_last_drift_run_starts_all_four", the_last_group_drift_run_starts_all_four(("m1", "m2", "m4", "m6"))),
-        ("dag_only_m6s_gate_trains_all_four", only_m6s_gate_trains_all_four),
-        ("dag_only_m1s_gate_trains_m6_too", only_m1s_gate_trains_m6_too),
-        ("dag_the_research_requests_of_the_four_carry_one_union", the_research_requests_of_the_four_carry_one_union),
         ("dag_an_m6_drift_failure_holds_the_promotion_training", an_m6_drift_failure_holds_the_promotion_training),
-        ("dag_bootstrap_gates_train_every_type_on_all_four", bootstrap_gates_train_every_type_on_all_four),
+        ("dag_a_base_with_no_production_model_trains_every_type_on_all_six", a_base_with_no_production_model_trains_every_type_on_all_six),
         ("dag_a_failed_group_drift_check_holds_all_four", a_failed_group_drift_check_holds_all_four),
         ("dag_a_hand_started_drift_run_waits_for_the_others", a_hand_started_drift_run_waits_for_the_others),
         ("dag_a_repeated_drift_run_starts_nothing_new", a_repeated_drift_run_starts_nothing_new),
         ("dag_two_drift_runs_that_decide_together_reuse_the_four_runs", two_drift_runs_that_decide_together_reuse_the_four_runs),
-        ("dag_quiet_promotion_gates_start_nothing", quiet_promotion_gates_start_nothing),
-        ("dag_one_gate_of_the_four_trains_all_four", one_gate_of_the_four_trains_all_four),
         ("dag_a_later_drift_attempt_trains_none_of_the_four", a_later_drift_attempt_trains_none_of_the_four),
         ("dag_a_later_drift_attempt_after_the_training_starts_nothing", a_later_drift_attempt_after_the_training_starts_nothing),
         ("dag_an_explicit_attempt_under_a_first_check_id_starts_nothing", an_explicit_attempt_under_a_first_check_id_starts_nothing),
@@ -2049,5 +2406,23 @@ def cases() -> list[tuple[str, Callable[[Path], Problems]]]:
         ("dag_refuses_a_sibling_run_of_another_features_run", a_sibling_run_of_another_features_run_is_refused),
         ("dag_refuses_a_missing_sibling_marker", a_sibling_marker_is_read_and_rechecked("missing", "not complete")),
         ("dag_refuses_an_inconsistent_sibling_gate", a_sibling_marker_is_read_and_rechecked("changed", "inconsistent")),
-        ("dag_another_model_asks_airflow_nothing", another_model_asks_airflow_nothing),
+        ("dag_refuses_a_denied_sibling_marker", a_sibling_marker_is_read_and_rechecked("denied", "AccessDenied")),
+        ("dag_refuses_a_sibling_marker_without_its_production_models", a_sibling_marker_is_read_and_rechecked("old", "before drift decided training")),
+        ("dag_no_drift_trains_nothing", no_drift_trains_nothing),
+        ("dag_a_type_that_its_judge_trains_is_trained_by_all_six", a_type_that_its_judge_trains_is_trained_by_all_six),
+        ("dag_each_set_is_asked_for_once_its_checks_and_the_judges_passed", each_set_is_asked_for_once_its_checks_and_the_judges_passed),
+        ("dag_a_judge_that_trains_alone_asks_for_the_group", a_judge_that_trains_alone_asks_for_the_group),
+        ("dag_a_failed_check_of_a_judge_stops_every_model", a_failed_check_of_a_judge_stops_every_model),
+        ("dag_a_failed_check_of_a_model_that_judges_nothing_stops_its_own_set", a_failed_check_of_a_model_that_judges_nothing_stops_its_own_set),
+        ("dag_refuses_a_judge_whose_marker_names_another_model", a_judge_whose_marker_names_another_model_is_refused),
+        ("dag_a_production_model_that_changes_between_two_decisions_splits_no_base", a_production_model_that_changes_between_two_decisions_splits_no_base),
+        ("dag_a_stored_verdict_that_cannot_be_read_stops_the_next_decision", a_stored_verdict_that_cannot_be_read_stops_the_next_decision),
+        (
+            "dag_a_stored_reservation_that_does_not_fit_stops_the_decision_and_the_launch",
+            a_stored_reservation_that_does_not_fit_stops_the_decision_and_the_launch,
+        ),
+        ("dag_refuses_a_judges_run_of_another_features_run", a_judges_run_of_another_features_run_is_refused),
+        ("dag_a_wrong_run_of_a_model_that_trains_alone_stops_only_that_model", a_wrong_run_of_a_model_that_trains_alone_stops_only_that_model),
+        ("dag_a_type_that_its_judge_refused_trains_nowhere", a_type_that_its_judge_refused_trains_nowhere),
+        ("dag_a_repeated_decision_of_a_judge_asks_for_the_same_runs", a_repeated_decision_of_a_judge_asks_for_the_same_runs),
     ]

@@ -9,14 +9,15 @@ phases, and ``records/drift_<type>.json`` after ``check``.
 - ``baseline`` (training image): for each type, fetches the Production model's baseline from MLflow and DVC. A type with no Production model or no features is
   recorded as unmonitored with its reason. It is not an error, and a run where every type is unmonitored still ends well. A type whose baseline is absent or
   damaged (``drift_check.BASELINE_REFUSALS``) stays monitored and is recorded as refused with its reason. A baseline that could not be read fails the phase.
+  The run of one model also records the model of each type's Production version, once the version's manifest was read (``production``).
 - ``current`` (feature store image): for each monitored type, reads the population's windows after the baseline's newest year from the latest publication.
 - ``check`` (drift image): for each monitored type, runs the drift check and writes its record. It reads files only. The deadline of the drift configuration
   applies to each type, and the deadline of the job bounds the phase. A type that cannot be judged (``drift_check.CHECK_REFUSALS``), or whose baseline was
   refused, gets a record of the status ``refused`` with the reason, and the other types go on. The gate does not train a refused type.
 - ``publish`` (training image): uploads the records to ``s3://<bucket>/drift/<run>/`` and the marker ``_complete.json`` last. The marker names the monitored
-  and unmonitored types and the SHA-256 of every record. The DAG reads only runs that have it. When every type was refused, the run judged nothing: a marker
-  that names only the refusals replaces any earlier one of the run, the records are uploaded and the phase fails as ``every_type_refused``. The DAG refuses
-  that marker.
+  and unmonitored types, the SHA-256 of every record and, for the run of one model, the ``production`` models and the gate's decision. The DAG reads only
+  runs that have it. When every type was refused, the run judged nothing: a marker that names only the refusals replaces any earlier one of the run, the
+  records are uploaded and the phase fails as ``every_type_refused``. The DAG refuses that marker.
 
 A rerun in the same workspace resumes: ``baseline`` and ``current`` return their recorded result, and ``check`` and ``publish`` repeat safely and write the same
 bytes.
@@ -119,8 +120,9 @@ def baseline_phase(
     record_versions: bool = False,
 ) -> dict[str, Any]:
     """Fetch the baseline of every type that has a Production model of the model and record the types that have none, with the reason. A type whose baseline
-    is absent or damaged is monitored and refused, with the reason. A live run (``record_versions``) also records the Production run and version of each type it
-    fetched, which bind its run ID to the model it checked. It checks one type, so such a baseline fails it."""
+    is absent or damaged is monitored and refused, with the reason. With ``model`` the model of each Production version whose manifest was read is recorded
+    too (``production``): it is the judge of the type (``training_contract.type_verdicts``). A live run (``record_versions``) also records the Production run
+    and version of each type it fetched, which bind its run ID to the model it checked. It checks one type, so such a baseline fails it."""
     folder = run_folder(work, run)
     if (done := read_done(folder, "baseline", run)) is not None:
         return done
@@ -128,10 +130,13 @@ def baseline_phase(
     unmonitored: dict[str, str] = {}
     refused: dict[str, str] = {}
     versions: dict[str, str] = {}
+    production: dict[str, str] = {}
     for hai_type in hai_types:
         try:
             fetched = baseline.fetch(store, hai_type, folder / hai_type, project=project, deadlines=deadlines, model=model, feature_list_sha=feature_list_sha)
         except CheckError as error:
+            if error.production is not None:
+                production[hai_type] = error.production
             if error.code == baseline.NOTHING_TO_MONITOR:
                 unmonitored[hai_type] = error.name
                 continue
@@ -143,9 +148,10 @@ def baseline_phase(
         else:
             monitored.append(hai_type)
             versions[hai_type] = f"{fetched.run_id}:{fetched.version}"
+            production[hai_type] = fetched.manifest["model"]
     done = {"phase": "baseline", "run_id": run, "monitored": monitored, "unmonitored": unmonitored, "refused": refused}
     if model is not None:
-        done["model"] = model
+        done |= {"model": model, "production": production}
     if record_versions:
         done["versions"] = versions
     write_json(folder / "baseline.done.json", done)
@@ -265,8 +271,7 @@ def publish_phase(client: Any, bucket: str, work: Path, run: str) -> dict[str, A
         "files": {name: hashlib.sha256(body).hexdigest() for name, body in bodies.items()},
     }
     if "model" in base:
-        marker["model"] = base["model"]
-        marker["gate"] = drift_gate.decide(base["model"], base, records)
+        marker |= {"model": base["model"], "gate": drift_gate.decide(base["model"], base, records), "production": base["production"]}
     refused = {hai_type: record["skip_reason"] for hai_type, record in records.items() if record["status"] == "refused"}
     judged_nothing = bool(records) and not base["unmonitored"] and len(refused) == len(records)
     uploads = [*bodies.items(), (MARKER, (json.dumps(marker, indent=2, sort_keys=True) + "\n").encode())]

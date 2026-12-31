@@ -735,7 +735,9 @@ class LogHost(StandInHost):
         """A launched task of the job with its claim and started record; ``started`` replaces fields of the started record. The answer is the task ID."""
         arn = self.add_task(NAMES.of(job))
         base = {"schema_version": 1, "run_id": run, "job": job, "attempt": 2, "at": EPOCH.isoformat()}
-        claim = {**base, "event": "claim", "bound": {}, "deadline_seconds": 3600, "acceptance": [], "need": {}}
+        bound = {"code_digest": "a" * 64, "request_hash": "b" * 64, "input_run": "bronze_12345678"}
+        need = {"cpu_units": 1, "memory_mib": 1, "scratch_bytes": 1}
+        claim = {**base, "event": "claim", "bound": bound, "deadline_seconds": 3600, "acceptance": [], "need": need}
         record = {**base, "event": "started", "task_arn": arn, "job_started_at": EPOCH.isoformat(), **started}
         self.objects[f"{RECORDS}/{run}/{job}/claim.json"] = json.dumps(claim)
         self.objects[f"{RECORDS}/{run}/{job}/02/started.json"] = json.dumps(record)
@@ -902,6 +904,7 @@ def log_check_needs_the_started_task() -> dict[str, bool]:
 def log_check_records_are_the_run_s_own() -> dict[str, bool]:
     checks: dict[str, bool] = {}
     end = {"event": "end", "outcome": "succeeded", "exit_code": 0, "reason": "done"}
+    unread = "the launch records cannot be read (launch record "
     changes: dict[str, tuple[str, dict[str, Any]]] = {
         "a claim of another run": ("claim", {"run_id": OTHER_LOG_RUN}),
         "a claim of another job": ("claim", {"job": "gold"}),
@@ -923,7 +926,7 @@ def log_check_records_are_the_run_s_own() -> dict[str, bool]:
         result = log_check(host)
         checks[f"{label} fails and shows none of its values"] = (
             control
-            and refused(result, host, f"the {event} record of silver for run {LOG_RUN} belongs to another launch")
+            and refused(result, host, f"{unread}{RECORDS}/{LOG_RUN}/{LOG_JOB}/{'claim' if event == 'claim' else '02/started'}.json is invalid")
             and not any(value in result[1] for value in (OTHER_LOG_RUN, "gold", "intent", suffix(other)))
         )
     return checks

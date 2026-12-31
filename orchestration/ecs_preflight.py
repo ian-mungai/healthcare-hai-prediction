@@ -833,7 +833,8 @@ class Preflight:
                         self.require_reservation(request.run_id, checked, publication_base)
             except ValueError as error:
                 raise LaunchRefused(str(error)) from None
-        model = drift_model(request) if request.dag_id == DRIFT_DAG else None
+        if request.dag_id == DRIFT_DAG:
+            drift_model(request)
         research_code = None
         if request.template == "research" and request.dag_id == "research_dag":
             research_code, bind = self.research_code_run(request)
@@ -854,10 +855,6 @@ class Preflight:
         revision, job_memory = self.checked_revision(job, cap)
         if research_code is not None and bind:  # the only write of a job step, after every refusal
             self.code_runs.bind(request.run_id, research_code)
-        # The training run this attempt may start runs the code this attempt runs. A later attempt of a drift training group model starts none, and its
-        # training run ID is the first training's on the base's next attempt, so no code is assigned to it.
-        if later_drift and research_code is not None and model not in RESEARCH_MODELS:
-            self.code_runs.bind(model_training_run_id(request.run_id, str(model)), research_code)
         # ECS places the task by the revision's task memory, so the launcher's fit check asks for exactly that: the host job cap for a family without
         # reserve, its own memory for a family that reserves its own size. The fit probe gives no more than the host job cap.
         need = replace(spec.need, memory_mib=job_memory)
@@ -1020,7 +1017,7 @@ class Preflight:
         end = None
         if claim is not None:
             end = {record["event"]: record for record in self.store.records(input_run, after, [claim["attempt"]])}.get("end")
-        if end is None or end.get("outcome") != "succeeded":
+        if end is None or end["outcome"] != "succeeded":
             why = f" ({reason})" if (reason := end_reason(end)) else ""
             raise LaunchRefused(f"the {job} job needs the {after} job in run {input_run} to have passed{why}")
 

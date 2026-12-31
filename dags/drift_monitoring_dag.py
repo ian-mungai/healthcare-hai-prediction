@@ -1,65 +1,84 @@
-"""Check one model set's features against the model's Production baseline and start ``training_dag`` when the drift gate says so.
+"""Check one model set's features against the Production models that came from that model and start ``training_dag`` when drift says so.
 
 Each ``features_m<n>_dag`` starts this DAG once its set is published, with the model and the run of that set (``features_run``). One step launches the drift
 task on AWS through the direct ECS launch library. The task covers the six HAI types of that model and publishes its records and the gate's decision to
 ``s3://<data bucket>/drift/<run>/``, with the marker ``_complete.json`` last. ``decide`` reads the marker and the records it names, refuses a missing marker,
 a record of another run, a changed or inconsistent record, a marker without the gate's decision, a decision of another model, a marker whose monitored types
-are not the types of its records and a decision that differs in any field from the one the gate rule (``decide_drift_gate``) gives for the marker's types and
-records. A model's training request names the types the gate trains (the model drifted, its feature schema changed or it has no Production model for the
-type), the primary population, the model's run as ``features_run``, the base run of that set as ``base_run`` (the run that starts the catalog once for the
-base and, for a group model, the research) and ``trigger=drift:<the model's drift run>``. A type no gate trains is logged with its reason, and a type whose
-check left features out of the comparison (no value in any reference row) is logged with their names. A read of the bucket or of the Airflow API that gets no
-answer, a cut one or a server error is tried up to ``READ_ATTEMPTS`` times and then fails ``decide``. Any other answer that cannot be used, a refusal or the
-answer for another run, fails it at once. No read starts after ``READS_LIMIT``, which ends before the task's own time limit. The trigger is mapped over the
-requests, so a run that starts nothing maps none. The training run id and the trigger run id come from the drift run id and the model, so a retry never starts
-a second training run. A model outside the drift training group, m3 (Mixed effects) or m5 (Spatial), starts only its own training run, for the types of its
-own gate.
+are not the types of its records, a marker that does not name the Production model of each type and a decision that differs in any field from the one the gate
+rule (``decide_drift_gate``) gives for the marker's types and records.
+
+**Which types train.** Drift decides, once for all six models of a base run. The judge of a type is its Production model: the drift record that this model's own
+drift run made of the type on the base says whether the type trains. A type trains when its Production model drifted, when that model's features changed
+(``feature_schema_changed``) or are gone (``no_features``), or when the type has no Production model. Every model then trains the type; otherwise none does. So
+a new base run on unchanged data trains nothing. ``decide`` reads and checks the marker of each judge as it does its own. A judge whose marker does not name it
+as the type's Production model means that the Production version changed between the two checks: ``decide`` fails by name and the base needs a new base run.
+
+The first ``decide`` that knows the types of a base stores them once in the launch store, also when there is none, with the Production model of each type. A
+Production version can change after that, before another model's check. A later ``decide`` that gets another list of types then fails by name before it reserves
+or asks for a run, and the base needs a new base run: no two models of a base train different types.
 
 Each type's record has one of three states:
 
 - ``checked``: its features were compared. The type trains when the share of drifted features reached the trigger;
 - ``skipped``: there is no new window, or the current window has too few rows. The type does not train;
-- ``refused``: its baseline is absent or damaged, or its features cannot be compared. The type is logged as a warning with the reason and does not train by its
-  own gate, and the other types are judged as usual.
+- ``refused``: its baseline is absent or damaged, or its features cannot be compared. The type trains for no model and is logged as a warning with the reason,
+  and the other types are judged as usual.
 
-Training can also start without drift. A type with no Production model of this model, or whose feature schema changed (``feature_schema_changed``), is not
-compared and trains. By the group rule below, a type of one model of the group can train because of another.
+A type that does not train is logged with its reason and its judge, and a type whose check left features out of the comparison (no value in any reference row)
+is logged with their names.
 
-When ``drift_run`` fails there is no marker of a complete run, so nothing trains and a new drift attempt is needed. When every type was refused, the task
-keeps the records, leaves a marker that names only the refusals and fails as ``every_type_refused``. When the job passes its deadline, which is shorter than
-the limits of its phases added up, the task is stopped and its launch is recorded with the outcome ``timeout`` and the reason ``deadline``. A baseline that
-cannot be read also fails the task: that says nothing about the model.
+**Which run asks for which training.** m1 (OLS baseline), m2 (Elastic Net), m4 (Gradient boosting) and m6 (Fixed effects) are the drift training group and
+start together, because research compares the first three on one base run and scores them on the hospitals that the fixed-effects model saw. m3 (Mixed effects)
+and m5 (Spatial) each start alone. The training of a model needs the passed ``drift_run`` task of every judge of the base and of every model that starts with
+it, read from the Airflow API. A run does not wait for another one: it logs the runs that are not there or not finished, and a run that ends later asks. Each
+run asks for the training of its own model, with its group, and the run of a judge also asks for every other model that is ready, because those runs could have
+ended before it. So whichever check passes last, its run finds the others passed and no training is left out. A request that was made before asks for a run
+that exists and starts nothing new.
 
-The drift training group, m1 (OLS baseline), m2 (Elastic Net), m4 (Gradient boosting) and m6 (Fixed effects), retrains together, because research compares the
-first three on one base run and scores them on the hospitals that the fixed-effects model saw. When any of the four gates trains a type on a base, all four
-train it: each trains the union of the four gates' types, so the research request of each carries that union. So the three promotion models retrain when only
-the fixed-effects model drifted, and it retrains when only one of them drifted. Their drift runs start nothing until the ``drift_run`` task of all four
-succeeded on the base (read from the Airflow API). Until then ``decide`` logs the runs that are not there or not finished. Each of them runs its own ``decide``
-after its check, so the run whose check passes last always finds the other three passed and none is left out. Beside its requests, each ``decide`` leaves
-what it did: it waited, it was over (a check ended without a pass, or a later attempt) or it decided, with the number of requests. The pipeline ends without
-a training only when one of the four decided. So when somebody clears one task alone and every run has waited for another, the pipeline fails and names the
-run to clear whole: a run that is cleared whole decides again after its check. A check that ended without a pass holds the training of
-all four, the promotion models too when it is the fixed-effects model's: ``decide`` then warns that the group needs a new base run. The run that finds all
-four passed reads and rechecks the others' markers as its own and starts the four training runs, each with the settings of that model's own drift run, so a
-repeat of any of the four asks for runs that exist and starts nothing new. Only the first drift runs on a base (the base run's attempt) take part:
+Beside its requests, each ``decide`` leaves what it did about the training of its own model: it waited, it was over (a check that it needs ended without a pass,
+or a later attempt) or it decided, with the number of requests. Apart from that it leaves whether it found that no type trains (``quiet``), which holds for
+every model of the base, also when its own model cannot train. The pipeline ends without a training on nothing else. So when somebody clears one task alone and
+every run has waited for another, the pipeline fails and names the run to clear whole: a run that is cleared whole decides again after its check. A ``decide``
+that is cleared alone changes no training that started: the pipeline reads which run each trigger started from the record of that trigger.
 
-- a later drift attempt of one of the four starts no training of any of them and logs that the group needs a new base run, so after a failed feature build
-  or drift check of one of the four the next training needs a new base run. A run is a later attempt when its ID is not the first drift run's or when its
-  settings name a drift attempt above 1 (attempt 2 of a base's second attempt has the first run's ID);
-- a drift run of one group model started by hand trains nothing until the other three passed on that base;
-- a sibling drift run whose settings are not those of the first check of its model's features run on this base (attempt 2 of another base can hold its ID)
-  fails ``decide`` by name;
-- a sibling drift run that Airflow no longer holds although its marker is in the bucket was deleted after its check passed and asks for no training, so it
-  fails ``decide`` by name, and the group needs a new base run. A run that was deleted before it left a marker, or whose marker S3 denies, reads as one
-  that has not started;
-- a training launch that the launch store holds under one of the four IDs, bound to other settings (other HAI types, another population, lane, base run or
-  features run), or a reservation there for other settings, fails ``decide`` by name before any of the four is triggered. A launch or a reservation with the
+A check that ended without a pass stops trainings, and ``decide`` warns that they need a new base run:
+
+- the check of a judge stops every model, for the types of the other judges too: nothing says whether its types drifted;
+- the check of a group model that judges no type stops the four;
+- the check of a model that starts alone, when it judges no type, stops that model alone.
+
+Only the first drift runs on a base (the base run's attempt) take part:
+
+- a later drift attempt starts no training of any model and logs that the base needs a new base run, so after a failed feature build or drift check of a model
+  its next training needs a new base run. A run is a later attempt when its ID is not the first drift run's or when its settings name a drift attempt above 1
+  (attempt 2 of a base's second attempt has the first run's ID);
+- a drift run that is started by hand trains nothing until the checks that it needs passed on that base;
+- a drift run whose settings are not those of the first check of its model's features run on this base (attempt 2 of another base can hold its ID) fails
+  ``decide`` by name when this decision needs it. The run of a model that the decision could only ask for beside its own is left out with a warning;
+- so is a drift run that Airflow no longer holds although its marker is in the bucket: it was deleted after its check passed and asks for no training, and the
+  base needs a new base run. A run that was deleted before it left a marker, or whose marker S3 denies, reads as one that has not started;
+- a training launch that the launch store holds under one of the group's four IDs, bound to other settings (other HAI types, another population, lane, base run
+  or features run), or a reservation there for other settings, fails ``decide`` by name before any of the four is triggered. A launch or a reservation with the
   same settings is the same run.
 
-Before the trigger, ``decide`` writes one reservation for each of the four training runs to the launch store (create-only): the request's settings and this
-drift run. The launch preflight of a training run of the group trains it only with the settings of its reservation and refuses a run of the group that has
+Before the trigger, ``decide`` writes one reservation for each of the group's four training runs to the launch store (create-only): the request's settings and
+this drift run. The launch preflight of a training run of the group trains it only with the settings of its reservation and refuses a run of the group that has
 none, so a manual start that takes one of the four run IDs before the trigger creates it trains nothing, and research readiness then holds research and
 promotion for the base. ``decide`` reads no training run settings from Airflow.
+
+A training request names the types, the primary population, the model's run as ``features_run``, the base run of that set as ``base_run`` (the run that starts
+the catalog once for the base and, for a group model, the research) and ``trigger=drift:<the model's drift run>``. The training run id and the trigger run id
+come from the model's first drift run and the model, so a retry never starts a second training run. The trigger is mapped over the requests, so a run that
+starts nothing maps none.
+
+A read of the bucket or of the Airflow API that gets no answer, a cut one or a server error is tried up to ``READ_ATTEMPTS`` times and then fails ``decide``.
+Any other answer that cannot be used, a refusal or the answer for another run, fails it at once. No read starts after ``READS_LIMIT``, which ends before the
+task's own time limit.
+
+When ``drift_run`` fails there is no marker of a complete run. When every type was refused, the task keeps the records, leaves a marker that names only the
+refusals and fails as ``every_type_refused``. When the job passes its deadline, which is shorter than the limits of its phases added up, the task is stopped and
+its launch is recorded with the outcome ``timeout`` and the reason ``deadline``. A baseline that cannot be read also fails the task: that says nothing about
+the model.
 
 Promotion of a retrained model is automatic through the promotion rule and the canary. A run whose check failed does not start again: its launch is terminal,
 so ``trigger_dag --drift-attempt`` starts the same model run's check as a run of its own that runs the code staged for it."""
@@ -72,7 +91,7 @@ import json
 import logging
 import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import timedelta
 from typing import Any, Literal
 
@@ -84,9 +103,11 @@ from orchestration.training_contract import (
     DAG_PARAM_DEFAULTS,
     HAI_TYPES,
     LAUNCH_LANES,
+    MODELS,
     RESEARCH_MODELS,
     SET_RUN,
     GateRefused,
+    TypeVerdict,
     base_run_of,
     decide_drift_gate,
     model_choices,
@@ -100,6 +121,7 @@ from orchestration.training_contract import (
     request_scope,
     reservation_scope,
     run_id_pattern,
+    type_verdicts,
 )
 
 LOG = logging.getLogger(__name__)
@@ -107,9 +129,10 @@ MARKER = "_complete.json"
 # How many times ``decide`` tries one read, and the wait before the next try.
 READ_ATTEMPTS = 3
 READ_WAIT_SECONDS = 5
-# The time for all reads of ``decide``. The last drift run of the group reads 34 answers: the marker and six records of each of the four models, and the run
-# and the task states of the three others. One lost try of each costs a 10 second timeout and the wait, 510 seconds in all. The 5 minutes up to the task's
-# limit are for the call that is running when the time ends and for the four reservations. Both times start with the task, after its wait for a pool slot.
+# The time for all reads of ``decide``: at most 27 answers. They are the run and the task states of up to five other drift runs, and this run's marker and the
+# judges' with their records: one record for each type, or one in every marker for a type whose baseline was refused before its judge was known. One lost try
+# of each costs a 10 second timeout and the wait, 405 seconds in all. The 5 minutes up to the task's limit are for the call that is running when the time ends
+# and for the writes: the verdict and the four reservations. Both times start with the task, after its wait for a pool slot.
 READS_LIMIT = timedelta(minutes=10)
 DECIDE_TIMEOUT = dag_runtime.CHECK_TIMEOUT
 # A call with no answer or a cut one, and the message of ``dag_runtime`` for a server error of the Airflow API.
@@ -118,6 +141,8 @@ NO_ANSWER = (OSError, http.client.HTTPException)
 NO_ANSWER_FROM_S3 = {"ConnectionError", "HTTPClientError", "IncompleteReadError"}
 SERVER_ERROR = re.compile(r"the Airflow API answered 5\d\d ")
 GROUP = ", ".join(model_label(model) for model in RESEARCH_MODELS)
+# The models whose trainings start together: the drift training group, and each model that trains alone.
+TRAINING_SETS = (RESEARCH_MODELS, *((model,) for model in MODELS if model not in RESEARCH_MODELS))
 
 
 def s3_client() -> Any:
@@ -134,6 +159,10 @@ class ReadFailed(RuntimeError):
 
 class ReadDenied(RuntimeError):
     """S3 denied a read. The scheduler's role may read the prefix and not list it, so this is also its answer for an object that does not exist."""
+
+
+class SiblingRefused(RuntimeError):
+    """The drift run under another model's first drift run ID cannot take part: it is not that model's first check on the base, or it was deleted."""
 
 
 def in_time(deadline: float, failure: str = "") -> None:
@@ -205,7 +234,7 @@ def fetch(s3: Any, bucket: str, key: str, deadline: float) -> bytes | None:
 def holds_marker(s3: Any, bucket: str, drift_run: str, deadline: float) -> bool:
     """Whether the bucket holds the marker of ``drift_run``, which its drift task writes last. A denied read counts as no marker, because S3 gives that answer
     for an absent object. It can also deny the read of a marker that exists: the run then reads as not started, ``decide`` waits for it, and the pipeline
-    fails by name when no drift run decided for the group."""
+    fails by name when no drift run decided for a model."""
     try:
         return fetch(s3, bucket, f"drift/{drift_run}/{MARKER}", deadline) is not None
     except ReadDenied:
@@ -267,11 +296,12 @@ def excluded_names(record: dict[str, Any]) -> list[str]:
     return [item["name"] for item in excluded]
 
 
-def gate_types(marker: dict[str, Any], model: str, records: list[dict[str, Any]]) -> tuple[list[str], dict[str, str]]:
-    """Return the types the marker's gate decision trains for ``model`` and the reason of each type it skips. The reader recomputes the decision with the rule
-    of the drift task (``decide_drift_gate``) from the marker's monitored types, the reasons of its unmonitored types and the records, and refuses a marker
-    whose monitored types are not the types of its records, whose inputs the rule refuses (an unknown or unsupported reason, a type named twice, a missing
-    record) or whose decision differs from the recomputed one in any field."""
+def checked_gate(marker: dict[str, Any], model: str, records: list[dict[str, Any]]) -> dict[str, Any]:
+    """Return the marker with its gate decision checked: it is the decision of ``model`` that its records give. The reader recomputes it with the rule
+    of the drift task (``decide_drift_gate``) from the marker's monitored types, the reasons of its unmonitored types, the Production models that it names and
+    the records, and refuses a marker whose monitored types are not the types of its records, whose inputs the rule refuses (an unknown or unsupported
+    reason, a type named twice, a missing record, a missing or contradictory Production model) or whose decision differs from the recomputed one in any
+    field."""
     gate = marker.get("gate")
     if not isinstance(gate, dict) or gate.get("kind") != "drift_gate":
         raise RuntimeError(f"the marker holds no gate decision of {model_text(model)}: the drift task of this run did not gate a model")
@@ -288,18 +318,29 @@ def gate_types(marker: dict[str, Any], model: str, records: list[dict[str, Any]]
     if sorted(monitored) != sorted(held):
         raise RuntimeError(f"the marker monitors {sorted(monitored)} and its drift records are of {sorted(held)}: it must hold one record per monitored type")
     try:
-        expected = decide_drift_gate(model, {"monitored": monitored, "unmonitored": unmonitored}, held)
+        expected = decide_drift_gate(model, {"monitored": monitored, "unmonitored": unmonitored, "production": marker.get("production")}, held)
     except GateRefused as error:
-        raise RuntimeError(f"the marker's monitored and unmonitored types do not support a gate decision: {error}") from None
+        raise RuntimeError(f"the marker does not support a gate decision: {error}") from None
     if gate != expected:
         raise RuntimeError(f"the gate decision is inconsistent with the drift records: it holds {gate}, the records give {expected}")
-    decisions: dict[str, dict[str, Any]] = expected["decisions"]
-    return expected["train_types"], {hai_type: str(item["reason"]) for hai_type, item in sorted(decisions.items()) if not item["train"]}
+    return marker
 
 
-def skip_line(model: str, hai_type: str, reason: str) -> str:
-    """The log line of a type that the gate does not train, with the model's name beside its key."""
-    return f"no training of {model_label(model)} for {hai_type}: {reason}"
+def log_records(model: str, records: list[dict[str, Any]]) -> None:
+    """Log what the drift check of ``model`` did not judge: each refused type as a warning, and the features that a comparison left out."""
+    for record in records:
+        if record.get("status") == "refused":
+            LOG.warning("drift check of %s refused %s: %s", model_label(model), record["hai_type"], record.get("skip_reason"))
+        if names := excluded_names(record):
+            LOG.info(
+                "drift check of %s for %s did not compare %d features (all_missing_in_reference): %s", model, record["hai_type"], len(names), ", ".join(names)
+            )
+
+
+def verdict_line(base: str, hai_type: str, verdict: TypeVerdict) -> str:
+    """The log line of what a base run does with a type: whether it trains, why, and the judge with the name beside its key."""
+    said = f"{'training' if verdict.train else 'no training'} on {base} for {hai_type}: {verdict.reason}"
+    return said if verdict.judge is None else f"{said} (the drift check of its Production model, {model_label(verdict.judge)})"
 
 
 type SiblingCheck = dag_runtime.NoRun | dag_runtime.OpenTask | dag_runtime.EndedTask
@@ -308,8 +349,8 @@ type SiblingCheck = dag_runtime.NoRun | dag_runtime.OpenTask | dag_runtime.Ended
 def sibling_drift_check(s3: Any, bucket: str, drift_run: str, features_run: str, base: str, deadline: float) -> SiblingCheck:
     """What the ``drift_run`` task of a sibling's first drift run did: one of the three results, and any answer that gives none of them raises. A run that
     Airflow does not hold has not started yet, unless the bucket holds its marker and Airflow, asked again, still holds no run: then somebody deleted the run
-    after its check passed, no run would ask for the training and that is refused by name. A run under that ID that is not the first check of
-    ``features_run`` is refused by name: attempt 2 of the check of ``features_<model>_<hex>`` has the ID of the first check of ``features_<model>_<hex>_2``,
+    after its check passed, no run would ask for its training and that is refused by name (``SiblingRefused``). So is a run under that ID that is not the
+    first check of ``features_run``: attempt 2 of the check of ``features_<model>_<hex>`` has the ID of the first check of ``features_<model>_<hex>_2``,
     and an explicit attempt 2 of ``features_<model>_<hex>_2`` has it too. The marker names neither the features run nor the attempt, so the settings that
     Airflow holds for the run, which the drift job read, name them. The refusal names the settings that differ and no value, not even the expected one."""
 
@@ -320,25 +361,25 @@ def sibling_drift_check(s3: Any, bucket: str, drift_run: str, features_run: str,
     if record is None and holds_marker(s3, bucket, drift_run, deadline):
         record = held()  # Airflow can have made the run and ended its check between the two reads
         if record is None:
-            raise RuntimeError(
+            raise SiblingRefused(
                 f"Airflow holds no drift run {drift_run}, but its marker is in the bucket: the run was deleted after its check passed, so no run would ask for "
-                f"the training of {GROUP} on {base}: they need a new base run"
+                f"the trainings that need it on {base}: they need a new base run"
             )
     if record is None:
         return dag_runtime.NoRun()
     conf = record["conf"]
     differs = ["features_run"] * (conf.get("features_run") != features_run) + ["drift_attempt"] * (drift_attempt_named(conf) != 1)
     if differs:
-        raise RuntimeError(
+        raise SiblingRefused(
             f"the settings of the drift run {drift_run} are not those of the first drift check of its model's features run on this base "
-            f"({', '.join(differs)}), so none of {GROUP} trains on {base}: they need a new base run"
+            f"({', '.join(differs)}), so the trainings that need it on {base} do not start: they need a new base run"
         )
     return ask_airflow(lambda: dag_runtime.single_task(dag_runtime.DRIFT_DAG, drift_run, "drift_run"), deadline)
 
 
 def standing(check: SiblingCheck) -> tuple[Literal["passed", "open", "over"], str]:
-    """What a sibling's drift check means for the group, with the words for the log: it ``passed``, it is ``open`` (its own run decides once it passed) or it
-    is ``over`` without a pass."""
+    """What a sibling's drift check means for the trainings that need it, with the words for the log: it ``passed``, it is ``open`` (its own run asks once it
+    passed) or it is ``over`` without a pass."""
     match check:
         case dag_runtime.NoRun():
             return "open", "no such run yet"
@@ -357,7 +398,7 @@ def drift_attempt_named(settings: Any) -> Any:
 
 def reserve_training_runs(requests: list[dict[str, Any]], base: str, drift_run: str, deadline: float) -> None:
     """Reserve the four training runs in the launch store for the request settings before any of them is triggered, or refuse all four, so the four train
-    one union on one base or none starts. A request is refused when the features run it trains on records another base run than ``base``, or none
+    the same types on one base or none starts. A request is refused when the features run it trains on records another base run than ``base``, or none
     (``publication_problems``, read from the launch store, never from the run ID), since its training launch would be refused; when the launch store holds a
     launch under its training run ID bound to another scope (``dag_runtime.claim_scope_problem``, as research readiness judges it); and when it holds a
     reservation under that ID for other settings (``promotion_chain.reservation_problem``). Otherwise each run is reserved for its request's settings
@@ -385,72 +426,130 @@ def reserve_training_runs(requests: list[dict[str, Any]], base: str, drift_run: 
         raise RuntimeError(f"none of {GROUP} is triggered on {base}, and the base needs a new base run. {'. '.join(problems)}")
 
 
-def group_requests(
-    s3: Any, bucket: str, params: dict[str, Any], types: list[str], skipped: dict[str, str], deadline: float
-) -> tuple[Literal["waited", "over", "decided"], list[dict[str, Any]]]:
-    """What a group model's drift run did, and its requests: none for a later drift attempt or when the drift check of another group model ended without a pass
-    on the base (``over``), and none while one has not finished, because that run then asks for all four itself (``waited``); otherwise (``decided``) one for
-    each group model, from its own first drift run (this run for its own model), all for the union of the types the four gates train."""
-    own, base = params["model"], base_run_of(params["features_run"])
+class Siblings:
+    """The drift checks of the other models on a base, each read from Airflow at most once, when the decision first asks for it."""
+
+    def __init__(self, s3: Any, bucket: str, base: str, deadline: float) -> None:
+        self.s3, self.bucket, self.base, self.deadline = s3, bucket, base, deadline
+        self.features = {model: model_features_run_id(base, model) for model in MODELS}
+        self.drifts = {model: model_drift_run_id(run) for model, run in self.features.items()}
+        self.read: dict[str, tuple[Literal["passed", "open", "over"], str]] = {}
+
+    def check(self, model: str) -> Literal["passed", "open", "over"]:
+        if model not in self.read:
+            found = sibling_drift_check(self.s3, self.bucket, self.drifts[model], self.features[model], self.base, self.deadline)
+            self.read[model] = standing(found)
+        return self.read[model][0]
+
+    def named(self, models: Iterable[str], state: str) -> str:
+        """Those of ``models`` whose check is in ``state``, each with its drift run and what Airflow said of it."""
+        return " and ".join(f"{model_label(model)} (drift run {self.drifts[model]}: {self.read[model][1]})" for model in models if self.check(model) == state)
+
+    def ready(self, models: tuple[str, ...]) -> bool:
+        """Whether every check of another training set passed. One that did not, or a run that cannot take part, leaves the set to its own runs."""
+        try:
+            return all(self.check(model) == "passed" for model in models)
+        except SiblingRefused as error:
+            LOG.warning("no request for the training of %s: %s", model_choices(models), error)
+            return False
+
+
+def later_attempt(params: dict[str, Any]) -> bool:
+    """Whether this run is not the first drift check of its features run, which starts no training. The log says so."""
     first, attempt = model_drift_run_id(params["features_run"]), drift_attempt_named(params)
-    if params["run_id"] != first or attempt != 1:
+    if params["run_id"] == first and attempt == 1:
+        return False
+    LOG.warning(
+        "%s: %s is a later drift attempt (it names drift attempt %s; the first drift run of %s is %s and names attempt 1), so it starts no training of any "
+        "model: only the first drift runs on a base do, and the base needs a new base run",
+        model_label(params["model"]),
+        params["run_id"],
+        attempt,
+        params["features_run"],
+        first,
+    )
+    return True
+
+
+def base_requests(s3: Any, bucket: str, params: dict[str, Any], marker: dict[str, Any], deadline: float) -> tuple[dag_runtime.Decision, list[dict[str, Any]]]:
+    """What this drift run did about the training of its own model, with whether no type trains on the base (``quiet``), and its requests. The outcome is
+    ``over`` for a later drift attempt and when a check that the training needs ended without a pass, ``waited`` when one has not finished, and otherwise
+    ``decided``. The training needs the checks of the judges
+    (the Production models that ``marker`` names) and of the models that start with this one. Once every judge passed there is one request for each model of
+    a ready training set (``TRAINING_SETS``), from that model's own first drift run and for the types that ``type_verdicts`` gives. The sets are this run's own
+    and, when this run is a judge, which another set can have waited for, every other set whose checks passed."""
+    own, base = params["model"], base_run_of(params["features_run"])
+    over = dag_runtime.Decision(outcome="over", requests=0, quiet=False)
+    if later_attempt(params):
+        return over, []
+    judged: dict[str, list[str]] = {}
+    for hai_type, judge in sorted(marker["production"].items()):
+        judged.setdefault(judge, []).append(hai_type)
+    judges = [model for model in MODELS if model in judged and model != own]
+    (together,) = (models for models in TRAINING_SETS if own in models)
+    needed = [model for model in MODELS if model != own and (model in judges or model in together)]
+    siblings = Siblings(s3, bucket, base, deadline)
+    if lost := siblings.named(judges, "over"):
+        unjudged = ", ".join(hai_type for judge in judges if siblings.check(judge) == "over" for hai_type in judged[judge])
         LOG.warning(
-            "%s: %s is a later drift attempt (it names drift attempt %s; the first drift run of %s is %s and names attempt 1), so it starts no training of "
-            "%s: they train together from the first drift runs on a base only, and the group needs a new base run",
-            model_label(own),
-            params["run_id"],
-            attempt,
-            params["features_run"],
-            first,
-            GROUP,
+            "no model trains any type on %s: the drift check of %s ended without a pass, so nothing says whether %s drifted; a later drift attempt starts no "
+            "training, so the base needs a new base run",
+            base,
+            lost,
+            unjudged,
         )
-        return "over", []
-    features = {model: model_features_run_id(base, model) for model in RESEARCH_MODELS if model != own}
-    drifts = {model: model_drift_run_id(run) for model, run in features.items()}
-    checks: dict[str, list[str]] = {"passed": [], "open": [], "over": []}
-    for model, run in drifts.items():
-        found, words = standing(sibling_drift_check(s3, bucket, run, features[model], base, deadline))
-        checks[found].append(f"{model_label(model)} (drift run {run}: {words})")
-    if checks["over"]:
+        return over, []
+    ended, waits = siblings.named(needed, "over"), siblings.named(needed, "open")
+    if ended:
         LOG.warning(
             "%s trains nothing on %s: the drift check of %s ended without a pass, so none of %s trains; a later drift attempt starts no training, so they need "
             "a new base run",
             model_label(own),
             base,
-            " and ".join(checks["over"]),
+            ended,
             GROUP,
         )
-        return "over", []
-    if checks["open"]:
-        LOG.info(
-            "%s trains with the other models of the drift training group on %s: waiting for the drift check of %s",
-            model_label(own),
-            base,
-            " and ".join(checks["open"]),
-        )
-        return "waited", []
-    gates = {own: (params["run_id"], params["features_run"], types, skipped)}
-    for model, drift in drifts.items():
-        marker, records = read_marker(s3, bucket, drift, deadline)
-        gates[model] = (drift, features[model], *gate_types(marker, model, records))
-    union = [hai_type for hai_type in HAI_TYPES if any(hai_type in gate[2] for gate in gates.values())]
-    LOG.info(
-        "the drift training group trains the union of its four gates on %s: %s (%s)",
-        base,
-        ", ".join(union) or "no type",
-        "; ".join(f"{model_label(model)}: {', '.join(gates[model][2]) or 'none'}" for model in RESEARCH_MODELS),
-    )
-    for model in RESEARCH_MODELS:
-        for hai_type, reason in gates[model][3].items():
-            if hai_type not in union:
-                LOG.info("%s", skip_line(model, hai_type, reason))
-    requests = [request for model in RESEARCH_MODELS for request in training_requests(gates[model][0], params["mlflow"], model, gates[model][1], union)]
-    reserve_training_runs(requests, base, params["run_id"], deadline)
-    return "decided", requests
+    elif waits:
+        LOG.info("the training of %s on %s is waiting for the drift check of %s", model_label(own), base, waits)
+    outcome: Literal["waited", "over", "decided"] = "over" if ended else "waited" if waits else "decided"
+    if siblings.named(judges, "open"):
+        return dag_runtime.Decision(outcome=outcome, requests=0, quiet=False), []
+    types = types_to_train(siblings, own, judges, marker)
+    ready = [models for models in TRAINING_SETS if (outcome == "decided" if models is together else types and own in judged and siblings.ready(models))]
+    drifts, features = siblings.drifts, siblings.features
+    requests = {
+        models: [item for model in models for item in training_requests(drifts[model], params["mlflow"], model, features[model], types)] for models in ready
+    }
+    reserve_training_runs(requests.get(RESEARCH_MODELS, []), base, params["run_id"], deadline)
+    asked = [request for each in requests.values() for request in each]
+    return dag_runtime.Decision(outcome=outcome, requests=len(asked), quiet=not types), asked
+
+
+def types_to_train(siblings: Siblings, own: str, judges: list[str], marker: dict[str, Any]) -> list[str]:
+    """The types that every model of the base trains, from ``marker`` of the model ``own`` and the marker of each judge, which is read and checked as its own.
+    The first decision that knows them stores them for the base (``airflow_steps.bind_verdict``), and one that gets another list is refused by name. The log
+    names each type with the reason and the judge."""
+    markers = {own: marker}
+    for judge in judges:
+        found, records = read_marker(siblings.s3, siblings.bucket, siblings.drifts[judge], siblings.deadline)
+        markers[judge] = checked_gate(found, judge, records)
+        log_records(judge, records)
+    try:
+        verdicts = type_verdicts(own, markers)
+    except GateRefused as error:
+        raise RuntimeError(f"no model trains on {siblings.base}, which needs a new base run: {error}") from None
+    types = [hai_type for hai_type, verdict in verdicts.items() if verdict.train]
+    in_time(siblings.deadline)
+    judged_by = {hai_type: verdict.judge for hai_type, verdict in verdicts.items()}
+    if problem := dag_runtime.launch_module().bind_verdict(siblings.base, judged_by, types, siblings.drifts[own]):
+        raise RuntimeError(f"{model_label(own)} asks for no training on {siblings.base}, which needs a new base run: {problem}")
+    for hai_type, verdict in verdicts.items():
+        LOG.info("%s", verdict_line(siblings.base, hai_type, verdict))
+    return types
 
 
 def training_requests(drift_run: str, mlflow: str, model: str, features_run: str, types: list[str]) -> list[dict[str, Any]]:
-    """Return one request for ``training_dag`` that trains ``model`` on its own set for the given types, or none when the gate trains no type."""
+    """Return one request for ``training_dag`` that trains ``model`` on its own set for the given types, or none when no type trains."""
     if not types:
         return []
     training = {"features_run": features_run, "population": "primary", "hai_types": types, "trigger": f"drift:{drift_run}", "mlflow": mlflow, "model": model}
@@ -478,12 +577,12 @@ with DAG(
         "run_id": Param(type="string", pattern=f"^{run_id_pattern('drift', qualified=True)}$"),
         "mode": Param("real", type="string", enum=["real"]),
         "mlflow": Param("aws", type="string", enum=["local", "aws"]),
-        # The model whose drift this run checks and whose training it starts (orchestration.training_contract.MODELS).
+        # The model whose set this run checks (orchestration.training_contract.MODELS).
         "model": Param(type="string", **model_param_schema()),
         # The run of the model's published set: the drift job reads that set (its features job must have passed) and the training run it starts fits on it.
         "features_run": Param(type="string", pattern=f"^{SET_RUN}$"),
         # The attempt of this model run's drift check: 1 is the run every model run has. The launch of a run is terminal once it ended, so a check that
-        # failed starts again as attempt 2 or later, with the run ID that the attempt derives (training_contract.model_drift_run_id) and its own training run.
+        # failed starts again as attempt 2 or later, with the run ID that the attempt derives (training_contract.model_drift_run_id). It starts no training.
         "drift_attempt": Param(1, type="integer", minimum=1, maximum=99),
     },
     default_args={"retries": 0},
@@ -503,25 +602,10 @@ with DAG(
             raise RuntimeError("HAI_LAUNCH_BUCKET (the data bucket of the launched jobs) is not set in the Airflow service environment")
         s3 = s3_client()
         marker, records = read_marker(s3, bucket, params["run_id"], deadline)
-        types, skipped = gate_types(marker, params["model"], records)
-        for record in records:
-            if record.get("status") == "refused":
-                LOG.warning("drift check of %s refused %s: %s", model_label(params["model"]), record["hai_type"], record.get("skip_reason"))
-            if names := excluded_names(record):
-                LOG.info(
-                    "drift check of %s for %s did not compare %d features (all_missing_in_reference): %s",
-                    params["model"],
-                    record["hai_type"],
-                    len(names),
-                    ", ".join(names),
-                )
-        if params["model"] in RESEARCH_MODELS:
-            outcome, requests = group_requests(s3, bucket, params, types, skipped, deadline)
-        else:
-            for hai_type, reason in skipped.items():
-                LOG.info("%s", skip_line(params["model"], hai_type, reason))
-            outcome, requests = "decided", training_requests(params["run_id"], params["mlflow"], params["model"], params["features_run"], types)
-        context["ti"].xcom_push(key=dag_runtime.DECISION_KEY, value=dag_runtime.Decision(outcome=outcome, requests=len(requests)))
+        checked_gate(marker, params["model"], records)
+        log_records(params["model"], records)
+        decision, requests = base_requests(s3, bucket, params, marker, deadline)
+        context["ti"].xcom_push(key=dag_runtime.DECISION_KEY, value=decision)
         return requests
 
     ran = drift_run()

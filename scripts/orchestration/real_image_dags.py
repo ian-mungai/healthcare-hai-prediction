@@ -829,28 +829,27 @@ def triggered_confs(dag_id: str, run_id: str) -> list[Any]:
     return [item.conf for item in runs]
 
 
-def drift_objects(drift_run: str, model: str, *, gated: bool = True, legacy: bool = False) -> dict[str, bytes]:
-    """The staged objects of a quiet drift run of ``model``: one drift record of HAI_1 that did not trigger, and the marker that lists it. ``gated`` adds the
-    gate decision of the drift rule (``decide_drift_gate``), as the drift task writes it; a marker without it is the one the drift DAG refuses. The record has
-    the shape the drift task writes now (schema version 3); ``legacy`` gives the version 1 shape of a run stored before it."""
+def drift_objects(drift_run: str, model: str, production: Mapping[str, str], *, gated: bool = True, legacy: bool = False) -> dict[str, bytes]:
+    """The staged objects of a quiet drift run of ``model``: a drift record that did not trigger for each type whose Production model it is, and the marker that
+    lists them. ``production`` has the one Production model of each of the six types. ``gated`` adds what the drift task writes for the decision, the Production
+    models and the gate decision of the drift rule (``decide_drift_gate``); a marker without them is the one the drift DAG refuses. A record has the shape the
+    drift task writes now (schema version 3); ``legacy`` gives the version 1 shape of a run stored before it."""
     import importlib
 
     training = importlib.import_module("orchestration.training_contract")
-    record: dict[str, Any] = {
-        "kind": "drift_record",
-        "hai_type": "HAI_1",
-        "run_id": drift_run,
-        "triggered": False,
-        "status": "checked",
-        "population": "primary",
-    }
-    record |= {"schema_version": 1} if legacy else {"schema_version": 3, "excluded_features": []}
-    body = json.dumps(record, sort_keys=True).encode()
-    marker: dict[str, Any] = {"run_id": drift_run, "files": {"drift_HAI_1.json": hashlib.sha256(body).hexdigest()}}
+    records: dict[str, dict[str, Any]] = {}
+    for hai_type, judge in production.items():
+        if judge == model:
+            record = {"kind": "drift_record", "hai_type": hai_type, "run_id": drift_run, "triggered": False, "status": "checked", "population": "primary"}
+            records[hai_type] = record | ({"schema_version": 1} if legacy else {"schema_version": 3, "excluded_features": []})
+    bodies = {f"drift_{hai_type}.json": json.dumps(record, sort_keys=True).encode() for hai_type, record in records.items()}
+    marker: dict[str, Any] = {"run_id": drift_run, "files": {name: hashlib.sha256(body).hexdigest() for name, body in bodies.items()}}
     if gated:
-        baseline: dict[str, Any] = {"monitored": ["HAI_1"], "unmonitored": {}}
-        marker |= {"model": model, **baseline, "gate": training.decide_drift_gate(model, baseline, {"HAI_1": record})}
-    return {f"drift/{drift_run}/drift_HAI_1.json": body, f"drift/{drift_run}/_complete.json": json.dumps(marker, sort_keys=True).encode()}
+        unmonitored = {hai_type: training.JUDGED_BY_ANOTHER_MODEL for hai_type in production if hai_type not in records}
+        baseline: dict[str, Any] = {"monitored": list(records), "unmonitored": unmonitored, "production": dict(production)}
+        marker |= {"model": model, **baseline, "gate": training.decide_drift_gate(model, baseline, records)}
+    bodies["_complete.json"] = json.dumps(marker, sort_keys=True).encode()
+    return {f"drift/{drift_run}/{name}": body for name, body in bodies.items()}
 
 
 def research_objects(
@@ -933,13 +932,15 @@ def cases_catalog() -> dict[str, Scenario]:
 
     bound: dict[str, dict[str, bytes]] = {}
 
-    # m1 (OLS baseline) trains with m2, m4 and m6: its decision asks the Airflow API whether their drift runs passed and reads their markers.
+    # m1 (OLS baseline) trains with m2, m4 and m6: its decision asks the Airflow API whether their drift runs passed. m1 judges HAI_1 and m2 the other types,
+    # so it also reads the marker of m2.
+    production = {hai_type: "m1" if hai_type == "HAI_1" else "m2" for hai_type in training.HAI_TYPES}
     siblings = {model: training.model_drift_run_id(training.model_features_run_id(features, model)) for model in training.RESEARCH_MODELS if model != "m1"}
 
     def stage_drift(rig: Any, gated: bool = True) -> None:
-        rig.stage.objects.update(drift_objects(drift, "m1", gated=gated))
+        rig.stage.objects.update(drift_objects(drift, "m1", production, gated=gated))
         for model, sibling in siblings.items():
-            rig.stage.objects.update(drift_objects(sibling, model))
+            rig.stage.objects.update(drift_objects(sibling, model, production))
         bound["before"] = code_bindings(rig)
 
     def passed_siblings(rig: Any) -> Any:
@@ -980,7 +981,7 @@ def cases_catalog() -> dict[str, Scenario]:
 
     drift_params = {"run_id": drift, "mode": "real", "mlflow": "aws", "model": "m1", "features_run": features_m1}
     drift_states = {"drift_run": DONE_STATE, "decide": DONE_STATE, "trigger_training": "skipped"}  # a quiet run maps no training request
-    # The training run that the drift run starts when its gate trains: its own model's set, the primary population and the drift run as its trigger.
+    # The training run that the drift run starts when a type drifted: its own model's set, the primary population and the drift run as its trigger.
     train_params = {**c.TRAIN_PARAMS, "run_id": train, "model": "m1", "features_run": features_m1, "trigger": f"drift:{drift}"}
 
     def reserved(params: Mapping[str, Any]) -> Callable[[Any], None]:
@@ -1808,7 +1809,8 @@ def cases_catalog() -> dict[str, Scenario]:
     conformance = Scenario("bridge_refuses_what_aws_refuses", (), make_rig, after=bridge_conformance)
     timetables = Scenario("scheduled_ingestion_runs_have_the_run_id_of_their_job", (), make_rig, after=timetable_check)
     states = Scenario("the_stand_in_groups_the_task_states_as_airflow_does", (), make_rig, after=task_state_check)
-    checks = (form, conformance, timetables, states)
+    triggers = Scenario("airflow_keeps_what_each_trigger_ran_with", (), make_rig, after=trigger_record_check)
+    checks = (form, conformance, timetables, states, triggers)
     return {item.name: item for item in (pipeline, *first_dag_scenarios, *research_cases, *serve_cases, *refusals, *planted_cases, *checks)}
 
 
@@ -1821,6 +1823,25 @@ def task_state_check(_rig: Any) -> None:
     for group in ("finished", "unfinished", "dag_states"):
         real, held = getattr(State, group), getattr(StandInState, group)
         require(real == held, f"Airflow's {group} are {sorted(map(str, real))}, the stand-in's {sorted(map(str, held))}")
+
+
+def trigger_record_check(_rig: Any) -> None:
+    """Airflow's own code keeps, for each instance of a trigger, the run ID and the settings that it ran with, whole for a request of all types, and its API
+    answers them with the task instances of a run. The pipeline's wait reads there which training runs a drift run started."""
+    from airflow.api_fastapi.core_api.datamodels.task_instances import TaskInstanceResponse
+    from airflow.providers.standard.operators.trigger_dagrun import TriggerDagRunOperator
+    from airflow.serialization.helpers import serialize_template_field
+
+    from orchestration import training_contract as c
+
+    fields = {"trigger_dag_id", "trigger_run_id", "conf"}
+    require(fields <= set(TriggerDagRunOperator.template_fields), f"Airflow keeps {TriggerDagRunOperator.template_fields} of a trigger")
+    require("rendered_fields" in TaskInstanceResponse.model_fields, f"a task instance is answered with {sorted(TaskInstanceResponse.model_fields)}")
+    for model in c.MODELS:
+        conf = {**c.route_run_conf("training", "features_c693ea4b_99", model)[0], "hai_types": list(c.HAI_TYPES)}
+        for name, value in {"trigger_run_id": conf["run_id"], "conf": conf}.items():
+            kept = serialize_template_field(value, name)
+            require(kept == value, f"{model}: Airflow keeps {name} as {kept}, not {value}")
 
 
 def timetable_check(_rig: Any) -> None:

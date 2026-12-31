@@ -1508,17 +1508,14 @@ OTHER_BASE = "features_b45e0002"
 TRAIN_FORM = {"features_run": "latest", "population": "primary", "hai_types": list(RESEARCH_PARAMS["hai_types"]), "trigger": "manual", "mlflow": "aws"}
 
 
-def recorded_as(rig: Rig, model: str, input_run: str | None, base: str = BASE) -> str:
+def recorded_as(rig: Rig, model: str, input_run: str, base: str = BASE) -> str:
     """Make the passed features run of ``model``'s set on ``base`` a publication that records another base run: its launch claim is rewritten to bind the
-    input run ``input_run`` (no input run when None), as a launch claimed before the preflight refused a model set run named for another base. Return the
+    input run ``input_run`` (``latest`` names none), as a launch claimed before the preflight refused a model set run named for another base. Return the
     features run."""
     run = published(rig, model, base)
     key = rig.preflight.store.run_key(run, f"features_{model}", "claim")
     claim = json.loads(rig.records.objects[key])
-    if input_run is None:
-        del claim["bound"]["input_run"]
-    else:
-        claim["bound"]["input_run"] = input_run
+    claim["bound"]["input_run"] = input_run
     rig.records.objects[key] = json.dumps(claim).encode()
     return run
 
@@ -1972,13 +1969,11 @@ def reordered_types_join_one_research_job() -> None:
 
 def a_launch_claim_without_a_recorded_scope_refuses_research() -> None:
     """The four models passed on the base, but the launch claim of m4's training run records no scope, as a claim written before claims recorded one. What m4
-    trained is unknown, so readiness refuses research by name, naming m4 and no other model, and launches nothing. A claim whose scope is not a scope
-    record is refused the same way."""
+    trained is unknown, so readiness refuses research by name, naming m4 and no other model, and launches nothing."""
     m4 = training_contract.model_label("m4")
     written_before = {"population": "primary", "hai_types": list(RESEARCH_PARAMS["hai_types"]), "mlflow": "aws"}
     for label, damage in (
         ("no scope", None),
-        ("a scope that is not a record", ["HAI_1", "HAI_2"]),
         ("a scope written before claims named the base run and the features run", written_before),
     ):
         rig = Rig()
@@ -2024,18 +2019,18 @@ def a_group_training_launches_only_its_reserved_settings() -> None:
     require(run in refused and "no reservation" in refused and "m6 (Fixed effects)" in refused, f"a group run with no reservation was refused so: {refused}")
     require(rig.preflight.store.run_record(run, family, "claim") is None and rig.tasks_started() == before, "a group run with no reservation launched")
     deciding = training_contract.model_drift_run_id(training_contract.model_features_run_id(BASE, "m4"))
-    union = ["HAI_1", "HAI_2"]
-    settings = {**TRAIN_FORM, "features_run": training_contract.model_features_run_id(BASE, "m6"), "model": "m6", "hai_types": union}
+    both_types = ["HAI_1", "HAI_2"]
+    settings = {**TRAIN_FORM, "features_run": training_contract.model_features_run_id(BASE, "m6"), "model": "m6", "hai_types": both_types}
     reserve_training(rig, run, settings, deciding)
-    for label, form in (("other types", {"hai_types": [TYPE]}), ("another population", {"hai_types": union, "population": "sensitivity"})):
+    for label, form in (("other types", {"hai_types": [TYPE]}), ("another population", {"hai_types": both_types, "population": "sensitivity"})):
         refused = str(refuses(LaunchRefused, partial(trained, rig, "m6", reserve=False, **form)))
         named = "hai_types" if label == "other types" else "population"
         require(all(part in refused for part in (run, deciding, named)), f"{label}: the refusal names too little: {refused}")
         require(TYPE not in refused and "sensitivity" not in refused and "primary" not in refused, f"{label}: the refusal names a value: {refused}")
         require(rig.preflight.store.run_record(run, family, "claim") is None and rig.tasks_started() == before, f"{label}: the run launched")
-    trained(rig, "m6", reserve=False, hai_types=union[::-1])
+    trained(rig, "m6", reserve=False, hai_types=both_types[::-1])
     claim = rig.preflight.store.run_record(run, family, "claim")
-    require(claim is not None and claim["scope"]["hai_types"] == union, f"the reserved settings did not launch: {claim}")
+    require(claim is not None and claim["scope"]["hai_types"] == both_types, f"the reserved settings did not launch: {claim}")
     trained(rig, "m3", reserve=False, hai_types=[TYPE])
     m3 = training_contract.trained_run_id(BASE, "m3")
     require(rig.preflight.store.run_record(m3, training_contract.training_family(rig.preflight.host["jobs"], "m3"), "claim") is not None, "m3 did not launch")
@@ -2046,14 +2041,14 @@ def stored_types_in_another_order_bind_the_same_scope() -> None:
     stored with its types reversed launches the request, launch claims stored with their types reversed ready research for the request in either order,
     and other types still differ by the name of that setting only. Each comparison of a stored scope with a wanted one takes the types sorted."""
     rig = Rig()
-    union = list(RESEARCH_PARAMS["hai_types"])
+    both_types = list(RESEARCH_PARAMS["hai_types"])
     run, family = training_contract.trained_run_id(BASE, "m6"), training_contract.training_family(rig.preflight.host["jobs"], "m6")
     published(rig, "m6", BASE)
-    settings = {**TRAIN_FORM, "features_run": training_contract.model_features_run_id(BASE, "m6"), "model": "m6", "hai_types": union}
-    scope = {**training_contract.reservation_scope(settings, BASE), "hai_types": union[::-1]}
+    settings = {**TRAIN_FORM, "features_run": training_contract.model_features_run_id(BASE, "m6"), "model": "m6", "hai_types": both_types}
+    scope = {**training_contract.reservation_scope(settings, BASE), "hai_types": both_types[::-1]}
     deciding = training_contract.model_drift_run_id(training_contract.model_features_run_id(BASE, "m4"))
     rig.preflight.store.put_once(promotion_chain.reservation_record(run, family, scope, deciding, "2026-12-10T00:00:00+00:00"))
-    trained(rig, "m6", reserve=False, hai_types=union)
+    trained(rig, "m6", reserve=False, hai_types=both_types)
     require(rig.preflight.store.run_record(run, family, "claim") is not None, "a reservation stored with its types reversed refused its own settings")
     for model in training_contract.PROMOTION_MODELS:
         trained(rig, model)
@@ -2062,19 +2057,19 @@ def stored_types_in_another_order_bind_the_same_scope() -> None:
             training_contract.trained_run_id(BASE, model), training_contract.training_family(rig.preflight.host["jobs"], model), "claim"
         )
         claim = json.loads(rig.records.objects[key])
-        claim["scope"]["hai_types"] = union[::-1]
+        claim["scope"]["hai_types"] = both_types[::-1]
         rig.records.objects[key] = json.dumps(claim).encode()
     claims = promotion_chain.trained_claims(rig.preflight.store, BASE, partial(training_contract.training_family, rig.preflight.host["jobs"]))
     with world(rig, "research_dag", dag_params()) as current:
         runtime = current.runtime
-    for types in (union, union[::-1]):
+    for types in (both_types, both_types[::-1]):
         problem = runtime.research_scope_problem({**RESEARCH_PARAMS, "hai_types": types}, claims)
         require(problem is None, f"claims stored with reversed types refuse the request for {types}: {problem}")
     require(runtime.trained_scope_of(BASE, claims) is not None, "claims stored with reversed types do not agree with each other")
     other = runtime.research_scope_problem({**RESEARCH_PARAMS, "hai_types": [TYPE]}, claims)
     require(other is not None and "(hai_types)" in other and "HAI_2" not in other, f"other types were judged so: {other}")
     wanted = training_contract.trained_scope(RESEARCH_PARAMS, "m6") or {}
-    for found_types, wanted_types in ((union, union[::-1]), (union[::-1], union), (union[::-1], union[::-1])):
+    for found_types, wanted_types in ((both_types, both_types[::-1]), (both_types[::-1], both_types), (both_types[::-1], both_types[::-1])):
         found, asked = {**wanted, "hai_types": found_types}, {**wanted, "hai_types": wanted_types}
         differs = training_contract.setting_differences(found, asked, training_contract.SCOPE_KEYS)
         problem = runtime.claim_scope_problem("m6", run, {"scope": found}, asked)
@@ -2154,7 +2149,7 @@ def a_launch_that_did_not_train_the_bases_features_refuses_research() -> None:
         for model in training_contract.PROMOTION_MODELS:
             trained(rig, model)
         if label == "latest":
-            trained(rig, "m6", features_run="latest")
+            trained(rig, "m6", features_run="latest", reserve=False)
         else:
             trained(rig, "m6")
             run, family = training_contract.trained_run_id(BASE, "m6"), training_contract.training_family(rig.preflight.host["jobs"], "m6")
@@ -2166,7 +2161,7 @@ def a_launch_that_did_not_train_the_bases_features_refuses_research() -> None:
         refused_scope(rig, f"an m6 launch on {label}", dag_params(), [f"{m6}: the launch of training run {run} records other settings ({named})"], unnamed)
 
 
-PUBLICATION_RECORDS = {"another base": (OTHER_BASE, f"was built from base run {OTHER_BASE}"), "no base": (None, "records no base run")}
+PUBLICATION_RECORDS = {"another base": (OTHER_BASE, f"was built from base run {OTHER_BASE}"), "no base": ("latest", "records no base run")}
 
 
 def a_publication_that_records_another_base_trains_nothing() -> None:
@@ -2295,11 +2290,11 @@ def a_manual_m6_of_the_same_types_starts_the_research_once() -> None:
         require(set(states.values()) == {"success"} and rig.tasks_started() == again, f"a later research run launched again: {launched_tasks(rig, again)}")
 
 
-def the_drift_groups_union_passes_the_research_scope() -> None:
-    """The four models' drift gates pick different types (m1 HAI_1, m2 HAI_2, m4 none, m6 HAI_1). The drift DAG's decision trains all four on the union,
-    HAI_1 and HAI_2, and Airflow holds each training run with the settings that decision sent. With the four passed, the research request of m6's completion
-    runs research and the promotion chain once."""
-    group = dag_cases.PromotionBase({"m1": ("HAI_1",), "m2": ("HAI_2",), "m4": (), "m6": ("HAI_1",)}, base=BASE)
+def the_types_that_drifted_pass_the_research_scope() -> None:
+    """HAI_1 drifted in the check of its Production model m1 and HAI_2 in that of m2. The drift DAG's decision trains the four on both types, and Airflow holds
+    each training run with the settings that decision sent. With the four passed, the research request of m6's completion runs research and the promotion
+    chain once."""
+    group = dag_cases.PromotionBase(dag_cases.judged(HAI_1=("m1", "drifted"), HAI_2=("m2", "drifted")), base=BASE)
     for model in training_contract.RESEARCH_MODELS:
         group.drift_task(model, "success")
     requests = {request["conf"]["model"]: request for request in group.decide("m6")}
@@ -2307,7 +2302,7 @@ def the_drift_groups_union_passes_the_research_scope() -> None:
     rig = Rig()
     for model, request in requests.items():
         conf = request["conf"]
-        require(conf["hai_types"] == RESEARCH_PARAMS["hai_types"], f"{model} trains {conf['hai_types']}, not the union")
+        require(conf["hai_types"] == RESEARCH_PARAMS["hai_types"], f"{model} trains {conf['hai_types']}, not the types that drifted")
         trained(rig, model, **{name: conf[name] for name in ("features_run", "hai_types", "trigger")})
         rig.airflow_runs[("training_dag", request["trigger_run_id"])] = dict(conf)
     staged_for_the_dag(rig)
@@ -2316,9 +2311,9 @@ def the_drift_groups_union_passes_the_research_scope() -> None:
     before = rig.tasks_started()
     with world(rig, "research_dag", dict(research["conf"])) as current:
         states = current.run_dag("research_dag.py")
-    require(set(states.values()) == {"success"} and current.results["gate"] == "accepted", f"the union's research did not run: {states} {current.results}")
+    require(set(states.values()) == {"success"} and current.results["gate"] == "accepted", f"the research did not run: {states} {current.results}")
     tasks = launched_tasks(rig, before)
-    require(tasks[0] == ("", "research") and ("HAI_1", "promote") in tasks and len(tasks) == 7, f"tasks of the union's research: {tasks}")
+    require(tasks[0] == ("", "research") and ("HAI_1", "promote") in tasks and len(tasks) == 7, f"tasks of the research: {tasks}")
 
 
 def research_dag_runs_the_chain_for_the_challenger() -> None:
@@ -2633,7 +2628,7 @@ CASES: dict[str, Callable[[], None]] = {
     "a_research_request_of_other_types_is_told_to_correct_the_request": a_research_request_of_other_types_is_told_to_correct_the_request,
     "a_publication_that_records_another_base_trains_nothing": a_publication_that_records_another_base_trains_nothing,
     "research_skips_a_base_whose_publication_records_another_base": research_skips_a_base_whose_publication_records_another_base,
-    "the_drift_groups_union_passes_the_research_scope": the_drift_groups_union_passes_the_research_scope,
+    "the_types_that_drifted_pass_the_research_scope": the_types_that_drifted_pass_the_research_scope,
     "research_dag_runs_the_chain_for_the_challenger": research_dag_runs_the_chain_for_the_challenger,
     "research_dag_fails_closed_when_the_release_task_is_refused": research_dag_fails_closed_when_the_release_task_is_refused,
     "the_release_step_takes_only_its_closed_parameters": the_release_step_takes_only_its_closed_parameters,

@@ -529,23 +529,23 @@ def reservation_cases() -> dict[str, bool]:
     train = ["--dag", "training_dag", "--mode", "real", "--model", "m6", "--base-run", BASE, "--wait-seconds", "5"]
     run = contract.trained_run_id(BASE, "m6")
     deciding = contract.model_drift_run_id(contract.model_features_run_id(BASE, "m4"))
-    union = ["HAI_1", "HAI_2"]
+    types = ["HAI_1", "HAI_2"]
 
     def refused(api: StandIn, arguments: list[str], words: tuple[str, ...], hidden: tuple[str, ...] = ()) -> bool:
         code, printed, error, _ = invoke(api, arguments)
         named = all(word in error for word in words) and not any(word in error for word in hidden)
         return code == 1 and printed is None and named and not api.calls and api.token_reads == 0 and api.reservation_reads == [run]
 
-    other_types = reserved(Ends(), "m6", drift=deciding, hai_types=union)
-    other_population = reserved(Ends(), "m6", drift=deciding, hai_types=union, population="sensitivity")
-    unknown = reserved(Ends(), "m6", drift=deciding, hai_types=union, review_note="synthetic_marker_value")
-    same, reversed_order = reserved(Ends(), "m6", drift=deciding, hai_types=union), reserved(Ends(), "m6", drift=deciding, hai_types=union)
-    stored_reversed = [reserved(Ends(), "m6", drift=deciding, hai_types=union[::-1]) for _ in range(2)]
+    other_types = reserved(Ends(), "m6", drift=deciding, hai_types=types)
+    other_population = reserved(Ends(), "m6", drift=deciding, hai_types=types, population="sensitivity")
+    unknown = reserved(Ends(), "m6", drift=deciding, hai_types=types, review_note="synthetic_marker_value")
+    same, reversed_order = reserved(Ends(), "m6", drift=deciding, hai_types=types), reserved(Ends(), "m6", drift=deciding, hai_types=types)
+    stored_reversed = [reserved(Ends(), "m6", drift=deciding, hai_types=types[::-1]) for _ in range(2)]
     stored_codes = [
-        invoke(api, [*train[:8], "--hai-types", *types, "--wait-seconds", "5"])[0] for api, types in zip(stored_reversed, (union, union[::-1]), strict=True)
+        invoke(api, [*train[:8], "--hai-types", *named, "--wait-seconds", "5"])[0] for api, named in zip(stored_reversed, (types, types[::-1]), strict=True)
     ]
-    same_code = invoke(same, [*train[:8], "--hai-types", *union, "--wait-seconds", "5"])[0]
-    reversed_code = invoke(reversed_order, [*train[:8], "--hai-types", *union[::-1], "--wait-seconds", "5"])[0]
+    same_code = invoke(same, [*train[:8], "--hai-types", *types, "--wait-seconds", "5"])[0]
+    reversed_code = invoke(reversed_order, [*train[:8], "--hai-types", *types[::-1], "--wait-seconds", "5"])[0]
     unreadable = Ends()
     unreadable.reservations[run] = ClientError({"Error": {"Code": "AccessDenied", "Message": "synthetic"}}, "GetObject")
     outside, latest = Ends(), Ends()
@@ -556,14 +556,14 @@ def reservation_cases() -> dict[str, bool]:
             other_types, [*train[:8], "--hai-types", "HAI_1", "--wait-seconds", "5"], (run, deciding, "hai_types"), ("HAI_1", "HAI_2")
         ),
         "a manual start of a reserved run with another population is refused before any call, never naming a value": refused(
-            other_population, [*train[:8], "--hai-types", *union, "--wait-seconds", "5"], (run, deciding, "population"), ("sensitivity", "primary")
+            other_population, [*train[:8], "--hai-types", *types, "--wait-seconds", "5"], (run, deciding, "population"), ("sensitivity", "primary")
         ),
         "a reservation with a setting this code does not know is refused without its value": refused(
-            unknown, [*train[:8], "--hai-types", *union, "--wait-seconds", "5"], (run, "setting this code does not know"), ("synthetic_marker_value",)
+            unknown, [*train[:8], "--hai-types", *types, "--wait-seconds", "5"], (run, "setting this code does not know"), ("synthetic_marker_value",)
         ),
         "a manual start with the reserved settings is sent, the types in any order": same_code == 0
         and reversed_code == 0
-        and first(same).get("hai_types") == union
+        and first(same).get("hai_types") == types
         and first(reversed_order).get("run_id") == run,
         "a reservation stored with its types in another order binds the same settings, the start naming them in either order": stored_codes == [0, 0]
         and all(first(api).get("run_id") == run for api in stored_reversed),

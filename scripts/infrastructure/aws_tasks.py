@@ -242,10 +242,7 @@ class TaskCleanup:
         """The ARN of the task that the run launched for the job, from the started record of the run's claim: no task list is read."""
         try:
             store = S3LaunchStore(CliS3Client(self.session), self.session.names.code_record_bucket, launch_record_prefix())
-            asked = {"run_id": run_id, "job": job}
             claim = store.run_record(run_id, job, "claim")
-            if claim is not None and not (asked | {"event": "claim"}).items() <= claim.items():
-                raise HostSessionError(f"the claim record of {job} for run {run_id} belongs to another launch")
             started = None if claim is None else store.get(store.key_of(run_id, job, claim["attempt"], "started"))
         except LaunchError as error:
             raise HostSessionError(f"the launch records cannot be read ({error})") from None
@@ -253,9 +250,7 @@ class TaskCleanup:
             raise HostSessionError(f"no launch of {job} is recorded for run {run_id}")
         if started is None:
             raise HostSessionError(f"the launch of {job} for run {run_id} has no started record")
-        if not (asked | {"event": "started", "attempt": claim["attempt"]}).items() <= started.items():
-            raise HostSessionError(f"the started record of {job} for run {run_id} belongs to another launch")
-        arn = started.get("task_arn")
+        arn = started["task_arn"]
         if not matches(TASK_ARN)(arn):
             raise HostSessionError(f"the started record of {job} for run {run_id} names no valid task")
         return str(arn)

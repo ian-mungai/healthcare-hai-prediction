@@ -183,7 +183,7 @@ def a_run_that_refused_every_type_fails(folder: Path) -> Problems:
     reasons, and its marker names them and no record, so the DAG does not read it. A type that has no Production model trains by plan, so with one the run
     ends well."""
     fixtures = [of_type("HAI_1"), of_type("HAI_2", current_year=2022, null_in_current=("f_num_a",))]
-    work = prepared_types(folder, fixtures, model="m2", refused={"HAI_1": "artifact_missing"})
+    work = prepared_types(folder, fixtures, model="m2", production={"HAI_2": "m2"}, refused={"HAI_1": "artifact_missing"})
     code, text = run_check(work)
     if code != 0:
         return [f"exit {code}: {text[:400]}"]
@@ -374,7 +374,9 @@ def config_with_deadline(folder: Path, seconds: int) -> Path:
 def check_phase_refuses_one_type_and_goes_on(folder: Path) -> Problems:
     """A kept feature of HAI_1 has no value in its new window. The check records that type as refused with the reason and names the feature in its log, goes on
     to HAI_2, and the marker is published. The gate trains neither."""
-    work = prepared_types(folder, [of_type("HAI_1", current_year=2022, null_in_current=("f_num_a",)), of_type("HAI_2")], model="m2")
+    work = prepared_types(
+        folder, [of_type("HAI_1", current_year=2022, null_in_current=("f_num_a",)), of_type("HAI_2")], model="m2", production={"HAI_1": "m2", "HAI_2": "m2"}
+    )
     code, text = run_check(work)
     if code != 0:
         return [f"exit {code}: {text[:400]}"]
@@ -504,7 +506,7 @@ def check_phase_excludes_a_feature_and_the_gate_still_decides(folder: Path) -> P
     fixture = drift_cases.Fixture(null_in_reference=("f_num_d",), shifted=drift_cases.NUMERIC[:3], features=drift_cases.NUMERIC)
     work = prepared_workspace(folder, fixture=fixture)
     path = work / "drift" / RUN / "baseline.done.json"
-    path.write_text(json.dumps(json.loads(path.read_text()) | {"model": "m2"}) + "\n")
+    path.write_text(json.dumps(json.loads(path.read_text()) | {"model": "m2", "production": {"HAI_1": "m2"}}) + "\n")
     code, text = run_check(work, evidently=drift_cases.need_evidently())
     if code != 0:
         return [f"exit {code}: {text[:400]}"]
@@ -537,7 +539,7 @@ def publish_records(folder: Path, s3: MemoryS3, *, records: bool = True, gate_mo
     work = prepared_workspace(folder, current_year=2021)
     if gate_model is not None:
         path = work / "drift" / RUN / "baseline.done.json"
-        path.write_text(json.dumps(json.loads(path.read_text()) | {"model": gate_model}) + "\n")
+        path.write_text(json.dumps(json.loads(path.read_text()) | {"model": gate_model, "production": {"HAI_1": gate_model}}) + "\n")
     code, text = run_check(work)
     if code != 0:
         raise ValueError(f"the fixture check failed: {text[:300]}")

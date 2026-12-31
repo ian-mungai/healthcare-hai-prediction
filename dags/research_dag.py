@@ -16,10 +16,9 @@ minutes between, and goes on with it, so nobody has to do anything for the last 
 joins the launches of the first and starts nothing again. A run whose research failed does not start again: its launch is terminal, so the
 form's ``research_attempt`` starts the same base's research as a run of its own.
 
-Accepted trade-off (owner rule 36, Dec 10 2026): research and promotion wait for m6 (Fixed effects). The fixed-effects model trains with
-m1 (OLS baseline), m2 (Elastic Net) and m4 (Gradient boosting) as one drift training group on the union of the types their gates pick (owner rule 38), so
-a base has no passed run of it when no gate of the group picks a type or its training run fails. Research and promotion then do not start for the base and
-its DAG runs end skipped.
+Accepted trade-off: research and promotion wait for m6 (Fixed effects). The fixed-effects model trains with m1 (OLS baseline), m2 (Elastic Net) and
+m4 (Gradient boosting) as one drift training group, on the types that drift picks for all models of the base (``drift_monitoring_dag``). So a base has no
+passed run of it when no type drifted or its training run fails. Research and promotion then do not start for the base and its DAG runs end skipped.
 """
 
 from __future__ import annotations

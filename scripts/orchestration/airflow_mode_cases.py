@@ -2892,11 +2892,13 @@ def sim_params(model: str, trigger: str | None = None) -> dict[str, Any]:
     return {**training_params(model, training), "features_run": features, "base_run": SIM_BASE, "trigger": trigger or f"drift:{drift}"}
 
 
-def m3_route_api(arrival: float | None, skipped: bool, now: float, finished: bool, appears: float = 0.0) -> tuple[Callable[..., Any], Callable[..., Any]]:
-    """The Airflow reads of m3's route at minute ``now``: no run at all when m3 is not selected, else the features base run with its m3 trigger task open until
-    m3's features run appears at minute ``appears``, that features run passed, its drift run deciding until m3's training run arrives (or skipping the training
-    when ``skipped``) and its training run's launch task running until m3 finished."""
+def m3_route_api(arrival: float | None, skipped: bool, now: float, finished: bool, appears: float = 0.0, by_another: bool = False) -> dict[str, Any]:
+    """The Airflow reads of m3's route at minute ``now``, by the name of the reader: no run at all when m3 is not selected, else the features base run with its
+    m3 trigger task open until m3's features run appears at minute ``appears``, that features run passed, its drift run deciding until m3's training run arrives
+    (or deciding for no training when ``skipped``) and its training run's launch task running until m3 finished. With ``by_another`` m3's drift run waited for
+    the check of m2, whose drift run decides until its trigger starts m3's training run."""
     features, drift, training = sim_run_ids("m3")
+    asker = sim_run_ids("m2")[1]
     selected = skipped or arrival is not None
     arrived = arrival is not None and now >= arrival
     visible = selected and now >= appears
@@ -2907,7 +2909,9 @@ def m3_route_api(arrival: float | None, skipped: bool, now: float, finished: boo
         if visible and (dag_id, run_id) == ("features_m3_dag", features):
             return {"state": "success"}
         if selected and (dag_id, run_id) == ("drift_monitoring_dag", drift):
-            return {"state": "success" if skipped or arrived else "running"}
+            return {"state": "success" if skipped or arrived or by_another else "running"}
+        if by_another and (dag_id, run_id) == ("drift_monitoring_dag", asker):
+            return {"state": "success" if arrived else "running"}
         if arrived and (dag_id, run_id) == ("training_dag", training):
             return {"state": "success" if finished else "running"}
         return None
@@ -2916,15 +2920,21 @@ def m3_route_api(arrival: float | None, skipped: bool, now: float, finished: boo
         if selected and (dag_id, run_id, task_id) == ("features_base_dag", SIM_BASE, "trigger_m3"):
             return "success" if visible else "running"
         if (dag_id, run_id, task_id) == ("drift_monitoring_dag", drift, "trigger_training"):
-            return "skipped" if skipped else "success" if arrived else "running"
+            return "skipped" if skipped or by_another else "success" if arrived else "running"
+        if by_another and (dag_id, run_id, task_id) == ("drift_monitoring_dag", asker, "trigger_training"):
+            return "success" if arrived else "running"
         if (dag_id, run_id, task_id) == ("training_dag", training, "launch_alone") and arrived:
             return "success" if finished else "running"
         return None
 
-    return dag_run, task_outcome
+    def drift_decision(drift_run: str) -> dict[str, Any]:
+        require(drift_run == drift and (skipped or by_another), f"the decision of {drift_run} was read although its trigger was not skipped")
+        return {"outcome": "waited" if by_another else "decided", "requests": 0, "quiet": not by_another}
+
+    return {"dag_run": dag_run, "task_outcome": task_outcome, "drift_decision": drift_decision}
 
 
-def dag_wait(current: World, arrival: float | None, skipped: bool = False, appears: float = 0.0) -> Eligible:
+def dag_wait(current: World, arrival: float | None, skipped: bool = False, appears: float = 0.0, by_another: bool = False) -> Eligible:
     """Whether the training DAG's wait lets ``model``'s run go on at a minute, as its sensor callable answers over m3's route at that minute. A DAG that has no
     wait task lets every run go on."""
     current.build_dag("training_dag.py")
@@ -2933,9 +2943,9 @@ def dag_wait(current: World, arrival: float | None, skipped: bool = False, appea
     def eligible(model: str, found: Mapping[str, tuple[float, float]], now: float) -> bool:
         if node is None:
             return True
-        reads = m3_route_api(arrival, skipped, now, "m3" in found and found["m3"][1] <= now, appears)
+        reads = m3_route_api(arrival, skipped, now, "m3" in found and found["m3"][1] <= now, appears, by_another)
         current.context = {"params": sim_params(model)}
-        with mock.patch.object(current.runtime, "dag_run", reads[0]), mock.patch.object(current.runtime, "task_outcome", reads[1]):
+        with mock.patch.multiple(current.runtime, **reads):
             return bool(node.settings["python_callable"]())
 
     return eligible
@@ -2953,14 +2963,17 @@ def m3_went_first(found: Mapping[str, tuple[float, float]]) -> bool:
 
 def m3_runs_first_when_its_run_arrives_later() -> None:
     """Five trainings arrive at minute 0 and m3's run at minute 3, as the model routes of one base can arrive: every other run waits, so m3 runs first and then
-    the two slots. When m3's drift gate trains nothing, and when no m3 route exists on the base, the five start at once; m3 alone starts at once."""
+    the two slots. So it is when m3's drift run waited for the check of another model, whose drift run then starts m3's training. When the base trains nothing,
+    and when no m3 route exists on the base, the five start at once; m3 alone starts at once."""
     limits = dict.fromkeys(TRAINING_LAUNCHES, 1)
     five = dict.fromkeys((model for model in TRAINING_MINUTES if model != "m3"), 0.0)
-    with world(Rig(), "training_dag", sim_params("m1")) as current:
-        found = training_schedule({**five, "m3": 3.0}, limits, dag_wait(current, 3.0))
-    require(m3_went_first(found) and found["m3"][0] == 3.0, "m3 did not run first and at its own arrival")
-    require(abs(max(end for _, end in found.values()) - (3.0 + TWO_SLOT_MINUTES)) < 0.05, "the six did not run in the two slots after m3")
-    for label, skipped in (("a drift run that trains no m3", True), ("a base with no m3 route", False)):
+    for by_another in (False, True):
+        with world(Rig(), "training_dag", sim_params("m1")) as current:
+            found = training_schedule({**five, "m3": 3.0}, limits, dag_wait(current, 3.0, by_another=by_another))
+        starter = "the drift run of m2" if by_another else "its own drift run"
+        require(m3_went_first(found) and found["m3"][0] == 3.0, f"m3, started by {starter}, did not run first and at its own arrival")
+        require(abs(max(end for _, end in found.values()) - (3.0 + TWO_SLOT_MINUTES)) < 0.05, "the six did not run in the two slots after m3")
+    for label, skipped in (("a base that trains no type", True), ("a base with no m3 route", False)):
         with world(Rig(), "training_dag", sim_params("m1")) as current:
             found = training_schedule(five, limits, dag_wait(current, None, skipped))
         require(min(start for start, _ in found.values()) == 0.0, f"{label}: the five did not start at once")
@@ -2985,9 +2998,12 @@ def the_wait_for_m3_follows_its_route() -> None:
     """A training run that a drift run started waits exactly while m3 of its base may still launch: until m3's route ends without training (a failed
     features run, a drift run that trains nothing or was never started) or m3's training launch task ended in any way. While m3's features run is not
     created yet, the run follows the m3 trigger task of the features base run: it waits while that task is open or done with its run not visible yet,
-    and goes on when the base holds no run or no such task, or the task failed or was skipped. A hand-started run, a run with no base run and m3's own
-    run never wait."""
+    and goes on when the base holds no run or no such task, or the task failed or was skipped. When m3's drift run waited for another model's check, the
+    drift run of any other model can start m3's training: the run waits while one of them has not ended, and then for that training as for any other, also
+    when it appears while the wait reads the runs. So it does when somebody cleared the ``decide`` of m3 alone, which then asked for a training that its
+    trigger, not cleared, did not start. A hand-started run, a run with no base run and m3's own run never wait."""
     features, drift, training = sim_run_ids("m3")
+    asker = sim_run_ids("m2")[1]
     # (label, features state, drift state, trigger_training, training state, launch_alone, waits)
     states: tuple[tuple[str, str | None, str | None, str | None, str | None, str | None, bool], ...] = (
         ("no m3 features run", None, None, None, None, None, False),
@@ -2997,7 +3013,6 @@ def the_wait_for_m3_follows_its_route() -> None:
         ("passed features with no drift run", "success", None, None, None, None, False),
         ("m3's drift deciding", "success", "running", None, None, None, True),
         ("the trigger running", "success", "running", "running", None, None, True),
-        ("a drift gate that trains nothing", "success", "success", "skipped", None, None, False),
         ("a failed drift run with no training run", "success", "failed", "failed", None, None, False),
         ("a training run not yet visible", "success", "success", "success", None, None, True),
         ("the training run queued", "success", "success", "success", "queued", None, True),
@@ -3009,18 +3024,43 @@ def the_wait_for_m3_follows_its_route() -> None:
         ("a training run that ended without a launch", "success", "success", "success", "failed", None, False),
         ("a failed trigger whose training run launches", "success", "failed", "failed", "running", "running", True),
     )
+    # m3's drift run started nothing. (label, its outcome or quiet, m2's drift state, m2's trigger_training, training state, launch_alone, waits)
+    asked_nothing: tuple[tuple[str, str | None, str | None, str | None, str | None, str | None, bool], ...] = (
+        ("a base that trains no type", "quiet", "running", "running", None, None, False),
+        ("a judge whose check failed", "over", "running", "running", None, None, False),
+        ("no decision of an earlier version", None, "running", "running", None, None, False),
+        ("m3's decide cleared alone, m2 not decided", "decided", "running", None, None, None, True),
+        ("m3 waited, no other drift run", "waited", None, None, None, None, False),
+        ("m3 waited, m2 not decided", "waited", "running", None, None, None, True),
+        ("m3 waited, m2 triggering", "waited", "running", "running", None, None, True),
+        ("m3 waited, m2 asked for nothing", "waited", "success", "skipped", None, None, False),
+        ("m3 waited, m2 failed", "waited", "failed", "failed", None, None, False),
+        ("m3 waited, m2 ended with no trigger task", "waited", "failed", None, None, None, False),
+        ("m3 waited, m2 started its training", "waited", "success", "success", "queued", None, True),
+        ("m3 waited, its training launching", "waited", "success", "success", "running", "running", True),
+        ("m3 waited, its training launched", "waited", "success", "success", "running", "success", False),
+        ("m3 waited, its launch failed while m2 triggers", "waited", "running", "running", "running", "failed", False),
+    )
+    worlds = [(label, (*found, None, None, None), waits) for label, *found, waits in states]
+    for label, outcome, asker_state, asker_trigger, training_state, launch, waits in asked_nothing:
+        worlds.append((label, ("success", "success", "skipped", training_state, launch, outcome, asker_state, asker_trigger), waits))
     with world(Rig(), "training_dag", sim_params("m1")) as current:
         current.build_dag("training_dag.py")
         node = next((item for item in current.built if item.task_id == WAIT_TASK), None)
         require(node is not None, "training_dag has no wait for m3")
         poke = cast(Operator, node).settings["python_callable"]
-        for label, features_state, drift_state, trigger, training_state, launch, waits in states:
+        for label, (features_state, drift_state, trigger, training_state, launch, outcome, asker_state, asker_trigger), waits in worlds:
             records = {
                 ("features_m3_dag", features): features_state,
                 ("drift_monitoring_dag", drift): drift_state,
+                ("drift_monitoring_dag", asker): asker_state,
                 ("training_dag", training): training_state,
             }
-            outcomes = {("drift_monitoring_dag", drift, "trigger_training"): trigger, ("training_dag", training, "launch_alone"): launch}
+            outcomes = {
+                ("drift_monitoring_dag", drift, "trigger_training"): trigger,
+                ("drift_monitoring_dag", asker, "trigger_training"): asker_trigger,
+                ("training_dag", training, "launch_alone"): launch,
+            }
 
             def dag_run(dag_id: str, run_id: str, found: dict[Any, str | None] = records) -> dict[str, Any] | None:
                 state = found.get((dag_id, run_id))
@@ -3029,9 +3069,34 @@ def the_wait_for_m3_follows_its_route() -> None:
             def task_outcome(dag_id: str, run_id: str, task_id: str, found: dict[Any, str | None] = outcomes) -> str | None:
                 return found.get((dag_id, run_id, task_id))
 
+            def drift_decision(drift_run: str, left: str | None = outcome) -> dict[str, Any] | None:
+                require(drift_run == drift, f"the decision of {drift_run} was read, which is not m3's")
+                quiet = left == "quiet"
+                return None if left is None else {"outcome": "decided" if quiet else left, "requests": int(left == "decided"), "quiet": quiet}
+
             current.context = {"params": sim_params("m1")}
-            with mock.patch.object(current.runtime, "dag_run", dag_run), mock.patch.object(current.runtime, "task_outcome", task_outcome):
+            with mock.patch.multiple(current.runtime, dag_run=dag_run, task_outcome=task_outcome, drift_decision=drift_decision):
                 require(poke() is (not waits), f"{label}: the run {'did not wait' if waits else 'waited'}")
+        ended = {("features_m3_dag", features): "success", ("drift_monitoring_dag", drift): "success"}
+        for other in (model for model in training_contract.MODELS if model != "m3"):
+            deciding = ("drift_monitoring_dag", sim_run_ids(other)[1])
+            runs = {**ended, deciding: "running"}
+
+            def dag_run_then_trigger(dag_id: str, run_id: str, found: dict[Any, str] = runs, other: tuple[str, str] = deciding) -> dict[str, Any] | None:
+                """The first read of m3's training run finds none, and the other drift run then starts it and ends."""
+                state = found.get((dag_id, run_id))
+                if dag_id == "training_dag":
+                    found |= {other: "success", (dag_id, run_id): "queued"}
+                return None if state is None else {"state": state}
+
+            reads: dict[str, Any] = {
+                "dag_run": dag_run_then_trigger,
+                "task_outcome": lambda dag_id, run_id, task_id: "skipped" if (run_id, task_id) == (drift, "trigger_training") else None,
+                "drift_decision": lambda _: {"outcome": "waited", "requests": 0, "quiet": False},
+            }
+            with mock.patch.multiple(current.runtime, **reads):
+                answers = [poke(), poke()]
+            require(answers == [False, False], f"m3 waited, {other} starts its training between two reads: the run did not wait: {answers}")
         # (label, base features run, its trigger_m3 task, waits): m3's features run is not visible, so the fan-out of the base says whether it is coming
         fan_out: tuple[tuple[str, str | None, str | None, bool], ...] = (
             ("no base features run", None, None, False),
@@ -3090,8 +3155,7 @@ def the_wait_for_m3_frees_its_slot_and_ends() -> None:
     with world(rig, "training_dag", sim_params("m2")) as current:
         rig.stage_runs(sim_run_ids("m2")[2])
         with (
-            mock.patch.object(current.runtime, "dag_run", reads[0]),
-            mock.patch.object(current.runtime, "task_outcome", reads[1]),
+            mock.patch.multiple(current.runtime, **reads),
             mock.patch.object(current.runtime, "CLOCK", lambda: clock[0]),
             mock.patch.object(current.runtime, "SLEEP", lambda seconds: clock.__setitem__(0, clock[0] + seconds)),
         ):
@@ -3434,14 +3498,9 @@ def drift_attempt_ids_and_form() -> None:
 
 def drift_attempt_runs_the_code_staged_for_its_own_run() -> None:
     """The first drift run is bound to the bronze code by the binding gate. A later attempt exists to run fixed code, so it runs the code staged for its own
-    run. For a model outside the drift training group it also binds the training run it may start to the same code. Attempt 1 and its training run stay as
-    they were."""
-    for model in ("m3", "m5"):
-        drift_attempt_of_a_model_that_still_trains(model)
-
-
-def drift_attempt_of_a_model_that_still_trains(model: str) -> None:
+    run. Attempt 1 and its training run stay as they were."""
     contract = importlib.import_module("orchestration.training_contract")
+    model = "m3"
     rig = Rig()
     _, run = model_chain_passed(rig, model)
     second = contract.model_drift_run_id(run, 2)
@@ -3454,15 +3513,8 @@ def drift_attempt_of_a_model_that_still_trains(model: str) -> None:
     values = rig.environment(started)
     require(values["fetch"]["CODE_RUN_ID"] == second, f"attempt 2 ran the code of {values['fetch']['CODE_RUN_ID']}, not its own staged code")
     require(values["baseline"]["FEATURE_SET"] == model and values["current"]["INPUT_RUN_ID"] == run, f"attempt 2 checks another set: {values}")
-    bound = json.loads(rig.stage.objects[RUN_KEY.format(run=training_run_of(second, model), name="code_run.json")])
-    require(bound == {"code_run": second}, f"the training run of attempt 2 is bound to {bound}, not to the code of its drift run")
     require(RUN_KEY.format(run=second, name="code_run.json") not in rig.stage.objects, "attempt 2 was bound to another run's code")
     require(json.loads(rig.stage.objects[first_training]) == {"code_run": BRONZE_RUN}, "the training run of attempt 1 was rebound")
-    training = {**TRAIN_PARAMS, "run_id": training_run_of(second, model), "features_run": run, "trigger": f"drift:{second}", "model": model}
-    started = rig.tasks_started()
-    with world(rig, "training_dag", training) as current:
-        require(current.step("guard") == "succeeded", f"the training run of attempt 2 of {model} did not launch")
-    require(rig.environment(started)["fetch"]["CODE_RUN_ID"] == second, "the training run of attempt 2 did not run the code staged for its drift run")
     first = Rig()
     _, run = model_chain_passed(first, model)
     started = first.tasks_started()
@@ -3471,12 +3523,11 @@ def drift_attempt_of_a_model_that_still_trains(model: str) -> None:
     require(first.environment(started)["fetch"]["CODE_RUN_ID"] == BRONZE_RUN, "attempt 1 did not run the bronze run's code")
 
 
-def promotion_drift_attempt_assigns_no_training_code() -> None:
-    """A later drift attempt of a model of the drift training group (m1, m2, m4 and m6) starts no training, so it assigns code to no training run. Attempt 2
-    on one base derives the training run ID of the first training on the base's second attempt, so that ID stays free for the second attempt's binding gate,
-    which binds it to its own bronze code."""
+def a_later_drift_attempt_assigns_no_training_code() -> None:
+    """A later drift attempt starts no training of any model, so it assigns code to no training run. Attempt 2 on one base derives the training run ID of the
+    first training on the base's second attempt, so that ID stays free for the second attempt's binding gate, which binds it to its own bronze code."""
     contract = importlib.import_module("orchestration.training_contract")
-    for model in ("m1", "m2", "m4", "m6"):
+    for model in contract.MODELS:
         rig = Rig()
         base, run = model_chain_passed(rig, model)
         second = contract.model_drift_run_id(run, 2)
@@ -4678,7 +4729,7 @@ CASES: dict[str, Callable[[], None]] = {
     "drift_job_needs_its_model_run_to_pass": drift_job_needs_its_model_run_to_pass,
     "drift_attempt_ids_and_form": drift_attempt_ids_and_form,
     "drift_attempt_runs_the_code_staged_for_its_own_run": drift_attempt_runs_the_code_staged_for_its_own_run,
-    "promotion_drift_attempt_assigns_no_training_code": promotion_drift_attempt_assigns_no_training_code,
+    "a_later_drift_attempt_assigns_no_training_code": a_later_drift_attempt_assigns_no_training_code,
     "drift_attempt_without_staged_code_is_refused_by_name": drift_attempt_without_staged_code_is_refused_by_name,
     "drift_attempt_and_run_must_agree": drift_attempt_and_run_must_agree,
     "drift_attempt_under_a_first_check_id_is_refused": drift_attempt_under_a_first_check_id_is_refused,

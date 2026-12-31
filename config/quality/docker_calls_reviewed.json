@@ -3,15 +3,15 @@
   "sites": [
     {
       "path": "orchestration/dag_runtime.py",
-      "line": 991,
+      "line": 1018,
       "code_sha256": "283cc928de87db0c7733588fe72c4e11f5ad65711699a324e0ed37f050d7f648",
       "problem": "imported by a computed name",
       "occurrences": 1,
-      "file_sha256": "06a66b71a5ff6c5fa46ecbc07833110d5e0f66917a225a01603e6725bd6c3e22",
+      "file_sha256": "01d8ff296c4d5d88aed7403f9b762002d3e1747952ce903fc82bd012cc8ae94a",
       "dependencies": {
         "orchestration/ingestion_schedule.py": "sha256:ea49b11db6b764263a95afc3f587a07cb86c9ccf501b7f7a797b4b2f4c86aa5b",
         "orchestration/interface.py": "sha256:b82ef1aa524abd1e2ca818fa5229ddd2885dfc656ec062dba84bce09a220bceb",
-        "orchestration/training_contract.py": "sha256:571c3e1dfbf1636a54f55d2625bd21e8f30b39953aef9716373f87ac66947073"
+        "orchestration/training_contract.py": "sha256:f45a8b0d7b621c2fa4470ebb388907527801d5a6181573fa87a3eb5e67bbdf17"
       },
       "reason": "loads the step launcher (orchestration/airflow_steps.py) by the fixed name LAUNCH_MODULE when a step runs, so a container without it still parses the DAGs; that module and the ones it imports call S3, ECS, Logs and Parameter Store clients and start no process"
     },
@@ -346,7 +346,7 @@
       "occurrences": 1,
       "file_sha256": "f50b7fbb4ba45c0d72432177560e554d2696a41a44614877e26ca388d1e315d1",
       "dependencies": {
-        "orchestration/ecs_preflight.py": "sha256:d97a1b8544352c09ac6f4683fa4ac024db7cb307d03007be05a929e4ef049c32",
+        "orchestration/ecs_preflight.py": "sha256:76aa83356604f7368da341b07620062a4b802a5f6d3ebb1ab0cb0c4b5e42289c",
         "scripts/infrastructure/host_launch_settle.py": "sha256:54208364926fff37f6f4460ffc9f47c8228e52fe8de04b30c161b63c648036cc",
         "scripts/infrastructure/host_session.py": "sha256:13ca550965f0abec908fc9e46304d2734ae2f5a100e38cb56f7c030fa9cd2a95",
         "scripts/infrastructure/render_platform_config.py": "sha256:e96cfdc47ab2ee12e89e5c5ca87884d06bed1be2453f61d2149e6d5edbc516b6",
@@ -366,12 +366,12 @@
       "file_sha256": "13ca550965f0abec908fc9e46304d2734ae2f5a100e38cb56f7c030fa9cd2a95",
       "dependencies": {
         "orchestration/ecs_adapter.py": "sha256:1904b3c81b2936a35e42a107872c7ac069598b3c1366685d24508acd3b4c5028",
-        "orchestration/training_contract.py": "sha256:571c3e1dfbf1636a54f55d2625bd21e8f30b39953aef9716373f87ac66947073",
+        "orchestration/training_contract.py": "sha256:f45a8b0d7b621c2fa4470ebb388907527801d5a6181573fa87a3eb5e67bbdf17",
         "scripts/acquisition/cli_tools.py": "sha256:d518f204b446de6cda15d9c19267788c22ddac0c2ce39fd9447ebabcd59e65be",
         "scripts/acquisition/s3_store.py": "sha256:8eda95295586f7467c6d4afd0ba95bdbe5f38c77d8f107b006eacf75b0fb9b7e",
         "scripts/command_flags.py": "sha256:34e477bb03a85ad6abeb4bc28e81150f25da8669f141dfb16a1da13a963cbcbd",
         "scripts/data_key.py": "sha256:7d4d1fab73c61a78f16fa1ff86405f9e8948fa32814c8a73582e12ba149f5ec1",
-        "scripts/infrastructure/aws_tasks.py": "sha256:447fd744b286d4e1f736ec9b154eaaee7f787d546864b2a114dc53cd19230a87",
+        "scripts/infrastructure/aws_tasks.py": "sha256:8717852e5c95b139093f041aa584ce186a3f64b14f34eeafaecfd584013daa72",
         "scripts/infrastructure/ecs_answers.py": "sha256:80f782821562998bf2b84b8ef6c6c16fe5afe656d7b5e687bb78c0a447f1e484",
         "scripts/infrastructure/host_launch_settle.py": "sha256:54208364926fff37f6f4460ffc9f47c8228e52fe8de04b30c161b63c648036cc",
         "scripts/infrastructure/render_platform_config.py": "sha256:e96cfdc47ab2ee12e89e5c5ca87884d06bed1be2453f61d2149e6d5edbc516b6",
@@ -407,7 +407,7 @@
       "file_sha256": "1925eacd302490f1c1a812d099c15a6f8b885e7e20f2a09075345117434b60df",
       "dependencies": {
         "orchestration/ecs_adapter.py": "sha256:1904b3c81b2936a35e42a107872c7ac069598b3c1366685d24508acd3b4c5028",
-        "orchestration/ecs_preflight.py": "sha256:d97a1b8544352c09ac6f4683fa4ac024db7cb307d03007be05a929e4ef049c32",
+        "orchestration/ecs_preflight.py": "sha256:76aa83356604f7368da341b07620062a4b802a5f6d3ebb1ab0cb0c4b5e42289c",
         "scripts/acquisition/s3_store.py": "sha256:8eda95295586f7467c6d4afd0ba95bdbe5f38c77d8f107b006eacf75b0fb9b7e",
         "scripts/infrastructure/aws_answers.py": "sha256:426685ab436a88f43e943676a25adec74fdc0557c317694d1968d1648b82c64f",
         "scripts/infrastructure/capture_reader.py": "sha256:9f3f4c8da176a956a319ff5f7b41490f6f6cf0ad5a4f75dc358a16803c34221e",
@@ -488,7 +488,7 @@
         "orchestration/online_store.py": "sha256:e846532a2d31d56d455d210679e9b49943246b09969e09adcc719c30e6f0bf45",
         "orchestration/pipeline_session.py": "sha256:930ca0e6e92b7a8e33174302db20dd7a958ce6d9ac697b59ff74df74a03920bc",
         "orchestration/run_manifest.py": "sha256:b4d8fef731e93dc0c892de75d5790e7a93fb4795c1c43d88fdb4e1fd634c8de9",
-        "orchestration/training_contract.py": "sha256:571c3e1dfbf1636a54f55d2625bd21e8f30b39953aef9716373f87ac66947073",
+        "orchestration/training_contract.py": "sha256:f45a8b0d7b621c2fa4470ebb388907527801d5a6181573fa87a3eb5e67bbdf17",
         "scripts/command_flags.py": "sha256:34e477bb03a85ad6abeb4bc28e81150f25da8669f141dfb16a1da13a963cbcbd",
         "scripts/data_key.py": "sha256:7d4d1fab73c61a78f16fa1ff86405f9e8948fa32814c8a73582e12ba149f5ec1",
         "scripts/infrastructure/postgres_backup_fakes.py": "sha256:ce83e0f500a9aaf97806151e938faa1faabd2fb61785b064f04eec8b04a42241",
@@ -1688,7 +1688,7 @@
         "orchestration/ecs_adapter.py": "sha256:1904b3c81b2936a35e42a107872c7ac069598b3c1366685d24508acd3b4c5028",
         "scripts/acquisition/s3_store.py": "sha256:8eda95295586f7467c6d4afd0ba95bdbe5f38c77d8f107b006eacf75b0fb9b7e",
         "scripts/infrastructure/alert_email.py": "sha256:1fe64b6a692cb53397f49058967c19b0889df2ec2d2f5484bdf63b6eb83b3d62",
-        "scripts/infrastructure/aws_tasks.py": "sha256:447fd744b286d4e1f736ec9b154eaaee7f787d546864b2a114dc53cd19230a87",
+        "scripts/infrastructure/aws_tasks.py": "sha256:8717852e5c95b139093f041aa584ce186a3f64b14f34eeafaecfd584013daa72",
         "scripts/infrastructure/github_stand_in.py": "sha256:198f3c5cdbb9a07a44713adae1bf36751ff0ca79389e6a0563d3b95fad52b79d",
         "scripts/infrastructure/host_launch_settle.py": "sha256:54208364926fff37f6f4460ffc9f47c8228e52fe8de04b30c161b63c648036cc",
         "scripts/infrastructure/host_session.py": "sha256:13ca550965f0abec908fc9e46304d2734ae2f5a100e38cb56f7c030fa9cd2a95",
@@ -1718,7 +1718,7 @@
         "orchestration/ecs_adapter.py": "sha256:1904b3c81b2936a35e42a107872c7ac069598b3c1366685d24508acd3b4c5028",
         "scripts/acquisition/s3_store.py": "sha256:8eda95295586f7467c6d4afd0ba95bdbe5f38c77d8f107b006eacf75b0fb9b7e",
         "scripts/infrastructure/alert_email.py": "sha256:1fe64b6a692cb53397f49058967c19b0889df2ec2d2f5484bdf63b6eb83b3d62",
-        "scripts/infrastructure/aws_tasks.py": "sha256:447fd744b286d4e1f736ec9b154eaaee7f787d546864b2a114dc53cd19230a87",
+        "scripts/infrastructure/aws_tasks.py": "sha256:8717852e5c95b139093f041aa584ce186a3f64b14f34eeafaecfd584013daa72",
         "scripts/infrastructure/github_stand_in.py": "sha256:198f3c5cdbb9a07a44713adae1bf36751ff0ca79389e6a0563d3b95fad52b79d",
         "scripts/infrastructure/host_launch_settle.py": "sha256:54208364926fff37f6f4460ffc9f47c8228e52fe8de04b30c161b63c648036cc",
         "scripts/infrastructure/host_session.py": "sha256:13ca550965f0abec908fc9e46304d2734ae2f5a100e38cb56f7c030fa9cd2a95",

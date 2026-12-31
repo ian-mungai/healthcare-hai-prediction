@@ -20,10 +20,12 @@ from typing import Any
 
 from botocore.exceptions import ReadTimeoutError
 
+from orchestration import ecs_launch, promotion_chain, training_contract
 from orchestration.ecs_adapter import EcsAdapter, EcsSettings, FamilyNames, SendWithheld, TaskRefused, TaskReport
 from orchestration.ecs_launch import (
     CANCEL_EXIT,
     DEADLINE_STOP,
+    FIELDS,
     FIT_WAIT_SECONDS,
     SETTLE_MARGIN_SECONDS,
     CleanupFailed,
@@ -44,8 +46,9 @@ from orchestration.ecs_launch import (
     iso,
     launch_record_prefix,
 )
+from orchestration.training_contract import HAI_TYPES, model_drift_run_id, model_features_run_id, trained_run_id
 from scripts.orchestration.ecs_fake import ACCOUNT, CLUSTER, FakeLogs, SdkStub, client_error
-from scripts.orchestration.ecs_launch_fake import START_TIME, FakeClock, FakeLaunchBucket, RevisionEcs
+from scripts.orchestration.ecs_launch_fake import START_TIME, FakeClock, FakeLaunchBucket, RevisionEcs, damaged_records
 
 ROOT = Path(__file__).resolve().parents[2]
 RUN = "gold_abcdef01"
@@ -2114,7 +2117,7 @@ def family_busy_while_a_task_of_the_family_is_stopping() -> None:
 
 
 def family_index_write_with_a_lost_reply() -> None:
-    """The family index write can lose its reply; the store then reads the entry back with the index reader, not the launch record reader (review M5)."""
+    """The family index write can lose its reply; the store then reads the entry back, and one that is no index entry of this run refuses the claim."""
     rig = Rig()
     rig.bucket.lose_reply_once = True
     done = rig.launcher().run(spec())
@@ -2123,7 +2126,7 @@ def family_index_write_with_a_lost_reply() -> None:
     rig.bucket.objects[family_key(RUN)] = b'{"event": "family"}'
     rig.bucket.faults["put_object"] = [ReadTimeoutError(endpoint_url="https://s3.invalid")]
     error = refuses(LaunchError, lambda: rig.launcher().run(spec()))
-    require("family index" in str(error) and not claim_of(rig, RUN), f"a malformed index entry was accepted or the run was claimed: {error}")
+    require(family_key(RUN) in str(error) and not claim_of(rig, RUN), f"a malformed index entry was accepted or the run was claimed: {error}")
 
 
 LEGACY_RUN = "20261111T224035Z-3f1a9c7d"
@@ -2509,7 +2512,154 @@ def fit_without_a_usage_reader_counts_free_space_only() -> None:
     require(done.outcome == "failed_closed" and "scratch_bytes" in done.reason, f"a short host was admitted without evidence of reclaimable scratch: {done}")
 
 
+TRAINED_BASE = "features_abcdef01"
+
+
+def written_records() -> dict[str, tuple[Rig, str]]:
+    """One record of each form of the table as its real writer left it, in the bucket that holds it: the rig and the key, by form."""
+    scope = {"population": "primary", "hai_types": ["HAI_1"], "mlflow": "aws", "base_run": None, "features_run": None}
+    joined, closed = Rig(), Rig()
+    joined.ecs.hold = True
+    die_while_running(joined, spec(scope=scope))
+    arn = die_while_running(joined, spec(2, scope=scope))
+    joined.ecs.finish(arn, {"gold": 3})
+    joined.ecs.hold = False
+    require(joined.launcher().run(spec(2, scope=scope)).outcome == "failed", "the joined task did not fail")
+    closed.scratch_free = 0
+    launcher = closed.launcher()
+    launcher.admit(launcher.attach(spec()))
+    require(launcher.cancel(RUN, "gold", 1).outcome == "cancelled", "the launch without a task was not cancelled")
+    store, at = S3LaunchStore(closed.bucket, BUCKET, PREFIX), iso(START_TIME)
+    drift, trained = model_drift_run_id(model_features_run_id(TRAINED_BASE, "m1")), trained_run_id(TRAINED_BASE, "m1")
+    store.put_once(promotion_chain.reservation_record(trained, "train_m1", {"base_run": TRAINED_BASE}, drift, at))
+    store.put_once(promotion_chain.verdict_record(TRAINED_BASE, dict.fromkeys(HAI_TYPES, "m1"), ["HAI_1"], drift, at))
+    return {
+        "family": (joined, family_key(RUN)),
+        "claim": (joined, joined.claim_key()),
+        "send": (joined, joined.decision_key()),
+        "intent": (joined, joined.key(2, "intent")),
+        "started": (joined, joined.key(1, "started")),
+        "end": (joined, joined.key(1, "end")),
+        "close": (closed, closed.decision_key()),
+        "cancel": (closed, f"{PREFIX}/{RUN}/gold/cancel.json"),
+        "reservation": (closed, store.run_key(trained, "train_m1", "reservation")),
+        "verdict": (closed, store.run_key(TRAINED_BASE, "drift", "verdict")),
+    }
+
+
+def every_field_of_every_stored_record_is_checked() -> None:
+    """The real writers write exactly the fields of the table. Then each field, at every depth, is removed, true, null and of another kind, one at a time, and
+    a field of no writer is added: each time the read stops with the key of the record, the name of the field and what to do. So does a decision whose event is
+    the name of its form, and a record under the key of another run stops with that key. The undamaged record is read before and after, and also without each of
+    its optional fields."""
+    records = written_records()
+    require(set(records) == set(FIELDS), f"the forms of the table without a written record: {set(FIELDS) ^ set(records)}")
+    problems = []
+    for form, (rig, key) in records.items():
+        store = S3LaunchStore(rig.bucket, BUCKET, PREFIX)
+        read = partial(store.get, key)
+        record = json.loads(rig.bucket.objects[key])
+        retired = {"origin": {"dag": "model_promotion_dag"}} if form == "claim" else {}
+        problems += [f"{form}: the writer's fields are not those of the table: {odd}" for odd in [set(FIELDS[form]) ^ set(record | retired)] if odd]
+        record |= retired
+        rig.bucket.objects[key] = json.dumps(record).encode()
+        require(read() is not None, f"{form}: the undamaged record is not read")
+        for name in (name for name, field in FIELDS[form].items() if field.optional):
+            rig.bucket.objects[key] = json.dumps({held: value for held, value in record.items() if held != name}).encode()
+            require(read() is not None, f"{form}: a record without its optional {name} is not read")
+        renamed = [("the name of its form", "event", {**record, "event": form})] if form != record["event"] else []
+        for label, name, damaged in [*damaged_records(record, FIELDS[form]), *renamed]:
+            rig.bucket.objects[key] = json.dumps(damaged).encode()
+            try:
+                read()
+            except LaunchError as error:
+                advice = "If another version of this code wrote it, run the version that wrote it or a later one, then retry"
+                whole = str(error) == f"launch record {key} is invalid ({name}). {advice}"
+                problems += [] if whole else [f"{form} {name}: {label}: the refusal is not its own: {error}"]
+            else:
+                problems.append(f"{form} {name}: {label} was read")
+        rig.bucket.objects[key] = json.dumps(record).encode()
+        require(read() is not None, f"{form}: the restored record is not read")
+        elsewhere = key.replace(record["run_id"], "gold_abcdef98")
+        rig.bucket.objects[elsewhere] = rig.bucket.objects[key]
+        refusal = refuses(LaunchError, partial(store.get, elsewhere))
+        require(elsewhere in str(refusal), f"{form}: the refusal of a record of another run does not name its key: {refusal}")
+    require(not problems, f"{len(problems)} fields are not checked: " + "; ".join(problems))
+
+
+def every_open_object_names_its_rule() -> None:
+    """A field that the table leaves open names a function that checks what it holds, or says that nothing reads it."""
+    for form, fields in FIELDS.items():
+        for name, field in fields.items():
+            known = field.checked_by == "no reader" or callable(getattr(ecs_launch, field.checked_by, getattr(training_contract, field.checked_by, None)))
+            require(known if field.kind is dict else not field.checked_by, f"{form} {name} is open and names no rule: {field.checked_by!r}")
+
+
+def damaged_records_stop_a_launch() -> None:
+    """The two records that a launch acts on: a claim whose needed memory is true, which every host has free, and a joined attempt whose owner is true, which
+    reads as attempt 1. Neither launches, joins or records anything."""
+    source = Rig()
+    require(source.launcher().run(spec()).ok, "the launch that wrote the claim did not pass")
+    claim = json.loads(source.bucket.objects[source.claim_key()])
+    rig = Rig()
+    rig.bucket.objects[rig.claim_key()] = json.dumps({**claim, "need": {**claim["need"], "memory_mib": True}}).encode()
+    error = refuses(LaunchError, lambda: rig.launcher().run(spec()))
+    require(rig.claim_key() in str(error) and "(need.memory_mib)" in str(error), f"the refusal does not name the needed memory: {error}")
+    require(rig.ecs.count("run_task") == 0 and rig.events(1) == [], "a launch started or recorded something on a damaged claim")
+    rig = Rig()
+    rig.ecs.hold = True
+    die_while_running(rig, spec())
+    die_while_running(rig, spec(2))
+    rig.bucket.objects[rig.key(2, "intent")] = json.dumps({**rig.record(2, "intent"), "reattached_from": True}).encode()
+    error = refuses(LaunchError, lambda: rig.launcher().attach(spec(2)))
+    require(rig.key(2, "intent") in str(error) and "(reattached_from)" in str(error), f"the refusal does not name the owner: {error}")
+
+
+def records_of_every_earlier_writer_are_read() -> None:
+    """The store keeps the records of every earlier version. Each form that one of them wrote, copied here as that version wrote it, is read unchanged, and a
+    new run of the family launches beside that history, whether the old run has the stamp form of a run ID or the present one."""
+    for run in (LEGACY_RUN, "gold_abcdef99"):
+        base = {"schema_version": 1, "run_id": run, "job": "gold", "attempt": 1, "at": iso(START_TIME)}
+        order = {"bound": BOUND, "deadline_seconds": 3600, "acceptance": ["verify"], "need": asdict(NEED)}
+        ended = {**base, "event": "end", "outcome": "failed", "exit_code": 1, "reason": "Essential container in task exited", "task_arn": "arn:stand-in"}
+        closed = {"outcome": "failed_closed", "exit_code": 1, "reason": "no task was started within the launch window"}
+        failure = {"v": 1, "phase": "publish", "codes": ["phase_failed"], "facts": {"exit_code": 1}, "container": "publish", "source": "task"}
+        origin = {"origin": {"dag": "model_promotion_dag", "chain": "canary"}}
+        forms: dict[str, tuple[str, dict[str, Any]]] = {
+            "an index entry": (family_key(run), {**base, "event": "family"}),
+            "a claim before scopes": (f"{run}/gold/claim.json", {**base, "event": "claim", **order}),
+            "a claim with an origin": (f"{run}/gold/claim.json", {**base, "event": "claim", **order, **origin}),
+            "a claim with a scope": (f"{run}/gold/claim.json", {**base, "event": "claim", **order, "scope": {"population": "primary", "base_run": None}}),
+            "a send": (f"{run}/gold/decision.json", {**base, "event": "decision", "decision": "send", "holder": "earlier-process"}),
+            "a close": (f"{run}/gold/decision.json", {**base, "event": "decision", "decision": "close", **closed}),
+            "a cancel": (f"{run}/gold/cancel.json", {**base, "event": "cancel", "reason": "cancel"}),
+            "an intent": (f"{run}/gold/01/intent.json", {**base, "event": "intent", **order}),
+            "a joined intent": (f"{run}/gold/02/intent.json", {**base, "attempt": 2, "event": "intent", **order, "reattached_from": 1}),
+            "a start": (f"{run}/gold/01/started.json", {**base, "event": "started", "task_arn": "arn:stand-in", "job_started_at": iso(START_TIME)}),
+            "an end before failure records": (f"{run}/gold/01/end.json", ended),
+            "an end with a failure record": (f"{run}/gold/01/end.json", {**ended, "failure": failure}),
+        }
+        rig = Rig()
+        store = S3LaunchStore(rig.bucket, BUCKET, PREFIX)
+        for label, (name, record) in forms.items():
+            key = name if name.startswith(PREFIX) else f"{PREFIX}/{name}"
+            rig.bucket.objects[key] = json.dumps(record, sort_keys=True).encode()
+            require(store.get(key) == record, f"{label} of {run} is not read as it was written")
+        require(rig.launcher().run(spec()).ok, f"a new run does not launch beside the history of {run}")
+    rig, base_run = Rig(), TRAINED_BASE
+    drift, trained = model_drift_run_id(model_features_run_id(base_run, "m6")), trained_run_id(base_run, "m1")
+    scope = {"model": "m1", "population": "primary", "hai_types": ["HAI_1"], "mlflow": "aws", "base_run": base_run, "features_run": "features_ols_abcdef01"}
+    record = {"schema_version": 1, "event": "reservation", "run_id": trained, "job": "train_m1", "at": iso(START_TIME), "scope": scope, "drift_run": drift}
+    key = f"{PREFIX}/{trained}/train_m1/reservation.json"
+    rig.bucket.objects[key] = json.dumps(record, sort_keys=True).encode()
+    require(S3LaunchStore(rig.bucket, BUCKET, PREFIX).get(key) == record, "a reservation that another model's drift run wrote is not read")
+
+
 CASES: dict[str, Callable[[], None]] = {
+    "every_field_of_every_stored_record_is_checked": every_field_of_every_stored_record_is_checked,
+    "every_open_object_names_its_rule": every_open_object_names_its_rule,
+    "damaged_records_stop_a_launch": damaged_records_stop_a_launch,
+    "records_of_every_earlier_writer_are_read": records_of_every_earlier_writer_are_read,
     "host_stop_settles_a_saved_task_that_ecs_forgot": host_stop_settles_a_saved_task_that_ecs_forgot,
     "host_stop_settles_an_unknown_send_after_the_window_and_margin": host_stop_settles_an_unknown_send_after_the_window_and_margin,
     "host_stop_needs_every_part_of_the_proof": host_stop_needs_every_part_of_the_proof,

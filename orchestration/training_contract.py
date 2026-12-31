@@ -9,7 +9,7 @@ import secrets
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, NamedTuple
 
 DAGS = ("training_dag", "model_promotion_dag")
 
@@ -343,7 +343,7 @@ def model_drift_run_id(features_run: str, attempt: int | None = None) -> str:
     """The run ID of the drift check of one model set's run: the features run's hex, model and attempt, or the attempt the owner names.
 
     The launch of a run is terminal once it ended, so a drift check that failed needs a run of its own. A later attempt is the owner's explicit choice
-    (``trigger_dag --drift-attempt``): its suffix carries down to the training run the check may start.
+    (``trigger_dag --drift-attempt``): it checks the drift again and starts no training, because only the first drift runs on a base decide.
     """
     parts = _parent(features_run, "features")
     if parts.qualifier is None:
@@ -558,7 +558,7 @@ PIPELINE_ACTIVE_DAGS = (PIPELINE_DAG, *PIPELINE_STAGE_DAGS.values(), *PIPELINE_D
 PROMOTION_MODELS = ("m1", "m2", "m4")
 # The models research waits for on a base run: the promotion models it compares and m6 (Fixed effects), whose seen hospitals its seen-only comparison scores.
 # A passed training run of each starts research, and research and promotion wait until all of them passed on the base. They are also the drift training
-# group: they train together, each on the union of the HAI types that their four drift gates train (drift_monitoring_dag).
+# group: they start together, on the HAI types that every model of the base trains (type_verdicts).
 RESEARCH_MODELS = (*PROMOTION_MODELS, "m6")
 MEDIATION_MODELS = ("m2",)
 OFFLINE_ACTIONS = ("guard", "fit", "mediation", "hac_validate", "smoke")
@@ -575,17 +575,54 @@ ACTION_SECONDS = {
     "promote": 900,
     "research": 1800,
 }
-# Why a type trains without a drift record: the baseline phase of the drift task found no Production model of the model for it, or its feature schema changed.
-TRAIN_WITHOUT_CHECK = ("no_production_model", "production_model_of_another_model", "feature_schema_changed", "no_features")
+# Why a type trains without a drift record: it has no Production model, or the baseline phase of its Production model's own drift task found that the model
+# trained on another feature schema or has no features.
+NO_PRODUCTION_MODEL = "no_production_model"
+TRAIN_WITHOUT_CHECK = (NO_PRODUCTION_MODEL, "feature_schema_changed", "no_features")
+# Why a model's drift task says nothing about a type: the type's Production model is another model, whose own drift task judges it.
+JUDGED_BY_ANOTHER_MODEL = "production_model_of_another_model"
 
 
 class GateRefused(ValueError):
     """The records do not support a drift gate decision; the message names what is wrong."""
 
 
+class TypeVerdict(NamedTuple):
+    """Whether the models of a base train a type, why, and the judge: the model whose drift task says so (None: the type has no Production model)."""
+
+    train: bool
+    reason: str
+    judge: str | None
+
+
+def require_production_models(model: str, baseline: Mapping[str, Any], records: Mapping[str, Mapping[str, Any]]) -> None:
+    """Refuse a baseline record that does not name the model of each type's Production version (``production``, by type), or that names one which contradicts
+    what the record says of the type: the judge of the type would be unknown. A type with no Production model names none, and a refused type may name none,
+    because its baseline can be refused before its manifest was read."""
+    production, unmonitored = baseline.get("production"), baseline["unmonitored"]
+    if not isinstance(production, dict):
+        raise GateRefused("it names no Production models (production), as a marker that was written before drift decided training: use a new base run")
+    if extra := sorted(set(production) - {*baseline["monitored"], *unmonitored}):
+        raise GateRefused(f"the baseline record names a Production model of {', '.join(map(str, extra))} and does not judge the type")
+    for hai_type in (*baseline["monitored"], *unmonitored):
+        found, reason = production.get(hai_type), unmonitored.get(hai_type)
+        if reason == NO_PRODUCTION_MODEL:
+            fits = found is None
+        elif reason == JUDGED_BY_ANOTHER_MODEL:
+            fits = found in MODELS and found != model
+        else:
+            fits = found == model or (found is None and reason is None and records[hai_type].get("status") == "refused")
+        if not fits:
+            raise GateRefused(
+                f"the baseline record names {model_text(found)} as the Production model of {hai_type}, which contradicts what it says of the type"
+            )
+
+
 def decide_drift_gate(model: str, baseline: Mapping[str, Any], records: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
-    """Return the drift gate decision of ``model`` from the baseline phase's record (``monitored`` types and ``unmonitored`` types with their reasons) and
-    the drift record of each monitored type. The drift task writes it into its marker and the drift DAG recomputes it from the same records."""
+    """Return the drift gate decision of ``model`` from the baseline phase's record (``monitored`` types, ``unmonitored`` types with their reasons and the
+    model of each type's ``production`` version) and the drift record of each monitored type. The drift task writes it into its marker and the drift DAG
+    recomputes it from the same records. It judges the types whose Production model is ``model`` and those with no Production model; it does not train a type
+    of another model's, which that model's own gate judges (``type_verdicts``)."""
     if model not in MODELS:
         raise GateRefused(f"{model} is not one of {model_choices()}")
     monitored, unmonitored = list(baseline["monitored"]), dict(baseline["unmonitored"])
@@ -593,9 +630,9 @@ def decide_drift_gate(model: str, baseline: Mapping[str, Any], records: Mapping[
         raise GateRefused("the baseline record names a type twice or an unknown type")
     decisions: dict[str, dict[str, Any]] = {}
     for hai_type, reason in sorted(unmonitored.items()):
-        if reason not in TRAIN_WITHOUT_CHECK:
+        if reason not in (*TRAIN_WITHOUT_CHECK, JUDGED_BY_ANOTHER_MODEL):
             raise GateRefused(f"{hai_type} was not monitored for the reason {reason}, which does not allow a decision")
-        decisions[hai_type] = {"train": True, "reason": reason}
+        decisions[hai_type] = {"train": reason != JUDGED_BY_ANOTHER_MODEL, "reason": reason}
     for hai_type in sorted(monitored):
         record = records.get(hai_type)
         if record is None or not isinstance(record.get("triggered"), bool):
@@ -604,10 +641,11 @@ def decide_drift_gate(model: str, baseline: Mapping[str, Any], records: Mapping[
             decisions[hai_type] = {"train": True, "reason": "drifted"}
         else:
             decisions[hai_type] = {"train": False, "reason": str(record.get("skip_reason") or "not_drifted")}
+    require_production_models(model, baseline, records)
     train = [hai_type for hai_type in HAI_TYPES if decisions.get(hai_type, {}).get("train")]
     skipped = {hai_type: item["reason"] for hai_type, item in sorted(decisions.items()) if not item["train"]}
     return {
-        "schema": 1,
+        "schema": 2,
         "kind": "drift_gate",
         "model": model,
         "decisions": decisions,
@@ -615,6 +653,29 @@ def decide_drift_gate(model: str, baseline: Mapping[str, Any], records: Mapping[
         "train": bool(train),
         "skip_reasons": {} if train else skipped,
     }
+
+
+def type_verdicts(model: str, markers: Mapping[str, Mapping[str, Any]]) -> dict[str, TypeVerdict]:
+    """The one list of types that every model of a base trains, as the drift run of ``model`` reads it: a verdict for each HAI type. ``markers`` holds, by
+    model, the checked ``production`` and ``gate`` of this run's marker and of the marker of every other model that it names as a Production model. A type's
+    judge is its Production model, and the verdict is the decision of the judge's own gate. A type with no Production model trains. A type that a marker does
+    not judge, a judge without a marker and a judge whose own marker does not name it as the type's Production model are refused by name, so nothing that is
+    absent reads as no drift."""
+    verdicts: dict[str, TypeVerdict] = {}
+    for hai_type in HAI_TYPES:
+        judge = markers[model]["production"].get(hai_type, model)
+        if judge not in markers:
+            raise GateRefused(f"the drift record of {hai_type}'s Production model {model_text(judge)} was not read")
+        decision = markers[judge]["gate"]["decisions"].get(hai_type)
+        if decision is None:
+            raise GateRefused(f"the drift run of {model_label(judge)} does not judge {hai_type}")
+        if judge != model and markers[judge]["production"].get(hai_type) != judge:
+            raise GateRefused(
+                f"the drift run of {model_label(model)} found {model_label(judge)} as the Production model of {hai_type}, and the drift run of "
+                f"{model_label(judge)} did not: the Production version changed between the two checks"
+            )
+        verdicts[hai_type] = TypeVerdict(decision["train"], decision["reason"], None if decision["reason"] == NO_PRODUCTION_MODEL else judge)
+    return verdicts
 
 
 TRAINING_STEPS = (

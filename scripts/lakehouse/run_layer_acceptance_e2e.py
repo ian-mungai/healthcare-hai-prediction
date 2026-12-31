@@ -589,9 +589,10 @@ def write_launch_records(env: Env, arn: str) -> None:
     run, job, folder = env.spec.run, env.spec.job_name, env.root / "launch"
     common = {"schema_version": 1, "run_id": run, "job": job, "attempt": 1, "at": "2026-10-31T10:00:00Z"}
     bound = {"code_digest": env.spec.code_sha256, "request_hash": "0" * 64, "input_run": env.producer.spec.run if env.producer else "latest"}
-    write(folder / "claim.json", {**common, "event": "claim", "bound": bound, "deadline_seconds": 21600, "acceptance": ["publish"], "need": {}})
+    need = {"cpu_units": 3072, "memory_mib": 16384, "scratch_bytes": 1}
+    write(folder / "claim.json", {**common, "event": "claim", "bound": bound, "deadline_seconds": 21600, "acceptance": ["publish"], "need": need})
     write(folder / "01/started.json", {**common, "event": "started", "task_arn": arn, "job_started_at": "2026-10-31T10:01:00Z"})
-    write(folder / "01/end.json", {**common, "event": "end", "outcome": "succeeded", "exit_code": 0, "reason": "the task finished"})
+    write(folder / "01/end.json", {**common, "event": "end", "outcome": "succeeded", "exit_code": 0, "reason": "the task finished", "task_arn": arn})
 
 
 def write_describe(env: Env, overrides: dict[str, Any], definition: str | None = None) -> None:

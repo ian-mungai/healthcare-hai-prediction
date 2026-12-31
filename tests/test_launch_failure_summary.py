@@ -200,7 +200,7 @@ def test_the_launcher_reads_an_end_record_with_an_unknown_code_as_the_normalized
     read = rig.launcher().events(RUN, "gold", 1)["end"]
     check(read["failure"]["codes"] == ["check_error", "unknown_code"], f"the stored record is read as the normalized one: {read}")
     check(RAW_UNKNOWN not in json.dumps(read), f"and holds no raw name: {read}")
-    raw_end = {"outcome": "failed", "exit_code": 1, "reason": "x", "failure": foreign}
+    raw_end = {"outcome": "failed", "exit_code": 1, "reason": "x", "task_arn": "", "failure": foreign}
     check(copied(raw_end)["failure"]["codes"] == ["check_error", "unknown_code"], "a record that did not come through the reader is normalized by the copy")
 
 

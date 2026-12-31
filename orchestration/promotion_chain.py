@@ -110,7 +110,6 @@ from orchestration.training_contract import (
     BASE_RUN,
     NOTICE_KINDS,
     RESEARCH_MODELS,
-    RUN_ID,
     STORED_RUN,
     chain_run_id,
     json_object,
@@ -261,12 +260,35 @@ def reservation_problem(found: Mapping[str, Any] | None, run_id: str, scope: Map
             f"the training run {run_id} of {model} is a run of the drift training group, which only the drift decision of its base reserves and starts, and "
             "the launch store holds no reservation of it"
         )
-    differs = setting_differences(found.get("scope"), scope)
+    differs = setting_differences(found["scope"], scope)
     if not differs:
         return None
-    drift = found.get("drift_run")
-    shown = drift if isinstance(drift, str) and re.fullmatch(RUN_ID, drift) else "unsupported"
-    return f"the training run {run_id} of {model} is reserved by drift run {shown} for other settings ({', '.join(differs)})"
+    return f"the training run {run_id} of {model} is reserved by drift run {found['drift_run']} for other settings ({', '.join(differs)})"
+
+
+VERDICT = "verdict"
+# The job under which the verdict of a base run is stored: the drift checks gave it.
+VERDICT_JOB = "drift"
+
+
+def verdict_record(base_run: str, judges: Mapping[str, str | None], types: Sequence[str], drift_run: str, at: str) -> dict[str, Any]:
+    """The verdict of a base run, as the launch store writes it once: the HAI types that every model of the base trains, the Production model that judged each
+    type (``judges``; None: it has none) and the drift run whose decision was the first to know them."""
+    stored = {"schema_version": 1, "event": VERDICT, "run_id": base_run, "job": VERDICT_JOB, "at": at}
+    return {**stored, "judges": dict(judges), "hai_types": list(types), "drift_run": drift_run}
+
+
+def verdict_problem(found: Mapping[str, Any], judges: Mapping[str, str | None], types: Sequence[str]) -> str | None:
+    """Why a decision for ``types`` may not start a training on a base run whose stored verdict is ``found``, or None when both train the same types. The
+    message names each type whose Production model changed since."""
+    if found["hai_types"] == list(types):
+        return None
+    changed = [
+        f"the Production model of {hai_type} was {model_text(found['judges'].get(hai_type))} and is {model_text(judge)}"
+        for hai_type, judge in judges.items()
+        if found["judges"].get(hai_type) != judge
+    ]
+    return f"the drift run {found['drift_run']} decided first and gave another list of types to train ({'; '.join(changed) or 'by the same Production models'})"
 
 
 def launch_end(store: RunStore, run_id: str, family: str) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
@@ -281,7 +303,7 @@ def trained_claim(store: RunStore, run_id: str, family: str) -> dict[str, Any] |
     """The claim of the run's training launch in its model's host ``family`` (``launch_claim``) when the attempt it names ended with every acceptance check
     passed, else None (no launch, or one that failed, timed out, was cancelled or has not ended)."""
     claim, end = launch_end(store, run_id, family)
-    return claim if end is not None and end.get("outcome") == "succeeded" else None
+    return claim if end is not None and end["outcome"] == "succeeded" else None
 
 
 def features_family(model: str) -> str:
@@ -294,9 +316,10 @@ def publication_base(store: RunStore, features_run: str, model: str) -> str | No
     ``input_run``, which the job's base pin and publish record carry to the publication the training extractor reads). None when that launch has not passed
     or is bound to no base run. It is never parsed from the run ID."""
     claim = trained_claim(store, features_run, features_family(model))
-    bound = claim.get("bound") if claim is not None else None
-    base = bound.get("input_run") if isinstance(bound, dict) else None
-    return base if isinstance(base, str) and re.fullmatch(BASE_RUN, base) else None
+    if claim is None:
+        return None
+    base: str = claim["bound"]["input_run"]
+    return base if re.fullmatch(BASE_RUN, base) else None
 
 
 def publication_base_problem(store: RunStore, model: str, features_run: str, base_run: str) -> str | None:

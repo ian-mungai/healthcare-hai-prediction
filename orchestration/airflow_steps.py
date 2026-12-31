@@ -424,11 +424,11 @@ def evidence_step(request: SubmissionRequest, context: Mapping[str, Any], select
     store = launch_services.preflight.store
     job = job_of(request.template, request.dag_id)
     claim, end = promotion_chain.launch_end(store, request.run_id, job)
-    if claim is None or end is None or end.get("outcome") != "succeeded":
-        found = end.get("outcome") if end is not None else "no end record"
+    if claim is None or end is None or end["outcome"] != "succeeded":
+        found = end["outcome"] if end is not None else "no end record"
         why = f" ({reason})" if (reason := end_reason(end)) else ""
         raise LaunchRefused(f"no successful launch of {job} is recorded for run {request.run_id}: {found}{why}")
-    result: dict[str, Any] = {"job": job, "run_id": request.run_id, "attempt": claim["attempt"], "task_arn": end.get("task_arn", "")}
+    result: dict[str, Any] = {"job": job, "run_id": request.run_id, "attempt": claim["attempt"], "task_arn": end["task_arn"]}
     if job in layer_report.LAYERS:
         try:
             accepted = layer_report.accept(report_access(launch_services), job, request.run_id)
@@ -483,6 +483,14 @@ def reserve_training_runs(runs: Mapping[str, str], scopes: Mapping[str, Mapping[
     return []
 
 
+def bind_verdict(base_run: str, judges: Mapping[str, str | None], types: Sequence[str], drift_run: str) -> str | None:
+    """Store the first verdict of ``base_run`` (create-only): the HAI types that its models train and the Production model that judged each. Return why the
+    decision of ``drift_run`` for ``types`` contradicts the stored one, or None when it is the first or gives the same list. Nothing is launched."""
+    found = services()
+    stored = found.preflight.store.put_once(promotion_chain.verdict_record(base_run, judges, types, drift_run, iso(found.clock.wall())))
+    return promotion_chain.verdict_problem(stored, judges, types)
+
+
 def chain_steps(request: SubmissionRequest, context: Mapping[str, Any]) -> promotion_chain.Steps:
     """What the promotion chain of the research request calls. Each launching step binds its run to the code of the research run, launches once under its own
     run (a retry joins it) and fails by name when its binding, its launch or its job does. The end of a step is the end record of that launch."""
@@ -514,7 +522,7 @@ def chain_steps(request: SubmissionRequest, context: Mapping[str, Any]) -> promo
             raise promotion_chain.StepFailed(f"{type(error).__name__}: {error}") from None
         if end is None:
             return None
-        return promotion_chain.SUCCEEDED if end.get("outcome") == promotion_chain.SUCCEEDED else promotion_chain.FAILED
+        return promotion_chain.SUCCEEDED if end["outcome"] == promotion_chain.SUCCEEDED else promotion_chain.FAILED
 
     return promotion_chain.Steps(launch_step_of, read, ended)
 

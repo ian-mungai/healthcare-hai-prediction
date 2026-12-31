@@ -262,7 +262,7 @@ def the_automatic_training_route_carries_the_base_run() -> None:
         features = contract.model_features_run_id(base, model)
         drift = contract.model_drift_run_id(features)
         request = build(drift, "aws", model, features, ["HAI_1", "HAI_2"])
-        require(len(request) == 1, f"{model}: the gate trains two types and the request is {request}")
+        require(len(request) == 1, f"{model}: two types train and the request is {request}")
         conf = request[0]["conf"]
         require(
             conf["base_run"] == base and request[0]["trigger_run_id"] == contract.model_training_run_id(drift, model), f"{model}: the request is {request[0]}"
@@ -273,7 +273,7 @@ def the_automatic_training_route_carries_the_base_run() -> None:
     with Airflow() as api:
         result, lines, _ = start_metadata(api.port, base_run=conf["base_run"])
     require(api.requests[0]["body"]["dag_run_id"] == contract.metadata_run_for_base(base) and not lines, f"the catalog was not started: {result} {lines}")
-    require(build(contract.model_drift_run_id(features), "aws", "m6", features, []) == [], "a gate that trains no type still made a request")
+    require(build(contract.model_drift_run_id(features), "aws", "m6", features, []) == [], "a base that trains no type still made a request")
 
 
 def training_dag_ends_with_a_catalog_start_behind_its_release_that_never_blocks() -> None:

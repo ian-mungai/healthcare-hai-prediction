@@ -95,11 +95,13 @@ REFERENCE_FIELDS = (*CURRENT_FIELDS, "newest_window_year")
 
 
 class CheckError(Exception):
-    """An input is refused; the name is the failure, the detail says which file or column."""
+    """An input is refused; the name is the failure, the detail says which file or column. ``production`` is the model of the Production version whose
+    baseline was refused, once its manifest named one."""
 
     def __init__(self, name: str, detail: str, code: int = 2) -> None:
         super().__init__(f"{name}: {detail}")
         self.name, self.detail, self.code = name, detail, code
+        self.production: str | None = None
 
 
 @contextlib.contextmanager

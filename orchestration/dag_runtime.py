@@ -147,10 +147,6 @@ class ApiUnavailable(RuntimeError):
 READ_FAILED = (OSError, http.client.HTTPException, ApiUnavailable)
 
 
-class NothingLeft(RuntimeError):
-    """A task did not leave the value that a reader asked for."""
-
-
 # The command that activates every DAG of the pipeline and creates no run.
 ACTIVATE = f".venv/bin/python -m scripts.orchestration.trigger_dag --dag {PIPELINE_DAG} --activate --wait-seconds 60"
 
@@ -231,11 +227,13 @@ class RunRecord(TypedDict):
 
 
 class TaskRow(TypedDict):
-    """What a reader takes from Airflow's answer about one task instance. A plain task, and a mapped one that is not expanded, has the map index -1."""
+    """What a reader takes from Airflow's answer about one task instance. A plain task, and a mapped one that is not expanded, has the map index -1.
+    ``rendered`` has the operator's fields as the instance ran with them, which only the reader of a trigger needs and checks (``triggered_requests``)."""
 
     task_id: str
     map_index: int
     state: str | None
+    rendered: Any
 
 
 def record_of[Record](status: int, asked: str, build: Callable[[], Record]) -> Record:
@@ -326,7 +324,10 @@ def listed_tasks(dag_id: str, run_id: str) -> list[TaskRow]:
 
     def build() -> tuple[int, list[TaskRow]]:
         states = State.finished | State.unfinished
-        rows = [TaskRow(task_id=row["task_id"], map_index=row["map_index"], state=known_state(row["state"], states)) for row in answer["task_instances"]]
+        rows = [
+            TaskRow(task_id=row["task_id"], map_index=row["map_index"], state=known_state(row["state"], states), rendered=row.get("rendered_fields"))
+            for row in answer["task_instances"]
+        ]
         return answer["total_entries"], rows
 
     total, rows = record_of(status, f"task list of {dag_id} run {run_id}", build)
@@ -375,49 +376,54 @@ def single_task(dag_id: str, run_id: str, task_id: str) -> OpenTask | EndedTask:
 # it waited nor that it decided for no training.
 DECISION_KEY = "decision"
 OUTCOMES = {
-    "waited": "waited for a drift check of the group that had not passed",
-    "over": "was over, because a drift check of the group ended without a pass or the run is a later attempt",
+    "waited": "waited for a drift check that had not passed",
+    "over": "was over, because a drift check that it needs ended without a pass or the run is a later attempt",
     "decided": "decided",
 }
 
 
 class Decision(TypedDict):
-    """What the ``decide`` task of a drift run did, for the drift training group or for a model that trains alone, and how many trainings it asked for."""
+    """What the ``decide`` task of a drift run did about the training of its own model, how many trainings it asked for, and whether it found that no type
+    trains on the base (``quiet``). The run of a Production model also asks for the trainings of other models, so it can have requests although it waited for a
+    check that its own training needs. In the same way ``quiet`` holds for every model of the base, whatever the outcome for its own is."""
 
     outcome: Literal["waited", "over", "decided"]
     requests: int
-
-
-def left_by_decide[Left](drift_run: str, key: str, build: Callable[[Any], Left]) -> Left:
-    """What ``build`` makes of the value that the ``decide`` task of a drift run left under ``key``. A value that is not there raises ``NothingLeft``."""
-    status, answer = airflow_call("GET", f"/api/v2/dags/{DRIFT_DAG}/dagRuns/{drift_run}/taskInstances/decide/xcomEntries/{key}")
-    asked = f"read of the {key.replace('_', ' ')} of decide in {DRIFT_DAG} run {drift_run}"
-    if status == 404:
-        raise NothingLeft(f"the Airflow API answered 404 to the {asked}")
-    return record_of(status, asked, lambda: build(json.loads(answer["value"]) if isinstance(answer["value"], str) else answer["value"]))
+    quiet: bool
 
 
 def drift_decision(drift_run: str) -> Decision | None:
     """What the ``decide`` task of a drift run left about its decision. None when it left nothing: an earlier version of the task decided, or somebody set its
     state by hand."""
-    try:
-        return left_by_decide(drift_run, DECISION_KEY, lambda left: Decision(outcome=known_state(left["outcome"], OUTCOMES), requests=left["requests"]))
-    except NothingLeft:
+    status, answer = airflow_call("GET", f"/api/v2/dags/{DRIFT_DAG}/dagRuns/{drift_run}/taskInstances/decide/xcomEntries/{DECISION_KEY}")
+    if status == 404:
         return None
+
+    def build() -> Decision:
+        left = json.loads(answer["value"]) if isinstance(answer["value"], str) else answer["value"]
+        requests, quiet = left["requests"], left["quiet"]
+        if type(requests) is not int or requests < 0 or type(quiet) is not bool:
+            raise TypeError("no number of requests or no Boolean")
+        return Decision(outcome=known_state(left["outcome"], OUTCOMES), requests=requests, quiet=quiet)
+
+    return record_of(status, f"read of the decision of decide in {DRIFT_DAG} run {drift_run}", build)
 
 
 def triggered_requests(drift_run: str) -> dict[str, list[str]]:
-    """The HAI types of each training run that the ``trigger_training`` task of a drift run created, or found already there, by run ID. The task is mapped
-    over the requests that ``decide`` returned, so an instance that succeeded, or was skipped with a map index of 0 or more (a duplicate), names the request at
-    that index. A drift run whose ``decide`` failed, or that mapped no request, has none and its return value is not read. A return value that cannot be read
-    or does not hold the request of an instance raises, so no run is followed unchecked."""
-    rows = task_instances(DRIFT_DAG, drift_run, "trigger_training")
-    indexes = sorted(row["map_index"] for row in rows if row["state"] in ("success", "skipped") and row["map_index"] >= 0)
-    if not indexes:
-        return {}
-    return left_by_decide(
-        drift_run, "return_value", lambda requests: {requests[index]["trigger_run_id"]: requests[index]["conf"]["hai_types"] for index in indexes}
-    )
+    """The HAI types of each training run that the ``trigger_training`` task of a drift run created, or found already there, by run ID. Each instance that
+    succeeded, or was skipped with a map index of 0 or more (a duplicate), says it itself: Airflow keeps the run ID and the settings that the instance ran
+    with. The requests of ``decide`` do not say it, because a ``decide`` that was cleared alone can return another list. An instance whose record is missing
+    or holds no run or types raises, so no run is followed unchecked. Airflow keeps the records of the latest 30 runs of the drift DAG, five base runs
+    (``num_dag_runs_to_retain_rendered_fields``)."""
+    rows = [row for row in task_instances(DRIFT_DAG, drift_run, "trigger_training") if row["state"] in ("success", "skipped") and row["map_index"] >= 0]
+
+    def build() -> dict[str, list[str]]:
+        asked = {row["rendered"]["trigger_run_id"]: row["rendered"]["conf"]["hai_types"] for row in rows}
+        if not all(isinstance(run, str) and isinstance(types, list) for run, types in asked.items()):
+            raise TypeError("no run ID or no list of types")
+        return asked
+
+    return record_of(200, f"read of the runs that trigger_training started in {DRIFT_DAG} run {drift_run}", build)
 
 
 def task_outcome(dag_id: str, run_id: str, task_id: str) -> str | None:
@@ -518,18 +524,19 @@ def still_missing(before: Absence | None) -> Absence:
 
 
 class ModelRoute:
-    """One model's route after the features base: its features run, the drift run it starts, the training run the drift gate may start and, for a model research
-    waits for (``RESEARCH_MODELS``), the research run that training starts. Each run is created by the DAG before it, so a route only reads them. Those
-    models are the drift training group and train together: the drift run that finds all four passed starts the four training runs, so a group route waits for
-    the other group routes' drift runs (``peers``) before it says whether it has a training run. A route follows a training run only when a trigger of one of
-    those drift runs created it or found it there, and holds it to the HAI types that ``decide`` asked for; the research run is held to the same types. A drift
-    run that fails after its drift check passed can still have started training runs, by its own triggers that succeeded or by another group drift run: the
-    route then follows its own and ends failed. When no trigger created or found it (a failed ``decide`` triggers nothing), the route fails at once, and a run
-    that exists under its ID is not followed. A route ends well without a training run only when a drift run decided for all its peers with no request
-    (``Decision``). What the drift runs decided is read only when none of their triggers created or found a training run, so a pipeline whose training runs
-    exist is repeated without it. A route lives for one poll: it reads each of its runs anew, in order, and holds nothing that an earlier poll read, so a
-    run that somebody cleared is waited for. What it says of a drift run comes from several reads, so it holds only while the record of the run is the one
-    that it read before them (``reads``). A failure that a clear repairs names the drift runs to clear whole (``clear``)."""
+    """One model's route after the features base: its features run, the drift run it starts, the training run that a drift run may start and, for a model
+    research waits for (``RESEARCH_MODELS``), the research run that training starts. Each run is created by the DAG before it, so a route only reads them.
+    Those models are the drift training group and train together, so the route of one of them needs the drift checks of all four (``peers``); a model that
+    trains alone needs its own. Drift decides once for all models of the base, by the checks of the Production models. So any of the six drift runs
+    (``starters``) can ask for a route's training run, and a route follows it only when a trigger of one of them created it or found it there. It holds the
+    run to the HAI types that ``decide`` asked for; the research run is held to the same types. A drift run that fails after its drift check passed can still
+    have started training runs, by its own triggers that succeeded or by another drift run: the route then follows its own and ends failed. When every drift
+    run ended and no trigger created or found it (a failed ``decide`` triggers nothing), the route fails, and a run that exists under its ID is not followed.
+    A route ends well without a training run only when a drift run found that no type trains on the base (``Decision.quiet``), also when that run could not
+    train its own model. What the drift runs decided is read only when none of their triggers created or found the route's training run, so a pipeline whose
+    training runs exist is repeated without it. A route lives for one poll: it reads each of its runs anew, in order, and holds nothing that an earlier poll
+    read, so a run that somebody cleared is waited for. What it says of a drift run comes from several reads, so it holds only while the record of the run is
+    the one that it read before them (``reads``). A failure that a clear repairs names the drift runs to clear whole (``clear``)."""
 
     def __init__(self, model: str, base_run: str, missing: Mapping[str, Absence]) -> None:
         self.model = model
@@ -541,8 +548,10 @@ class ModelRoute:
         self.missing = missing  # for how long the polls before this one found a run missing without a break, by run ID
         self.absent: Absence | None = None  # for how long the run that this route stands at is missing
         self.base = base_run
-        self.peers: Sequence[ModelRoute] = (self,)  # the routes whose drift runs can start this route's training run
-        self.passed = False  # this route's drift check passed and its drift run ended
+        self.peers: Sequence[ModelRoute] = (self,)  # the routes whose drift checks must pass before this route's model trains
+        self.starters: Sequence[ModelRoute] = (self,)  # the routes whose drift runs can ask for this route's training run
+        self.basis: Sequence[ModelRoute] = (self,)  # the routes whose drift runs, as this poll read them, what this route says after its own rests on
+        self.passed = False  # this route's drift check passed, its drift run ended and every read of what that run did gave an answer
         self.drift_failure = ""  # why this route's drift run failed; from ``passed`` on, why it failed although its drift check passed
         self.cause = ""  # the models whose drift runs failed behind a training run that is still followed; the route then ends failed
         self.started: str | None = None  # what the trigger_training task of this route's drift run did
@@ -594,11 +603,11 @@ class ModelRoute:
         return {run: read for (dag, run), read in self.reads.items() if dag == DRIFT_DAG}
 
     def gate_reads(self) -> dict[tuple[str, str], RunRecord | None]:
-        """What the other routes of the drift training group rest on: the records of this route's features run and drift run as it read them."""
+        """What the other routes rest on: the records of this route's features run and drift run as it read them."""
         return {key: read for key, read in self.reads.items() if key[0] == DRIFT_DAG or key[0] in FEATURE_DAGS}
 
     def settings_problem(self, found: Any) -> str | None:
-        """How the settings of the run this route waits for differ from its route's. The HAI types of a training or research run come from the drift gate, so
+        """How the settings of the run this route waits for differ from its route's. The HAI types of a training or research run come from the drift checks, so
         they are compared with the types that the triggers asked for."""
         fixed, free = route_run_conf(self.step, self.base, self.model)
         defaults = DAG_PARAM_DEFAULTS.get(self.dag)
@@ -608,7 +617,6 @@ class ModelRoute:
         return next((problem for problem in problems if problem is not None), None)
 
     def end_of_drift(self) -> None:
-        self.passed = True
         self.started, self.decide = (task_outcome(self.dag, self.run, task_id) for task_id in ("trigger_training", "decide"))
         self.asked = triggered_requests(self.run)
         if self.drift_failure:
@@ -617,6 +625,7 @@ class ModelRoute:
                 failed = "decide"
                 self.drift_failure += ": its decide task failed, so it triggered nothing"
             self.drift_failure += f" (trigger_training is {self.started}; the log of {failed} names the cause, which can ask for a new base run)"
+        self.passed = True
 
     def after_success(self) -> None:
         if self.step == "features":
@@ -637,10 +646,11 @@ class ModelRoute:
             self.finish("done", "researched")
 
     def after_drift(self) -> None:
-        """Once the drift runs of every route in ``peers`` ended with their checks passed: go on to this route's training run when any of them started training,
-        else end. A drift run of a peer whose check did not pass holds this route's training. When one of the runs failed after its check passed, which runs
-        exist is final once they all ended: follow this route's training run if it exists. With no training run, the decisions say why (``no_training``)."""
+        """Once the drift runs of every route in ``peers`` ended with their checks passed: go on to this route's training run when a trigger of any drift run
+        created or found it. A drift run of a peer whose check did not pass holds this route's training. Without a training run the route ends once the drift
+        runs of all ``starters`` ended, because one of them can still ask for it, and the decisions say why there is none (``no_training``)."""
         held = ", ".join(peer.model for peer in self.peers)
+        self.basis = self.peers
         for peer in self.peers:
             if not peer.passed:
                 if peer.outcome == "failed":
@@ -652,49 +662,65 @@ class ModelRoute:
                 return
         models = ", ".join(peer.model for peer in self.peers if peer.drift_failure)
         failures = f"a drift run that decides on it failed ({models})" if models else ""
-        self.clear = [peer.drift_run_id for peer in self.peers if peer.drift_failure]
         training = model_training_run_id(self.drift_run_id, self.model)
-        asked = [peer.asked[training] for peer in self.peers if training in peer.asked]
-        if asked:
-            self.types, self.cause = asked, failures
+        if askers := [starter for starter in self.starters if training in starter.asked]:
+            self.basis = [*self.peers, *(starter for starter in askers if starter not in self.peers)]
+            self.clear = [peer.drift_run_id for peer in self.peers if peer.drift_failure]
+            self.types, self.cause = [starter.asked[training] for starter in askers], failures
             self.move("training", "training_dag", training)
             return
+        if any(not starter.passed and starter.outcome != "failed" for starter in self.starters):
+            return
+        self.basis = self.starters
+        self.clear = [peer.drift_run_id for peer in self.peers if peer.drift_failure]
         unclear = [peer for peer in self.peers if peer.started not in (*STARTED, "skipped")]
         if failures:
             self.finish("failed", f"no training run {training} was created or found by a trigger of the drift runs, so none is followed; {failures}")
         elif unclear:
             self.finish("failed", f"drift run {unclear[0].drift_run_id} did not say whether it started training (trigger_training is {unclear[0].started})")
-        elif starters := [peer.drift_run_id for peer in self.peers if peer.started in STARTED]:
-            self.clear = starters[:1]
-            self.finish("failed", f"drift run {starters[0]} started training, but none of its triggers asked for the training run {training}")
         else:
-            self.finish(*self.no_training(held))
+            self.finish(*self.no_training(held, training))
 
-    def no_training(self, held: str) -> tuple[str, str]:
-        """How this route ends when no trigger of the drift runs in ``peers`` started or found a training run: well only when one of them decided for all of
-        them and asked for nothing. Requests that no trigger started fail it, and so does a group that no drift run decided for: somebody cleared a check
-        alone after its run had decided, or an earlier version of ``decide`` ran, or somebody set its state. Every check has passed, so one of the runs,
-        cleared whole, decides for them all."""
-        decisions = {peer.drift_run_id: drift_decision(peer.drift_run_id) if peer.decide == "success" else None for peer in self.peers}
-        if untriggered := {run: decision["requests"] for run, decision in decisions.items() if decision is not None and decision["requests"]}:
+    def no_training(self, held: str, training: str) -> tuple[str, str]:
+        """How this route ends when every drift run ended and no trigger started or found its training run: well only when one of them found that no type trains
+        on the base, whatever it did about its own model. It fails when a drift run in ``peers`` started trainings and left this one out although
+        it had not waited, or asked for trainings that no trigger started. It fails too when no drift run decided for this route's model: somebody cleared a
+        check alone after its run had decided, or an earlier version of ``decide`` ran, or somebody set its state. When every check has passed, the first of
+        ``peers``, cleared whole, decides for them all. When a check of another model did not pass, that model can be the judge of a type, and then only a new
+        base run trains."""
+        decisions = {starter.drift_run_id: drift_decision(starter.drift_run_id) if starter.decide == "success" else None for starter in self.starters}
+        for peer in self.peers:
+            decision = decisions[peer.drift_run_id]
+            if peer.started in STARTED and (decision is None or decision["outcome"] == "decided"):
+                self.clear = [peer.drift_run_id]
+                return "failed", f"drift run {peer.drift_run_id} started training, but none of its triggers asked for the training run {training}"
+        skipped = {peer.drift_run_id: decisions[peer.drift_run_id] for peer in self.peers if peer.started == "skipped"}
+        if untriggered := {run: decision["requests"] for run, decision in skipped.items() if decision is not None and decision["requests"]}:
             self.clear = list(untriggered)
             return "failed", "; ".join(
                 f"drift run {run} asked for {wanted} training run{'s' * (wanted > 1)}, but its trigger_training task started or found none of them"
                 for run, wanted in untriggered.items()
             )
-        if any(decision is not None and decision["outcome"] == "decided" for decision in decisions.values()):
-            return "done", "the drift gate trained no type, so no training run exists"
+        if any(decision is not None and decision["quiet"] for decision in decisions.values()):
+            return "done", "the drift checks trained no type, so no training run exists"
+        if ended := " and ".join(f"{starter.model} did not pass its drift check" for starter in self.starters if not starter.passed):
+            return "failed", (
+                f"no drift run decided for {held}, and {ended}: when such a model is the Production model of a type, no model trains on this base and a new "
+                "base run is needed"
+            )
         self.clear = [self.peers[0].drift_run_id]
         said = ", ".join(f"{run} {OUTCOMES[decision['outcome']] if decision else 'left no decision'}" for run, decision in decisions.items())
-        return "failed", f"every drift check of {held} passed, but no drift run decided for them all ({said})"
+        return "failed", f"every drift check of {held} passed, but no drift run decided that no type trains or started the training run {training} ({said})"
 
 
 def model_routes(base_run: str, missing: Mapping[str, Absence]) -> list[ModelRoute]:
     """The routes of a base run before a poll reads them. ``missing`` is all that they get of the polls before."""
     routes = [ModelRoute(model, base_run, missing) for model in MODELS]
     together = [route for route in routes if route.model in RESEARCH_MODELS]
-    for route in together:
-        route.peers = together
+    for route in routes:
+        route.starters = routes
+        if route in together:
+            route.peers = route.basis = together
     return routes
 
 
@@ -722,7 +748,7 @@ def way_on(routes: Sequence[ModelRoute], base_run: str) -> str:
 class RoutesReading:
     """What one poll read of every route: the routes, since how long a run is missing that a route needs (``missing``), the drift runs whose record changed
     while the routes were read, the first error of an answer that a route could not use and the routes that such an error left without an outcome (``cut``):
-    each route whose own read it ended and, when that was the read of its drift run, each route that goes on from that drift run too."""
+    each route whose own read it ended and, when that was the read of its drift run, each route that cannot go on without that drift run."""
 
     routes: list[ModelRoute]
     missing: dict[str, Absence]
@@ -755,8 +781,8 @@ def read_routes(base_run: str, missing: Mapping[str, Absence], deadline: float) 
 
     each(ModelRoute.advance)
     unread = list(cut)
-    cut += [route for route in routes if route.passed and route not in unread and any(peer in unread for peer in route.peers)]
-    each(lambda route: route.after_drift() if route.passed and route not in cut else None)
+    each(lambda route: route.after_drift() if route.passed and route not in unread else None)
+    cut += [route for route in routes if unread and route.passed and route.outcome is None and route.step == "drift" and route not in cut]
     ended = list(cut)  # a refused second look at a drift run ends no route: it is told as the first look found it
     each(lambda route: again.update({run: dag_run(DRIFT_DAG, run) for run in route.drift_read()}))
     return RoutesReading(
@@ -770,12 +796,14 @@ def read_routes(base_run: str, missing: Mapping[str, Absence], deadline: float) 
 
 def told(before: Sequence[ModelRoute], latest: RoutesReading) -> list[ModelRoute]:
     """The routes as the error of a wrong answer tells them: as the ``latest`` reading found them, and each route that it ``cut`` as the reading ``before`` it
-    left it. What that one says of a route rests on the record of every run that the route read and, from ``passed`` on, on those of its peers' runs up to the
-    drift run (``after_drift``). So it no longer counts when the latest reading found another record of one of them, as after a clear, or found that the
-    route's own drift run failed: then the route is told as far as the latest reading came."""
+    left it. What that one says of a route rests on the record of every run that the route read and, from ``passed`` on, on those of the runs of the routes in
+    its ``basis`` up to the drift run (``after_drift``). So it no longer counts when the latest reading found another record of one of them, as after a clear,
+    or found that the route's own drift run failed: then the route is told as far as the latest reading came."""
+
+    found = {route.model: route for route in latest.routes}
 
     def held(old: ModelRoute, new: ModelRoute) -> bool:
-        reads = [(old.reads, new.reads), *((was.gate_reads(), now.gate_reads()) for was, now in zip(old.peers, new.peers, strict=True) if old.passed)]
+        reads = [(old.reads, new.reads), *((was.gate_reads(), found[was.model].gate_reads()) for was in old.basis if old.passed)]
         return not new.drift_failure and all(was.get(run) == read for was, now in reads for run, read in now.items())
 
     return [old if new in latest.cut and held(old, new) else new for old, new in zip(before, latest.routes, strict=True)]
@@ -809,14 +837,13 @@ def join_model_routes(base_run: str, limit: timedelta) -> str:
     """Wait for every model's route after the features base to end, in one task (so one executor slot), and fail when any route failed.
 
     The routes run side by side, so all of them are followed until each has ended: a failed route is reported with the others' outcomes, and no route is left
-    running when the pipeline ends. A run that a route needs and that never appears, or a route that does not end by ``limit``, fails. A model for which a
-    drift run decided that no type trains has no training run, and a model research does not wait for has no research run: those routes end there, and that is
-    a success. A group that no drift run decided for, and a drift run whose requests no trigger started, fail their routes. A drift run
-    that failed after its check passed fails the routes it touches once the training runs that its triggers or a peer's triggers created or found for them
-    ended, and at once when there are none. A failed API call does not end the wait (``patient``). The error of a wait that ends at ``limit``, because the API
-    stayed away, because of a wrong answer or by an unexpected error names the open routes, the routes that failed and the drift runs that failed
-    (``routes_failed``), and keeps the error behind it. A failure that a clear repairs ends with the runs to clear (``way_on``). The catalog run is not part
-    of a route.
+    running when the pipeline ends. A run that a route needs and that never appears, or a route that does not end by ``limit``, fails. When a drift run
+    decided that no type trains there is no training run, and a model research does not wait for has no research run: those routes end there, and that is a
+    success. A model that no drift run decided for, and a drift run whose requests no trigger started, fail their routes. A drift run that failed after its
+    check passed fails the routes it touches once the training runs that any drift run's triggers created or found for them ended, and once every drift run
+    ended when there are none. A failed API call does not end the wait (``patient``). The error of a wait that ends at ``limit``, because the API stayed away,
+    because of a wrong answer or by an unexpected error names the open routes, the routes that failed and the drift runs that failed (``routes_failed``), and
+    keeps the error behind it. A failure that a clear repairs ends with the runs to clear (``way_on``). The catalog run is not part of a route.
 
     Every poll reads the routes anew and keeps nothing of the poll before it but two clocks: ``limit``, and for how long the polls found a run missing that
     a route needs. A poll that starts at ``limit`` is the last one. It ends by itself (``LAST_READING``) in the time that the task has
@@ -1297,7 +1324,7 @@ def trained_scope_of(base: str, claims: Mapping[str, Mapping[str, Any] | None]) 
     claims do not agree."""
     scopes = [None if claim is None else claim.get("scope") for claim in claims.values()]
     first = scopes[0] if scopes else None
-    if not isinstance(first, dict) or set(first) != set(SCOPE_KEYS):
+    if first is None or set(first) != set(SCOPE_KEYS):
         return None
     research = sorted_types({"base_run": base, **{name: first[name] for name in ("population", "hai_types", "mlflow")}})
     agreed = all(not setting_differences(scope, trained_scope(research, model) or {}, SCOPE_KEYS) for model, scope in zip(claims, scopes, strict=True))
@@ -1310,7 +1337,7 @@ def claim_scope_problem(model: str, run: str, claim: Mapping[str, Any], wanted: 
     features run), trained something unknown. The message names the model with its display name, the run and the names of the recorded settings that
     differ, never their values. Research readiness and the drift decision both judge a claim with this."""
     scope = claim.get("scope")
-    if not isinstance(scope, dict) or set(scope) != set(SCOPE_KEYS):
+    if scope is None or set(scope) != set(SCOPE_KEYS):
         return f"{model_label(model)}: the launch of training run {run} records no scope, so what it trained is unknown"
     differs = list(SCOPE_KEYS) if wanted is None else setting_differences(scope, wanted, SCOPE_KEYS)
     if not differs:
@@ -1339,10 +1366,20 @@ def features_run_coming(base_run: str, model: str) -> str | None:
     return f"its features run is not visible yet after {name}" if trigger in STARTED else None
 
 
+def open_drift_run(base_run: str) -> str | None:
+    """The first drift run of a model on ``base_run`` that Airflow holds and that has not ended, or None when there is none."""
+    for drift in (model_drift_run_id(model_features_run_id(base_run, model)) for model in MODELS):
+        record = dag_run(DRIFT_DAG, drift)
+        if record is not None and record["state"] not in ("success", "failed"):
+            return drift
+    return None
+
+
 def alone_route_open(base_run: str, model: str) -> str | None:
     """Why ``model``, which trains alone, may still launch a training of ``base_run``, or None once it cannot: the base has no features run of the model and
-    none is coming (it is not selected, or its trigger task failed or was skipped) or that run failed, its drift run was never started, trains nothing or ended
-    with no training run, or the launch task of its training run ended in any way (or the run ended without one)."""
+    none is coming (it is not selected, or its trigger task failed or was skipped) or that run failed, its drift run was never started, or no training run came
+    of the drift runs, or the launch task of its training run ended in any way (or the run ended without one). When the trigger of the model's own drift run
+    ran for no request, the drift run of another model can still start its training, unless the decision says that no type trains or that it is over."""
     features = model_features_run_id(base_run, model)
     record = dag_run(next(dag for dag, name in FEATURE_DAGS.items() if name == model), features)
     if record is None:
@@ -1355,14 +1392,16 @@ def alone_route_open(base_run: str, model: str) -> str | None:
     if dag_run(DRIFT_DAG, drift) is None:
         return None
     trigger = task_outcome(DRIFT_DAG, drift, "trigger_training")
-    if trigger == "skipped":
-        return None
     if trigger in (None, "running"):
         return f"its drift run {drift} has not decided on its training"
     training = model_training_run_id(drift, model)
+    decision = drift_decision(drift) if trigger == "skipped" else None
+    unsettled = decision is not None and decision["outcome"] != "over" and not decision["quiet"]
+    asker = open_drift_run(base_run) if unsettled else None  # read before the training run, which its trigger can create between the two reads
     record = dag_run("training_dag", training)
     if record is None:
-        return f"its training run {training} is not visible yet" if trigger in STARTED else None
+        coming = f"the drift run {asker} can still start its training" if asker else None
+        return f"its training run {training} is not visible yet" if trigger in STARTED else coming
     slot = next(slot for slot, models in training_slots().items() if model in models)
     if task_outcome("training_dag", training, launch_task(slot)) in (None, "running") and record["state"] not in ("success", "failed"):
         return f"its training run {training} has not ended its launch"

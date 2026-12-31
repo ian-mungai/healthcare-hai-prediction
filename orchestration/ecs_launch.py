@@ -82,7 +82,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from functools import partial, wraps
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, NamedTuple, Protocol
 
 from botocore.exceptions import BotoCoreError, ClientError
 
@@ -104,7 +104,7 @@ from orchestration.ecs_adapter import (
     scrub,
     stored_failure,
 )
-from orchestration.training_contract import CODE_STAMP_RUN
+from orchestration.training_contract import CODE_STAMP_RUN, HAI_TYPES, MODELS, model_drift_run_id, model_features_run_id
 from orchestration.training_contract import RUN_ID as RUN_ID_PATTERN
 from scripts import data_key, s3_listing
 
@@ -118,8 +118,7 @@ RUN_ID = re.compile(RUN_ID_PATTERN)
 # and recorded under it. It is read as history only (the family index listing); a request (``validate``) and a family index write take ``RUN_ID`` alone.
 LEGACY_RUN_ID = re.compile(CODE_STAMP_RUN)
 JOB = re.compile(r"[a-z][a-z0-9_]{1,40}")
-EVENTS = ("claim", "decision", "cancel", "intent", "started", "end", "reservation")
-RUN_EVENTS = ("claim", "decision", "cancel", "reservation")
+RUN_EVENTS = ("claim", "decision", "cancel", "reservation", "verdict")
 OUTCOMES = frozenset({"succeeded", "failed", "timeout", "cancelled", "failed_closed"})
 TIMEOUT_EXIT = 124
 NO_CHECK_EXIT = 125
@@ -435,68 +434,167 @@ def stamp(text: str) -> float:
 
 
 def outcome_of(record: Mapping[str, Any], adopted: bool = False) -> Outcome:
-    return Outcome(record["outcome"], record["exit_code"], end_reason(record), record.get("task_arn", ""), adopted)
+    return Outcome(record["outcome"], record["exit_code"], end_reason(record), record["task_arn"], adopted)
 
 
 def copied(end: Mapping[str, Any]) -> dict[str, Any]:
     """The fields of an end record that another attempt's end record repeats: the outcome, its ``end_reason`` (never the stored text of a record that holds a
     closed failure record) and, when the record holds one, its closed failure record, read again with ``stored_failure``."""
-    found = {"outcome": end["outcome"], "exit_code": end["exit_code"], "reason": end_reason(end), "task_arn": end.get("task_arn", "")}
+    found = {"outcome": end["outcome"], "exit_code": end["exit_code"], "reason": end_reason(end), "task_arn": end["task_arn"]}
     return {**found, "failure": stored_failure(end["failure"])} if "failure" in end else found
 
 
-def parse_family_record(raw: bytes, where: str) -> dict[str, Any]:
-    """A family index entry as a validated dict: exactly the fields ``index_family`` writes. Anything else stops the launch with its key."""
+class Field(NamedTuple):
+    """One field of a stored record. ``kind`` is a type of JSON, a set of the values it may have, ``[kind]`` for a list of one kind or a table for an object
+    with fixed fields. ``optional`` fields are those that some writer leaves out. A field of kind ``dict`` is an open object: the table does not say what it
+    holds, and ``checked_by`` names the rule that does."""
+
+    kind: Any
+    optional: bool = False
+    checked_by: str = ""
+
+
+def record_fields(event: str, **own: Field) -> dict[str, Field]:
+    """The fields of a record of ``event``: those of every record, then its own."""
+    return {"schema_version": Field(frozenset({1})), "event": Field(frozenset({event})), "run_id": Field(str), "job": Field(str), "at": Field(str), **own}
+
+
+ATTEMPT = {"attempt": Field(int)}
+LAUNCHED = {
+    **ATTEMPT,
+    "bound": Field({name: Field(str) for name in BOUND_FIELDS}),
+    "deadline_seconds": Field(int),
+    "acceptance": Field([str]),
+    "need": Field({"cpu_units": Field(int), "memory_mib": Field(int), "scratch_bytes": Field(int)}),
+}
+CLOSED = {"outcome": Field(OUTCOMES), "exit_code": Field(int), "reason": Field(str)}
+# Every field that a writer of launch records writes or wrote, by the record's event; a decision record has the form that its ``decision`` names. A field that
+# is not here refuses the record, so a writer that adds one names it here first, as optional, because the store keeps the records of before.
+FIELDS: dict[str, dict[str, Field]] = {
+    "family": record_fields("family", **ATTEMPT),
+    "claim": record_fields(
+        "claim",
+        **LAUNCHED,
+        scope=Field(dict, optional=True, checked_by="setting_differences"),
+        origin=Field(dict, optional=True, checked_by="no reader"),  # claims of Nov 11 2026
+    ),
+    "intent": record_fields("intent", **LAUNCHED, reattached_from=Field(int, optional=True)),
+    "started": record_fields("started", **ATTEMPT, task_arn=Field(str), job_started_at=Field(str)),
+    "end": record_fields("end", **ATTEMPT, **CLOSED, task_arn=Field(str), failure=Field(dict, optional=True, checked_by="stored_failure")),
+    "cancel": record_fields("cancel", **ATTEMPT, reason=Field(str)),
+    "send": record_fields("decision", **ATTEMPT, decision=Field(frozenset({"send"})), holder=Field(str)),
+    "close": record_fields("decision", **ATTEMPT, decision=Field(frozenset({"close"})), **CLOSED),
+    "reservation": record_fields("reservation", scope=Field(dict, checked_by="reservation_fault"), drift_run=Field(str)),
+    "verdict": record_fields("verdict", judges=Field(dict, checked_by="verdict_fault"), hai_types=Field([str]), drift_run=Field(str)),
+}
+
+
+def holds_boolean(value: Any) -> bool:
+    """Whether a value of a stored record is a Boolean or holds one at any depth. No writer writes one."""
+    if isinstance(value, dict | list):
+        return any(map(holds_boolean, value.values() if isinstance(value, dict) else value))
+    return isinstance(value, bool)
+
+
+def field_fault(value: Any, kind: Any, name: str) -> str | None:
+    """The name of what does not fit ``kind`` in the value of the field ``name``, or None. Types are compared exactly: Python takes a Boolean for a number."""
+    if isinstance(kind, dict):
+        return record_fault(value, kind, f"{name}.") if type(value) is dict else name
+    if isinstance(kind, list):
+        fits = type(value) is list and all(field_fault(item, kind[0], name) is None for item in value)
+    elif isinstance(kind, frozenset):
+        fits = type(value) in (int, str) and value in kind
+    else:
+        fits = type(value) is kind and not holds_boolean(value)
+    return None if fits else name
+
+
+def record_fault(record: Mapping[str, Any], fields: Mapping[str, Field], within: str = "") -> str | None:
+    """The name of the first field of a stored record that does not fit ``fields``, or None: one that is missing, of another kind or not in the table."""
+    for name, expected in fields.items():
+        if name not in record:
+            if expected.optional:
+                continue
+            return f"{within}{name}"
+        if fault := field_fault(record[name], expected.kind, f"{within}{name}"):
+            return fault
+    return next((f"{within}{name}" for name in record if name not in fields), None)
+
+
+def first_drift_runs(base_run: Any) -> list[str]:
+    """The first drift run of each model on ``base_run``. Anything but a base run raises ``ValueError``."""
+    return [model_drift_run_id(model_features_run_id(base_run, model)) for model in MODELS]
+
+
+def verdict_fault(record: Mapping[str, Any]) -> str | None:
+    """The field of a stored verdict that does not fit its base run, or None: it needs a judge, or None, for each HAI type, and the first drift run of a
+    model on that base."""
+    judges = record["judges"]
+    if set(judges) != set(HAI_TYPES) or any(judge is not None and judge not in MODELS for judge in judges.values()):
+        return "judges"
     try:
-        record = json.loads(raw)
+        return None if record["drift_run"] in first_drift_runs(record["run_id"]) else "drift_run"
     except ValueError:
-        raise LaunchError(f"family index entry {where} is not JSON") from None
-    fields: dict[str, type] = {"schema_version": int, "event": str, "run_id": str, "job": str, "attempt": int, "at": str}
-    if (
-        not isinstance(record, dict)
-        or set(record) != set(fields)
-        or not all(isinstance(record[name], kind) for name, kind in fields.items())
-        or record["event"] != "family"
-        or record["schema_version"] != 1
-        or not RUN_ID.fullmatch(record["run_id"])
-        or not where.endswith(f"/families/{record['job']}/{record['run_id']}.json")
-    ):
-        raise LaunchError(f"family index entry {where} is invalid")
-    return dict(record)
+        return "run_id"
+
+
+def reservation_fault(record: Mapping[str, Any]) -> str | None:
+    """The field of a stored reservation that does not fit the base run of its scope, or None: the first drift run of a model on that base wrote it, which
+    can be another model than the one it reserves for."""
+    try:
+        return None if record["drift_run"] in first_drift_runs(record["scope"].get("base_run")) else "drift_run"
+    except ValueError:
+        return "scope.base_run"
+
+
+def failure_fault(record: dict[str, Any]) -> str | None:
+    """``failure`` when the failure record of an end record is not in the closed form, or None. A code that this reader does not know is replaced."""
+    if "failure" in record:
+        try:
+            record["failure"] = stored_failure(record["failure"])
+        except ValueError:
+            return "failure"
+    return None
+
+
+# What the fields of a record say together, checked once each of them fits the table.
+RELATIONS: dict[str, Callable[[dict[str, Any]], str | None]] = {"end": failure_fault, "reservation": reservation_fault, "verdict": verdict_fault}
 
 
 def parse_record(raw: bytes, where: str) -> dict[str, Any]:
-    """A stored record as a validated dict. A record that does not parse or does not fit its event stops the launch with its key."""
+    """A stored record as a validated dict. One that does not parse or does not fit ``FIELDS`` stops the launch with its key and the name of the field."""
     try:
         record = json.loads(raw)
     except ValueError:
         raise LaunchError(f"launch record {where} is not JSON") from None
     event = record.get("event") if isinstance(record, dict) else None
-    needed: dict[str, type | tuple[type, ...]] = {"schema_version": int, "event": str, "run_id": str, "job": str, "attempt": int, "at": str}
-    if event == "reservation":
-        needed = {name: kind for name, kind in needed.items() if name != "attempt"} | {"scope": dict, "drift_run": str}
-    elif event in ("claim", "intent"):
-        needed |= {"bound": dict, "deadline_seconds": int, "acceptance": list, "need": dict}
-    elif event == "cancel":
-        needed |= {"reason": str}
-    elif event == "decision":
-        kind = record.get("decision") if isinstance(record, dict) else None
-        needed |= {"decision": str}
-        needed |= {"holder": str} if kind == "send" else {"outcome": str, "exit_code": int, "reason": str}
-    elif event == "started":
-        needed |= {"task_arn": str, "job_started_at": str}
-    elif event == "end":
-        needed |= {"outcome": str, "exit_code": int, "reason": str}
-        if isinstance(record, dict) and "failure" in record:
-            try:
-                record["failure"] = stored_failure(record["failure"])
-            except ValueError:
-                raise LaunchError(f"launch record {where} is invalid (failure)") from None
-    problem = next((name for name, kind in needed.items() if not isinstance(record.get(name) if isinstance(record, dict) else None, kind)), None)
-    closing = event == "end" or (event == "decision" and record.get("decision") == "close")
-    if event not in EVENTS or problem is not None or (closing and record["outcome"] not in OUTCOMES) or record["schema_version"] != 1:
-        raise LaunchError(f"launch record {where} is invalid ({problem or 'event or outcome'})")
+    named = "decision" if event == "decision" else "event"
+    form = record["decision"] if event == "decision" and "decision" in record else event
+    fields = FIELDS.get(form) if isinstance(form, str) else None
+    fault = named if fields is None else record_fault(record, fields)
+    if fault is None and event in RELATIONS:
+        fault = RELATIONS[event](record)
+    if fault is not None:
+        raise LaunchError(
+            f"launch record {where} is invalid ({fault}). If another version of this code wrote it, run the version that wrote it or a later one, then retry"
+        )
     return dict(record)
+
+
+def record_name(run_id: str, job: str, attempt: int, event: str) -> str:
+    """The key of a launch record below the store's prefix. The records of the whole run and job have no attempt in it, and the family index has one key for
+    each run of a family."""
+    if event == "family":
+        return f"families/{job}/{run_id}.json"
+    return f"{run_id}/{job}/{event}.json" if event in RUN_EVENTS else f"{run_id}/{job}/{attempt:02d}/{event}.json"
+
+
+def parse_stored_record(raw: bytes, key: str) -> dict[str, Any]:
+    """A record read from ``key`` as a validated dict. One that names another run, job, attempt or event than its key stops the launch with the key."""
+    record = parse_record(raw, key)
+    if not key.endswith(f"/{record_name(record['run_id'], record['job'], record.get('attempt', 0), record['event'])}"):
+        raise LaunchError(f"launch record {key} is invalid (it names another run, job, attempt or event)")
+    return record
 
 
 class S3LaunchStore:
@@ -519,10 +617,10 @@ class S3LaunchStore:
         self.distinguishes = False
 
     def key_of(self, run_id: str, job: str, attempt: int, event: str) -> str:
-        return f"{self.prefix}/{run_id}/{job}/{attempt:02d}/{event}.json"
+        return f"{self.prefix}/{record_name(run_id, job, attempt, event)}"
 
     def run_key(self, run_id: str, job: str, event: str) -> str:
-        return f"{self.prefix}/{run_id}/{job}/{event}.json"
+        return f"{self.prefix}/{record_name(run_id, job, 0, event)}"
 
     def require_distinguishable(self) -> None:
         """Read a key that cannot exist. The answer must be NoSuchKey: with AccessDenied a missing record and a denied record look the same."""
@@ -546,7 +644,7 @@ class S3LaunchStore:
             raise RecordStoreUnavailable(f"launch record store: {type(error).__name__}") from None
         raise LaunchError("a record that cannot exist was read")
 
-    def get_with_etag(self, key: str, parse: Callable[[bytes, str], dict[str, Any]] = parse_record) -> tuple[dict[str, Any], str] | None:
+    def get_with_etag(self, key: str) -> tuple[dict[str, Any], str] | None:
         self.require_distinguishable()
         try:
             reply = self.client.get_object(Bucket=self.bucket, Key=key)
@@ -560,7 +658,7 @@ class S3LaunchStore:
             raise self.refusal(code) from None
         except BotoCoreError as error:
             raise RecordStoreUnavailable(f"launch record store: {type(error).__name__}") from None
-        return parse(body, key), str(reply.get("ETag", ""))
+        return parse_stored_record(body, key), str(reply.get("ETag", ""))
 
     def get(self, key: str) -> dict[str, Any] | None:
         found = self.get_with_etag(key)
@@ -629,7 +727,7 @@ class S3LaunchStore:
 
     def index_family(self, claim: Mapping[str, Any]) -> None:
         body = {"schema_version": 1, "event": "family", "run_id": claim["run_id"], "job": claim["job"], "attempt": claim["attempt"], "at": claim["at"]}
-        key = f"{self.family_prefix(str(claim['job']))}{claim['run_id']}.json"
+        key = self.run_key(claim["run_id"], claim["job"], "family")
         try:
             self.client.put_object(Bucket=self.bucket, Key=key, Body=json.dumps(body, sort_keys=True).encode(), IfNoneMatch="*", **data_key_arguments())
         except ClientError as error:
@@ -637,7 +735,7 @@ class S3LaunchStore:
             if code != "PreconditionFailed":
                 raise self.refusal(code) from None
         except BotoCoreError:
-            if self.get_with_etag(key, parse_family_record) is None:
+            if self.get(key) is None:
                 raise RecordStoreUnavailable("launch record store: the family index write is not confirmed") from None
 
     def family_runs(self, job: str) -> list[str]:
@@ -878,7 +976,7 @@ class Launcher:
         if outcome == "failed":
             requested = self.store.run_record(str(claim["run_id"]), str(claim["job"]), "cancel")
             if requested is not None:
-                return "cancelled", CANCEL_EXIT, str(requested.get("reason", "cancel"))[:REPORT_LIMIT]
+                return "cancelled", CANCEL_EXIT, requested["reason"][:REPORT_LIMIT]
         return outcome, code, reason
 
     def record_intent(self, claim: Mapping[str, Any]) -> dict[str, Any]:
