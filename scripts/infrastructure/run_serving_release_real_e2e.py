@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from scripts.infrastructure import proof_copies
+from scripts.infrastructure.stack_settings import project_parameter_values
 from scripts.process import run_command
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -137,8 +138,9 @@ def role(name: str) -> str:
 
 
 def release_variables() -> dict[str, Any]:
-    """The stack inputs with the names the release check expects: the serving roles, the serving execution role and one repository per image."""
-    values = variables()
+    """The stack inputs with the names the release check expects: the serving roles, the serving execution role, one repository per image and the secret names
+    that the renderer gives the project."""
+    values = {**variables(), **project_parameter_values(STACK, PROJECT)}
     values["execution_role_arn"] = role("task_execution")
     values["serving_execution_role_arn"] = role("serving_execution")
     values["model_api_task_role_arn"] = role("model_api_task")
