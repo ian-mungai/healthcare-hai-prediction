@@ -182,7 +182,7 @@ The databases script of an older services stack does not print the closing line.
 
 ## Start with new databases
 
-`start` refuses empty databases, because they can mean that the data volume was lost. It does so while restore is on and while it is off. The first start of a new account has no backup yet. For that start, give the option that accepts them. Use it too for a new data volume that you want empty:
+`start` refuses empty databases, because they can mean that the data volume was lost. It does so while restore is on and while it is off. The first start of a new account has no backup yet. It has a command of its own, which also puts the first code on the host ([the first start](bootstrap.md#part-5-the-first-start)). For a new data volume that you want empty, give the option that accepts empty databases:
 
 ```sh
 bash scripts/host.sh start --new-databases --keep-on
@@ -226,7 +226,7 @@ The text above it in the log of the `postgres_databases` container names the cau
    - `postgres_backup_bucket_name`.
    - `catalog_setup_task_role_arn` from the IAM output `host_catalog_setup_role`. Without the catalog setup one-shot, a start that restored a database cannot restore the catalog and says so.
 6. Apply the services stack. The same apply registers the one-shot task definition `postgres_final_backup` for the final dump at stop. It needs no IAM change, because the project user may already run tasks of the project's families and pass the backup role.
-7. Start the host. On the first start of a new account, use the option of [Start with new databases](#start-with-new-databases):
+7. Start the host. The first start of a new account has [a command of its own](bootstrap.md#part-5-the-first-start):
 
    ```sh
    bash scripts/host.sh start
