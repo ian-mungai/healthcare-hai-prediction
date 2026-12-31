@@ -3350,26 +3350,32 @@ def case_a_call_that_the_library_still_prepares_at_the_deadline_never_leaves() -
     read of S3. The same write that is not held leaves and lands."""
     checks: Check = {}
 
-    def held(client: Any, event: str, late: bool) -> tuple[threading.Event, list[threading.Thread]]:
-        opened, workers = threading.Event(), []
+    def held(client: Any, event: str, late: bool) -> tuple[Callable[[], None], list[threading.Thread]]:
+        reached, opened, workers = threading.Event(), threading.Event(), []
 
         def hold(**_: Any) -> None:
             workers.append(threading.current_thread())
-            opened.wait(10)
+            reached.set()
+            opened.wait(30)
+
+        def release() -> None:
+            # A loaded machine can reach the hold only after the deadline, so the release waits for it.
+            reached.wait(20)
+            opened.set()
+            for worker in workers:
+                worker.join(10)
 
         client.meta.events.register(event, hold)
         if not late:
             opened.set()
-        return opened, workers
+        return release, workers
 
     for label, exists, guarded in FORMS:
         for late in (True, False):
             wire = Wire()
-            opened, workers = held(wire.client, f"before-sign.glue.{'UpdateTable' if exists else 'CreateTable'}", late)
-            report = through(wire, exists, guarded, config=short(0.4 if late else 30))
-            opened.set()
-            for worker in workers:
-                worker.join(10)
+            release, workers = held(wire.client, f"before-sign.glue.{'UpdateTable' if exists else 'CreateTable'}", late)
+            report = through(wire, exists, guarded, config=short(2 if late else 30))
+            release()
             prepared = len(workers) == 1 and not workers[0].is_alive()
             if late:
                 checks[f"{label}: the mirror fails at its deadline"] = prepared and "deadline" in str(report.get("reason"))
@@ -3380,15 +3386,13 @@ def case_a_call_that_the_library_still_prepares_at_the_deadline_never_leaves() -
         s3 = glue_mirror.s3_client()
     sent: list[Any] = []
     s3._endpoint.http_session.send = sent.append
-    opened, workers = held(s3, "before-sign.s3.GetObject", late=True)
+    release, workers = held(s3, "before-sign.s3.GetObject", late=True)
     try:
         glue_mirror.Budget(0.3).run("reading a file", s3.get_object, Bucket=BUCKET, Key="a_key")
         reason = ""
     except glue_mirror.MirrorDeadline as error:
         reason = str(error)
-    opened.set()
-    for worker in workers:
-        worker.join(10)
+    release()
     checks["a read of S3: none leaves after the deadline"] = "deadline" in reason and len(workers) == 1 and not workers[0].is_alive() and sent == []
     return checks
 
