@@ -1,10 +1,16 @@
-"""Hold host launches around every services apply: ``lock``, ``hold``, ``settle``, ``resolve`` and ``status``.
+"""Hold host launches around every services apply: ``lock``, ``hold``, ``settle``, ``end-teardown``, ``resolve`` and ``status``.
 
 Launch hold during services applies. A services apply can change the host job cap and the service reservations while a host job
 is between its launch preflight and its RunTask call. So every services apply sets a launch hold before it changes anything, and clears it only after
 the ECS services reach steady state. ``bash scripts/infrastructure/terraform.sh --services apply <PLAN>`` runs ``hold`` before ``terraform apply`` and
 ``settle`` after a successful apply. A failed apply, or services that do not reach steady state, leave the hold set; the owner checks what happened
 and runs ``resolve`` with a statement. A later GitHub Actions apply can run the same three steps around its own apply.
+
+The first services apply of a new account comes before the first host start, so its services cannot run yet. ``terraform.sh --services --first-start apply
+<PLAN>`` ends with ``settle --first-start``: while the host is off and ECS lists every service, it keeps the hold and releases the lock, which every secret
+write and the catalog setup need free. After the host start, ``resolve`` without a token clears the hold once every service is stable. Such an apply marks what
+it takes: its lock token has the holder ``FIRST_HOLDER`` and its hold the state ``FIRST_HOLD``, which stays after the lock is free. Only that token sets
+the mark and ends a first start, and only that hold lets a repeat keep the services that a stopped one made. A clear of the hold ends the first start.
 
 One services apply runs at a time, across machines: ``lock`` creates the apply lock parameter (``services_apply_lock_parameter_name`` of the IAM
 stack, default ``/healthcare_hai_prediction/services_apply_lock``) without overwrite, valued with a unique token, before the hold. While another apply
@@ -111,7 +117,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import shlex
 import socket
 import sys
 import time
@@ -152,13 +160,19 @@ JOBS_PUBLISHER_VARIABLES = REPO_ROOT / "infra" / "jobs" / "publisher.tf"
 # The host table: which families reserve their own size (a model set, a training or a smaller job) instead of the whole job room.
 HOST_TABLE = REPO_ROOT / "config" / "orchestration" / "host_jobs.json"
 FAMILY_NAME = re.compile(r"[a-z][a-z0-9_]*")
-# The hold value written by this command is one JSON object with separate fields, so reason text is only ever the reason: "state" (HELD or
-# MIGRATION_HOLD), "by", "at", "reason" and, for a pending host job cap change, "frozen": the host families the reviewed jobs inputs select, their
-# digest, the project identity and the services capacity binding. Only that field is a record. The launch preflight needs no parser: exactly "clear"
-# means no hold and any other value holds every launch.
+# The hold value written by this command is one JSON object with separate fields, so reason text is only ever the reason: "state" (HELD, FIRST_HOLD
+# or MIGRATION_HOLD), "by", "at", "reason", for an ordinary hold over a cleared one "ran", and for a pending host job cap change "frozen": the host
+# families the reviewed jobs inputs select, their digest, the project identity and the services capacity binding. Only that field is a record. The
+# launch preflight needs no parser: exactly "clear" means no hold and any other value holds every launch.
 HELD = "held"
+# The member of an ordinary hold over a cleared one: the sign that the services ran, so no first services apply starts. The end of a teardown removes it.
+RAN = "ran"
+# The marks of a first services apply: the state of its hold and the holder in its lock token, a name that no host has.
+FIRST_HOLD = "held for a first services apply"
+FIRST_HOLDER = "first_services_apply"
+UNFINISHED = 3
 FROZEN_KEYS = {"jobs_sha256", "families", "project", "environment", "binding"}
-HOLD_KEYS = {"state", "by", "at", "reason", "frozen"}
+HOLD_KEYS = {"state", "by", "at", "reason", "frozen", RAN}
 SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 PROJECT_NAME = re.compile(r"[a-z][a-z0-9_]{2,79}")
 MALFORMED = (
@@ -167,33 +181,82 @@ MALFORMED = (
 )
 
 
+def runnable(text: str) -> str:
+    """``text`` with the interpreter of ``terraform.sh`` in each command, so it runs as printed from the repository root without an active environment."""
+    interpreter = shlex.quote(os.environ.get("PYTHON_BIN") or str(REPO_ROOT / ".venv/bin/python"))
+    return re.sub(r"(?<!\S)python -m ", lambda _: f"{interpreter} -m ", text)
+
+
+def of_first_start(token: str | None) -> bool:
+    """True for the lock token of a first services apply."""
+    return token is not None and TOKEN.fullmatch(token) is not None and token.startswith(f"{FIRST_HOLDER}:")
+
+
+def command_for(token: str, command: str) -> str:
+    """The ``command`` for the apply lock ``token``: runnable as printed for a first services apply."""
+    return runnable(command) if of_first_start(token) else command
+
+
 def finish_command(token: str) -> str:
     """The exact command that ends a pending host job cap change once the jobs apply registered every host revision."""
-    return f"python -m scripts.infrastructure.services_apply finish --token '{token}' --statement '{FINISH_STATEMENT}'"
+    return command_for(token, f"python -m scripts.infrastructure.services_apply finish --token '{token}' --statement '{FINISH_STATEMENT}'")
 
 
 def resolve_command(token: str) -> str:
     """The exact command that ends a failed step under the apply lock ``token``."""
-    return f"{RESOLVE_COMMAND} --token '{token}'"
+    return command_for(token, f"{RESOLVE_COMMAND} --token '{token}'")
+
+
+def end_teardown_command(token: str) -> str:
+    """The exact command that deletes the apply lock ``token``, keeps the launch hold and reads no service."""
+    return command_for(token, f"python -m scripts.infrastructure.services_apply end-teardown --token '{token}'")
+
+
+def first_start_command(token: str) -> str:
+    """The exact command that ends the first services apply of ``token``. It changes nothing while Terraform did not finish that apply, and says so."""
+    return runnable(f"python -m scripts.infrastructure.services_apply settle --token '{token}' --first-start")
+
+
+def way_command(token: str) -> str:
+    """The read-only command that reads the state under the apply lock ``token`` and names the next step of a first services apply."""
+    return runnable(f"python -m scripts.infrastructure.services_apply status --token '{token}' --first-start")
+
+
+def wrong_lock(token: str | None, holder: str | None) -> str:
+    """Why ``token`` does not own the apply lock, whose value is ``holder``."""
+    if not token or TOKEN.fullmatch(token) is None:
+        return f"{token!r} is not an apply lock token. Nothing was changed"
+    return f"the apply lock is held by {shown_holder(holder) if holder else 'no apply'}, not by {token}. Nothing was changed"
+
+
+def recovery_command(token: str, otherwise: str | None = None) -> str:
+    """The command after a stop under ``token``: ``otherwise`` (default: ``resolve``). A stop of a first services apply does not know what is left, so it
+    names only the command that reads it."""
+    return way_command(token) if of_first_start(token) else otherwise or resolve_command(token)
 
 
 @contextmanager
-def lock_named(token: str, pending: str | None = None) -> Iterator[None]:
+def lock_named(token: str, pending: str | None = None, otherwise: str | None = None) -> Iterator[None]:
     """Run the part of a step that owns the apply lock ``token``. Every stop inside it, an interrupt included, names the token and the command that ends each
-    state: ``pending`` (default: ``finish``) while the hold is for a host job cap change, ``resolve`` otherwise. A stop cannot know which of its requests
-    still landed, so the message depends on what ``status`` shows and never says what the store holds."""
-    left = (
-        f"If status shows the apply lock {token}, check what stopped the step. While the launch hold is for a host job cap change, run "
-        f"{pending or finish_command(token)}. Otherwise run {resolve_command(token)}"
-    )
+    state: ``pending`` (default: ``finish``) while the hold is for a host job cap change, and ``recovery_command`` with ``otherwise`` in every other
+    state. A first services apply has no pending change, so its stop names one command. A stop cannot know which of its requests still landed, so the
+    message depends on what ``status`` shows and never says what the store holds."""
+    way = recovery_command(token, otherwise)
+
+    def left() -> str:
+        shown = f"If status shows the apply lock {token}, check what stopped the step."
+        if pending is None and of_first_start(token):
+            return f"{shown} Then run {way}"
+        return f"{shown} While the launch hold is for a host job cap change, run {pending or finish_command(token)}. Otherwise run {way}"
+
     try:
         yield
     except (ServicesApplyError, HoldStoreError, ConfigurationError) as error:
         if token in str(error):
             raise
-        raise (ConfigurationError if isinstance(error, ConfigurationError) else ServicesApplyError)(f"{str(error).rstrip('.')}. {left}") from None
+        raise (ConfigurationError if isinstance(error, ConfigurationError) else ServicesApplyError)(f"{str(error).rstrip('.')}. {left()}") from None
     except BaseException:
-        sys.stderr.write(f"The step was stopped. {left}\n")
+        sys.stderr.write(f"The step was stopped. {left()}\n")
         raise
 
 
@@ -320,22 +383,28 @@ def valid_frozen(record: Any) -> bool:
     return "binding" not in record or (isinstance(record["binding"], str) and BINDING_FORM.fullmatch(record["binding"]) is not None)
 
 
-def hold_value(state: str, reason: str, stamp: str, record: dict[str, Any] | None = None) -> str:
-    """The hold value: one JSON object with the state, the writer, the time, the reason and, for a pending change, the frozen record as its own field."""
+def hold_value(state: str, reason: str, stamp: str, record: dict[str, Any] | None = None, ran: bool = False) -> str:
+    """The hold value: one JSON object with the state, the writer, the time, the reason and, as fields of their own, the frozen record of
+    a pending change and the sign that the services ran."""
     fields: dict[str, Any] = {"state": state, "by": "services_apply", "at": stamp, "reason": reason}
     if record is not None:
         fields["frozen"] = record
+    if ran:
+        fields[RAN] = True
     return json.dumps(fields)
 
 
 @dataclass(frozen=True)
 class HoldView:
-    """What a hold value says: ``pending`` while it names a host job cap change, its trusted frozen ``record`` (None when it has none), and ``malformed``
-    when the value claims the structured form but is not exactly it. A malformed value counts as pending, so no plain command clears it."""
+    """What a hold value says: ``pending`` while it names a host job cap change, its trusted frozen ``record`` (None when it has none), ``malformed``
+    when the value claims the structured form but is not exactly it, ``first`` while it carries the mark of a first services apply, and ``ran`` once the
+    services ran: the hold is clear, or an ordinary hold replaced a clear one. A malformed value counts as pending, so no plain command clears it."""
 
     pending: bool = False
     record: dict[str, Any] | None = None
     malformed: bool = False
+    first: bool = False
+    ran: bool = False
 
 
 def no_repeated_members(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -353,19 +422,22 @@ def read_hold_value(value: str | None) -> HoldView:
     if value is None:
         return HoldView()
     if not value.lstrip().startswith(("{", "[")):
-        return HoldView(pending=value.startswith(MIGRATION_HOLD))
+        return HoldView(pending=value.startswith(MIGRATION_HOLD), ran=value == LAUNCH_HOLD_CLEAR)
     try:
         fields = json.loads(value, object_pairs_hook=no_repeated_members)
     except ValueError:
         return HoldView(pending=True, malformed=True)
     if not isinstance(fields, dict) or not {"state", "by", "at", "reason"} <= set(fields) <= HOLD_KEYS:
         return HoldView(pending=True, malformed=True)
-    if not all(isinstance(fields[key], str) for key in ("state", "by", "at", "reason")) or fields["state"] not in (HELD, MIGRATION_HOLD):
+    if not all(isinstance(fields[key], str) for key in ("state", "by", "at", "reason")) or fields["state"] not in (HELD, MIGRATION_HOLD, FIRST_HOLD):
         return HoldView(pending=True, malformed=True)
     pending = fields["state"] == MIGRATION_HOLD
     if "frozen" in fields and not (pending and valid_frozen(fields["frozen"])):
         return HoldView(pending=True, malformed=True)
-    return HoldView(pending=pending, record=dict(fields["frozen"]) if "frozen" in fields else None)
+    if RAN in fields and (fields["state"] != HELD or fields[RAN] is not True):
+        return HoldView(pending=True, malformed=True)
+    record = dict(fields["frozen"]) if "frozen" in fields else None
+    return HoldView(pending=pending, record=record, first=fields["state"] == FIRST_HOLD, ran=RAN in fields)
 
 
 def jobs_registration_problem(cli: Any, settings: dict[str, str], frozen: dict[str, Any] | None) -> str | None:
@@ -425,6 +497,17 @@ class ServicesApplyError(Exception):
     """A step that could not finish. The launch hold stays as it was."""
 
 
+class UnfinishedStart(ServicesApplyError):
+    """A first services apply that Terraform did not finish: its lock goes first, then a new plan and the same apply. ``token`` is its lock token."""
+
+    def __init__(self, token: str) -> None:
+        self.token = token
+        super().__init__(
+            f"Terraform did not finish the first services apply of the apply lock {token}. This command changed nothing. Run "
+            f"{end_teardown_command(token)}: it only gives back the apply lock and removes nothing. Then make a new plan and apply it with --first-start"
+        )
+
+
 class HoldStoreError(Exception):
     """A Parameter Store call for the hold failed; ``code`` is the AWS error code or a fixed category."""
 
@@ -445,8 +528,10 @@ def lock_parameter_name(project: str) -> str:
     return parameter_name(IAM_LAUNCH_VARIABLES, "services_apply_lock_parameter_name", project)
 
 
-def new_token() -> str:
-    """A unique apply lock token: host, process ID, UTC time and a random part."""
+def new_token(first_start: bool = False) -> str:
+    """A unique apply lock token: host, or the mark of a first services apply, process ID, UTC time and a random part."""
+    if first_start:
+        return lock_token(FIRST_HOLDER)
     host = re.sub(r"[^A-Za-z0-9._-]", "-", socket.gethostname())[:60] or "host"
     return lock_token(host)
 
@@ -475,7 +560,9 @@ class Clock:
 class Steps:
     """The steps around one services apply. ``put`` and ``get`` write and read the hold parameter, ``stable`` is True once every ECS service is
     settled (it raises on a failed rollout), and ``report`` prints one line per finished step. ``freeze`` turns the path and digest of the reviewed jobs
-    inputs into the frozen record that the hold of a host job cap change carries, and ``binding`` reads the services capacity binding."""
+    inputs into the frozen record that the hold of a host job cap change carries, and ``binding`` reads the services capacity binding. ``host_off`` is True
+    while no host runs or starts, ``unlisted`` names the services that ECS does not list as active, and ``finished`` is True once the services stack has the
+    output that Terraform writes after the last service."""
 
     def __init__(
         self,
@@ -488,10 +575,14 @@ class Steps:
         registered: Callable[[], str | None] | None = None,
         binding: Callable[[], str] | None = None,
         freeze: Callable[[str, str], dict[str, Any]] | None = None,
+        host_off: Callable[[], bool] | None = None,
+        unlisted: Callable[[], list[str]] | None = None,
+        finished: Callable[[], bool] | None = None,
     ) -> None:
         self.put, self.get, self.stable, self.lock_store = put, get, stable, lock
         self.registered = registered
         self.binding, self.freeze = binding, freeze
+        self.host_off, self.unlisted, self.finished = host_off, unlisted, finished
         self.clock = clock or Clock()
         self.report = report or (lambda line: sys.stdout.write(line + "\n"))
 
@@ -537,16 +628,20 @@ class Steps:
             f"{action} does not clear the launch hold of a host job cap change, because the jobs apply is pending. The hold stays set. {end}"
         )
 
-    def hold(self, reason: str, migration: bool = False, frozen: dict[str, Any] | None = None) -> None:
+    def hold(self, reason: str, migration: bool = False, frozen: dict[str, Any] | None = None, first_start: str | None = None) -> None:
         """Set the hold before the apply changes anything, then wait the settle window so a RunTask that a fit check allowed just before has its reply.
         With ``migration`` the hold names a host job cap change, which only ``finish`` ends; ``frozen`` is then the record of the reviewed jobs inputs that
         the change starts with. It replaces an earlier record only when it keeps every frozen family and the identity. A hold over a pending host job cap
-        change keeps its name and its record, so a plain hold never turns it into a hold that settle or resolve can clear. The reason is a field of its
-        own, so no reason text can become a record."""
+        change keeps its name and its record, so a plain hold never turns it into a hold that settle or resolve can clear. With ``first_start``,
+        the token of the first services apply that holds the lock now, the hold carries the mark of that apply, and a hold over that mark keeps it. A hold
+        over a cleared one keeps the sign that the services ran. The
+        reason is a field of its own, so no reason text can become a record."""
         stamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         if frozen is not None and not migration:
             raise ServicesApplyError("a frozen jobs selection belongs only to the hold of a host job cap change (--migration)")
         view = self.hold_view()
+        if first_start is not None and (refusal := self.not_the_first_start(first_start, self.lock_token(), view)):
+            raise refusal
         if view.malformed and frozen is None:
             raise ServicesApplyError(MALFORMED)  # fresh reviewed inputs repair it; nothing else carries a malformed value over
         record: dict[str, Any] | None
@@ -562,65 +657,185 @@ class Steps:
             named, record = True, frozen
         else:
             named, record = migration or view.pending, view.record
-        self.write(hold_value(MIGRATION_HOLD if named else HELD, reason.strip()[:200], stamp, record if named else None))
+        state = MIGRATION_HOLD if named else FIRST_HOLD if first_start is not None or view.first else HELD
+        self.write(hold_value(state, reason.strip()[:200], stamp, record if named else None, ran=view.ran and state == HELD))
         self.clock.sleep(HOLD_SETTLE_SECONDS)
         self.report(f"launch hold: set, waited {HOLD_SETTLE_SECONDS} s for any RunTask already allowed")
 
-    def lock(self, continue_token: str | None = None) -> str:
+    def lock(self, continue_token: str | None = None, first_start: bool = False) -> str:
         """Take the apply lock before the hold: create the lock parameter without overwrite, valued with a new token, and return the token. While
         another apply holds it AWS refuses the create, and this raises naming the holder; nothing changes. With ``continue_token`` it takes no new lock:
         it returns that token while it holds the lock and a host job cap change is pending, so a failed jobs apply can be answered with another services
-        apply (a fix or a restore) under the same lock; anything else raises."""
+        apply (a fix or a restore) under the same lock; anything else raises. With ``first_start`` the token carries the mark of a first services
+        apply, a hold that rules out a first services apply is refused before a lock is taken, and the lock of an earlier first apply is answered with what
+        Terraform left."""
         if self.lock_store is None:
             raise ServicesApplyError("no apply lock store is configured")
         if continue_token is not None:
             if TOKEN.fullmatch(continue_token) is None or self.lock_store.get() != continue_token or not self.pending_change():
                 raise ServicesApplyError("no host job cap change is pending under that apply lock token, so there is nothing to continue. Nothing was changed")
             return continue_token
-        token = new_token()
+        if first_start and (refusal := self.ruled_out(self.hold_view())):
+            raise refusal
+        token = new_token(first_start)
+        landed = f"if status shows the apply lock {token}, run {recovery_command(token)}"
+        if first_start:
+            landed = f"start the same apply again. If it finds the apply lock {token}, it says how to go on"
         try:
             self.lock_store.create(token)
         except LockHeld:
             holder = self.lock_store.get()
+            if holder and of_first_start(holder):
+                raise self.earlier_first_start(holder, first_start) from None
             if holder and TOKEN.fullmatch(holder) and self.pending_change():
                 raise ServicesApplyError(
                     f"a host job cap change holds the apply lock ({holder}), so this apply did not start. After its jobs apply, run {finish_command(holder)}"
                 ) from None
             raise ServicesApplyError(
                 f"another services apply, a catalog setup or a secret write holds the apply lock ({shown_holder(holder)}), so this apply did not start. "
-                f"Wait for it to finish. If it failed, check it and {clear_command(holder)}"
+                f"Wait for it to finish. If it failed, check it and {self.given_back(holder) if first_start else clear_command(holder)}"
             ) from None
         except Exception as error:  # a refused create, or one without an answer, which can still land
             raise ServicesApplyError(
                 f"the apply lock could not be taken ({type(error).__name__}: {str(error)[:200]}), so nothing was changed. A create without an answer can "
-                f"still land: if status shows the apply lock {token}, run {resolve_command(token)}"
+                f"still land: {landed}"
             ) from None
         except BaseException:
-            sys.stderr.write(f"The apply lock was not confirmed. If status shows the apply lock {token}, run {resolve_command(token)}\n")
+            sys.stderr.write(f"The apply lock was not confirmed. {landed[0].upper()}{landed[1:]}\n")
             raise
         return token
+
+    def lock_token(self) -> str | None:
+        """The value of the apply lock, or None while no apply holds it."""
+        if self.lock_store is None:
+            raise ServicesApplyError("no apply lock store is configured, so the launch hold is not changed")
+        try:
+            return self.lock_store.get()
+        except HoldStoreError as error:
+            raise ServicesApplyError(f"the apply lock could not be read ({error})") from None
+
+    def ruled_out(self, view: HoldView) -> ServicesApplyError | None:
+        """The refusal of a first services apply by what the hold ``view`` alone says, or None: it is malformed, it belongs to a host job cap change, which
+        only ``finish`` ends, or it was cleared, which happens only once every service ran. Such a hold is never marked again. The lock of a first apply that
+        is left then goes with ``resolve``, or with ``end-teardown`` when Terraform has no complete set."""
+        if view.malformed:
+            return ServicesApplyError(MALFORMED)
+        if not view.pending and not view.ran:
+            return None
+        holder = self.lock_token()
+        if view.pending:
+            end = "Its apply lock is missing: start that change again with terraform.sh --services --keep-launch-hold, then end it with finish"
+            if holder and TOKEN.fullmatch(holder):
+                end = f"After its jobs apply, run {runnable(finish_command(holder))}"
+            return ServicesApplyError(f"a host job cap change is pending, so no first services apply goes on. Nothing was changed. {end}")
+        end = "Go on with the next step of the setup, or make a new plan and apply it without --first-start"
+        if holder and of_first_start(holder):
+            try:
+                left = resolve_command(holder) if self.first_start_finished() else end_teardown_command(holder)
+                end = f"To give back its apply lock, run {left}"
+            except ServicesApplyError as error:
+                end = f"{str(error).rstrip('.')}. Correct that cause, then run {way_command(holder)}"
+        elif holder:
+            end = f"Another step holds the apply lock ({shown_holder(holder)}). Wait for it to finish. If it failed, check it and {self.given_back(holder)}"
+        return ServicesApplyError(f"the launch hold was cleared after the services ran, so the first services apply is over. Nothing was changed. {end}")
+
+    def given_back(self, holder: str | None) -> str:
+        """How a failed step that is no first services apply gives back its lock ``holder``. ``resolve`` reads the services, so it ends only the lock of a
+        complete set. Without the end of Terraform, as after a teardown that stopped, ``end-teardown`` ends it. A secret write has only ``resolve``."""
+        if holder is None or TOKEN.fullmatch(holder) is None or holder.startswith(f"{LOCK_HOLDER}:"):
+            return runnable(clear_command(holder))
+        try:
+            return f"run {runnable(resolve_command(holder) if self.first_start_finished() else end_teardown_command(holder))}"
+        except ServicesApplyError as error:
+            return f"correct this cause: {str(error).rstrip('.')}. Then run {way_command(holder)}"
+
+    def not_the_first_start(self, token: str | None, holder: str | None, view: HoldView) -> ServicesApplyError | None:
+        """The refusal of a step of the first services apply of ``token``, by the hold ``view`` and the lock ``holder``, or None. Each one changed nothing."""
+        if refusal := self.ruled_out(view):
+            return refusal
+        if not token or TOKEN.fullmatch(token) is None or holder != token:
+            if holder is not None:
+                left = f"read what is left with {way_command(holder)}" if TOKEN.fullmatch(holder) else self.given_back(holder)
+                return ServicesApplyError(f"{wrong_lock(token, holder)}. If the apply that holds it still runs, wait for it. If it stopped, {left}")
+            status = runnable("python -m scripts.infrastructure.services_apply status")
+            return ServicesApplyError(
+                f"{wrong_lock(token, holder)}. Read the apply lock with {status}. When it shows none, make a new plan and apply it with --first-start, which "
+                "takes its own lock"
+            )
+        if not of_first_start(token):
+            return ServicesApplyError(
+                f"the apply lock {token} is not of a first services apply, so --first-start does not go on with it. Nothing was changed. Check that apply and "
+                f"{self.given_back(token)}"
+            )
+        return None
+
+    def first_start_way(self, token: str | None) -> ServicesApplyError | None:
+        """How the first services apply of ``token`` goes on, by one reading of its hold, its lock and the end of Terraform. None: ``settle --first-start``
+        may end it now. Every other state is an error that names its own way on. This is the only place that chooses that way, and it changes nothing."""
+        try:
+            view = self.hold_view()
+            refusal = self.not_the_first_start(token, self.lock_token(), view)
+            complete = refusal is None and self.first_start_finished()
+        except ServicesApplyError as error:
+            read_again = f"Correct that cause, then run {way_command(token)}" if token and TOKEN.fullmatch(token) else "Correct that cause"
+            return ServicesApplyError(f"{str(error).rstrip('.')}. This command changed nothing. {read_again}")
+        if refusal is not None or token is None:
+            return refusal
+        if not complete:
+            return UnfinishedStart(token)
+        if view.first:
+            return None
+        return ServicesApplyError(
+            "the launch hold does not carry the mark of a first services apply, so the ordinary end is left. This command changed nothing. "
+            f"Once the services run on the host, run {resolve_command(token)}"
+        )
+
+    def shown_way(self, token: str | None) -> ServicesApplyError:
+        """``first_start_way`` as a text, also when the end of the first services apply is what is left."""
+        return self.first_start_way(token) or ServicesApplyError(
+            f"Terraform finished the first services apply of the apply lock {token}. Run {first_start_command(str(token))}"
+        )
+
+    def earlier_first_start(self, holder: str, repeated: bool) -> ServicesApplyError:
+        """What stops an apply while a first services apply holds the lock ``holder``. Only a repeat of the first apply (``repeated``) frees that lock."""
+        held = f"a first services apply holds the apply lock ({holder}), so this apply did not start. If it still runs, wait for it"
+        way = self.shown_way(holder)
+        if isinstance(way, UnfinishedStart):
+            return way if repeated else ServicesApplyError(f"{held}. If it stopped, run {way_command(holder)}")
+        return ServicesApplyError(f"{held}. If it stopped: {way}")
+
+    def refuse_unfinished(self, token: str, view: HoldView) -> None:
+        """Refuse an ordinary end of a first services apply that Terraform did not finish."""
+        if of_first_start(token) and not self.first_start_finished():
+            raise self.ruled_out(view) or UnfinishedStart(token)
 
     def require_lock(self, token: str | None) -> tuple[LockStore, str]:
         """Refuse unless an apply lock store is configured and the lock holds exactly this well-formed token; return the store and the token."""
         if self.lock_store is None:
             raise ServicesApplyError("no apply lock store is configured, so the launch hold is not changed")
         if not token or TOKEN.fullmatch(token) is None:
-            raise ServicesApplyError(f"{token!r} is not an apply lock token. Nothing was changed")
-        found = self.lock_store.get()
+            raise ServicesApplyError(wrong_lock(token, None))
+        try:
+            found = self.lock_store.get()
+        except HoldStoreError as error:
+            if not of_first_start(token):
+                raise
+            raise ServicesApplyError(f"the apply lock could not be read ({error}). Nothing was changed. Run {way_command(token)}") from None
         if found != token:
-            raise ServicesApplyError(f"the apply lock is held by {shown_holder(found) if found else 'no apply'}, not by {token}. Nothing was changed")
+            raise ServicesApplyError(wrong_lock(token, found))
         return self.lock_store, token
 
-    def release(self, token: str) -> None:
+    def release(self, token: str, again: str | None = None) -> None:
         """Delete the apply lock only while it still holds this token. While it holds this token no other apply can create it (the create has no
         overwrite), so the read and the delete cannot remove another apply's lock. The one window left: someone deletes the lock by hand (outside
-        this command) and another apply creates it between this read and this delete; then this delete removes that apply's lock."""
+        this command) and another apply creates it between this read and this delete; then this delete removes that apply's lock. A refused delete names
+        ``again`` (default: ``resolve``)."""
         try:
             store, _ = self.require_lock(token)
             store.delete()
         except HoldStoreError as error:
             raise ServicesApplyError(
-                f"the apply lock could not be deleted ({error}). If status still shows the apply lock {token}, run {resolve_command(token)}"
+                f"the apply lock could not be deleted ({error}). If status still shows the apply lock {token}, run {recovery_command(token, again)}"
             ) from None
         self.report("apply lock: released")
 
@@ -651,21 +866,93 @@ class Steps:
                 raise ServicesApplyError(f"the services did not reach steady state within {STABLE_SECONDS} s. The launch hold stays set; check the services")
             self.clock.sleep(POLL_SECONDS)
 
+    def first_start_finished(self) -> bool:
+        """Whether Terraform finished the first services apply. An output that cannot be read raises."""
+        if self.finished is None:
+            raise ServicesApplyError("no check of the services outputs is configured")
+        try:
+            return self.finished()
+        except Exception as error:  # a refused read leaves the end of the apply unknown
+            raise ServicesApplyError(f"The end of the services apply could not be read ({type(error).__name__}: {str(error)[:200].rstrip('.')})") from None
+
+    def waits_for_the_host(self) -> bool:
+        """After a first services apply: True while the host is off and ECS lists every service. A service that ECS does not list raises."""
+        if self.host_off is None or self.unlisted is None:
+            raise ServicesApplyError("no check of the host is configured, so the launch hold and the apply lock stay set")
+        try:
+            if not self.host_off():
+                return False
+            absent = self.unlisted()
+        except ConfigurationError:
+            raise
+        except Exception as error:  # a refused read leaves the host or the services unknown
+            raise ServicesApplyError(f"the host and the services could not be read ({type(error).__name__}: {str(error)[:200]})") from None
+        if absent:
+            raise ServicesApplyError(f"ECS does not list {', '.join(absent)} as active, so the first services apply is not complete")
+        return True
+
     def settle(self, token: str | None, keep_hold: bool = False) -> None:
         """After a successful apply: require this apply's own token on the apply lock, wait for steady state, clear the hold, then delete the lock.
         No token, a malformed one or a lock held by another token changes nothing. With ``keep_hold`` it waits for steady state and then leaves the
         hold and the lock set, for a change that needs the jobs stack applied next (the host job cap); ``finish`` with the token ends them."""
         _, token = self.require_lock(token)
-        with lock_named(token, f"python -m scripts.infrastructure.services_apply settle --token '{token}' --keep-hold" if keep_hold else None):
-            if not keep_hold and self.pending_change():
+        pending = f"python -m scripts.infrastructure.services_apply settle --token '{token}' --keep-hold" if keep_hold else None
+        with lock_named(token, pending):
+            view = self.hold_view()
+            if not keep_hold and view.pending:
                 raise self.pending_refusal("settle", token)
-            self.wait_stable()
-            if keep_hold:
-                self.hold_for_change(token)
+            self.refuse_unfinished(token, view)
+            self.settle_when_stable(token, keep_hold)
+
+    def settle_when_stable(self, token: str, keep_hold: bool = False) -> None:
+        """Wait for steady state, then end the apply of ``token``, or keep the hold and the lock of a host job cap change."""
+        self.wait_stable()
+        if keep_hold:
+            self.hold_for_change(token)
+            return
+        self.clear_and_release(token, "cleared after the services reached steady state")
+
+    def settle_first_start(self, token: str | None) -> None:
+        """End a first services apply: with its own marked token and marked hold, once Terraform finished it. While the host is off it waits for nothing, keeps
+        the hold and deletes the lock. With a host it settles as every other apply. Anything else changes nothing and says how to go on."""
+        if way := self.first_start_way(token):
+            raise way
+        token = str(token)
+        with lock_named(token):
+            if self.waits_for_the_host():
+                self.report("launch hold: kept until the services run on the host")
+                self.release(token)
                 return
-            self.write(LAUNCH_HOLD_CLEAR)
-            self.report("launch hold: cleared after the services reached steady state")
-            self.release(token)
+            self.settle_when_stable(token)
+
+    def end_teardown(self, token: str | None) -> None:
+        """After a services destroy, whole, part way or ended before its hold: leave the launch hold set, so no host job launches, and delete the lock, so a
+        repeat or the next build can take it. No service is left to read. It needs this apply's own token. The settle of the next build clears the hold."""
+        _, token = self.require_lock(token)
+        with lock_named(token, otherwise=end_teardown_command(token)):
+            view = self.hold_view()
+            if view.pending:
+                raise self.pending_refusal("end-teardown", token)
+            if of_first_start(token) and view.ran:
+                if self.first_start_finished():
+                    raise self.ruled_out(view) or UnfinishedStart(token)
+                self.report("launch hold: unchanged")
+                self.release(token, end_teardown_command(token))
+                return
+            self.keep_hold_and_release(token, "teardown of the services", "stays set until the next services apply", end_teardown_command(token))
+
+    def keep_hold_and_release(self, token: str, reason: str, outcome: str, again: str) -> None:
+        """Leave the launch hold set, or set it for ``reason``, and delete the apply lock. ``again`` is the command that repeats a refused delete."""
+        value = self.read_hold()
+        if value in (None, LAUNCH_HOLD_CLEAR):
+            stamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+            self.write(hold_value(HELD, reason, stamp))
+        elif value is not None and read_hold_value(value).ran:
+            fields = json.loads(value)
+            del fields[RAN]
+            self.write(json.dumps(fields))
+        self.report(f"launch hold: {outcome}")
+        self.release(token, again)
 
     def hold_for_change(self, token: str) -> None:
         """Rewrite the hold to the host job cap change form after the services reached steady state, and keep the lock until ``finish``. The frozen record
@@ -705,9 +992,7 @@ class Steps:
                     f"the jobs apply has not registered every host revision at the current services ({problem}). The launch hold stays set; apply the jobs "
                     f"stack, then run {finish_command(token)}"
                 )
-            self.write(LAUNCH_HOLD_CLEAR)
-            self.report(f"launch hold: cleared after the host revisions matched the services ({statement.strip()[:200]})")
-            self.release(token)
+            self.clear_and_release(token, f"cleared after the host revisions matched the services ({statement.strip()[:200]})")
 
     def resolve(self, statement: str, token: str | None = None) -> None:
         """After a failed apply or settle, with the owner's statement of what was checked. No path writes "clear" without owning the apply lock:
@@ -723,10 +1008,12 @@ class Steps:
                 if token.startswith(f"{LOCK_HOLDER}:"):
                     self.release(token)
                     return
-                if self.pending_change():
+                view = self.hold_view()
+                if view.pending:
                     raise self.pending_refusal("resolve", token)
+                self.refuse_unfinished(token, view)
                 self.require_settled()
-                self.clear_and_release(token, statement)
+                self.clear_and_release(token, f"cleared by the owner ({statement.strip()[:200]})")
             return
         if self.pending_change():
             raise self.pending_refusal("resolve", self.lock_store.get() if self.lock_store is not None else None)
@@ -737,17 +1024,17 @@ class Steps:
             except BaseException:
                 self.release(owned)
                 raise
-            self.clear_and_release(owned, statement)
+            self.clear_and_release(owned, f"cleared by the owner ({statement.strip()[:200]})")
 
     def require_settled(self) -> None:
         """Refuse unless every ECS service is settled now."""
         if not self.services_settled():
             raise ServicesApplyError("the services are not stable yet. The launch hold stays set; run resolve again once they are")
 
-    def clear_and_release(self, token: str, statement: str) -> None:
-        """Clear the hold with the owner's statement and delete the lock."""
+    def clear_and_release(self, token: str, outcome: str) -> None:
+        """Clear the hold of stable services and delete the lock. The mark of a first services apply goes with the hold."""
         self.write(LAUNCH_HOLD_CLEAR)
-        self.report(f"launch hold: cleared by the owner ({statement.strip()[:200]})")
+        self.report(f"launch hold: {outcome}")
         self.release(token)
 
 
@@ -821,12 +1108,29 @@ def open_steps() -> Steps:
 
     sessions: list[Any] = []
 
-    def stable() -> bool:
+    def session() -> Any:
         if not sessions:
             from scripts.infrastructure.host_session import open_session  # reads the services outputs, which settle and resolve need
 
             sessions.append(open_session())
-        return bool(sessions[0].services_stable())
+        return sessions[0]
+
+    def stable() -> bool:
+        return bool(session().services_stable())
+
+    def host_off() -> bool:
+        group = session().group_state()
+        return group.get("DesiredCapacity") == 0 and not group.get("Instances") and not session().active_instances()
+
+    def finished() -> bool:
+        from scripts.infrastructure.host_session import SERVICES_DIRECTORY, terraform_document
+
+        document = terraform_document(SERVICES_DIRECTORY, ["output", "-json"], settings, "The services outputs could not be read.")
+        return "service_names" in document
+
+    def unlisted() -> list[str]:
+        found, absent = session().lookup_services()
+        return [*absent, *(str(service["serviceName"]) for service in found if service.get("status") != "ACTIVE")]
 
     def services_binding() -> str:
         from scripts.infrastructure.render_jobs_config import host_job_room  # reads the services outputs, which settle needs once the services are stable
@@ -853,10 +1157,26 @@ def open_steps() -> Steps:
         }
 
     steps = Steps(
-        put=put, get=get, stable=stable, lock=LockStore(create=lock_create, get=lock_get, delete=lock_delete), binding=services_binding, freeze=freeze
+        put=put,
+        get=get,
+        stable=stable,
+        lock=LockStore(create=lock_create, get=lock_get, delete=lock_delete),
+        binding=services_binding,
+        freeze=freeze,
+        host_off=host_off,
+        unlisted=unlisted,
+        finished=finished,
     )
     steps.registered = lambda: jobs_registration_problem(cli, settings, steps.pending_record())
     return steps
+
+
+def first_start_marked() -> bool:
+    """Whether the launch hold carries the mark of a first services apply. A hold that cannot be read is an error."""
+    try:
+        return open_steps().hold_view().first
+    except ServicesApplyError as error:
+        raise ConfigurationError(f"{str(error)[:300]}. Nothing was changed.") from None
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -865,14 +1185,23 @@ def build_parser() -> argparse.ArgumentParser:
     lock = commands.add_parser("lock", help="take the apply lock before the hold and print its token (terraform.sh runs it)")
     lock.add_argument("--reason", required=True, help="what is being applied, for example the saved plan")
     lock.add_argument("--continue-token", help="continue under the lock of a pending host job cap change instead of taking a new one")
+    lock.add_argument("--first-start", action="store_true", help="mark the lock as one of a first services apply")
     hold = commands.add_parser("hold", help="set the launch hold before a services apply (terraform.sh runs it)")
     hold.add_argument("--reason", required=True, help="what is being applied, for example the saved plan")
     hold.add_argument("--migration", action="store_true", help="name a host job cap change, which only finish ends")
     hold.add_argument("--jobs-inputs", help="with --migration: the reviewed jobs inputs file, whose host families the change freezes for finish")
     hold.add_argument("--jobs-sha256", help="with --jobs-inputs: the SHA-256 of that file's bytes")
+    hold.add_argument("--first-start", action="store_true", help="mark the hold as one of the first services apply that holds the lock with --token")
+    hold.add_argument("--token", help="with --first-start: the apply lock token that lock printed")
     settle = commands.add_parser("settle", help="after a successful services apply: wait for steady state, clear the hold, release the lock")
     settle.add_argument("--token", required=True, help="the apply lock token that lock printed")
     settle.add_argument("--keep-hold", action="store_true", help="wait for steady state but keep the hold and the lock until finish (the jobs apply follows)")
+    settle.add_argument("--first-start", action="store_true", help="after the first services apply: while the host is off, keep the hold and release the lock")
+    end = commands.add_parser(
+        "end-teardown",
+        help="after a first services apply that Terraform did not finish, or after a destroy of the services: keep the hold and release the lock",
+    )
+    end.add_argument("--token", required=True, help="the apply lock token that lock printed")
     finish = commands.add_parser(
         "finish", help="after the jobs apply of a host job cap change: clear the hold and the lock once every host revision matches the services"
     )
@@ -881,12 +1210,15 @@ def build_parser() -> argparse.ArgumentParser:
     resolve = commands.add_parser("resolve", help="after a failed apply or settle: clear the hold and the lock once the services are stable")
     resolve.add_argument("--statement", required=True, help="what you checked")
     resolve.add_argument("--token", help="the apply lock token, required while a lock is held")
-    commands.add_parser("status", help="print the launch hold and the apply lock, read only")
+    status = commands.add_parser("status", help="print the launch hold and the apply lock, read only")
+    status.add_argument("--first-start", action="store_true", help="say how the stopped first services apply of --token goes on, read only")
+    status.add_argument("--token", help="with --first-start: the apply lock token that lock printed")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run one subcommand: 0 on success, 1 on a failed step (the hold stays as it was), 2 on a configuration error."""
+    """Run one subcommand: 0 on success, 1 on a failed step (the hold stays as it was), 2 on a configuration error, ``UNFINISHED`` on a first services apply
+    that Terraform did not finish. ``status --first-start`` never answers 0, because it is asked only about a stop."""
     parser = build_parser()
     arguments = parser.parse_args(argv)
     if arguments.command == "hold":
@@ -894,27 +1226,46 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("--jobs-inputs and --jobs-sha256 go together")
         if arguments.jobs_inputs is not None and not arguments.migration:
             parser.error("--jobs-inputs and --jobs-sha256 belong to the hold of a host job cap change (--migration)")
+        if arguments.first_start and arguments.migration:
+            parser.error("--first-start and --migration do not go together")
+    if arguments.command in ("hold", "status") and arguments.first_start != (arguments.token is not None):
+        parser.error("--first-start and --token go together")
+    if arguments.command == "lock" and arguments.first_start and arguments.continue_token is not None:
+        parser.error("--first-start and --continue-token do not go together")
+    if arguments.command == "settle" and arguments.first_start and arguments.keep_hold:
+        parser.error("--first-start and --keep-hold do not go together")
     try:
         steps = open_steps()
         if arguments.command == "lock":
-            sys.stdout.write(f"{steps.lock(continue_token=arguments.continue_token)}\n")
+            sys.stdout.write(f"{steps.lock(continue_token=arguments.continue_token, first_start=arguments.first_start)}\n")
         elif arguments.command == "hold":
             if arguments.jobs_inputs is not None and steps.freeze is None:
                 raise ServicesApplyError("no reader of the reviewed jobs inputs is configured")
             frozen = steps.freeze(arguments.jobs_inputs, arguments.jobs_sha256) if arguments.jobs_inputs is not None and steps.freeze is not None else None
-            steps.hold(arguments.reason, migration=arguments.migration, frozen=frozen)
+            steps.hold(arguments.reason, migration=arguments.migration, frozen=frozen, first_start=arguments.token)
         elif arguments.command == "finish":
             steps.finish(arguments.token, arguments.statement)
+        elif arguments.command == "settle" and arguments.first_start:
+            steps.settle_first_start(arguments.token)
         elif arguments.command == "settle":
             steps.settle(arguments.token, keep_hold=arguments.keep_hold)
+        elif arguments.command == "end-teardown":
+            steps.end_teardown(arguments.token)
         elif arguments.command == "resolve":
             steps.resolve(arguments.statement, arguments.token)
+        elif arguments.first_start:
+            raise steps.shown_way(arguments.token)
         else:
             lock = steps.lock_store.get() if steps.lock_store is not None else None
             sys.stdout.write(f"launch hold: {steps.get()}\napply lock: {lock if lock is None else shown_holder(lock)}\n")
     except ConfigurationError as error:
         sys.stderr.write(f"configuration: {error}\n")
         return 2
+    except UnfinishedStart as error:
+        if arguments.command == "lock":
+            sys.stdout.write(f"{error.token}\n")  # terraform.sh puts it into the commands that it prints
+        sys.stderr.write(f"services_apply {arguments.command}: {error}\n")
+        return UNFINISHED
     except (ServicesApplyError, HoldStoreError) as error:
         sys.stderr.write(f"services_apply {arguments.command}: {error}\n")
         return 1

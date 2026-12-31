@@ -18,6 +18,7 @@ state_admin=""
 access_logging=""
 disable_state_protection=false
 keep_launch_hold=false
+first_start=false
 continue_token=""
 jobs_inputs=""
 jobs_sha256=""
@@ -82,6 +83,11 @@ while [[ $# -gt 0 ]]; do
       keep_launch_hold=true
       shift
       ;;
+    --first-start)
+      [[ "$first_start" == false ]] || { printf 'Select --first-start once.\n' >&2; exit 2; }
+      first_start=true
+      shift
+      ;;
     --continue-launch-hold)
       [[ -z "$continue_token" && $# -ge 2 && "$2" != -* ]] || { printf 'Supply one --continue-launch-hold apply lock token.\n' >&2; exit 2; }
       continue_token="$2"
@@ -126,6 +132,12 @@ while [[ $# -gt 0 ]]; do
     *) break ;;
   esac
 done
+if [[ "$first_start" == true ]]; then
+  [[ "$stack" == services && "${1:-}" == apply && "$keep_launch_hold$new_account" == falsefalse && -z "$continue_token" ]] || {
+    printf -- '--first-start is for the first services apply of a new account: use it only as --services --first-start apply <plan>, with no option of a host job cap change.\n' >&2
+    exit 2
+  }
+fi
 if [[ "$new_account" == true ]]; then
   # The first storage apply of a new, empty account, which works only from nothing (docs/terraform_state_migration.md, first storage of a new account).
   [[ "$stack" == storage && -z "$admin_profile$state_admin$access_logging" && "$data_key_cutover$before_data_key$disable_state_protection" == falsefalsefalse && "$mlflow_retention$athena_retention$prometheus_retention" == falsefalsefalse ]] || {
@@ -293,6 +305,9 @@ if [[ "$stack" == platform || "$stack" == services || "$stack" == alerts ]]; the
   render_args=(--stack "$stack")
   if [[ -n "$preparation_inputs" ]]; then
     render_args+=(--preparation-inputs "$preparation_inputs" --preparation-sha256 "$preparation_sha256")
+  fi
+  if [[ "$first_start" == true ]]; then
+    render_args+=(--first-start)
   fi
   if [[ "$stack" == platform ]]; then
     for service in ${data_key_services[@]+"${data_key_services[@]}"}; do
@@ -513,6 +528,9 @@ if [[ "$stack" == services && "$action" == apply ]]; then
   reason="terraform.sh --services apply ${plan_path##*/}"
   lock_args=(--reason "$reason")
   hold_args=(--reason "$reason")
+  if [[ "$first_start" == true ]]; then
+    lock_args+=(--first-start)
+  fi
   if [[ -n "$continue_token" ]]; then
     lock_args+=(--continue-token "$continue_token")
   fi
@@ -523,11 +541,42 @@ if [[ "$stack" == services && "$action" == apply ]]; then
       hold_args+=(--jobs-inputs "$jobs_inputs" --jobs-sha256 "$jobs_sha256")
     fi
   fi
+  # The exit code with which services_apply answers for a first services apply that Terraform did not finish (UNFINISHED).
+  unfinished=3
+  first_start_hint() {
+    # Ends with the three commands, so a person runs the last lines from the top. %q keeps a path with a blank as one word.
+    local again=(bash scripts/infrastructure/terraform.sh --services)
+    if [[ -n "$preparation_inputs" ]]; then
+      again+=(--preparation-inputs "$preparation_inputs" --preparation-sha256 "$preparation_sha256")
+    fi
+    printf 'Correct the cause above. Then run these three commands in this order. The first one only gives back the apply lock: it removes no service and keeps the launch hold. The second one makes a new plan. The third one repeats this apply:\n' >&2
+    printf "  %q -m scripts.infrastructure.services_apply end-teardown --token '%s'\n" "$python_bin" "$1" >&2
+    printf '  %s\n' "$(printf '%q ' "${again[@]}" plan)$(printf '%q' "-out=$plan_path")" "$(printf '%q ' "${again[@]}" --first-start apply)$(printf '%q' "$plan_path")" >&2
+  }
   token="$("$python_bin" -m scripts.infrastructure.services_apply lock "${lock_args[@]}")" || {
+    code=$?
     printf 'The apply lock was not taken, so the services apply did not start.\n' >&2
+    if [[ "$code" -eq "$unfinished" ]]; then
+      printf 'If that apply still runs, wait for it. If it stopped:\n' >&2
+      first_start_hint "$token"
+    fi
     exit 1
   }
+  if [[ "$first_start" == true ]]; then
+    hold_args+=(--first-start --token "$token")
+  fi
+  first_start_way() {
+    # Terraform can end with an error after it saved everything, so services_apply reads what is left and names the way on.
+    local code=0
+    "$python_bin" -m scripts.infrastructure.services_apply status --first-start --token "$token" >&2 || code=$?
+    [[ "$code" -ne "$unfinished" ]] || first_start_hint "$token"
+  }
   resolve_hint() {
+    if [[ "$first_start" == true ]]; then
+      printf 'The launch hold and the apply lock stay set, so no host job launches and no other services apply starts.\n' >&2
+      first_start_way
+      return
+    fi
     if [[ "$keep_launch_hold" == true ]]; then
       printf 'The launch hold and the apply lock stay set, so no host job launches and no other services apply starts. Check the apply and the services, apply the jobs stack, then run:\n' >&2
       printf '  %s -m scripts.infrastructure.services_apply finish --token %s --statement %s\n' "$python_bin" "'$token'" "'jobs applied at the new cap'" >&2
@@ -537,6 +586,11 @@ if [[ "$stack" == services && "$action" == apply ]]; then
     printf '  %s -m scripts.infrastructure.services_apply resolve --statement %s --token %s\n' "$python_bin" "'<what you checked>'" "'$token'" >&2
   }
   "$python_bin" -m scripts.infrastructure.services_apply hold "${hold_args[@]}" || {
+    if [[ "$first_start" == true ]]; then
+      printf 'The launch hold could not be set, so the services apply did not start. The apply lock stays set.\n' >&2
+      first_start_way
+      exit 1
+    fi
     printf 'The launch hold could not be set, so the services apply did not start. The apply lock stays set, so no host job launches and no other services apply starts. Check the hold, then run:\n' >&2
     printf '  %s -m scripts.infrastructure.services_apply resolve --statement %s --token %s\n' "$python_bin" "'<what you checked>'" "'$token'" >&2
     exit 1
@@ -549,6 +603,13 @@ if [[ "$stack" == services && "$action" == apply ]]; then
   if [[ "$keep_launch_hold" == true ]]; then
     # A host job cap change needs the jobs stack applied next: the hold and the lock stay set until the owner runs resolve with the token.
     exec "$python_bin" -m scripts.infrastructure.services_apply settle --token "$token" --keep-hold
+  fi
+  if [[ "$first_start" == true ]]; then
+    code=0
+    "$python_bin" -m scripts.infrastructure.services_apply settle --token "$token" --first-start || code=$?
+    [[ "$code" -eq "$unfinished" ]] || exit "$code"
+    first_start_hint "$token"
+    exit 1
   fi
   exec "$python_bin" -m scripts.infrastructure.services_apply settle --token "$token"
 fi

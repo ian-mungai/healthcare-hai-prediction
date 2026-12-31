@@ -394,7 +394,7 @@ jobs:
             timeout: 71  # wall time 32 min, estimate from hosted run 51382069191 (Dec 23 2026), whose single pytest job passed its 84 minute timeout: the time stamps of its progress lines, 72 tests a line in the collection order of its commit and shared evenly in a line, give 1,608 s for all 416 tests of this job, so about 1,610 s, plus about 5 minutes of setup and gates; 2.2 times that
           - part: core_configuration_host
             title: Core Configuration Host Checks
-            timeout: 68  # 32.3 min
+            timeout: 85  # 40.1 min, estimate: 32.3 measured and 7.8 for the first services apply cases
           - part: core_configuration_owner
             title: Core Configuration Owner and Catalog Checks
             timeout: 85  # wall time 37 min, estimate for the two groups side by side: hosted run 52526530406 (Dec 29 2026), the slowest measured one, took 1,486 s for the owner scripts E2E and 1,501 s, 167 s and 81 s for the host session plants, the AWS catalog setup E2E and the Glue mirror E2E, one after the other; the owner scripts keep about 1 of the 4 cores busy and the plants about 3.5, so the longer group takes about 2,050 s; about 3 minutes of setup; 2.3 times that

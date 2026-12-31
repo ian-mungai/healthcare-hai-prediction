@@ -2,8 +2,9 @@
 
 Launch hold during services applies: every services apply sets a launch hold before it changes anything, the hold is cleared only
 after the ECS services reach steady state, and it stays set after a failed apply until the owner resolves it. The cases drive ``services_apply.Steps``
-with a stand-in parameter store, a stand-in steady-state check and a virtual clock, in process. No AWS call, no Terraform run and no process start is
-made. The order around the real ``terraform.sh --services apply`` (hold, apply, settle; a failed apply keeps the hold; an unset hold stops the apply)
+with a stand-in parameter store, a stand-in steady-state check and a virtual clock, in process. The cases of the first services apply of a new account
+(``first_start_cases``) run the real wrapper with stand-in programs. No AWS call and no Terraform run is made.
+The order around the real ``terraform.sh --services apply`` (hold, apply, settle; a failed apply keeps the hold; an unset hold stops the apply)
 is checked by the services cases of ``scripts.infrastructure.run_e2e``.
 
 Run from the repository root: ``.venv/bin/python -m scripts.infrastructure.run_services_apply_e2e``. It prints one line per case and exits 1 when a case
@@ -30,6 +31,7 @@ from unittest import mock
 
 from orchestration.ecs_adapter import FamilyNames
 from scripts.command_flags import Once
+from scripts.infrastructure import first_start_cases
 from scripts.process import CompletedProcess, TimeoutExpired
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -1480,6 +1482,8 @@ def a_malformed_frozen_record_is_refused_with_the_hold_unchanged() -> None:
         ("an unknown state", pending_value(good).replace(MIGRATION, "held for something else", 1)),
         ("a missing reason", json.dumps({"state": MIGRATION, "by": "services_apply", "at": "2026-11-11T00:00:00Z", "frozen": good})),
         ("a record under the plain state", pending_value(good).replace(MIGRATION, "held", 1)),
+        ("the sign that the services ran under the pending state", pending_value(good, ran=True)),
+        ("another sign that the services ran", json.dumps({"state": "held", "by": "services_apply", "at": "x", "reason": "check", "ran": "yes"})),
         ("text that is not JSON", '{"state": "' + MIGRATION),
         ("a JSON array", "[1, 2]"),
     ]
@@ -1792,7 +1796,112 @@ def a_settle_failure_names_the_lock_token() -> None:
         require(store.value == "held by services_apply" and store.lock.value == OWN_LOCK, "a failed settle changed the hold or the lock")
 
 
+def the_end_step_of_a_teardown_keeps_the_hold_and_releases_its_lock() -> None:
+    """After a services destroy no service is left, so the end step reads none: it keeps the launch hold and deletes only its own lock."""
+
+    def unread() -> bool:
+        raise AssertionError("the end step read the services, which a destroy removed")
+
+    clock = Clock()
+    store = Store(clock, "clear")
+    lock = MemoryLock()
+    current, module = steps(store, clock, unread, lock)
+    token = current.lock()
+    current.hold("terraform.sh --services apply destroy.tfplan")
+    held = store.value
+    for wrong in (None, "", "not a token", OWN_LOCK):
+        failure = failed(functools.partial(current.end_teardown, wrong))
+        require("Nothing was changed" in failure, f"the end step took the token {wrong!r}: {failure}")
+        require(lock.value == token and store.value == held, "a refused end step changed the lock or the hold")
+    current.end_teardown(token)
+    require(lock.value is None, "the end step left the apply lock")
+    kept = {name: value for name, value in json.loads(str(held)).items() if name != "ran"}
+    require(json.loads(str(store.value)) == kept and kept["state"] == "held", f"the end step changed more than the sign that the services ran: {store.value}")
+    for value in ("clear", None):  # the apply was ended after it took the lock and before it set the hold
+        store, lock = Store(clock, value), MemoryLock(OWN_LOCK)
+        current, _ = steps(store, clock, unread, lock)
+        current.end_teardown(OWN_LOCK)
+        require(lock.value is None and state_of(store.value) == "held", f"the end step left the hold {store.value!r} after {value!r}")
+    current, _ = steps(Store(clock, "clear"), clock, unread, MemoryLock(OWN_LOCK))
+
+    def refused_write(value: str) -> None:
+        raise RuntimeError("ThrottlingException")
+
+    current.put = refused_write
+    failure = failed(functools.partial(current.end_teardown, OWN_LOCK))
+    again = f"end-teardown --token '{OWN_LOCK}'"
+    require(again in failure and "services_apply resolve" not in failure, f"a stopped end step names a command that reads the services: {failure}")
+    store, lock = Store(clock, pending_value()), MemoryLock(OWN_LOCK)
+    pending = store.value
+    current, _ = steps(store, clock, unread, lock)
+    failure = failed(functools.partial(current.end_teardown, OWN_LOCK))
+    require(
+        "the jobs apply is pending" in failure and lock.value == OWN_LOCK and store.value == pending, f"the end step passed over a pending change: {failure}"
+    )
+
+
+def a_rebuild_after_a_teardown_ends_with_the_hold_cleared() -> None:
+    """The hold that a teardown leaves is a plain one, so the normal services apply of the next build (lock, hold, apply, settle) clears it."""
+    clock = Clock()
+    store = Store(clock, "clear")
+    lock = MemoryLock()
+    current, _ = steps(store, clock, lambda: True, lock)
+    for _ in range(2):
+        token = current.lock()
+        current.hold("terraform.sh --services apply destroy.tfplan")
+        current.end_teardown(token)
+        require(state_of(store.value) == "held" and lock.value is None, "the teardown did not end with the hold set and the lock free")
+        token = current.lock()
+        current.hold("terraform.sh --services apply rebuild.tfplan")
+        current.settle(token)
+        require(store.value == "clear" and lock.value is None, f"the rebuild ended with the hold {store.value} and the lock {lock.value}")
+
+
+def the_end_step_runs_through_the_command() -> None:
+    """``end-teardown`` over Parameter Store: the lock parameter goes, the hold parameter stays, and no service or Terraform output is read."""
+    aws = AwsStandIn()
+    code, out, err = run_real_output(["lock", "--reason", "destroy"], aws)
+    token = out.strip()
+    require(code == 0, f"lock failed: {err}")
+    require(run_real_output(["hold", "--reason", "destroy"], aws)[0] == 0, "hold failed")
+    held = aws.value
+    code, reads = run_real(["end-teardown", "--token", token], aws)
+    require(code == 0 and aws.lock is None and aws.value == held and not reads, f"end-teardown exit {code}: lock {aws.lock}, hold {aws.value}, reads {reads}")
+
+
+def an_end_step_that_stops_names_itself() -> None:
+    """The end step of a teardown runs when no service is left. When the delete of its lock or the write of its hold fails, the error names the end step again,
+    never ``resolve``, which reads the services, and the named command then ends the step."""
+
+    class Refusing(LateAws):
+        """AWS refuses the ``operation`` on one parameter."""
+
+        def __init__(self, operation: str, parameter: str) -> None:
+            super().__init__("no operation", "", value="clear", lock=OWN_LOCK)
+            self.refused: tuple[str, str] | None = (operation, parameter)
+
+        def __call__(self, command: list[str], **options: Any) -> CompletedProcess[str]:
+            if self.refused and command[2] == self.refused[0] and self.refused[1] in command:
+                return CompletedProcess(command, 254, "", "An error occurred (ThrottlingException) when calling the operation")
+            return super().__call__(command, **options)
+
+    lost = [LateAws("delete-parameter", answer, value="clear", lock=OWN_LOCK) for answer in ("timeout", "no code")]
+    for aws in (*lost, Refusing("delete-parameter", LOCK), Refusing("put-parameter", HOLD)):
+        code, out, err = run_real_output(["end-teardown", "--token", OWN_LOCK], aws)
+        require(code == 1 and "released" not in out and aws.lock == OWN_LOCK, f"the end step did not stop: exit {code} {out} {err}")
+        require(f"end-teardown --token '{OWN_LOCK}'" in err and "services_apply resolve" not in err, f"a stopped end step names another command: {err}")
+        aws.operation = "no operation"
+        if isinstance(aws, Refusing):
+            aws.refused = None
+        code, _, err = run_real_output(["end-teardown", "--token", OWN_LOCK], aws)
+        require(code == 0 and aws.lock is None and state_of(aws.value) == "held", f"the named command did not end the step: exit {code} {err}")
+
+
 CASES: dict[str, Callable[[], None]] = {
+    "an_end_step_that_stops_names_itself": an_end_step_that_stops_names_itself,
+    "the_end_step_of_a_teardown_keeps_the_hold_and_releases_its_lock": the_end_step_of_a_teardown_keeps_the_hold_and_releases_its_lock,
+    "a_rebuild_after_a_teardown_ends_with_the_hold_cleared": a_rebuild_after_a_teardown_ends_with_the_hold_cleared,
+    "the_end_step_runs_through_the_command": the_end_step_runs_through_the_command,
     "a_settle_failure_names_the_lock_token": a_settle_failure_names_the_lock_token,
     "settle_requires_and_checks_its_token": settle_requires_and_checks_its_token,
     "resolve_without_a_token_takes_the_lock_first": resolve_without_a_token_takes_the_lock_first,
@@ -1842,6 +1951,7 @@ CASES: dict[str, Callable[[], None]] = {
     "resolve_needs_a_statement_and_steady_state": resolve_needs_a_statement_and_steady_state,
     "a_hold_that_cannot_be_written_raises": a_hold_that_cannot_be_written_raises,
     "the_hold_name_is_the_terraform_default": the_hold_name_is_the_terraform_default,
+    **first_start_cases.CASES,
 }
 
 

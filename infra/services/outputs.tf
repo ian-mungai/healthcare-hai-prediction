@@ -1,6 +1,9 @@
 output "service_names" {
   description = "ECS service name of each control-plane service."
   value       = merge({ for key, service in aws_ecs_service.service : key => service.name }, { for key, service in aws_ecs_service.catalog : key => service.name }, { for key, service in aws_ecs_service.serving : key => service.name })
+
+  # A first services apply that stopped is repeated as a first apply only while this output is still to be created, so it waits for the one-shot definitions too.
+  depends_on = [aws_ecs_task_definition.one_shot]
 }
 
 output "task_definition_arns" {

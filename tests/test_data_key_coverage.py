@@ -405,7 +405,7 @@ NOT_PRODUCTION = {
     "scripts/infrastructure/postgres_backup_legacy_uploader_41033e5.py": "a frozen copy of the uploader of commit 41033e5, run only against fakes",
 }
 TEST_FILE = re.compile(
-    r"(^|/)tests/|(^|/)test_[^/]+\.py$|_e2e[^/]*\.py$|(^|/)run_[^/]*e2e[^/]*\.py$|_cases\.py$|_stand_in\.py$|_fakes?\.py$|_fake_cloud\.py$|_real_blocks\.py$"
+    r"(^|/)tests/|(^|/)test_[^/]+\.py$|_e2e[^/]*\.py$|(^|/)run_[^/]*e2e[^/]*\.py$|_cases\.py$|_stand_ins?\.py$|_fakes?\.py$|_fake_cloud\.py$|_real_blocks\.py$"
 )
 
 

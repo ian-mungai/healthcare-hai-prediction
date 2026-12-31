@@ -349,10 +349,10 @@
         "orchestration/ecs_preflight.py": "sha256:d97a1b8544352c09ac6f4683fa4ac024db7cb307d03007be05a929e4ef049c32",
         "scripts/infrastructure/host_launch_settle.py": "sha256:54208364926fff37f6f4460ffc9f47c8228e52fe8de04b30c161b63c648036cc",
         "scripts/infrastructure/host_session.py": "sha256:13ca550965f0abec908fc9e46304d2734ae2f5a100e38cb56f7c030fa9cd2a95",
-        "scripts/infrastructure/render_platform_config.py": "sha256:10320ac05da4b91c8922dac6bef332aa52accef5475f0b7e1ecd67054f33826c",
+        "scripts/infrastructure/render_platform_config.py": "sha256:9b4bf42c489d6ffe164e7fa65cf417a9f308e88ecf6277230f7cde3054882fea",
         "scripts/infrastructure/render_project_config.py": "sha256:04eb02b88c5465f1e8873859d9900ea3806196ebe68cebd1a0a16c3f17f77361",
         "scripts/infrastructure/secret_store.py": "sha256:17c308ca4812d1cab99681f8bfc34676923ec15cf7df6cf347f1e8f6799dc687",
-        "scripts/infrastructure/services_apply.py": "sha256:21e70a13747fcfba126a06e63627478752d673e5c28c7f560c501f1d10b93269",
+        "scripts/infrastructure/services_apply.py": "sha256:dd1dcee0fcc40f16eac189806a3e94306d6c9b175efc494198c05466f960af12",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
       },
       "reason": "run_wrapper runs bash with the fixed script scripts/infrastructure/terraform.sh. The arguments after it are the stack options, plan or apply and their fixed flags, and the path of the saved plan, built in this file. terraform.sh is a tracked shell file that this check reads itself, and it calls Terraform and Python modules, never Docker"
@@ -374,7 +374,7 @@
         "scripts/infrastructure/aws_tasks.py": "sha256:447fd744b286d4e1f736ec9b154eaaee7f787d546864b2a114dc53cd19230a87",
         "scripts/infrastructure/ecs_answers.py": "sha256:80f782821562998bf2b84b8ef6c6c16fe5afe656d7b5e687bb78c0a447f1e484",
         "scripts/infrastructure/host_launch_settle.py": "sha256:54208364926fff37f6f4460ffc9f47c8228e52fe8de04b30c161b63c648036cc",
-        "scripts/infrastructure/render_platform_config.py": "sha256:10320ac05da4b91c8922dac6bef332aa52accef5475f0b7e1ecd67054f33826c",
+        "scripts/infrastructure/render_platform_config.py": "sha256:9b4bf42c489d6ffe164e7fa65cf417a9f308e88ecf6277230f7cde3054882fea",
         "scripts/infrastructure/render_project_config.py": "sha256:04eb02b88c5465f1e8873859d9900ea3806196ebe68cebd1a0a16c3f17f77361",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
       },
@@ -400,11 +400,11 @@
     },
     {
       "path": "scripts/infrastructure/services_apply.py",
-      "line": 759,
+      "line": 1046,
       "code_sha256": "3ceba3be999ca17624a8a9c35ccc676a22da14148dbb37ceaaf8f6b46ffa3bf5",
       "problem": "is used as a value",
       "occurrences": 1,
-      "file_sha256": "21e70a13747fcfba126a06e63627478752d673e5c28c7f560c501f1d10b93269",
+      "file_sha256": "dd1dcee0fcc40f16eac189806a3e94306d6c9b175efc494198c05466f960af12",
       "dependencies": {
         "orchestration/ecs_adapter.py": "sha256:1904b3c81b2936a35e42a107872c7ac069598b3c1366685d24508acd3b4c5028",
         "orchestration/ecs_preflight.py": "sha256:d97a1b8544352c09ac6f4683fa4ac024db7cb307d03007be05a929e4ef049c32",

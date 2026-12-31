@@ -10,8 +10,9 @@ revision in the state. The check reads the plan that ``terraform test -json -ver
 the stack with every optional service on is applied to a mock provider, a plan then replaces the twelve service definitions and the four one-shot
 definitions by address, and that plan must create each new definition first, keep each old revision (``skip_destroy`` on, because the project user
 may not deregister a revision) and leave every ECS service in place: each fixed and catalog service updates to the new revision and the two serving
-services, which GitHub releases, keep theirs. It then plants each defect and each must fail its own check. Nothing calls AWS: the provider is a test
-mock, so the check proves the plan the provider receives and not the provider's own create and delete calls."""
+services, which GitHub releases, keep theirs. The graph of the same stack shows that the output ``service_names`` waits for every definition and service: a
+first services apply that stopped is repeated as a first apply only while that output is missing. It then plants each defect and each must fail its own
+check. Nothing calls AWS: the provider is a test mock, so the check proves the plan the provider receives and not the provider's own create and delete calls."""
 
 from __future__ import annotations
 
@@ -50,11 +51,15 @@ resource "aws_ecs_task_definition" "planted" {
   skip_destroy             = true
 }
 """
+GRAPH_EDGE = re.compile(r'^\s*"\[root\] ([^"]+?)(?: \((?:expand|close)\))?" -> "\[root\] ([^"]+?)(?: \((?:expand|close)\))?"$', re.MULTILINE)
+NAMES_OUTPUT = "output.service_names"
+NAMED_FIRST = {f"{TASK_TYPE}.{name}" for name in ("service", "one_shot")} | {f"{SERVICE_TYPE}.{name}" for name in ("service", "catalog", "serving")}
 SERVICE_BLOCK = 'resource "aws_ecs_service" "service" {'
 ORDER_CHECK = "every replaced task definition is created before the old revision is retired"
 KEEP_CHECK = "every replaced definition keeps its old revision: the state before and the plan after have skip_destroy on"
 COUNT_CHECK = "the plan replaces the twelve service definitions and the four one-shot definitions, and no other task definition"
 PLACE_CHECK = "no ECS service is destroyed or replaced by the replacement of its definition"
+NAMES_CHECK = "the output service_names is written only after every task definition and every service"
 FOLLOW_CHECK = "every fixed and catalog service updates to the new revision and the two serving services keep theirs"
 
 
@@ -112,6 +117,24 @@ def evaluate(code: int, events: list[dict[str, Any]]) -> dict[str, bool]:
         PLACE_CHECK: bool(services) and not any("delete" in item["actions"] or "create" in item["actions"] for item in services),
         FOLLOW_CHECK: services_follow(services),
     }
+
+
+def names_wait(stack: Path) -> bool:
+    """Whether the output that names the services comes after every definition and service, from the plan graph of the scratch copy without its backend."""
+    (stack / "backend.tf").unlink()
+    result = run_command("terraform", ["-chdir=" + str(stack), "graph", "-type=plan"], cwd=stack, timeout=120)
+    if result.returncode != 0:
+        raise RuntimeError("terraform graph failed: " + (result.stdout + result.stderr)[-600:])
+    edges: dict[str, set[str]] = {}
+    for later, earlier in GRAPH_EDGE.findall(result.stdout):
+        edges.setdefault(later, set()).add(earlier)
+    seen: set[str] = set()
+    waiting = [NAMES_OUTPUT]
+    while waiting:
+        for earlier in edges.get(waiting.pop(), set()) - seen:
+            seen.add(earlier)
+            waiting.append(earlier)
+    return NAMED_FIRST.issubset(seen)
 
 
 def edit(name: str, change: Callable[[str], str]) -> Callable[[Path], None]:
@@ -185,6 +208,10 @@ PLANTS: dict[str, tuple[Callable[[Path], None], str]] = {
         edit("main.tf", with_service_lifecycle("ignore_changes = [task_definition]")),
         FOLLOW_CHECK,
     ),
+    "the output that names the services does not wait for the one-shot definitions": (
+        edit("outputs.tf", lambda text: text.replace("  depends_on = [aws_ecs_task_definition.one_shot]\n", "")),
+        NAMES_CHECK,
+    ),
 }
 
 
@@ -223,7 +250,7 @@ def plant_checks(folder: Path, plugin_dir: Path | None) -> dict[str, bool]:
         plant(stack)
         initialize(stack, plugin_dir)
         code, events = run_test(stack, FIXTURE_TEST)
-        checks[f"the check catches: {label}"] = evaluate(code, events).get(failing_check, True) is False
+        checks[f"the check catches: {label}"] = (evaluate(code, events) | {NAMES_CHECK: names_wait(stack)}).get(failing_check, True) is False
     return checks
 
 
@@ -232,7 +259,7 @@ def run(output: Path, plugin_dir: Path | None) -> dict[str, dict[str, bool]]:
         folder = Path(scratch)
         stack_folder = prepare_workspace(folder / "stack", plugin_dir)
         code, events = run_test(stack_folder, FIXTURE_TEST)
-        stack = evaluate(code, events)
+        stack = evaluate(code, events) | {NAMES_CHECK: names_wait(stack_folder)}
         planted = plant_checks(folder / "plants", plugin_dir)
     output.mkdir(parents=True)
     results = {"stack": stack, "plants": planted}

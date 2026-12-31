@@ -722,7 +722,7 @@
     },
     "configuration_host_checks": {
       "job": "Core Configuration Host Checks",
-      "minutes": 68,
+      "minutes": 85,
       "cores": 2
     },
     "configuration_owner_checks": {

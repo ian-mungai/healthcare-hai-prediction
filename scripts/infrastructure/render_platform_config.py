@@ -402,6 +402,20 @@ def verify_platform_plan(plan: dict, expected: Mapping[str, object], stack: str 
             raise ConfigurationError(f"Saved plan inputs differ from {sources}; create and review a fresh plan.")
 
 
+def verify_first_start(plan: Mapping[str, Any], marked: Callable[[], bool]) -> None:
+    """Accept only the plan of a first services apply. It creates the output that names all services, because a set whose services apply ever finished has that
+    output. It creates every ECS service too, or keeps one only while the launch hold carries the mark of a first apply that stopped (``marked``)."""
+    services = [item.get("change", {}).get("actions") for item in plan.get("resource_changes") or [] if item.get("type") == "aws_ecs_service"]
+    named = (plan.get("output_changes") or {}).get("service_names")
+    unfinished = isinstance(named, dict) and named.get("actions") == ["create"]
+    created = all(actions == ["create"] for actions in services)
+    if not services or not unfinished or any(actions not in (["create"], ["no-op"]) for actions in services) or not (created or marked()):
+        raise ConfigurationError(
+            "This is not a first services apply: the saved plan creates no service, or the set has services that no stopped first apply left. Nothing was "
+            "changed. Apply the plan without --first-start, or go on with the host start when the first services apply ended."
+        )
+
+
 def main() -> None:
     """Render or check platform or services inputs without printing private values."""
     parser = argparse.ArgumentParser(description="Render ignored platform, services or alerts Terraform inputs without printing values.")
@@ -426,6 +440,7 @@ def main() -> None:
     )
     parser.add_argument("--data-volume-snapshot-id", help="platform only: EBS snapshot ID for creating the KMS-encrypted host data volume")
     parser.add_argument("--check-plan", type=Path)
+    parser.add_argument("--first-start", action="store_true", help="services only, with --check-plan: accept only the plan of a first services apply")
     parser.add_argument("--verify-identity", action="store_true", help="Verify that the project profile authenticates as the derived policy user.")
     arguments = parser.parse_args()
     stack = arguments.stack
@@ -435,6 +450,8 @@ def main() -> None:
     try:
         if stack != "platform" and (arguments.data_key_service or arguments.data_volume_snapshot_id is not None or keep or dropped):
             raise ConfigurationError("The data key service options and --data-volume-snapshot-id belong to the platform stack: select --stack platform.")
+        if arguments.first_start and (stack != "services" or arguments.check_plan is None):
+            raise ConfigurationError("--first-start belongs to the check of a saved services plan: select --stack services and --check-plan.")
         if dropped and not keep:
             raise ConfigurationError("--drop-data-key-service needs --keep-applied-data-key-services.")
         storage, _ = load_configuration(arguments.env_file)
@@ -468,6 +485,10 @@ def main() -> None:
                 )
             expected = {**values, **(services_image_values(directory) if stack == "services" else {})}
             verify_platform_plan(plan, expected, stack)
+            if arguments.first_start:
+                from scripts.infrastructure.services_apply import first_start_marked  # reads the launch hold, which only this check needs
+
+                verify_first_start(plan, first_start_marked)
         if arguments.verify_identity:
             verify_project_identity(storage)
         write_or_check(directory / "deployment.auto.tfvars.json", values, arguments.check)
