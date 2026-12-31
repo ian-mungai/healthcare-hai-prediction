@@ -15,6 +15,7 @@ import argparse
 import contextlib
 import functools
 import hashlib
+import importlib
 import io
 import json
 import os
@@ -29,8 +30,6 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 from unittest import mock
-
-import yaml
 
 from orchestration import run_manifest
 from orchestration.training_contract import model_features_run_id
@@ -1782,7 +1781,9 @@ def archive_cases(work: Path) -> dict[str, bool]:
     env = make(work, "archive_legacy_pins", replace(spec("silver", SILVER_RUN, "a"), legacy_pins=True), checked=False)
     code, failed, _ = accept(env)
     # Read without the parser under test, which also makes the pin of the fixture.
-    declared = {table["name"] for source in yaml.safe_load(frozen_text(manifest_source.SOURCES))["sources"] for table in source["tables"]}
+    declared = {
+        table["name"] for source in importlib.import_module("yaml").safe_load(frozen_text(manifest_source.SOURCES))["sources"] for table in source["tables"]
+    }
     mapped = {entry["table"] for entry in frozen(manifest_source.BRONZE_MAP)["tables"]}
     expected = ((mapped & declared) | {"file_metadata"}) - set(LEGACY_UNPINNED)
     checks["a run of the revision before the stored copies were pinned passes with its own pin"] = code == 0 and not failed and set(env.spec.pinned) == expected
