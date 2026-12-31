@@ -626,7 +626,7 @@ class Held:
     LONGEST = 30.0
 
     def __init__(self) -> None:
-        self.opened, self.waited_out = threading.Event(), False
+        self.reached, self.opened, self.waited_out = threading.Event(), threading.Event(), False
         self.workers: list[threading.Thread] = []
 
     def __enter__(self) -> Held:
@@ -637,10 +637,13 @@ class Held:
 
     def wait(self) -> None:
         self.workers.append(threading.current_thread())
+        self.reached.set()
         self.waited_out = not self.opened.wait(self.LONGEST) or self.waited_out
 
     def release(self) -> bool:
-        """End the call and wait for its worker, so nothing can leave later. True when the call had started, was still open and its worker has ended."""
+        """End the call, once it is open, and wait for its worker, so nothing can leave later. True when the call was still open and its worker has ended."""
+        if not self.opened.is_set():
+            self.reached.wait(20)
         self.opened.set()
         for worker in self.workers:
             worker.join(10)
@@ -660,13 +663,15 @@ class SlowSource(FakeSource):
 
     def __init__(self, pointers: dict[str, str | None], delay: float | Held, **kwargs: Any) -> None:
         super().__init__(pointers, **kwargs)
-        self.delay = delay
+        self.delay, self.started = delay, 0
 
     def pointer(self, table: str, snapshot_id: int | None = None) -> str | None:
+        self.started += 1
         stay(self.delay)
         return super().pointer(table, snapshot_id)
 
     def columns(self, table: str) -> list[tuple[str, str]]:
+        self.started += 1
         stay(self.delay)
         return super().columns(table)
 
@@ -690,7 +695,7 @@ def short(seconds: float) -> glue_mirror.MirrorConfig:
 def case_deadline_bounds_a_blocking_read() -> Check:
     glue = FakeGlue()
     with Held() as read:
-        report = glue_mirror.mirror(short(2), "gold", "real", ids([PILOT]), SlowSource({PILOT: FIRST}, delay=read), glue, RUN_ID)
+        report = glue_mirror.mirror(short(5), "gold", "real", ids([PILOT]), SlowSource({PILOT: FIRST}, delay=read), glue, RUN_ID)
         still_open = read.release()
     return {
         "returned_at_the_deadline": still_open,
@@ -701,12 +706,12 @@ def case_deadline_bounds_a_blocking_read() -> Check:
 
 def case_no_write_is_issued_after_the_deadline() -> Check:
     glue = FakeGlue()
-    source = SlowSource({PILOT: FIRST}, delay=0.2)
-    report = glue_mirror.mirror(short(0.3), "gold", "real", ids([PILOT]), source, glue, RUN_ID)
-    time.sleep(1.0)
+    source = SlowSource({PILOT: FIRST}, delay=1.5)
+    report = glue_mirror.mirror(short(2), "gold", "real", ids([PILOT]), source, glue, RUN_ID)
+    time.sleep(2.0)
     return {
         "reported_failed_with_the_deadline": report.get("status") == "failed" and "deadline" in report.get("reason", ""),
-        "the_reads_finished_late_and_wrote_nothing": glue.writes() == [] and glue.tables == {},
+        "the_reads_finished_late_and_wrote_nothing": source.started > 0 and glue.writes() == [] and glue.tables == {},
     }
 
 
@@ -722,22 +727,26 @@ def case_a_write_past_the_deadline_is_reported_as_possibly_landed() -> Check:
 
 
 class HeldAtTheFlag(threading.Event):
-    """The stop flag of a budget. Once ``armed``, a worker that has read it stands still until ``release``, as one that the system does not run."""
+    """The stop flag of a budget. Once ``armed``, a worker reads it as clear and stands still until ``release``, as one that the system does not run after it
+    read the flag. A worker that starts late reads the same, so only the deadline can stop it."""
 
     def __init__(self) -> None:
         super().__init__()
-        self.caller, self.armed, self.gave_up = threading.current_thread(), False, threading.Event()
+        self.caller, self.armed = threading.current_thread(), False
+        self.reached, self.gave_up = threading.Event(), threading.Event()
         self.workers: list[threading.Thread] = []
 
     def is_set(self) -> bool:
-        found = super().is_set()
-        if self.armed and threading.current_thread() is not self.caller:
-            self.workers.append(threading.current_thread())
-            self.gave_up.wait(10)
-        return found
+        if not self.armed or threading.current_thread() is self.caller:
+            return super().is_set()
+        self.workers.append(threading.current_thread())
+        self.reached.set()
+        self.gave_up.wait(30)
+        return False
 
     def release(self) -> bool:
-        """Let the workers go on and wait for them. True when one worker was held and has ended."""
+        """Let the workers go on, once one is held, and wait for them. True when one worker was held and has ended."""
+        self.reached.wait(20)
         self.gave_up.set()
         for worker in self.workers:
             worker.join(10)
@@ -755,15 +764,16 @@ def case_a_worker_that_is_held_until_its_caller_gave_up_sends_nothing() -> Check
 
     class ArmingSource(FakeSource):
         def columns(self, table: str) -> list[tuple[str, str]]:
-            flag.armed = True
-            return super().columns(table)
+            found = super().columns(table)
+            budget.end, flag.armed = time.monotonic() + 1.0, True
+            return found
 
     checks: Check = {}
     for label, exists in (("a create", False), ("an update", True)):
         wire = Wire()
         if exists:
             glue_mirror.mirror(enabled(), "gold", "real", ids([PILOT], 5), FakeSource({PILOT: FIRST}), wire, FIRST_RUN)
-        budget, flag = held(1.0)
+        budget, flag = held(60)
         report = glue_mirror.mirror(enabled(), "gold", "real", ids([PILOT]), ArmingSource({PILOT: SECOND}), wire.client, RUN_ID, budget)
         checks[f"{label}: the caller fails at its deadline"] = "deadline" in str(report.get("reason")) and wire.count("writes") == 0
         checks[f"{label}: the worker ends and nothing leaves"] = flag.release() and wire.count("writes") == 0
@@ -777,7 +787,7 @@ def case_a_worker_that_is_held_until_its_caller_gave_up_sends_nothing() -> Check
         ("a read of S3", functools.partial(s3.get_object, Bucket=BUCKET, Key="a_key")),
         ("any other work", functools.partial(ran.append, True)),
     ):
-        budget, flag = held(0.3)
+        budget, flag = held(2)
         flag.armed = True
         try:
             budget.run("a step", work)
@@ -791,12 +801,12 @@ def case_a_worker_that_is_held_until_its_caller_gave_up_sends_nothing() -> Check
 def case_later_tables_are_not_attempted_after_the_deadline() -> Check:
     glue = FakeGlue()
     names = [PILOT, SECOND_TABLE, "dim_hospital"]
-    source = SlowSource({name: FIRST for name in names}, delay=0.15)
-    report = glue_mirror.mirror(short(0.4), "gold", "real", ids(names), source, glue, RUN_ID)
-    time.sleep(0.8)
+    source = SlowSource({name: FIRST for name in names}, delay=0.9)
+    report = glue_mirror.mirror(short(2), "gold", "real", ids(names), source, glue, RUN_ID)
+    time.sleep(1.5)
     return {
         "reported_failed_with_the_deadline": report.get("status") == "failed" and "deadline" in report.get("reason", ""),
-        "the_last_table_was_not_written": ("gold", "dim_hospital") not in glue.tables,
+        "the_last_table_was_not_written": source.started > 0 and ("gold", "dim_hospital") not in glue.tables,
     }
 
 
@@ -809,7 +819,7 @@ def case_hook_deadline_starts_at_entry() -> Check:
 
     with tempfile.TemporaryDirectory(prefix="glue_mirror_") as directory, mock.patch.object(gold_publish, "published_runs", side_effect=slow_ledger), ledger:
         ctx = replace(context(Path(directory)), spark=LedgerSpark([]))
-        report = gold_publish.mirror_after_commit(ctx, source=FakeSource(dict(FIRST_OF)), glue=glue, config=short(2))
+        report = gold_publish.mirror_after_commit(ctx, source=FakeSource(dict(FIRST_OF)), glue=glue, config=short(5))
         still_open = ledger.release()
     return {
         "returned_at_the_deadline": still_open,
@@ -1732,7 +1742,7 @@ def case_s3_register_obeys_one_deadline() -> Check:
     with Held() as read:
         glue, s3 = FakeGlue(), FakeS3(delay=read)
         s3.put(metadata_key(PILOT, 1), metadata_document(PILOT, 10))
-        report = register(s3, glue, [PILOT, SECOND_TABLE], config=short(2))
+        report = register(s3, glue, [PILOT, SECOND_TABLE], config=short(5))
         still_open = read.release()
     return {
         "returned_at_the_deadline": still_open,
@@ -3338,10 +3348,15 @@ def case_a_call_leaves_the_library_once_and_never_after_the_deadline() -> Check:
             returned, still_open = time.monotonic(), request.release()
         checks[f"{kind}: the mirror returns at the deadline"] = still_open and "deadline" in str(report.get("reason"))
         checks[f"{kind}: no request leaves after the deadline"] = wire.count(kind) == 1 and all(when < returned for _, when in wire.sent)
-    started = time.monotonic()
-    with mock.patch.object(glue_mirror, "REPEAT_PAUSE", Held.LONGEST):
-        through(Wire(writes=steps), exists=False, guarded=True, config=short(2))
-    checks["a pause ends at the deadline"] = time.monotonic() - started < Held.LONGEST / 2
+    started, begun, pause = time.monotonic(), list[bool](), glue_mirror.pause
+
+    def watched(budget: glue_mirror.Budget) -> None:
+        begun.append(budget.remaining() > 0)
+        pause(budget)
+
+    with mock.patch.object(glue_mirror, "REPEAT_PAUSE", Held.LONGEST), mock.patch.object(glue_mirror, "pause", watched):
+        through(Wire(writes=steps), exists=False, guarded=True, config=short(5))
+    checks["a pause ends at the deadline"] = begun == [True] and time.monotonic() - started < Held.LONGEST / 2
     return checks
 
 
@@ -3374,7 +3389,7 @@ def case_a_call_that_the_library_still_prepares_at_the_deadline_never_leaves() -
         for late in (True, False):
             wire = Wire()
             release, workers = held(wire.client, f"before-sign.glue.{'UpdateTable' if exists else 'CreateTable'}", late)
-            report = through(wire, exists, guarded, config=short(2 if late else 30))
+            report = through(wire, exists, guarded, config=short(5 if late else 30))
             release()
             prepared = len(workers) == 1 and not workers[0].is_alive()
             if late:
@@ -3388,7 +3403,7 @@ def case_a_call_that_the_library_still_prepares_at_the_deadline_never_leaves() -
     s3._endpoint.http_session.send = sent.append
     release, workers = held(s3, "before-sign.s3.GetObject", late=True)
     try:
-        glue_mirror.Budget(0.3).run("reading a file", s3.get_object, Bucket=BUCKET, Key="a_key")
+        glue_mirror.Budget(3).run("reading a file", s3.get_object, Bucket=BUCKET, Key="a_key")
         reason = ""
     except glue_mirror.MirrorDeadline as error:
         reason = str(error)
@@ -3407,10 +3422,12 @@ class LateCaller(threading.Thread):
 def case_a_call_refused_at_the_deadline_is_named_as_the_deadline() -> Check:
     """The deadline passes while the worker prepares its request and the caller still waits. The library refuses the request, and the caller gets the deadline
     by name. A budget whose time was spent before its first step starts no worker."""
-    wire, ran = Wire(), list[bool]()
+    wire, ran, prepared = Wire(), list[bool](), list[bool]()
+    wire.client.meta.events.register("before-sign.glue.GetTable", lambda **_: prepared.append(True))
+    short_budget = glue_mirror.Budget(2)
 
     def late() -> Any:
-        time.sleep(0.5)
+        time.sleep(max(short_budget.remaining(), 0) + 0.2)
         return wire.client.get_table(DatabaseName="gold", Name=PILOT)
 
     def outcome(budget: glue_mirror.Budget, work: Callable[[], Any]) -> Any:
@@ -3420,11 +3437,11 @@ def case_a_call_refused_at_the_deadline_is_named_as_the_deadline() -> Check:
             return error
 
     with mock.patch.object(glue_mirror.threading, "Thread", LateCaller):
-        refused = outcome(glue_mirror.Budget(0.3), late)
+        refused = outcome(short_budget, late)
     with mock.patch.object(glue_mirror.threading, "Thread", side_effect=AssertionError("a worker was started")):
         spent = outcome(glue_mirror.Budget(5, started=time.monotonic() - 6), lambda: ran.append(True))
     return {
-        "the request does not leave": wire.sent == [],
+        "the request does not leave": prepared == [True] and wire.sent == [],
         "the deadline is named": isinstance(refused, glue_mirror.MirrorDeadline) and "before reading a table" in str(refused),
         "a budget that is spent starts no worker": isinstance(spent, glue_mirror.MirrorDeadline) and ran == [],
     }
