@@ -77,10 +77,12 @@ class Deployment:
     account: str
     region: str
     bucket: str
+    key_id: str = KEY_ID
+    extra: tuple[tuple[str, str], ...] = ()
 
     @property
     def data_key(self) -> str:
-        return f"arn:aws:kms:{self.region}:{self.account}:key/{KEY_ID}"
+        return f"arn:aws:kms:{self.region}:{self.account}:key/{self.key_id}"
 
     def settings(self) -> dict[str, str]:
         return {
@@ -92,6 +94,7 @@ class Deployment:
             "S3_BUCKET": self.bucket,
             "GITHUB_REPOSITORY": github_stand_in.REPOSITORY,
             "ALERT_EMAIL": "alerts@example.com",
+            **dict(self.extra),
         }
 
     def outputs(self, repositories: Sequence[str], log_groups: Sequence[str]) -> dict[str, dict[str, Any]]:
@@ -306,7 +309,15 @@ class Checkout:
             raise ProjectNameError(f"{MOCKS[stack]} has no mock provider")
         mock = block.group(0).replace("example_project", self.deployment.project).replace("_dev", f"_{self.deployment.environment}")
         mock = mock.replace("eu-west-1", self.deployment.region).replace("111111111111", self.deployment.account)
+        mock = mock.replace("example-project-ci-bucket", self.deployment.bucket).replace(
+            "key/00000000-0000-0000-0000-000000000000", f"key/{self.deployment.key_id}"
+        )
         admin = f'variables {{\n  admin_profile = "{ADMIN_PROFILE}"\n}}\n\n' if stack == "infra/iam" else ""
+        if stack == "infra/iam":
+            # AWS gives the ARN of the sign-in provider when it is made. The trust policies of the GitHub roles hold it, so a plan without it hides them.
+            arn = f"arn:aws:iam::{self.deployment.account}:oidc-provider/token.actions.githubusercontent.com"
+            target = f'target = aws_iam_openid_connect_provider.github\n  override_during = plan\n  values = {{ arn = "{arn}" }}'
+            admin += f"override_resource {{\n  {target}\n}}\n\n"
         tests = folder / "project_name_tests"
         tests.mkdir()
         (tests / "plan.tftest.hcl").write_text(f'{mock}\n{admin}run "plan" {{\n  command = plan\n}}\n', encoding="utf-8")
@@ -344,8 +355,8 @@ def print_secret_names() -> int:
     return 0
 
 
-def render_project(source: Path, workspace: Path, deployment: Deployment) -> dict[str, Any]:
-    """Every rendered output of the project for ``deployment``, by file or stack."""
+def render_project(source: Path, workspace: Path, deployment: Deployment, policies_of: Sequence[Deployment]) -> dict[str, Any]:
+    """Every rendered output of the project for ``deployment``, by file or stack, and the rendered policies of each set in ``policies_of``."""
     root = workspace / "checkout"
     copy_checkout(source, root)
     write_settings(root / ".env", deployment)
@@ -369,7 +380,7 @@ def render_project(source: Path, workspace: Path, deployment: Deployment) -> dic
         found = checkout.render()
     found |= checkout.plans()
     with ThreadPoolExecutor(max_workers=2) as pool:
-        for policies in pool.map(checkout.policies, (deployment, SHORT)):
+        for policies in pool.map(checkout.policies, policies_of):
             found |= policies
     found["parameter names of infra/secrets"] = checkout.secret_names()
     return found
@@ -479,7 +490,7 @@ def main() -> int:
     rendered: dict[str, Any] = {}
     try:
         with temporary_workspace("project_name_") as workspace:
-            rendered = render_project(REPO_ROOT, workspace, MADE_UP)
+            rendered = render_project(REPO_ROOT, workspace, MADE_UP, (MADE_UP, SHORT))
             problems += unrendered_defaults(REPO_ROOT, workspace / "checkout", MADE_UP.project)
         problems += differences("the output", committed_texts(rendered), {})
     except (ProjectNameError, terraform_eval.TerraformError) as error:

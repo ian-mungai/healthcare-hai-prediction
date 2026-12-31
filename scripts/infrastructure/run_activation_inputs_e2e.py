@@ -39,6 +39,8 @@ SOURCES = (
     "scripts/__init__.py",
     "scripts/command_flags.py",
     "scripts/process.py",
+    "orchestration/__init__.py",
+    "orchestration/interface.py",
     "scripts/project_names.py",
     "scripts/data_key.py",
     "scripts/sdk_logs.py",

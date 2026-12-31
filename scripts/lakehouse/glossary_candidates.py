@@ -21,11 +21,13 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from orchestration.interface import glue_name, rendered_glue_names
 from scripts.lakehouse import dictionary
 
 CONFIG = Path("config")
 GLOSSARY = CONFIG / "lakehouse/glossary.json"
 MIRROR = CONFIG / "lakehouse/athena_mirror.json"
+RENDERED = Path("infra/iam/deployment.auto.tfvars.json")
 LAYER = "bronze_dictionary"
 TABLE_NAME = re.compile(r"[a-z][a-z0-9_]*")
 WORD_BREAK = re.compile(r"[^a-z0-9]+")
@@ -172,8 +174,10 @@ def main(argv: Sequence[str] | None = None, client_factory: Callable[[str | None
         sys.stdout.write("no short form is open: nothing to find\n")
         return 0
     mirror = json.loads(MIRROR.read_text(encoding="utf-8"))
+    names = rendered_glue_names(RENDERED)
+    database, workgroup = glue_name(str(mirror["layers"][LAYER]["database"]), names), glue_name(str(mirror["workgroup"]["name"]), names)
     try:
-        reader = Reader(client_factory(args.profile), str(mirror["layers"][LAYER]["database"]), str(mirror["workgroup"]["name"]), args.seconds)
+        reader = Reader(client_factory(args.profile), database, workgroup, args.seconds)
         tables, rows = dictionary_rows(reader)
     except CandidateError as error:
         sys.stderr.write(f"no candidates file was written: {error}\n")

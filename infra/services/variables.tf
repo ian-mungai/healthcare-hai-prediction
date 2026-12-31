@@ -694,3 +694,15 @@ variable "airflow_lineage_url" {
     error_message = "Use http://<loopback or private IPv4 address>:8585 with no path, the only port OpenMetadata's API listens on."
   }
 }
+
+variable "glue_name_format" {
+  description = "Form of the names of the Glue databases and the Athena workgroup, the same as in the IAM stack. The .env renderer supplies it, except for a set that keeps the short names. The containers read it as HAI_GLUE_NAME_FORMAT (orchestration/interface.py)."
+  type        = string
+  default     = "%s"
+  nullable    = false
+
+  validation {
+    condition     = contains(["%s", "${var.project_name}_%s_${var.environment}"], var.glue_name_format)
+    error_message = "Use <project>_%s_<environment>, or %s alone for a set that keeps the short names."
+  }
+}

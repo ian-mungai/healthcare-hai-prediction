@@ -189,7 +189,7 @@ class OwnerCheckout:
         self.root, self.bucket = root, bucket
         self.log = root / "terraform_calls.log"
         ignored = shutil.ignore_patterns("__pycache__", ".terraform", "*.tfstate*", "*.auto.tfvars*", "backend.tf")
-        for name in ("scripts", "infra", "config", "data_contracts"):
+        for name in ("scripts", "orchestration", "infra", "config", "data_contracts"):
             shutil.copytree(ROOT / name, root / name, ignore=ignored)
         # The order starts with no service on the key: a service joins the preparation file after the applied stage that the record names.
         preparation = root / "config/aws/iam_preparation.json"

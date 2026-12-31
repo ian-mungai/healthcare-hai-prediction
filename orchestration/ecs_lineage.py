@@ -106,6 +106,7 @@ from typing import Any
 from orchestration import archive_reader, run_manifest
 from orchestration.ecs_adapter import body_bytes, error_code, mapping, refusal_code
 from orchestration.ecs_launch import LaunchError, LaunchStore, S3LaunchStore, launch_record_prefix
+from orchestration.interface import glue_name
 from orchestration.snapshots import SnapshotError, validate_input_record, validate_snapshot_record
 from orchestration.training_contract import RUN_ID as RUN_ID_PATTERN
 from orchestration.training_contract import STORED_RUN as STORED_RUN_PATTERN
@@ -238,13 +239,13 @@ def connector() -> Connector:
     """The service and database names of the Glue connector and the Glue database of each layer, so the datasets name the tables the connector creates."""
     source = json.loads((ROOT / GLUE_FILE).read_text())["source"]
     layers = json.loads((ROOT / MIRROR_FILE).read_text())["layers"]
-    schemas = {str(spec["namespace"]): str(spec["database"]) for spec in layers.values()}
+    schemas = {str(spec["namespace"]): glue_name(str(spec["database"])) for spec in layers.values()}
     return Connector(str(source["serviceName"]), str(source["serviceConnection"]["config"]["databaseName"]), schemas)
 
 
 def dataset(schema: str, table: str) -> dict[str, str]:
     """The OpenLineage dataset of a lakehouse table: namespace ``iceberg://<service>`` and name ``<database>.<Glue database>.<table>``. A table is in the Glue
-    database of its layer in ``config/lakehouse/athena_mirror.json``, bronze included."""
+    database of its layer in ``config/lakehouse/athena_mirror.json``, bronze included, by the name that this set gives it (``glue_name``)."""
     if not IDENTIFIER.fullmatch(schema) or not IDENTIFIER.fullmatch(table):
         raise LineageRefused(f"{schema}.{table} is not a plain catalog identifier")
     found = connector()
@@ -1254,7 +1255,7 @@ def parser() -> argparse.ArgumentParser:
 
 
 def read_arguments(argv: Sequence[str]) -> argparse.Namespace:
-    """The settings of a command line. A second ``--job`` is refused here, because this module imports nothing from ``scripts``."""
+    """The settings of a command line. A second ``--job`` is refused here, because this module imports no command helper from ``scripts``."""
     command = parser()
     args = command.parse_args(argv)
     if len(args.job) != 1:

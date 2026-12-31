@@ -30,7 +30,7 @@ LINKED_FOLDERS = ("baseline_run", "bootstrap_seed")
 # The files of the linked folders that a code closure names (scripts/acquisition/s3_store.py reads the approved queue and its lock, and
 # scripts/acquisition/wonder_export_contract.py the capture specifications): copied as real files, so the code binding (I6) finds them inside the tree.
 NAMED_FILES = tuple(f"config/acquisition/baseline_run/{name}" for name in ("capture_specs.json", "queue.json", "queue.lock.json"))
-COPIED = ("scripts", "config/ingestion", "config/lakehouse", "config/acquisition")
+COPIED = ("orchestration", "scripts", "config/ingestion", "config/lakehouse", "config/acquisition")
 # What the dbt parse of a tree reads: its dbt project and the locked package archive, which may not be reached through a link.
 PARSE_FOLDERS = ("dbt", "data/analytics/dbt/package_archive")
 LOCK = registry.LOCK

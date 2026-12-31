@@ -78,7 +78,10 @@ def test_configuration_has_one_source_and_no_credentials(environment: dict[str, 
         storage["project_name"] == iam["project_name"] == environment["PROJECT_NAME"],
         'storage["project_name"] == iam["project_name"] == environment["PROJECT_NAME"]',
     )
-    check(storage == iam, "the IAM inputs are the storage inputs; the render of the IAM stack adds the GitHub repository that the delivery roles trust")
+    names = {"glue_name_format": f"{TEST_PROJECT_NAME}_%s_{TEST_ENVIRONMENT}"}
+    check(iam == storage | names, "the IAM inputs add the form of the Glue names; the render of the IAM stack adds the trusted GitHub repository")
+    kept, short = build_configuration({**environment, "GLUE_SHORT_NAMES": "true"})
+    check(kept == short == storage, "with the short names the IAM inputs are the storage inputs")
     check(storage["aws_profile"] == environment["AWS_PROFILE"], 'storage["aws_profile"] == environment["AWS_PROFILE"]')
     check(storage["environment"] == iam["environment"] == TEST_ENVIRONMENT, 'storage["environment"] == iam["environment"] == TEST_ENVIRONMENT')
     check(
@@ -1054,6 +1057,24 @@ def test_a_new_bucket_setting_other_than_true_or_false_is_refused(environment: d
         build_configuration(environment)
 
 
+@pytest.mark.parametrize(("value", "names"), [(None, "new"), ("", "new"), ("false", "new"), ("true", None)])
+def test_the_iam_stack_takes_the_glue_names_of_the_project_unless_env_keeps_the_short_ones(
+    environment: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str | None, names: str | None
+) -> None:
+    if value is not None:
+        environment["GLUE_SHORT_NAMES"] = value
+    written = json.loads(render_iam_cli(environment, tmp_path, monkeypatch).with_name("deployment.auto.tfvars.json").read_text(encoding="utf-8"))
+    wanted = None if names is None else f"{TEST_PROJECT_NAME}_%s_{TEST_ENVIRONMENT}"
+    check(written.get("glue_name_format") == wanted, "only true keeps the short names, and the inputs then hold what they held before")
+
+
+@pytest.mark.parametrize("value", ["yes", "True", "1", " true"])
+def test_a_glue_names_setting_other_than_true_or_false_is_refused(environment: dict[str, Any], value: str) -> None:
+    environment["GLUE_SHORT_NAMES"] = value
+    with pytest.raises(ConfigurationError, match="GLUE_SHORT_NAMES"):
+        build_configuration(environment)
+
+
 def test_cli_writes_the_derived_iam_inputs_and_none_of_the_preparation_only_settings(
     environment: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1126,7 +1147,12 @@ def test_the_github_oidc_provider_is_changed_only_by_the_administrator(
     plan = {"complete": True, "variables": variables, "resource_changes": changes}
     argv = ["renderer", "--stack", "iam", *(["--admin-profile", "example_admin"] if administrator else []), "--check-plan", str(tmp_path / "reviewed.tfplan")]
     monkeypatch.setattr(sys, "argv", argv)
-    monkeypatch.setattr(renderer, "run_command", lambda program, args, **kwargs: CompletedProcess([program, *args], 0, json.dumps(plan), ""))
+    # The account has no provider yet, so the administrator may make one.
+    answers = {
+        "terraform": (0, json.dumps(plan), ""),
+        "aws": (254, "", "An error occurred (NoSuchEntity) when calling the GetOpenIDConnectProvider operation: example"),
+    }
+    monkeypatch.setattr(renderer, "run_command", lambda program, args, **kwargs: CompletedProcess([program, *args], *answers[program]))
     refused = not administrator and actions not in (["no-op"], ["read"])
     if refused:
         with pytest.raises(SystemExit):
@@ -1182,7 +1208,7 @@ def test_wrapper_applies_a_forward_document_change_only_as_the_administrator(
     """The real wrapper and renderer, in a copy of the scripts, with inert terraform and aws programs: a refused plan never reaches terraform apply."""
     repository = Path(__file__).resolve().parents[1]
     root = tmp_path / "workspace"
-    for folder in ("scripts", "config"):
+    for folder in ("scripts", "orchestration", "config"):
         shutil.copytree(repository / folder, root / folder, ignore=shutil.ignore_patterns("__pycache__"))
     # The renderer moves the parameter names that the IAM variables default to.
     (root / "infra" / "iam").mkdir(parents=True)

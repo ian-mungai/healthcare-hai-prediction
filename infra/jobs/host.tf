@@ -274,11 +274,13 @@ locals {
       lookup(local.host_set_families, family, "") == "features" ? [{ name = "HAI_JOB_SET", value = trimprefix(family, "features_") }] : []
     )
   }
+  # A set with the short names has no such variable, so its task definitions stay what they are.
+  host_glue_environment = var.glue_name_format == "%s" ? [] : [{ name = "HAI_GLUE_NAME_FORMAT", value = var.glue_name_format }]
   host_containers = {
     for family in keys(local.host_selected) : family => [
       for container in lookup(local.host_source_containers, family, []) : merge(
         container,
-        { environment = concat(lookup(container, "environment", []), local.host_metrics_environment[family]) },
+        { environment = concat(lookup(container, "environment", []), local.host_metrics_environment[family], local.host_glue_environment) },
         { for key, value in {
           command      = contains(container.entryPoint, "sh") ? tolist([format("%s%s", local.host_init_wipe, container.command[0])]) : tolist(concat(local.host_wipe_first, container.command))
           dockerLabels = { (local.host_capacity_label) = local.host_family_binding[family] }

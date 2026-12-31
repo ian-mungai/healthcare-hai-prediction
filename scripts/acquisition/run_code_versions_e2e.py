@@ -608,7 +608,8 @@ def main() -> None:
         synthetic = Path(directory) / "synthetic"
         synthetic.mkdir()
         copy_root = Path(directory) / "repo"
-        shutil.copytree(REPO_ROOT / "scripts", copy_root / "scripts", ignore=shutil.ignore_patterns("__pycache__", "tests"))
+        for name in ("orchestration", "scripts"):
+            shutil.copytree(REPO_ROOT / name, copy_root / name, ignore=shutil.ignore_patterns("__pycache__", "tests"))
         cases += synthetic_cases(synthetic) + contract_cases(copy_root) + hud_xlsx_cases(copy_root) + admission_cases(copy_root)
     write_once(args.output, encoded_json({"cases": cases, "passed": all(c["passed"] for c in cases)}))
     require(all(c["passed"] for c in cases), "Fingerprint representation E2E failed")

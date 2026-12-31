@@ -64,10 +64,10 @@ locals {
   project_boundary_names = {
     BOUNDARY_ALERTS_TOPIC          = var.alerts_topic_arn == null ? [] : [var.alerts_topic_arn]
     BOUNDARY_ATHENA_RESULTS_PREFIX = [local.athena_mirror_config.workgroup.results_prefix]
-    BOUNDARY_ATHENA_WORKGROUP      = [local.athena_mirror_config.workgroup.name]
+    BOUNDARY_ATHENA_WORKGROUP      = [local.athena_workgroup_name]
     BOUNDARY_BOT_TOKEN_NAME        = values(var.openmetadata_bot_token_names)
     BOUNDARY_DEPLOYMENT_PREFIX     = compact([var.model_api_manifest_prefix])
-    BOUNDARY_GLUE_DATABASE         = [for layer, spec in local.athena_layers : spec.database]
+    BOUNDARY_GLUE_DATABASE         = var.glue_name_format == "%s" ? [for layer, spec in local.athena_layers : spec.database] : [format(var.glue_name_format, "*")]
     BOUNDARY_LAUNCH_RECORD_PREFIX  = [var.airflow_launch_record_prefix]
     BOUNDARY_PARAMETER_PATH        = local.project_parameter_paths
     BOUNDARY_PSEUDONYM_KEY_NAME    = [local.bronze_pseudonym_key_name]

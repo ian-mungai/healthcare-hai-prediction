@@ -42,6 +42,7 @@ DEFECTS = (
 STAGE_DEFECTS = (
     "scripts/acquisition/single_copy.py",
     "scripts/lakehouse/__init__.py",
+    "orchestration/interface.py",
     "scripts/process.py",
     "scripts/lakehouse/bronze_mirror.py",
     "orchestration/training_contract.py",

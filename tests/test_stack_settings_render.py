@@ -54,6 +54,8 @@ JOBS_SETTINGS = {
     "serve_manifest_prefix",
     "train_enabled",
 }
+# The set of the live inputs was made with the short Glue and Athena names.
+SHORT_NAMES = {"GLUE_SHORT_NAMES": "true"}
 # The jobs inputs that come from stack outputs, never from .env or a file.
 JOBS_STACK_OUTPUTS = {"host_capacity_binding", "host_job_memory_mib", "host_private_ip", "alerts_topic_arn", "data_key_arn"}
 IMAGE_RECORD_NAMES = {
@@ -141,7 +143,9 @@ def reviewed(tmp_path: Path, root: str, variables: dict[str, Any], at: Path | No
     return ["--preparation-inputs", str(path), "--preparation-sha256", hashlib.sha256(path.read_bytes()).hexdigest()]
 
 
-def render_services(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *extra: str, project: str = PROJECT, bucket: str = BUCKET) -> dict[str, Any]:
+def render_services(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *extra: str, project: str = PROJECT, bucket: str = BUCKET, settings: dict[str, str] | None = None
+) -> dict[str, Any]:
     """Run the services render command line in a synthetic workspace with the platform outputs of the live inputs, which are of a storage stack with no data
     key yet: the key output cannot be read and the state shows no key."""
 
@@ -154,7 +158,7 @@ def render_services(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *extra: str
     outputs = {name: {"value": live[name]} for name in services_renderer.SERVICES_PLATFORM_KEYS}
     monkeypatch.setattr(services_renderer, "terraform_document", lambda *arguments, **keywords: outputs)
     monkeypatch.setattr(services_renderer, "REPO_ROOT", tmp_path)
-    monkeypatch.setattr(sys, "argv", ["renderer", "--stack", "services", "--env-file", str(write_environment(tmp_path, project, bucket)), *extra])
+    monkeypatch.setattr(sys, "argv", ["renderer", "--stack", "services", "--env-file", str(write_environment(tmp_path, project, bucket, settings)), *extra])
     services_renderer.main()
     return load(tmp_path / "infra" / "services" / "deployment.auto.tfvars.json")
 
@@ -209,7 +213,7 @@ def render_jobs(
 
 def test_services_inputs_are_the_committed_defaults_plus_the_environment_values(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     live = load(SERVICES_LIVE)
-    rendered = render_services(tmp_path, monkeypatch)
+    rendered = render_services(tmp_path, monkeypatch, settings=SHORT_NAMES)
     check(not SERVICES_SETTINGS & rendered.keys(), "the render writes none of the settings that are Terraform defaults")
     check(
         sanitize(rendered) == {name: value for name, value in live.items() if name not in SERVICES_SETTINGS}, "the render holds exactly the other live inputs"
@@ -219,7 +223,7 @@ def test_services_inputs_are_the_committed_defaults_plus_the_environment_values(
 
 def test_jobs_inputs_are_the_committed_defaults_plus_the_environment_values(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     live = load(JOBS_LIVE)
-    rendered = render_jobs(tmp_path, monkeypatch)
+    rendered = render_jobs(tmp_path, monkeypatch, settings=SHORT_NAMES)
     check(not JOBS_SETTINGS & rendered.keys(), "the render writes none of the settings that are Terraform defaults")
     check(sanitize(rendered) == {name: value for name, value in live.items() if name not in JOBS_SETTINGS}, "the render holds exactly the other live inputs")
     check(

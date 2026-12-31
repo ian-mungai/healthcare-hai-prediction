@@ -125,7 +125,7 @@ class Checkout:
         self.calls = base / "calls"
         self.reads = base / "reads"
         self.plan = base / "plan.json"
-        for folder in ("scripts", "config"):
+        for folder in ("scripts", "orchestration", "config"):
             shutil.copytree(ROOT / folder, self.root / folder, ignore=shutil.ignore_patterns("__pycache__"))
         # No service on the key: the renderer would read the cutover record from the bucket.
         preparation = self.root / "config/aws/iam_preparation.json"
@@ -346,6 +346,8 @@ def test_the_present_deployment_renders_its_present_trust(checkout: Checkout) ->
     prefix = found.group(1) if found else ""
     repository = re.sub(r"@[0-9]+", "", prefix).removeprefix("repo:")
     checkout.prepare(repository, f"https://{HOST}/{repository}.git", changed(sub_claim_prefix=prefix))
+    with (checkout.root / ".env").open("a", encoding="utf-8") as settings:
+        settings.write("GLUE_SHORT_NAMES=true\n")
     result = checkout.render("--stack", "both")
     check(result.returncode == 0, result.stderr[-900:])
     common = {

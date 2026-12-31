@@ -36,11 +36,12 @@ COLLECTOR_TEST = "scripts/acquisition/tests/test_committed_code_versions.py"
 PYTEST_SECONDS = 300
 GIT_SECONDS = 60
 SHOWN = 12
-# The files that a collector closure holds (scripts/acquisition, the flag, process, log and data key helpers, the project config renderer and the infrastructure
-# modules that the renderer imports) and the version lists.
+# The files that a collector closure holds (scripts/acquisition, the flag, process, log and data key helpers, the project config renderer and the
+# modules of scripts/infrastructure and orchestration that the renderer imports) and the version lists.
 COLLECTOR_FILES = re.compile(
     r"^(scripts/acquisition/|scripts/infrastructure/(access_logging|aws_answers|capture_reader|data_key_cutover|data_key_policy|github_code_staging_bootstrap"
     r"|policy_form|render_jobs_config|render_project_config|stack_settings|state_migration|state_protection)\.py$"
+    r"|orchestration/(__init__|interface)\.py$"
     r"|scripts/(command_flags|data_key|process|project_names|sdk_logs)\.py$"
     r"|config/acquisition/[^/]+_code_versions\.json$)"
 )

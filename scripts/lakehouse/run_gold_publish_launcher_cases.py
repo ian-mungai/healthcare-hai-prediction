@@ -159,6 +159,7 @@ def gold_publish_templates(env: Env) -> dict[str, bool]:
     contract = (str(root / launcher.GOLD_CONTRACT), f"/workspace/{launcher.GOLD_CONTRACT}", True)
     common = {
         (str(root / "scripts"), "/workspace/scripts", True),
+        (str(root / "orchestration"), "/workspace/orchestration", True),
         (str(root / "config"), "/workspace/config", True),
         (f"{home}/.aws", "/aws", True),
         contract,
@@ -227,6 +228,7 @@ def gold_publish_templates(env: Env) -> dict[str, bool]:
         and f["mounts"]
         == {
             (str(root / "scripts"), "/workspace/scripts", True),
+            (str(root / "orchestration"), "/workspace/orchestration", True),
             contract,
             (str(sealed.resolve()), "/workspace/sealed/sealed.duckdb", True),
             (str((runs / "publish").resolve()), "/workspace/out/publish", False),

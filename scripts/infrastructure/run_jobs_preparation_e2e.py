@@ -23,6 +23,8 @@ ROOT = Path(__file__).resolve().parents[2]
 SOURCES = (
     "scripts/__init__.py",
     "scripts/process.py",
+    "orchestration/__init__.py",
+    "orchestration/interface.py",
     "scripts/project_names.py",
     "scripts/infrastructure/__init__.py",
     "scripts/infrastructure/terraform.sh",
@@ -81,6 +83,7 @@ def _derived() -> dict[str, Any]:
         "aws_polaris_reader_client_id_name": "/example_project/aws_polaris_reader_client_id",
         "aws_polaris_reader_client_secret_name": "/example_project/aws_polaris_reader_client_secret",
         "drift_mlflow_password_name": "/example_project/mlflow_admin_password",
+        "glue_name_format": "example_project_%s_dev",
         "mlflow_admin_password_name": "/example_project/mlflow_admin_password",
         "openmetadata_ingestion_token_name": "/example_project/openmetadata_bot_ingestion",
         "openmetadata_lineage_token_name": "/example_project/openmetadata_bot_lineage",

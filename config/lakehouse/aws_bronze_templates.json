@@ -41,6 +41,7 @@
     "orchestration/ecs_adapter.py",
     "orchestration/ecs_launch.py",
     "orchestration/ecs_lineage.py",
+    "orchestration/interface.py",
     "orchestration/local_declarations.py",
     "orchestration/raw_lineage.py",
     "orchestration/run_manifest.py",

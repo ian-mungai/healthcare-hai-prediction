@@ -2800,6 +2800,7 @@ class Renderer:
                 raise LauncherError("sealed_host must be a file and publish_host a folder", "args")
         mounts = [
             Mount(str(self.checkout / "scripts"), "/workspace/scripts", True),
+            Mount(str(self.checkout / "orchestration"), "/workspace/orchestration", True),
             Mount(str(self.checkout / GOLD_CONTRACT), f"/workspace/{GOLD_CONTRACT}", True),
             Mount(str(sealed.resolve()), "/workspace/sealed/sealed.duckdb", True),
             Mount(str(publish.resolve()), "/workspace/out/publish", False),
@@ -2854,6 +2855,7 @@ class Renderer:
         publish.mkdir(parents=True, exist_ok=True)
         mounts = [
             Mount(str(self.checkout / "scripts"), "/workspace/scripts", True),
+            Mount(str(self.checkout / "orchestration"), "/workspace/orchestration", True),
             Mount(str(self.checkout / "config"), "/workspace/config", True),
             Mount(str(account_home() / ".aws"), "/aws", True),
             Mount(str(self.checkout / GOLD_CONTRACT), f"/workspace/{GOLD_CONTRACT}", True),

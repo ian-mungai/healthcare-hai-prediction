@@ -231,7 +231,7 @@
       "^infra/",
       "^monitoring/",
       "^\\.env\\.example$",
-      "^orchestration/layer_report\\.py$",
+      "^orchestration/(interface|layer_report)\\.py$",
       "^scripts/lakehouse/(aws_catalog_setup|catalog_restore|run_catalog_restore_e2e|catalog_setup_state|catalog_setup_stand_in|run_aws_catalog_setup_e2e|layer_acceptance|run_layer_acceptance_e2e|run_layer_report_e2e|principal_credentials|glue_mirror|run_glue_mirror_e2e|bronze_mirror|bronze_mirror_signoff)\\.py$",
       "^scripts/ci/groups/configuration_checks\\.sh$"
     ],
@@ -248,7 +248,7 @@
       "^infra/",
       "^monitoring/",
       "^\\.env\\.example$",
-      "^orchestration/layer_report\\.py$",
+      "^orchestration/(interface|layer_report)\\.py$",
       "^scripts/lakehouse/(aws_catalog_setup|catalog_restore|run_catalog_restore_e2e|catalog_setup_state|catalog_setup_stand_in|run_aws_catalog_setup_e2e|layer_acceptance|run_layer_acceptance_e2e|run_layer_report_e2e|principal_credentials|glue_mirror|run_glue_mirror_e2e|bronze_mirror|bronze_mirror_signoff)\\.py$",
       "^scripts/ci/groups/configuration_policy_checks\\.sh$"
     ],
@@ -265,7 +265,7 @@
       "^infra/",
       "^monitoring/",
       "^\\.env\\.example$",
-      "^orchestration/layer_report\\.py$",
+      "^orchestration/(interface|layer_report)\\.py$",
       "^scripts/lakehouse/(aws_catalog_setup|catalog_restore|run_catalog_restore_e2e|catalog_setup_state|catalog_setup_stand_in|run_aws_catalog_setup_e2e|layer_acceptance|run_layer_acceptance_e2e|run_layer_report_e2e|principal_credentials|glue_mirror|run_glue_mirror_e2e|bronze_mirror|bronze_mirror_signoff)\\.py$",
       "^scripts/ci/groups/configuration_monitoring_checks\\.sh$"
     ],
@@ -282,7 +282,7 @@
       "^infra/",
       "^monitoring/",
       "^\\.env\\.example$",
-      "^orchestration/layer_report\\.py$",
+      "^orchestration/(interface|layer_report)\\.py$",
       "^scripts/lakehouse/(aws_catalog_setup|catalog_restore|run_catalog_restore_e2e|catalog_setup_state|catalog_setup_stand_in|run_aws_catalog_setup_e2e|layer_acceptance|run_layer_acceptance_e2e|run_layer_report_e2e|principal_credentials|glue_mirror|run_glue_mirror_e2e|bronze_mirror|bronze_mirror_signoff)\\.py$",
       "^scripts/ci/groups/configuration_pytest_checks\\.sh$"
     ],
@@ -299,7 +299,7 @@
       "^infra/",
       "^monitoring/",
       "^\\.env\\.example$",
-      "^orchestration/layer_report\\.py$",
+      "^orchestration/(interface|layer_report)\\.py$",
       "^scripts/lakehouse/(aws_catalog_setup|catalog_restore|run_catalog_restore_e2e|catalog_setup_state|catalog_setup_stand_in|run_aws_catalog_setup_e2e|layer_acceptance|run_layer_acceptance_e2e|run_layer_report_e2e|principal_credentials|glue_mirror|run_glue_mirror_e2e|bronze_mirror|bronze_mirror_signoff)\\.py$",
       "^scripts/ci/groups/configuration_pytest_data\\.sh$"
     ],
@@ -316,7 +316,7 @@
       "^infra/",
       "^monitoring/",
       "^\\.env\\.example$",
-      "^orchestration/layer_report\\.py$",
+      "^orchestration/(interface|layer_report)\\.py$",
       "^scripts/lakehouse/(aws_catalog_setup|catalog_restore|run_catalog_restore_e2e|catalog_setup_state|catalog_setup_stand_in|run_aws_catalog_setup_e2e|layer_acceptance|run_layer_acceptance_e2e|run_layer_report_e2e|principal_credentials|glue_mirror|run_glue_mirror_e2e|bronze_mirror|bronze_mirror_signoff)\\.py$",
       "^scripts/ci/groups/configuration_pytest_policy\\.sh$"
     ],
@@ -333,7 +333,7 @@
       "^infra/",
       "^monitoring/",
       "^\\.env\\.example$",
-      "^orchestration/layer_report\\.py$",
+      "^orchestration/(interface|layer_report)\\.py$",
       "^scripts/lakehouse/(aws_catalog_setup|catalog_restore|run_catalog_restore_e2e|catalog_setup_state|catalog_setup_stand_in|run_aws_catalog_setup_e2e|layer_acceptance|run_layer_acceptance_e2e|run_layer_report_e2e|principal_credentials|glue_mirror|run_glue_mirror_e2e|bronze_mirror|bronze_mirror_signoff)\\.py$",
       "^scripts/ci/groups/configuration_pytest_iam\\.sh$"
     ],
@@ -350,7 +350,7 @@
       "^infra/",
       "^monitoring/",
       "^\\.env\\.example$",
-      "^orchestration/layer_report\\.py$",
+      "^orchestration/(interface|layer_report)\\.py$",
       "^scripts/lakehouse/(aws_catalog_setup|catalog_restore|run_catalog_restore_e2e|catalog_setup_state|catalog_setup_stand_in|run_aws_catalog_setup_e2e|layer_acceptance|run_layer_acceptance_e2e|run_layer_report_e2e|principal_credentials|glue_mirror|run_glue_mirror_e2e|bronze_mirror|bronze_mirror_signoff)\\.py$",
       "^scripts/ci/groups/configuration_pytest_glossary\\.sh$"
     ],
@@ -367,7 +367,7 @@
       "^infra/",
       "^monitoring/",
       "^\\.env\\.example$",
-      "^orchestration/layer_report\\.py$",
+      "^orchestration/(interface|layer_report)\\.py$",
       "^scripts/lakehouse/(aws_catalog_setup|catalog_restore|run_catalog_restore_e2e|catalog_setup_state|catalog_setup_stand_in|run_aws_catalog_setup_e2e|layer_acceptance|run_layer_acceptance_e2e|run_layer_report_e2e|principal_credentials|glue_mirror|run_glue_mirror_e2e|bronze_mirror|bronze_mirror_signoff)\\.py$",
       "^scripts/ci/groups/configuration_host_checks\\.sh$"
     ],
@@ -385,7 +385,7 @@
       "^infra/",
       "^monitoring/",
       "^\\.env\\.example$",
-      "^orchestration/layer_report\\.py$",
+      "^orchestration/(interface|layer_report)\\.py$",
       "^scripts/lakehouse/(aws_catalog_setup|catalog_restore|run_catalog_restore_e2e|catalog_setup_state|catalog_setup_stand_in|run_aws_catalog_setup_e2e|layer_acceptance|run_layer_acceptance_e2e|run_layer_report_e2e|principal_credentials|glue_mirror|run_glue_mirror_e2e|bronze_mirror|bronze_mirror_signoff)\\.py$",
       "^scripts/ci/groups/configuration_owner_checks\\.sh$"
     ],
@@ -403,7 +403,7 @@
       "^infra/",
       "^monitoring/",
       "^\\.env\\.example$",
-      "^orchestration/layer_report\\.py$",
+      "^orchestration/(interface|layer_report)\\.py$",
       "^scripts/lakehouse/(aws_catalog_setup|catalog_restore|run_catalog_restore_e2e|catalog_setup_state|catalog_setup_stand_in|run_aws_catalog_setup_e2e|layer_acceptance|run_layer_acceptance_e2e|run_layer_report_e2e|principal_credentials|glue_mirror|run_glue_mirror_e2e|bronze_mirror|bronze_mirror_signoff)\\.py$",
       "^scripts/ci/groups/configuration_host_plant_checks\\.sh$"
     ],
@@ -421,7 +421,7 @@
       "^infra/",
       "^monitoring/",
       "^\\.env\\.example$",
-      "^orchestration/layer_report\\.py$",
+      "^orchestration/(interface|layer_report)\\.py$",
       "^scripts/lakehouse/(aws_catalog_setup|catalog_restore|run_catalog_restore_e2e|catalog_setup_state|catalog_setup_stand_in|run_aws_catalog_setup_e2e|layer_acceptance|run_layer_acceptance_e2e|run_layer_report_e2e|principal_credentials|glue_mirror|run_glue_mirror_e2e|bronze_mirror|bronze_mirror_signoff)\\.py$",
       "^scripts/ci/groups/configuration_disk_move_checks\\.sh$"
     ],
@@ -439,7 +439,7 @@
       "^infra/",
       "^monitoring/",
       "^\\.env\\.example$",
-      "^orchestration/layer_report\\.py$",
+      "^orchestration/(__init__|interface|layer_report)\\.py$",
       "^scripts/lakehouse/(aws_catalog_setup|catalog_restore|run_catalog_restore_e2e|catalog_setup_state|catalog_setup_stand_in|run_aws_catalog_setup_e2e|layer_acceptance|run_layer_acceptance_e2e|run_layer_report_e2e|principal_credentials|glue_mirror|run_glue_mirror_e2e|bronze_mirror|bronze_mirror_signoff)\\.py$",
       "^scripts/ci/groups/configuration_image_move_checks\\.sh$"
     ],
@@ -457,7 +457,7 @@
       "^infra/",
       "^monitoring/",
       "^\\.env\\.example$",
-      "^orchestration/layer_report\\.py$",
+      "^orchestration/(__init__|interface|layer_report)\\.py$",
       "^scripts/lakehouse/(aws_catalog_setup|catalog_restore|run_catalog_restore_e2e|catalog_setup_state|catalog_setup_stand_in|run_aws_catalog_setup_e2e|layer_acceptance|run_layer_acceptance_e2e|run_layer_report_e2e|principal_credentials|glue_mirror|run_glue_mirror_e2e|bronze_mirror|bronze_mirror_signoff)\\.py$",
       "^scripts/ci/groups/configuration_image_stop_checks\\.sh$"
     ],
@@ -474,7 +474,7 @@
       "^infra/",
       "^monitoring/",
       "^\\.env\\.example$",
-      "^orchestration/layer_report\\.py$",
+      "^orchestration/(interface|layer_report)\\.py$",
       "^scripts/lakehouse/(aws_catalog_setup|catalog_restore|run_catalog_restore_e2e|catalog_setup_state|catalog_setup_stand_in|run_aws_catalog_setup_e2e|layer_acceptance|run_layer_acceptance_e2e|run_layer_report_e2e|principal_credentials|glue_mirror|run_glue_mirror_e2e|bronze_mirror|bronze_mirror_signoff)\\.py$",
       "^scripts/ci/groups/registry_checks\\.sh$"
     ],
@@ -523,6 +523,7 @@
       "^\\.github/scripts/",
       "^scripts/infrastructure/",
       "^scripts/quality/(static_checks|install_tools)\\.py$",
+      "^orchestration/(__init__|interface)\\.py$",
       "^scripts/(data_key|sdk_logs)\\.py$",
       "^scripts/ci/groups/terraform_state_migration\\.sh$",
       "^tests/(support|test_removed_tag_keys)\\.py$",

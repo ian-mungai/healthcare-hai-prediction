@@ -52,11 +52,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, NamedTuple, Protocol
 
+from orchestration.interface import glue_name, rendered_glue_names
 from scripts import s3_listing
 from scripts.command_flags import Once
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CONFIG = REPO_ROOT / "config/lakehouse/athena_mirror.json"
+RENDERED_INPUTS = REPO_ROOT / "infra/iam/deployment.auto.tfvars.json"
 # The layers with a publish contract and a publish_runs table: their publishes register tables and ``check`` compares them with Polaris.
 PUBLISHED_LAYERS = ("silver", "gold", "features")
 # Bronze has no publish_runs table, so no check; its load registers the loaded tables itself (``bronze_mirror``). ``register`` covers the tables that
@@ -662,9 +664,9 @@ class DryRunGlue:
         return {}
 
 
-def load_config(path: Path = CONFIG) -> MirrorConfig:
+def load_config(path: Path = CONFIG, environ: Mapping[str, str] | None = None) -> MirrorConfig:
     document = json.loads(path.read_text())
-    layers = {name: Layer(item["namespace"], item["database"]) for name, item in document["layers"].items()}
+    layers = {name: Layer(item["namespace"], glue_name(item["database"], environ)) for name, item in document["layers"].items()}
     return MirrorConfig(document["enabled"] is True, document["mirror_marker"], layers, float(document["mirror_seconds"]))
 
 
@@ -1349,7 +1351,7 @@ def main(
     parser.add_argument("--bucket", help="register: the data bucket (default: DATA_BUCKET_NAME)")
     parser.add_argument("--dry-run", action="store_true", help="register: plan and write nothing")
     args = parser.parse_args(list(sys.argv[1:] if argv is None else argv))
-    config = config or load_config()
+    config = config or load_config(environ=rendered_glue_names(RENDERED_INPUTS))
     if args.command == "register":
         if args.source is None:
             parser.error("register needs --source s3")

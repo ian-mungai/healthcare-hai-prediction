@@ -18,6 +18,7 @@ from scripts.infrastructure.render_project_config import (
     PUBLISHER_SECRET_VARIABLES,
     REPO_ROOT,
     ConfigurationError,
+    glue_name_input,
     load_configuration,
     load_raw_without_history,
     project_data_key,
@@ -281,7 +282,7 @@ def main() -> int:
         prepared = preparation_values(arguments.preparation_inputs, arguments.preparation_sha256, root)
         storage, iam = load_configuration(arguments.env_file)
         values: dict[str, Any] = jobs_values(storage)
-        values.update(publisher_secret_inputs(iam))
+        values.update(publisher_secret_inputs(iam) | glue_name_input(iam))
         directory = JOBS_DIRECTORY
         selection = effective_selection(prepared)
         needed = needed_images(selection)

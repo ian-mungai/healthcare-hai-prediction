@@ -20,6 +20,7 @@ from scripts.infrastructure.render_project_config import (
     DATA_KEY_REFUSAL,
     REPO_ROOT,
     ConfigurationError,
+    glue_name_input,
     load_alert_email,
     load_configuration,
     require_service_key,
@@ -454,10 +455,10 @@ def main() -> None:
             raise ConfigurationError("--first-start belongs to the check of a saved services plan: select --stack services and --check-plan.")
         if dropped and not keep:
             raise ConfigurationError("--drop-data-key-service needs --keep-applied-data-key-services.")
-        storage, _ = load_configuration(arguments.env_file)
+        storage, iam = load_configuration(arguments.env_file)
         # The alert address is an input of the alerts root only: no CI plan may hold it, so the platform and services stacks never receive it.
         if stack == "services":
-            values: dict[str, Any] = services_values(storage)
+            values: dict[str, Any] = services_values(storage) | glue_name_input(iam)
         elif stack == "alerts":
             values = alerts_values(storage, arguments.env_file)
         else:

@@ -77,6 +77,8 @@ DISCLOSURE_SENTINEL = "example_e2e_value_do_not_print"
 SOURCE_PATHS = (
     "scripts/command_flags.py",
     "scripts/process.py",
+    "orchestration/__init__.py",
+    "orchestration/interface.py",
     "scripts/project_names.py",
     "scripts/data_key.py",
     "scripts/sdk_logs.py",
@@ -1061,12 +1063,13 @@ def copy_variable_files(evidence: Evidence, stack: Path, names: tuple[str, ...])
 
 
 def iam_names(project: str = FIXTURE["PROJECT_NAME"]) -> dict[str, str]:
-    """The parameter and role names that the renderer writes for another project than the one that infra/iam/variables.tf names in its defaults."""
+    """The parameter, role and Glue names that the renderer writes for another project than the one that infra/iam/variables.tf names in its defaults."""
     text = (REPO_ROOT / "infra/iam/variables.tf").read_text(encoding="utf-8")
-    return {
+    names = {
         name: f"{slash}{project}{rest}"
         for name, slash, rest in re.findall(r'^variable "(\w+)" \{(?:(?!^\}).)*?^  default\s*= "(/?)healthcare_hai_prediction([/_]\w+)"$', text, re.M | re.S)
     }
+    return {**names, "glue_name_format": f"{project}_%s_{FIXTURE['ENVIRONMENT']}"}
 
 
 def mapped_collections() -> list[str]:
@@ -1834,6 +1837,7 @@ def services_environment_inputs() -> dict[str, Any]:
         "streamlit_task_role_arn": "streamlit_task",
     }
     return {
+        "glue_name_format": f"{FIXTURE['PROJECT_NAME']}_%s_{FIXTURE['ENVIRONMENT']}",
         **{name: f"arn:aws:iam::{account}:role/{project}_{role}_dev" for name, role in roles.items()},
         **dict.fromkeys(("airflow_launch_bucket_name", "code_bucket_name", "mlflow_artifact_bucket"), bucket),
         "model_api_manifest_uri": f"s3://{bucket}/serving/deployments",

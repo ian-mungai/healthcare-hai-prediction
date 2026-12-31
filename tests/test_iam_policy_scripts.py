@@ -1353,9 +1353,8 @@ def test_the_boundary_render_works_when_the_state_of_the_stack_is_in_the_bucket(
     a copy without them: no credentials, no init of the folder and no change in it."""
     checkout = fresh_stack(tmp_path).parents[1]
     stack = checkout / "infra" / "iam"
-    shutil.copytree(
-        REPO_ROOT / "scripts", checkout / "scripts", ignore=lambda folder, names: [n for n in names if (Path(folder) / n).is_file() and n[-3:] != ".py"]
-    )
+    for name in ("orchestration", "scripts"):
+        shutil.copytree(REPO_ROOT / name, checkout / name, ignore=lambda folder, names: [n for n in names if (Path(folder) / n).is_file() and n[-3:] != ".py"])
     (stack / "backend.tf").write_text(state_migration.backend_text("iam"), encoding="utf-8")
     cached = {"bucket": ENV["S3_BUCKET"], "key": state_migration.state_key("iam"), "region": ENV["AWS_REGION"], "profile": USER}
     settings = stack / ".terraform" / "terraform.tfstate"

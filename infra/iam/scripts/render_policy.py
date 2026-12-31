@@ -33,6 +33,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from orchestration.interface import GLUE_NAME_INPUT
 from scripts.command_flags import Once
 from scripts.infrastructure.render_project_config import (
     PREPARATION_PATH,
@@ -337,7 +338,7 @@ def main() -> None:
             set(arguments.policies) if arguments.policies else None,
             stack / "boundary" if arguments.boundary else POLICIES_DIRECTORY,
             stack=stack,
-            overrides={name: iam[name] for name in SECRET_NAME_SETTINGS.values() if name in iam},
+            overrides={name: iam[name] for name in (*SECRET_NAME_SETTINGS.values(), GLUE_NAME_INPUT) if name in iam},
         )
     except (ConfigurationError, PolicyRenderError, TerraformError, OSError) as error:
         parser.error(str(error))

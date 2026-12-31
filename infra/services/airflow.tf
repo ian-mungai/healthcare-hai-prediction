@@ -154,6 +154,9 @@ locals {
 
   airflow_scheduler_environment = [for name, value in merge(local.airflow_environment_map, local.airflow_lineage_http_environment) : { name = name, value = value }]
 
+  # The tasks name the tables of the Glue mirror in their lineage. A set with the short names has no such variable, so its task definitions stay what they are.
+  airflow_glue_environment = var.glue_name_format == "%s" ? {} : { HAI_GLUE_NAME_FORMAT = var.glue_name_format }
+
   # Airflow sends its metrics over UDP to the StatsD exporter on this host. The settings exist only while monitoring_enabled is true, so the flag off leaves the
   # Airflow task definitions as they were.
   airflow_statsd_environment = {
@@ -182,7 +185,7 @@ locals {
     AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK                = "true"
     AIRFLOW__SCHEDULER__SCHEDULER_HEALTH_CHECK_SERVER_HOST = "127.0.0.1"
     PYTHONPATH                                             = "/opt/hai"
-  }, var.monitoring_enabled ? local.airflow_statsd_environment : {}, local.airflow_launch_environment)
+  }, var.monitoring_enabled ? local.airflow_statsd_environment : {}, local.airflow_launch_environment, local.airflow_glue_environment)
 
   airflow_environment = [for name, value in local.airflow_environment_map : { name = name, value = value }]
 

@@ -1495,12 +1495,13 @@ run "every_grant_role_grants" {
 
 # The boundaries take names from the same inputs as the grants: every such input moves here, so each grant must still sit inside its boundary and the
 # default place must be refused. The alerts topic does not move: its validation binds it to this project, environment, account and region. The
-# Athena mirror names come from config/lakehouse/athena_mirror.json, which a plan test cannot move;
-# scripts/infrastructure/role_boundary_checks.py refuses a boundary that writes one of them.
+# Glue databases and the Athena workgroup move with the names that a new set takes.
 run "moved_input_roles" {
   command = plan
 
   variables {
+    glue_name_format                      = "example_project_%s_dev"
+    athena_mirror_prepared                = true
     airflow_launch_prepared               = true
     airflow_launch_families               = ["bronze", "drift", "promote", "publisher", "serve", "train"]
     airflow_launch_record_prefix          = "example/records/"
@@ -1546,6 +1547,22 @@ run "moved_input_role_grants" {
     role_policies   = run.moved_input_roles.project_role_policies
     role_boundaries = run.moved_input_roles.project_role_boundaries
     requests = [
+      {
+        label    = "the bronze writer changes a table of the moved Glue database"
+        role     = "example_project_job_write_bronze_task_dev"
+        action   = "glue:UpdateTable"
+        resource = "arn:aws:glue:us-west-2:111111111111:table/example_project_bronze_dev/example"
+        context  = {}
+        allowed  = true
+      },
+      {
+        label    = "the bronze writer changes a table of the Glue database of the short name"
+        role     = "example_project_job_write_bronze_task_dev"
+        action   = "glue:UpdateTable"
+        resource = "arn:aws:glue:us-west-2:111111111111:table/bronze/example"
+        context  = {}
+        allowed  = false
+      },
       {
         label    = "serving writes a record under the moved deployment prefix"
         role     = "example_project_job_serve_task_dev"

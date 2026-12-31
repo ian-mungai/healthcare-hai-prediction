@@ -52,6 +52,8 @@ COPIED = (
     "infra/iam/scripts/render_policy.py",
     "infra/iam/scripts/manage_policies.py",
     "scripts/process.py",
+    "orchestration/__init__.py",
+    "orchestration/interface.py",
     "scripts/project_names.py",
     "scripts/infrastructure/render_project_config.py",
     "scripts/infrastructure/aws_answers.py",

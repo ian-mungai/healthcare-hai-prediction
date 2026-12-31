@@ -28,6 +28,8 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
+from orchestration.interface import glue_name
+
 ROOT = Path(__file__).resolve().parents[2]
 MIRROR_FILE = Path("config/lakehouse/athena_mirror.json")
 GLUE_FILE = Path("config/metadata/ingestion/glue.json")
@@ -45,7 +47,7 @@ class ArtifactError(ValueError):
 def mirror_schemas() -> dict[str, str]:
     """The Glue database of each mirrored layer, which is the schema OpenMetadata's Glue connector gives its tables."""
     layers = json.loads((ROOT / MIRROR_FILE).read_text())["layers"]
-    return {str(spec["namespace"]): str(spec["database"]) for spec in layers.values()}
+    return {str(spec["namespace"]): glue_name(str(spec["database"])) for spec in layers.values()}
 
 
 @cache

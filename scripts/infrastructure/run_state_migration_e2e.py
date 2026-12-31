@@ -4585,7 +4585,8 @@ def in_stack(stack: str, *names: str) -> tuple[str, ...]:
 def real_wrapper_refusal(scene: Scene, problems: list[str]) -> None:
     """The committed wrapper and renderers: a folder at the platform backend marker stops the services plan before the record folder exists and before any
     Terraform call, the platform outputs lookup included."""
-    shutil.copytree(ROOT / "scripts", scene.root / "scripts", ignore=shutil.ignore_patterns("__pycache__"), dirs_exist_ok=True)
+    for name in ("scripts", "orchestration"):
+        shutil.copytree(ROOT / name, scene.root / name, ignore=shutil.ignore_patterns("__pycache__"), dirs_exist_ok=True)
     shutil.rmtree(scene.root / RECORD_FOLDER, ignore_errors=True)
     planted = plant_all(scene.root, in_stack("platform", MARKER), "a folder")
     environment = {**logged_terraform(scene), "PYTHON_BIN": sys.executable}

@@ -82,6 +82,18 @@ variable "environment" {
   }
 }
 
+variable "glue_name_format" {
+  description = "Form of the names of the Glue databases and the Athena workgroup, which exist once in an account and region: the short name of config/lakehouse/athena_mirror.json takes the place of %s. The .env renderer supplies it, except for a set that keeps the short names (GLUE_SHORT_NAMES in .env)."
+  type        = string
+  default     = "%s"
+  nullable    = false
+
+  validation {
+    condition     = contains(["%s", "${var.project_name}_%s_${var.environment}"], var.glue_name_format)
+    error_message = "Use <project>_%s_<environment>, or %s alone for a set that keeps the short names."
+  }
+}
+
 variable "census_secret_name" {
   description = "Secrets Manager name of the Census API key; the project may read it."
   type        = string

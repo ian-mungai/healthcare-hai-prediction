@@ -29,6 +29,7 @@ from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
+from orchestration.interface import glue_name
 from orchestration.training_contract import RUN_ID as RUN_ID_PATTERN
 from orchestration.training_contract import STORED_RUN as STORED_RUN_PATTERN
 from scripts.infrastructure import openmetadata_metrics
@@ -159,22 +160,20 @@ class StaleArtifacts(ValueError):
 
 
 def stale_relation(text: Any, mapping: Mapping[str, Any]) -> str:
-    """The first three-part relation in ``text`` whose schema is a ``hai_mirror_`` one, or is of the mirror's database and not a mirror schema; else ``""``."""
+    """The first three-part relation in ``text`` outside the mirror schemas that is a ``hai_mirror_`` one or of the mirror's database; else ``""``."""
     schemas = set(mapping["schemas"].values())
     for match in SQL_RELATION.finditer(text) if isinstance(text, str) else ():
         database, schema, table = match.groups()
-        if schema.startswith(OLD_MIRROR_PREFIX) or (database == mapping["database"] and schema not in schemas):
+        if schema not in schemas and (schema.startswith(OLD_MIRROR_PREFIX) or database == mapping["database"]):
             return f"{database}.{schema}.{table}"
     return ""
 
 
 def stale_place(database: Any, schema: Any, mapping: Mapping[str, Any]) -> str:
     """``database.schema`` when a node placed there names a schema the mirror config no longer has; else ``""``."""
-    if isinstance(schema, str) and (
-        schema.startswith(OLD_MIRROR_PREFIX) or (database == mapping["database"] and schema not in set(mapping["schemas"].values()))
-    ):
-        return f"{database}.{schema}"
-    return ""
+    if not isinstance(schema, str) or schema in mapping["schemas"].values():
+        return ""
+    return f"{database}.{schema}" if schema.startswith(OLD_MIRROR_PREFIX) or database == mapping["database"] else ""
 
 
 def old_names_pattern(mapping: Mapping[str, Any]) -> re.Pattern[str]:
@@ -378,6 +377,15 @@ def fill_dbt(config: dict[str, Any], folder: Path) -> dict[str, Any]:
     return fill(config, {"DBT_ARTIFACT_DIR": str(folder)}, set())
 
 
+def use_glue_names(config: dict[str, Any], mapping: dict[str, Any] | None, environment: Mapping[str, str]) -> None:
+    """Put the Glue database names of this set (``glue_name``) in the place of the committed ones, in the schema filter and in the dbt mapping."""
+    if mapping is not None:
+        mapping["schemas"] = {layer: glue_name(schema, environment) for layer, schema in mapping["schemas"].items()}
+    filters = config["source"]["sourceConfig"]["config"].get("schemaFilterPattern")
+    if filters is not None:
+        filters["includes"] = [f"^{glue_name(name.removeprefix('^').removesuffix('$'), environment)}$" for name in filters["includes"]]
+
+
 def run_workflow(config: dict[str, Any]) -> None:
     """Run the OpenMetadata metadata workflow and raise when it recorded a failure."""
     workflow = importlib.import_module("metadata.workflow.metadata").MetadataWorkflow.create(config)
@@ -423,6 +431,7 @@ def main(
     run = run_workflow if workflow is None else workflow
     config = json.loads((options.config_dir / f"{options.source}.json").read_text())
     mapping = config.pop(MAPPING_KEY, None)
+    use_glue_names(config, mapping, environment)
     refused = violations(config)
     if refused:
         sys.stderr.write(f"openmetadata_ingest: refused {options.source}.json: {'; '.join(refused)}\n")

@@ -5,6 +5,9 @@ from pathlib import Path, PurePosixPath
 
 from scripts.acquisition.source_registry import read_json, require
 
+# The folders whose code a collector can run: its own and the one that holds the naming rule of orchestration/interface.py.
+CODE_FOLDERS = ("orchestration/", "scripts/")
+
 
 def read_code_versions(path: Path) -> dict:
     """Normalize legacy maps and typed entries; never add a reviewed fingerprint."""
@@ -21,7 +24,7 @@ def read_code_versions(path: Path) -> dict:
         normalized = {}
         for name, digest in pairs:
             require(
-                isinstance(name, str) and name.startswith("scripts/") and ".." not in PurePosixPath(name).parts and not PurePosixPath(name).is_absolute(),
+                isinstance(name, str) and name.startswith(CODE_FOLDERS) and ".." not in PurePosixPath(name).parts and not PurePosixPath(name).is_absolute(),
                 "Invalid fingerprint path",
             )
             require(isinstance(digest, str) and re.fullmatch(r"[a-f0-9]{64}", digest) is not None, "Invalid fingerprint digest")

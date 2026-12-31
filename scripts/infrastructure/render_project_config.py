@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 
 from dotenv import dotenv_values
 
+from orchestration.interface import GLUE_NAME_INPUT, glue_name_format
 from scripts import project_names
 from scripts.process import TimeoutExpired, run_command
 
@@ -116,6 +117,8 @@ SECRET_NAME = re.compile(rf"[A-Za-z0-9/_+=.@-]{{1,{SECRET_NAME_MAX}}}")
 DOCKER_ID = re.compile(r"[a-z0-9]{4,30}")
 # true for a set whose bucket starts empty: bronze then reads every collection from the fresh download under raw/, and its roles may read it there.
 NEW_BUCKET_KEY = "BRONZE_RAW_WITHOUT_HISTORY"
+# true for a set that was made with the short Glue and Athena names. Any other set has its project and environment in them (orchestration/interface.py).
+SHORT_GLUE_NAMES_KEY = "GLUE_SHORT_NAMES"
 # The one GitHub repository that the delivery roles trust, as <owner>/<name>. GitHub gives the subject prefix that it sends for the repository, with the IDs of
 # the owner and the repository: the same rule as the validation of the variable github_oidc_subject_prefix in infra/iam/github_oidc_variables.tf.
 GITHUB_REPOSITORY_KEY = "GITHUB_REPOSITORY"
@@ -123,11 +126,16 @@ GITHUB_REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 GITHUB_SUBJECT = re.compile(r"repo:([A-Za-z0-9_.-]+)@[0-9]+/([A-Za-z0-9_.-]+)@[0-9]+")
 GITHUB_SSH_ORIGIN = re.compile(r"(?:ssh://git@github\.com/|git@github\.com:)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?", re.IGNORECASE)
 GITHUB_SUBJECT_INPUT = "github_oidc_subject_prefix"
+# The GitHub sign-in provider that the account has, for a set that did not make it. AWS allows one for each account, so a second set uses that of the first.
+GITHUB_PROVIDER_KEY = "GITHUB_OIDC_PROVIDER_ARN"
+GITHUB_PROVIDER_INPUT = "github_oidc_provider_arn"
 # The IAM stack input that held the repository while it was a committed default. Only a plan that was saved then declares it.
 COMMITTED_REPOSITORY_INPUT = "github_repository"
-# .env keys that may be left out; the alerts root reads ALERT_EMAIL, the IAM stack the secret names, a render of the GitHub roles the repository, the
-# image build the Docker ID and the IAM and jobs stacks the new bucket setting.
-OPTIONAL_ENV_KEYS = frozenset({"ALERT_EMAIL", DOCKER_ID_KEY, GITHUB_REPOSITORY_KEY, NEW_BUCKET_KEY, *SECRET_NAME_SETTINGS})
+# .env keys that may be left out; the alerts root reads ALERT_EMAIL, the IAM stack the secret names and the GitHub provider, a render of the GitHub roles the
+# repository, the image build the Docker ID and the IAM and jobs stacks the new bucket setting.
+OPTIONAL_ENV_KEYS = frozenset(
+    {"ALERT_EMAIL", DOCKER_ID_KEY, GITHUB_PROVIDER_KEY, GITHUB_REPOSITORY_KEY, NEW_BUCKET_KEY, SHORT_GLUE_NAMES_KEY, *SECRET_NAME_SETTINGS}
+)
 # The one rule of every owner principal (--state-admin, --access-logging, their records, and the terraform_state_admin_principals and
 # access_logging_reader_principals validations in infra/variables.tf): role/NAME or user/NAME, where NAME is one or more path parts with none empty, so
 # role/, role//, user//x and role/x/ name no one; no wildcard, no full ARN, no account ID.
@@ -171,6 +179,8 @@ def build_configuration(environment: dict[str, str | None], admin_profile: str |
     docker_id_input(environment)
     raw_without_history(environment)
     secret_names = secret_name_inputs(environment)
+    github_provider = github_provider_input(environment)
+    short_names = short_glue_names(environment)
     for name, pattern in rules.items():
         value = environment.get(name)
         if not isinstance(value, str) or not re.fullmatch(pattern, value) or value.startswith("your-"):
@@ -195,7 +205,9 @@ def build_configuration(environment: dict[str, str | None], admin_profile: str |
         "environment": str(environment["ENVIRONMENT"]),
     }
     storage = {**common, "aws_profile": profile}
-    iam = {**storage, **secret_names}
+    # A set with the short names has no such input, so its inputs and its plans stay what they were.
+    glue_names = {} if short_names else {GLUE_NAME_INPUT: glue_name_format(common["project_name"], common["environment"])}
+    iam = {**storage, **secret_names, **github_provider, **glue_names}
     settings = Settings(storage, {key: secret_names.get(variable, key) for key, variable in PUBLISHER_SECRET_VARIABLES.items()})
     if admin_profile is not None:
         if not admin_profile.strip() or admin_profile == profile:
@@ -288,12 +300,44 @@ def load_alert_email(path: Path) -> dict[str, str]:
     return alert_email_input(dict(dotenv_values(path, interpolate=False)))
 
 
-def raw_without_history(environment: Mapping[str, str | None]) -> bool:
-    """Whether BRONZE_RAW_WITHOUT_HISTORY says that the bucket started empty; an unset or empty key means false."""
-    value = environment.get(NEW_BUCKET_KEY) or "false"
+def github_provider_arn(account: object) -> str:
+    return f"arn:aws:iam::{account}:oidc-provider/token.actions.githubusercontent.com"
+
+
+def github_provider_input(environment: Mapping[str, str | None]) -> dict[str, str]:
+    """The provider setting as an input of the IAM stack; an unset or empty key gives none. A provider of another account or issuer is refused, not echoed."""
+    value = environment.get(GITHUB_PROVIDER_KEY)
+    if not value:
+        return {}
+    if value != github_provider_arn(environment.get("AWS_ACCOUNT_ID")):
+        raise ConfigurationError(
+            f"Set {GITHUB_PROVIDER_KEY} in .env to {github_provider_arn('<AWS_ACCOUNT_ID>')} with your own AWS_ACCOUNT_ID, or leave it out when this set "
+            "makes the provider."
+        )
+    return {GITHUB_PROVIDER_INPUT: value}
+
+
+def switched_on(environment: Mapping[str, str | None], key: str, meaning: str) -> bool:
+    """Whether a true/false setting is true. An unset or empty key means false, and any other value is refused with what true stands for."""
+    value = environment.get(key) or "false"
     if value not in ("true", "false"):
-        raise ConfigurationError(f"Set {NEW_BUCKET_KEY} in .env to true for a set whose bucket started empty, otherwise to false or leave it out.")
+        raise ConfigurationError(f"Set {key} in .env to true for {meaning}, otherwise to false or leave it out.")
     return value == "true"
+
+
+def raw_without_history(environment: Mapping[str, str | None]) -> bool:
+    """Whether BRONZE_RAW_WITHOUT_HISTORY says that the bucket started empty."""
+    return switched_on(environment, NEW_BUCKET_KEY, "a set whose bucket started empty")
+
+
+def short_glue_names(environment: Mapping[str, str | None]) -> bool:
+    """Whether GLUE_SHORT_NAMES says that the set keeps the Glue and Athena names without a project name."""
+    return switched_on(environment, SHORT_GLUE_NAMES_KEY, "a set whose Glue databases have the short names, such as gold")
+
+
+def glue_name_input(iam: Mapping[str, str]) -> dict[str, str]:
+    """The input of the services and jobs stacks that names the Glue databases, from the rendered IAM inputs. A set with the short names has none."""
+    return {GLUE_NAME_INPUT: iam[GLUE_NAME_INPUT]} if GLUE_NAME_INPUT in iam else {}
 
 
 def load_raw_without_history(path: Path) -> bool:
@@ -870,7 +914,36 @@ def verify_plan_resources(plan: dict[str, Any]) -> None:
 # The resource types of the IAM stack that the project profile refreshes and only the owner changes, with the name a refusal gives them. The GitHub OpenID
 # Connect provider is an account-wide trust of GitHub. A Session Manager forward document fixes the port of a session, so it restricts the project user's own
 # access to the host.
-OWNER_ONLY_RESOURCES = {"aws_iam_openid_connect_provider": "the GitHub OIDC provider", "aws_ssm_document": "a Session Manager forward document"}
+GITHUB_PROVIDER_TYPE = "aws_iam_openid_connect_provider"
+OWNER_ONLY_RESOURCES = {GITHUB_PROVIDER_TYPE: "the GitHub OIDC provider", "aws_ssm_document": "a Session Manager forward document"}
+
+
+def refuse_second_github_provider(plan: dict[str, Any], storage: Mapping[str, str], admin_profile: str) -> None:
+    """Stop before the apply of a plan that makes the GitHub sign-in provider in an account that has one: AWS allows one, so the apply would fail half way."""
+    made = [
+        item for item in plan.get("resource_changes", []) if item.get("type") == GITHUB_PROVIDER_TYPE and item.get("change", {}).get("actions") == ["create"]
+    ]
+    if not made:
+        return
+    from scripts.infrastructure.aws_answers import cli_error_code
+
+    provider = github_provider_arn(storage["expected_account_id"])
+    environment = {name: value for name, value in os.environ.items() if name not in CREDENTIAL_VARIABLES}
+    arguments = ["iam", "get-open-id-connect-provider", "--open-id-connect-provider-arn", provider, "--profile", admin_profile, "--output", "json"]
+    try:
+        result = run_command("aws", [*arguments, "--no-cli-pager"], env=environment, timeout=30)
+    except (OSError, TimeoutExpired):
+        result = None
+    if result is not None and result.returncode == 0:
+        raise ConfigurationError(
+            f"This account already has a GitHub sign-in provider, and AWS allows only one. Add {GITHUB_PROVIDER_KEY}={github_provider_arn('<AWS_ACCOUNT_ID>')} "
+            "to .env with your own AWS_ACCOUNT_ID, then plan again. This set then uses the provider and never changes or removes it. No apply was run."
+        )
+    if result is None or cli_error_code(result.stderr, "GetOpenIDConnectProvider") != "NoSuchEntity":
+        raise ConfigurationError(
+            "The plan makes the GitHub sign-in provider, but the account's present provider could not be read with the administrator profile. Check its "
+            "sign-in and its permission iam:GetOpenIDConnectProvider, then run the same command again. No apply was run."
+        )
 
 
 def verify_owner_only_resources(plan: dict[str, Any]) -> None:
@@ -1026,6 +1099,8 @@ def main() -> None:
             if arguments.stack == "iam" and arguments.admin_profile is None:
                 verify_owner_only_resources(plan)
             verify_plan_variables(plan, values, preparation)
+            if arguments.stack == "iam" and arguments.admin_profile is not None:
+                refuse_second_github_provider(plan, storage, arguments.admin_profile)
             if arguments.new_account:
                 first_storage_plan(plan)
         if arguments.verify_identity and arguments.admin_profile is not None and arguments.stack == "storage":

@@ -5,12 +5,13 @@ locals {
   # and the generated dictionaries of the bronze, silver and gold tables (the bronze_dictionary, silver_dictionary and gold_dictionary layers, owner decisions of
   # Nov 20 and Dec 16 2026), and no qualification or other test namespace and no runs table. The OpenMetadata Glue connector catalogs the registrations of every
   # layer, the dictionaries included (OpenMetadata 2.0.7 has no Iceberg connector), so its task role reads the databases of every configured layer.
-  athena_layers        = local.athena_mirror_config.layers
-  athena_account_arn   = "arn:aws:glue:${var.aws_region}:${var.expected_account_id}"
-  athena_catalog_arn   = "${local.athena_account_arn}:catalog"
-  athena_results_path  = "${local.athena_mirror_config.workgroup.results_prefix}*"
-  athena_workgroup_arn = "arn:aws:athena:${var.aws_region}:${var.expected_account_id}:workgroup/${local.athena_mirror_config.workgroup.name}"
-  athena_table_arns    = { for layer, spec in local.athena_layers : layer => "${local.athena_account_arn}:table/${spec.database}/*" }
+  athena_layers         = { for layer, spec in local.athena_mirror_config.layers : layer => merge(spec, { database = format(var.glue_name_format, spec.database) }) }
+  athena_workgroup_name = format(var.glue_name_format, local.athena_mirror_config.workgroup.name)
+  athena_account_arn    = "arn:aws:glue:${var.aws_region}:${var.expected_account_id}"
+  athena_catalog_arn    = "${local.athena_account_arn}:catalog"
+  athena_results_path   = "${local.athena_mirror_config.workgroup.results_prefix}*"
+  athena_workgroup_arn  = "arn:aws:athena:${var.aws_region}:${var.expected_account_id}:workgroup/${local.athena_workgroup_name}"
+  athena_table_arns     = { for layer, spec in local.athena_layers : layer => "${local.athena_account_arn}:table/${spec.database}/*" }
   # The reader reads the folder of each configured mirror layer, bronze and the three dictionary layers included, one grant each, and of the rest of the bucket
   # only the query results: not a test namespace and not a folder that only starts with a layer name. Each grant ends at the directory boundary,
   # lakehouse/<namespace>/*. The bookkeeping table publish_runs of a layer sits inside its layer folder and stays unreadable by an explicit deny, which wins over
@@ -74,7 +75,7 @@ resource "aws_glue_catalog_database" "athena_mirror" {
 resource "aws_athena_workgroup" "athena_mirror" {
   count = var.athena_mirror_prepared ? 1 : 0
 
-  name          = local.athena_mirror_config.workgroup.name
+  name          = local.athena_workgroup_name
   description   = "Queries over the Glue mirror of published tables. A query that scans past the configured bytes is cancelled."
   force_destroy = true
   tags          = local.project_tags
@@ -158,7 +159,7 @@ output "athena_mirror_contract" {
   value = {
     prepared            = var.athena_mirror_prepared
     databases           = { for layer, spec in local.athena_layers : layer => spec.database }
-    workgroup           = local.athena_mirror_config.workgroup.name
+    workgroup           = local.athena_workgroup_name
     bytes_scanned_limit = local.athena_mirror_config.workgroup.bytes_scanned_limit
     reader_role_arn     = try(aws_iam_role.athena_reader[0].arn, null)
     writer_layers       = sort(keys(local.athena_layers))

@@ -18,7 +18,7 @@ from typing import Any
 from tests.support import check
 
 ROOT = Path(__file__).resolve().parents[1]
-COPIED = ("scripts", "config/ingestion")
+COPIED = ("orchestration", "scripts", "config/ingestion")
 LINKED = ("config/acquisition", "config/lakehouse")
 LINKED_FOLDERS = ("baseline_run", "bootstrap_seed")
 # The files of the linked folders that a code closure names (scripts/acquisition/s3_store.py reads the approved queue and its lock, and

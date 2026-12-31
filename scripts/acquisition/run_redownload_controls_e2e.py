@@ -46,7 +46,7 @@ import ast, importlib, importlib.util, sys
 from pathlib import Path
 root = Path.cwd().resolve()
 def loaded():
-    held = {name: getattr(module, "__file__", None) for name, module in list(sys.modules.items()) if name.partition(".")[0] == "scripts"}
+    held = {name: getattr(module, "__file__", None) for name, module in list(sys.modules.items()) if name.partition(".")[0] in ("orchestration", "scripts")}
     return {name: Path(file).resolve() for name, file in held.items() if file}
 def later(name, file):
     package = name if file.name == "__init__.py" else name.rpartition(".")[0]
@@ -68,7 +68,7 @@ while names:
         if importlib.util.find_spec(name):
             importlib.import_module(name)
     done |= names
-    names = {found for name, file in loaded().items() for found in later(name, file) if found.partition(".")[0] == "scripts"} - done
+    names = {found for name, file in loaded().items() for found in later(name, file) if found.partition(".")[0] in ("orchestration", "scripts")} - done
 print("\\n".join(sorted(str(file.relative_to(root)) for file in loaded().values())))
 """
 TASK_SETTINGS = {

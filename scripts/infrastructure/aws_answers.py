@@ -13,6 +13,12 @@ from botocore.exceptions import ClientError, ConnectTimeoutError, EndpointConnec
 from scripts.sdk_logs import DeadlineReached
 
 ERROR_CODE = re.compile(r"[A-Za-z0-9]+")  # the form of an AWS error code: a name such as NoSuchKey or an HTTP status such as 404
+CLI_ERROR = "An error occurred "  # how the AWS CLI starts its line about an error that the service answered, after its own name in the newer versions
+CLI_NAME = "aws: [ERROR]:"
+CLI_ANSWER = (
+    rf"(?:{re.escape(CLI_NAME)} )?{CLI_ERROR}\((?P<code>{{code}})\) when calling the {{operation}} operation[^\n]*"
+    r"(?:\n+Additional error details:(?:\n[\w.-]+: [^\n]*)+(?:\nUse \"--cli-error-format [^\n]*)?)?"
+)
 # The failures of a call that never reached the service, so its change cannot land later.
 NOT_SENT = (ConnectTimeoutError, EndpointConnectionError, NoCredentialsError, PartialCredentialsError, DeadlineReached)
 
@@ -28,6 +34,13 @@ def error_code(error: Exception) -> str:
     details = response.get("Error") if isinstance(response, dict) else None
     code = details.get("Code") if isinstance(details, dict) else None
     return code if isinstance(code, str) and ERROR_CODE.fullmatch(code) else type(error).__name__
+
+
+def cli_error_code(text: str, operation: str) -> str:
+    """The error code that AWS gave to ``operation``, such as GetRole, from the error text of the AWS CLI, or an empty text. The whole text must be that one
+    error in the form of the CLI: its line and, in newer versions, its list of details. Any text before, behind or beside it makes the answer unknown."""
+    answer = re.fullmatch(CLI_ANSWER.format(code=ERROR_CODE.pattern, operation=re.escape(operation)), text.strip())
+    return answer["code"] if answer and text.count(CLI_ERROR) == 1 and CLI_NAME not in text.strip().removeprefix(CLI_NAME) else ""
 
 
 def refused(error: Exception) -> bool:

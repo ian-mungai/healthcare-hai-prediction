@@ -72,7 +72,7 @@ def third_party_imports() -> set[str]:
                 continue
             for imported in names:
                 top = imported.split(".")[0]
-                if top == "scripts":
+                if top in ("orchestration", "scripts"):
                     pending.append(imported)
                 elif top not in sys.stdlib_module_names:
                     found.add(top)

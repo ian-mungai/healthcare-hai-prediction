@@ -44,6 +44,8 @@ REAL_CODE = (
     "scripts/data_key.py",
     "scripts/command_flags.py",
     "scripts/process.py",
+    "orchestration/__init__.py",
+    "orchestration/interface.py",
     "scripts/project_names.py",
     "scripts/sdk_logs.py",
     "scripts/infrastructure/push_images.py",
