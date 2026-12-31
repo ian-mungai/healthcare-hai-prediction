@@ -8,7 +8,6 @@ machine.
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import json
 import re
@@ -19,12 +18,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from botocore.exceptions import ClientError
 
-from scripts.acquisition import capture_mode, check_baseline_run, collection_layout, manual_stale, publisher_lanes, publisher_run, s3_store, transport
+from scripts.acquisition import capture_mode, check_baseline_run, collection_layout, publisher_lanes, publisher_run, s3_store, transport
 from scripts.acquisition import completion_record as record
-from scripts.acquisition.tests.test_capture_mode import BASE_TIME, Bucket, World, csv_body
-from scripts.acquisition.tests.test_manual_stale import plant_manifest
+from scripts.acquisition.tests.test_capture_mode import Bucket, World, csv_body
 from scripts.acquisition.tests.test_task_keys import ACCOUNT, ROLE, TASK_IDENTITY
 from scripts.acquisition.tests.test_task_owners import BUCKET, TASK_DATA_KEY, opener
 from tests.support import check
@@ -197,7 +194,6 @@ def test_a_monthly_run_compares_every_unit_again(host: Host, monkeypatch: pytest
 
 
 BOOTSTRAP_RUN = "ingestion_00000001"
-RERUN_ID = "ingestion_0a1b2c3e"
 MONTHLY_RUN = "ingestion_0a0a0a0a"
 HTML = b"<html><body>Unavailable</body></html>"
 
@@ -889,242 +885,3 @@ def test_no_message_of_the_job_holds_a_digest_a_key_or_a_value(host: Host, monke
     with pytest.raises(publisher_run.PublisherError) as caught:
         host.run(monkeypatch)
     check(re.search(r"[0-9a-f]{40,}", str(caught.value)) is None, f"no digest in the message: {caught.value}")
-
-
-def stale_calls(monkeypatch: pytest.MonkeyPatch, host: Host, *, fail: bool = False) -> list[bool]:
-    """Replace the manual stale writer with a recorder that notes whether the run record or the bootstrap record already stood when it ran."""
-    calls: list[bool] = []
-
-    def recorded(run: capture_mode.CaptureRun, units: list[dict], specs: dict[str, dict]) -> list:
-        calls.append(bootstrap_marker() in host.world.bucket.objects or record.run_record_key("raw/", RUN_ID) in host.world.bucket.objects)
-        if fail:
-            raise manual_stale.ManualStaleError("synthetic failure")
-        return []
-
-    monkeypatch.setattr(manual_stale, "for_run", recorded)
-    return calls
-
-
-def test_a_bootstrap_run_writes_the_manual_units_stale_records_inside_the_run_before_its_run_record_and_bootstrap_record(
-    host: Host, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    calls = stale_calls(monkeypatch, host)
-    host.run(monkeypatch)
-    check(calls == [False], f"the writer ran once, before the run record and the bootstrap record: {calls}")
-    check(bootstrap_marker() in host.world.bucket.objects, "the bootstrap record was written after it")
-
-
-def test_a_bootstrap_run_whose_stale_records_fail_leaves_no_bootstrap_record(host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
-    stale_calls(monkeypatch, host, fail=True)
-    with pytest.raises(publisher_lanes.LanesEnded):
-        host.run(monkeypatch)
-    check(bootstrap_marker() not in host.world.bucket.objects, "no later run may start on a root whose manual units have no record")
-
-
-def test_a_monthly_run_writes_no_manual_stale_records(host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
-    host.run(monkeypatch, RUN_ID=BOOTSTRAP_RUN)
-    calls = stale_calls(monkeypatch, host)
-    host.run(monkeypatch, RUN_ID=MONTHLY_RUN, PUBLISHER_RUN_KIND="monthly")
-    check(calls == [], "only a bootstrap run writes them")
-
-
-MANUAL_URL = "https://www.huduser.gov/apps/public/uspscrosswalk/home"
-
-
-def with_manual_units(host: Host, count: int = 2, *, listed: bool = True) -> list[dict[str, Any]]:
-    """Add manual HUD units to the host's queue, each with the last capture its specification names stored at the bucket root of the host's bucket."""
-    specs = json.loads((host.bundle / "capture_specs.json").read_text())["specs"]
-    added = []
-    for index in range(1, count + 1):
-        snapshot = f"HUD_XLSX__{index}"
-        name = f"ZIP-COUNTY_{index}.xlsx"
-        key = f"hud/usps_crosswalk/datasets/hud/capture_id={snapshot}/{name}"
-        body = f"workbook {index}".encode()
-        host.world.bucket.objects[key] = (
-            f"root-version-{index}",
-            body,
-            {"ChecksumSHA256": base64.b64encode(hashlib.sha256(body).digest()).decode(), "ServerSideEncryption": "AES256"},
-        )
-        artifact = {"role": "data", "key": key, "version_id": f"root-version-{index}", "sha256": hashlib.sha256(body).hexdigest(), "byte_count": len(body)}
-        if listed:
-            plant_manifest(host.world.bucket, artifact, snapshot)
-        specs[snapshot] = {
-            "mode": "hud_xlsx",
-            "stored_data_files": [name, "crosswalk.csv"],
-            "last_capture": {"read_root": "", "artifacts": [{**artifact, "retrieved_at_utc": "2026-09-28T21:36:18Z"}]},
-        }
-        added.append(
-            {
-                "snapshot_id": snapshot,
-                "source_id": "HUD",
-                "url": MANUAL_URL,
-                "mode": "hud_xlsx",
-                "bytes": 100,
-                "pages": 1,
-                "flags": [],
-                "disposition": "approved_manual",
-                "route": "manual",
-            }
-        )
-    host.world.units.extend(added)
-    host.world.write_inputs(specs)
-    (host.bundle / "hosts.json").replace(host.bundle / "publisher_hosts_scope.json")
-    host.write_manifest()
-    host.relock()
-    return added
-
-
-def stale_keys(host: Host) -> list[str]:
-    return sorted(key for key in host.world.bucket.names() if key.startswith("raw/ingestion_stale/"))
-
-
-def test_the_real_manual_writer_leaves_its_records_in_the_runs_journal_and_the_run_record_and_the_evidence_check_covers_them(
-    host: Host, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    with_manual_units(host)
-    host.run(monkeypatch)
-    check(len(stale_keys(host)) == 2, f"one stale record for each manual unit: {stale_keys(host)}")
-    run_record = run_record_of(host, RUN_ID)
-    check(all(key in run_record["writes"] for key in stale_keys(host)), "every stale record is in the run's recorded writes")
-    outcomes = run_record["units"]["manual_stale"]
-    check(
-        sorted(item["key"] for item in outcomes) == stale_keys(host) and {item["status"] for item in outcomes} == {"written"},
-        f"the run record names them: {outcomes}",
-    )
-    check(all(item["version_id"] for item in outcomes), "each outcome carries the exact version")
-    check(run_record["counters"]["objects_created"] >= 2 + len(stale_keys(host)), "the counters count the manual writes")
-
-
-def test_a_lost_reply_on_a_manual_write_fails_the_run_and_a_rerun_under_a_new_run_id_writes_its_own_record(host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
-    with_manual_units(host, count=1)
-    lose = {"armed": True}
-    original = host.world.bucket.put_object
-
-    def lost(**arguments: Any) -> Any:
-        reply = original(**arguments)
-        if lose["armed"] and arguments["Key"].startswith("raw/ingestion_stale/"):
-            lose["armed"] = False
-            raise ClientError({"Error": {"Code": "RequestTimeout", "Message": "reply lost"}}, "PutObject")
-        return reply
-
-    monkeypatch.setattr(host.world.bucket, "put_object", lost)
-    with pytest.raises(publisher_lanes.LanesEnded):
-        host.run(monkeypatch)
-    check(len(stale_keys(host)) == 1 and bootstrap_marker() not in host.world.bucket.objects, "the record exists, the bootstrap record does not")
-    host.run(monkeypatch, RUN_ID=RERUN_ID)
-    check(bootstrap_marker(run_id=RERUN_ID) in host.world.bucket.objects, "the rerun passes its evidence check and writes the bootstrap record")
-    outcomes = run_record_of(host, RERUN_ID)["units"]["manual_stale"]
-    check([item["status"] for item in outcomes] == ["written"], f"the rerun, a new run, writes its own record: {outcomes}")
-
-
-def test_a_partial_manual_write_failure_leaves_the_written_records_and_the_rerun_writes_its_own(host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
-    with_manual_units(host, count=2)
-    original = host.world.bucket.put_object
-    seen = {"stale": 0}
-
-    def failing(**arguments: Any) -> Any:
-        if arguments["Key"].startswith("raw/ingestion_stale/"):
-            seen["stale"] += 1
-            if seen["stale"] == 2:
-                raise ClientError({"Error": {"Code": "AccessDenied", "Message": "denied"}}, "PutObject")
-        return original(**arguments)
-
-    monkeypatch.setattr(host.world.bucket, "put_object", failing)
-    with pytest.raises(publisher_lanes.LanesEnded):
-        host.run(monkeypatch)
-    check(len(stale_keys(host)) == 1 and bootstrap_marker() not in host.world.bucket.objects, "one record was written and the run has no bootstrap record")
-    monkeypatch.setattr(host.world.bucket, "put_object", original)
-    host.run(monkeypatch, RUN_ID=RERUN_ID)
-    outcomes = {item["status"] for item in run_record_of(host, RERUN_ID)["units"]["manual_stale"]}
-    check(outcomes == {"written"} and len(stale_keys(host)) == 3, f"the first run's record stands and the rerun writes one for each unit: {outcomes}")
-
-
-def test_the_publisher_refuses_the_bootstrap_record_when_a_real_manual_outcome_is_missing_from_the_run_record(
-    host: Host, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    with_manual_units(host)
-    execute = publisher_lanes.execute
-
-    def without_one_outcome(*arguments: Any) -> dict[str, Any]:
-        record_ = execute(*arguments)
-        record_["units"]["manual_stale"] = record_["units"]["manual_stale"][:1]
-        return record_
-
-    monkeypatch.setattr(publisher_lanes, "execute", without_one_outcome)
-    with pytest.raises(publisher_run.EvidenceCheckFailed):
-        host.run(monkeypatch)
-    check(bootstrap_marker() not in host.world.bucket.objects, "the publisher's evidence check covers the manual records before the marker")
-
-
-def spoil_capture(host: Host, index: int, *, gone: bool) -> None:
-    """Remove the stored version that the manual unit INDEX points at, or change its bytes."""
-    key = next(key for key in host.world.bucket.objects if key.startswith(f"hud/usps_crosswalk/datasets/hud/capture_id=HUD_XLSX__{index}/"))
-    version, _, fields = host.world.bucket.objects.pop(key)
-    if not gone:
-        host.world.bucket.objects[key] = (version, b"corrupt workbook", fields)
-
-
-@pytest.mark.parametrize("gone", [True, False], ids=["version_gone", "bytes_changed"])
-def test_a_bootstrap_whose_manual_unit_lost_its_earlier_capture_stops_before_the_first_publisher_request(
-    host: Host, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str], gone: bool
-) -> None:
-    with_manual_units(host, count=3)
-    spoil_capture(host, 2, gone=gone)
-    before = host.world.bucket.names()
-    with pytest.raises(publisher_run.EvidenceCheckFailed, match="1 manual unit has no verified earlier capture") as caught:
-        host.run(monkeypatch)
-    check(host.world.site.asked == [], f"no publisher was asked: {host.world.site.asked}")
-    check(host.world.bucket.names() == before, "the run wrote nothing")
-    check(caught.value.failure_codes == ("check_error", "evidence_manual_unproven"), f"{caught.value.failure_codes}")
-    logged = capfd.readouterr().out
-    check("HUD_XLSX__2" in logged and "HUD_XLSX__1" not in logged and "HUD_XLSX__3" not in logged, f"the log names the one unit: {logged}")
-
-
-def test_a_monthly_run_starts_without_the_earlier_captures_of_the_manual_units(host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
-    with_manual_units(host, count=1)
-    host.run(monkeypatch, RUN_ID=BOOTSTRAP_RUN)
-    spoil_capture(host, 1, gone=True)
-    host.run(monkeypatch, RUN_ID=MONTHLY_RUN, PUBLISHER_RUN_KIND="monthly")
-    check(len(run_record_of(host, MONTHLY_RUN)["units"]["unchanged"]) == 2, "only a bootstrap run needs them")
-
-
-class Started(Exception):
-    """The run passed its checks at the start and would start its lanes."""
-
-
-def test_a_manual_unit_with_a_completion_record_needs_no_earlier_capture_at_the_start(host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
-    unit = with_manual_units(host, count=1)[0]
-    spoil_capture(host, 1, gone=True)
-    spec = json.loads((host.bundle / "capture_specs.json").read_text())["specs"][unit["snapshot_id"]]
-    key = record.record_key("raw/", manual_stale.unit_key(unit, spec), "d" * 64)
-    host.world.bucket.versions.append({"Key": key, "VersionId": "completed-version", "LastModified": BASE_TIME})
-
-    def started(*_arguments: Any) -> dict[str, Any]:
-        raise Started
-
-    monkeypatch.setattr(publisher_lanes, "execute", started)
-    with pytest.raises(Started):
-        host.run(monkeypatch)
-
-
-def test_the_publisher_refuses_the_bootstrap_record_when_a_manual_unit_has_no_verified_capture(host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
-    with_manual_units(host, count=1)
-    execute = publisher_lanes.execute
-
-    def lost_after_the_start(*arguments: Any) -> dict[str, Any]:
-        spoil_capture(host, 1, gone=False)
-        return execute(*arguments)
-
-    monkeypatch.setattr(publisher_lanes, "execute", lost_after_the_start)
-    with pytest.raises(publisher_run.EvidenceCheckFailed):
-        host.run(monkeypatch)
-    check(len(stale_keys(host)) == 1, "the record stays for diagnosis")
-    check(bootstrap_marker() not in host.world.bucket.objects, "no bootstrap record opens the gate for a table bronze would refuse")
-
-
-def test_the_publisher_refuses_the_bootstrap_record_when_no_manifest_lists_a_manual_units_verified_capture(host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
-    with_manual_units(host, count=1, listed=False)
-    with pytest.raises(publisher_run.EvidenceCheckFailed):
-        host.run(monkeypatch)
-    check(len(stale_keys(host)) == 1, "the record stays for diagnosis")
-    check(bootstrap_marker() not in host.world.bucket.objects, "no bootstrap record opens the gate for a table bronze would refuse")

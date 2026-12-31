@@ -11,6 +11,9 @@ code archive does not carry them. ``prepare`` downloads each one that the seed f
 checks size and SHA-256 and places it in the seed folder only when every asset passes. A missing asset, a size or a digest that differs stops the run before
 any capture request, so a capture never reads a file that was not checked. The bytes of the downloads count against the run's byte cap, and the downloads stop
 at the job's cutoff: either one stops the run the same way.
+
+An asset with a tag of its own is a release file: the copy of a file whose publisher retired its address. ``prepare`` leaves it out, because a set that holds
+the file must never ask for it. The run asks for it with ``fetch_release_assets`` once its storage shows that the set lacks the file.
 """
 
 from __future__ import annotations
@@ -28,6 +31,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from scripts.acquisition import capture_mode, check_baseline_run, redownload_route, transport
+from scripts.acquisition.s3_store import fingerprint
 
 BUNDLE = Path("config/acquisition/baseline_run")
 SEED = Path("config/acquisition/bootstrap_seed")
@@ -181,6 +185,10 @@ def prepare(
     return bundle
 
 
+def usable_tag(tag: object) -> bool:
+    return isinstance(tag, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}", tag) is not None
+
+
 def release_entries(code_root: Path) -> list[dict[str, Any]]:
     """The release assets the seed names, after the manifest passes its checks against the bundle's queue and the seed manifest. None named means no list."""
     path = code_root / SEED / RELEASE_MANIFEST
@@ -193,7 +201,7 @@ def release_entries(code_root: Path) -> list[dict[str, Any]]:
         listed = {item["path"]: item.get("sha256") for item in json.loads((code_root / SEED / MANIFEST).read_text(encoding="utf-8"))["files"]}
     except (OSError, ValueError, KeyError, AttributeError, TypeError):
         raise InputsError("The seed release manifest is not usable.") from None
-    if kind != RELEASE_KIND or bound != queue or not isinstance(tag, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}", tag):
+    if kind != RELEASE_KIND or bound != queue or not usable_tag(tag):
         raise InputsError("The seed release manifest is not a seed release manifest of this queue.")
     problems: list[str] = []
     if not isinstance(assets, list):
@@ -211,7 +219,10 @@ def release_entries(code_root: Path) -> list[dict[str, Any]]:
             else None,
             "has no size within the bound" if type(item.get("bytes")) is not int or not 0 < item["bytes"] <= ASSET_LIMIT else None,
             "has no usable digest" if not isinstance(item.get("sha256"), str) or not DIGEST.fullmatch(item["sha256"]) else None,
-            "has an address other than its release download address" if item.get("url") != f"{transport.RELEASE_DOWNLOAD_PREFIX}{tag}/{name}" else None,
+            "has an unusable release tag" if not usable_tag(item.get("tag", tag)) else None,
+            "has an address other than its release download address"
+            if item.get("url") != f"{transport.RELEASE_DOWNLOAD_PREFIX}{item.get('tag', tag)}/{name}"
+            else None,
             "is not listed in the seed manifest with its digest" if listed.get(path_text) != item.get("sha256") else None,
         ]
         problems += [f"{name} {why}" for why in found if why is not None]
@@ -229,8 +240,7 @@ def asset_problem(folder: Path, item: dict[str, Any]) -> str | None:
         return None
     if found.is_symlink() or not found.is_file():
         return f"{item['name']} in the seed folder is not a plain file"
-    body = found.read_bytes()
-    if len(body) != item["bytes"] or hashlib.sha256(body).hexdigest() != item["sha256"]:
+    if fingerprint(found) != (item["sha256"], item["bytes"]):
         return f"{item['name']} in the seed folder differs from the release manifest"
     return None
 
@@ -271,7 +281,8 @@ def download_asset(item: dict[str, Any], folder: Path, opener: transport.Reviewe
     except (transport.CaptureError, capture_mode.ContractFailure) as refusal:
         return None, f"{item['name']} was refused: {refusal}"
     if not result.complete:
-        return None, f"{item['name']} is not served by the release ({result.failure})"
+        why = f"{item['name']} is not served by the release ({result.failure}) at {item['url']}"
+        return None, f"{why}: publish the release with this file, or check its address, then start the run again"
     if result.byte_count != item["bytes"]:
         return None, f"{item['name']} differs from the release manifest size"
     if result.sha256 != item["sha256"]:
@@ -285,10 +296,19 @@ def fetch_release_assets(
     log: Callable[[dict], None] | None = None,
     observer: capture_mode.Observer | None = None,
     cutoff: float = math.inf,
+    release_files: frozenset[str] | None = None,
 ) -> None:
     """Download the release assets the seed folder lacks and place them there. Every asset is checked before any is placed, and a seed file already in place
-    is checked and never downloaded again. OBSERVER counts every byte read, those of a failed attempt too, and refuses a read past its cap."""
-    assets = release_entries(code_root)
+    is checked and never downloaded again. OBSERVER counts every byte read, those of a failed attempt too, and refuses a read past its cap.
+
+    RELEASE_FILES names the units whose release files the run needs, and only those are downloaded. None means the assets of the seed release itself."""
+    assets = [
+        item
+        for item in release_entries(code_root)
+        if ("tag" not in item if release_files is None else "tag" in item and PurePosixPath(item["path"]).parts[1] in release_files)
+    ]
+    if release_files is not None and not assets:
+        return
     folder = code_root / SEED
     in_place = [problem for item in assets if (problem := asset_problem(folder, item)) is not None]
     if in_place:
@@ -298,6 +318,8 @@ def fetch_release_assets(
         log({"seed_release": {"assets": len(assets), "in_place": len(assets) - len(pending), "to_download": len(pending)}})
     if not pending:
         return
+    if shutil.disk_usage(folder).free <= sum(item["bytes"] for item in pending):
+        raise InputsError(f"The release assets need {sum(item['bytes'] for item in pending):,} bytes of free disk on the host, which has less.")
     observer = observer if observer is not None else capture_mode.Observer(capture_mode.BYTE_CAP)
     base = capture_mode.CountingTransport(opener if opener is not None else transport.ReviewedTransport(transport.PublicHTTPSHandler()), observer)
     work = folder / DOWNLOAD_FOLDER

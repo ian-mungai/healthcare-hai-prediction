@@ -58,8 +58,8 @@ def test_release_on_the_committed_files_exits_1_and_lists_the_open_items(tmp_pat
     )
     check(re.search(r"\bready\b", plain.getvalue(), re.IGNORECASE) is None, "check printed the word ready")
     text = release.getvalue()
-    check(release_code == 1 and "fail (101 problems)" in text, f"check --release did not exit 1 with 101 problems: {release_code}")
-    for name in ("hrsa_hpsa_detail", "hrsa_mua_detail", "hcai_finance_csv", "illinois_report_card_csv", "D3", "pending_owner", "R4", "layout", "I13"):
+    check(release_code == 1 and "fail (97 problems)" in text, f"check --release did not exit 1 with 97 problems: {release_code}")
+    for name in ("hrsa_hpsa_detail", "hrsa_mua_detail", "hhs_capacity_csv", "D3", "pending_owner", "R4", "layout", "I13"):
         check(name in text, f"The open item {name} is not listed:\n{text[-1500:]}")
 
 

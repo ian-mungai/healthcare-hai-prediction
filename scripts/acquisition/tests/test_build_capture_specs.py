@@ -317,3 +317,32 @@ def test_a_template_loses_agent_home_pointers_and_phone_examples_and_the_header_
     cleaned = document["specs"]["F1"]["receipt_template"]["release"]["observed_history"]
     check(cleaned == '[{"file": "/workspace/provenance/a/b.csv", "other": "/workspace/provenance/c.csv", "examples": ["(redacted)", "keep"]}]', cleaned)
     check(document["template_rewrites"] == {"pointers": 2, "phone_examples": 1}, f"{document['template_rewrites']}")
+
+
+def corrected_unit(root: Path, role: str = "dictionary") -> tuple[list[dict], list[dict]]:
+    """A file unit whose first capture stored its data file under ROLE, and the reviewed correction of that capture's manifest."""
+    receipt = "data/datasets/snapshots/H/H__1/receipt.json"
+    write(root / receipt, {"artifacts": [{"role": role, "stored_file_name": "areas.csv", "sha256": "0" * 64}]})
+    write(root / Path(receipt).parent.parent / "job.json", {"plan": TEMPLATE | {"expected_format": "csv", "role": role}})
+    unit = {"snapshot_id": "H__1", "mode": "file", "receipt": receipt, "disposition": "direct_download"}
+    change = {"key": f"c/references/capture_id=H__1/{'0' * 64}/areas.csv", "version_id": "v", "from_role": "dictionary", "to_role": "data"}
+    return [unit], [{"changes": [change], "manifest": {"key": "c/manifests/capture_id=H__1/H__1/m/manifest.json"}, "reason": "the records themselves"}]
+
+
+def test_a_corrected_capture_gives_its_unit_the_data_role_and_the_file_name_so_a_new_capture_needs_no_correction(tmp_path: Path) -> None:
+    units, corrections = corrected_unit(tmp_path)
+    before = json.loads(specs.derive(units, tmp_path, "f" * 64))["specs"]["H__1"]
+    check(before["receipt_template"]["role"] == "dictionary" and before["stored_data_files"] == [], "the stored capture alone gives the first role")
+    body = specs.derive(units, tmp_path, "f" * 64, corrections=corrections)
+    after = json.loads(body)["specs"]["H__1"]
+    check(after["receipt_template"]["role"] == "data" and after["stored_data_files"] == ["areas.csv"], f"the corrected role: {after}")
+    again = specs.derive(units, tmp_path, "f" * 64, previous=json.loads(body), corrections=corrections)
+    check(again == body, "a rebuild from the corrected specification gives the same bytes")
+    other = [{**units[0], "snapshot_id": "H__2"}]
+    check(json.loads(specs.derive(other, tmp_path, "f" * 64, corrections=corrections))["specs"]["H__2"] == before, "another unit keeps its role")
+
+
+def test_a_correction_of_a_role_the_unit_does_not_have_is_refused_with_its_unit(tmp_path: Path) -> None:
+    units, corrections = corrected_unit(tmp_path, role="methodology")
+    with pytest.raises(ValueError, match="H__1"):
+        specs.derive(units, tmp_path, "f" * 64, corrections=corrections)

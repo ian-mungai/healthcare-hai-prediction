@@ -622,4 +622,65 @@ check "the headroom report fails and names a leg without a limit" headroom_fails
 check "the headroom report fails and names a leg with a zero limit" headroom_fails_naming "Job B (shard 1 of 2): has no timeout limit" "${within[@]}"
 rm -rf "$headroom_dir"
 
+# The 44 HUD workbooks and the 6 WONDER copies of the seed folder are 84 MB in Git LFS. Three jobs read them: the acquisition shards, the job that combines
+# the shards (it runs the whole seed check) and the staging of the code archive. Every other checkout leaves them out through the Git setting
+# lfs.fetchexclude, so it holds their pointer files. The jobs are read as GitHub merges the environment: workflow, then job, then step.
+seed_readers=('ci.yml=acquisition' 'ci.yml=acquisition_shard' 'stage_code.yml=stage')
+workbooks_are_fetched_only_where_they_are_read() {
+  "${python_bin:-.venv/bin/python}" - "$1" "${seed_readers[@]}" << 'PYTHON'
+import json
+import sys
+from collections import Counter
+from fnmatch import fnmatchcase
+from pathlib import Path
+
+import yaml
+
+folder, *readers = sys.argv[1:]
+seed = "config/acquisition/bootstrap_seed/"
+paths = [seed + item["path"] for item in json.loads(Path(seed, "manifest.json").read_text(encoding="utf-8"))["files"]]
+problems, fetching = [], set()
+for path in sorted(Path(folder).glob("*.yml")):
+    workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+    for name, job in workflow["jobs"].items():
+        for step in job.get("steps", []):
+            if not str(step.get("uses", "")).startswith("actions/checkout@") or not step.get("with", {}).get("lfs"):
+                continue
+            place, env = f"{path.name}={name}", {**(workflow.get("env") or {}), **(job.get("env") or {}), **(step.get("env") or {})}
+            if str(env.get("GIT_CONFIG_COUNT", "0")) == "0":
+                fetching.add(place)
+                continue
+            patterns = str(env.get("GIT_CONFIG_VALUE_0")).split(",")
+            left_out = Counter(item.split("/")[4].split("__")[0] for item in paths if any(fnmatchcase(item, pattern + "/*") for pattern in patterns))
+            if (str(env["GIT_CONFIG_COUNT"]), env.get("GIT_CONFIG_KEY_0")) != ("1", "lfs.fetchexclude"):
+                problems.append(f"{place} sets another Git setting than lfs.fetchexclude")
+            elif left_out != {"HUD_XLSX": 44, "WONDER_EXPORT": 6}:
+                problems.append(f"{place} leaves out {left_out.total()} seed files, not the 44 HUD workbooks and the 6 WONDER copies")
+if fetching != set(readers):
+    problems.append(f"the jobs that fetch the workbooks and the jobs that read them differ: {sorted(fetching ^ set(readers))}")
+for problem in problems:
+    print(problem, file=sys.stderr)
+sys.exit(1 if problems else 0)
+PYTHON
+}
+check "only the jobs that read the HUD workbooks and the WONDER copies of the seed folder fetch them" workbooks_are_fetched_only_where_they_are_read .github/workflows
+workflows_dir="$(mktemp -d)"
+workbook_plant_is_refused() {
+  local reason="$1" file="$2" edit="$3" output
+  rm -f "$workflows_dir"/*.yml
+  cp .github/workflows/*.yml "$workflows_dir"
+  awk "$edit" ".github/workflows/$file" > "$workflows_dir/$file"
+  output="$(workbooks_are_fetched_only_where_they_are_read "$workflows_dir" 2>&1)" && return 1
+  grep -qF -- "$reason" <<< "$output"
+}
+check "a workflow that fetches the workbooks for every job is refused" workbook_plant_is_refused 'image_checks.yml=airflow_image' image_checks.yml '!/GIT_CONFIG_/'
+check "a shard job that lacks the workbooks it reads is refused" workbook_plant_is_refused "['ci.yml=acquisition_shard']" ci.yml '/^  acquisition_shard:$/ {inside = 1} /^  acquisition:$/ {inside = 0} !(inside && /GIT_CONFIG_COUNT: "0"/)'
+check "a combine job that lacks the workbooks its seed check reads is refused" workbook_plant_is_refused "['ci.yml=acquisition']" ci.yml '/^  acquisition:$/ {inside = 1} !(inside && /GIT_CONFIG_COUNT: "0"/)'
+check "a staging job that lacks the workbooks it packs is refused" workbook_plant_is_refused "['stage_code.yml=stage']" stage_code.yml '{print} /^    env:$/ {print "      GIT_CONFIG_COUNT: \"1\"\n      GIT_CONFIG_KEY_0: lfs.fetchexclude\n      GIT_CONFIG_VALUE_0: config/acquisition/bootstrap_seed/manual_units/HUD_XLSX__*"}'
+check "a pattern that also leaves out the AHRQ files is refused" workbook_plant_is_refused 'leaves out 60 seed files' ci.yml '{sub(/HUD_XLSX__\*/, "[AH]*"); print}'
+check "a pattern that leaves the HUD workbooks in is refused" workbook_plant_is_refused 'leaves out 6 seed files' push_image.yml '{sub(/HUD_XLSX__\*/, "HUD__*"); print}'
+check "a pattern that leaves the WONDER copies in is refused" workbook_plant_is_refused 'leaves out 44 seed files' ci.yml '{sub(/,[^,]*WONDER_EXPORT__\*/, ""); print}'
+check "another Git setting is refused" workbook_plant_is_refused 'sets another Git setting' ci.yml '{sub(/lfs\.fetchexclude/, "lfs.fetchinclude"); print}'
+rm -rf "$workflows_dir"
+
 [[ $failures -eq 0 ]]

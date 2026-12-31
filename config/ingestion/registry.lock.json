@@ -32,7 +32,7 @@
     },
     {
       "path": "config/acquisition/baseline_run/capture_specs.json",
-      "sha256": "4340b5228aa458f0d29ea878b02eee6c59d8cb75db2b2951511485a07e3096b2"
+      "sha256": "957d37133e1ebdab8b933afe946793f1ca4c9be05d20f601119f5a3648230d54"
     },
     {
       "path": "config/acquisition/baseline_run/expected_plan_inputs.json",
@@ -44,7 +44,7 @@
     },
     {
       "path": "config/acquisition/baseline_run/inputs.lock.json",
-      "sha256": "78efa0e28c41872c0793d85bfe19ddd16cd6ac0262baa9094f2d67faa64532c5"
+      "sha256": "ed8042148d78e0d5aed2cf43181df478fb9992643ddb2a1f83b250de36a38b42"
     },
     {
       "path": "config/acquisition/baseline_run/plan_inputs/data/acquisition_planning/registry_legacy_20260929/registry_additions.json",
@@ -120,15 +120,15 @@
     },
     {
       "path": "config/acquisition/baseline_run/publisher_hosts_scope.json",
-      "sha256": "22eb4f2a45e70f664909af70b56ae1cb90066ed48fb4e89957a6e848e97193f4"
+      "sha256": "c126908994ebc60952443c7e5c517d6b79e244fc5616e4b7940042bb3c6c3606"
     },
     {
       "path": "config/acquisition/baseline_run/queue.json",
-      "sha256": "1c91be6be34fd11f48b3248c32f1631f854e8639133cfd94e47e90d98ae8b71a"
+      "sha256": "45a692a2f2f78bd97fae35df8ab1935b4c97839f496be7c9386533ec5f000e3b"
     },
     {
       "path": "config/acquisition/baseline_run/queue.lock.json",
-      "sha256": "259aff1e524c7c2ffd52167d970d24236449686866e83622447e78570022c30a"
+      "sha256": "2b175a4a385f73ecf004395ce5c5cf33038883fe84144e89fd878fa53e0ecfd3"
     },
     {
       "path": "config/acquisition/baseline_run/required_secrets.json",
@@ -144,7 +144,7 @@
     },
     {
       "path": "config/acquisition/bootstrap_seed/manifest.json",
-      "sha256": "a1d24468c201b2a28df3a8f1c28b458444b88d382d649cf75fa91128376cd310"
+      "sha256": "fc578ea63ec228a656e58dae9cf139540f6b2b33a82dc66dd86f56872b901b79"
     },
     {
       "path": "config/acquisition/census_acs_api_plan.json",
@@ -244,7 +244,7 @@
     },
     {
       "path": "config/ingestion/collections.json",
-      "sha256": "43dad706df3e58244da68d338625ce3802696d9115ff0b7140d86232762a8012"
+      "sha256": "243a755c7f116f83c5afaefa54cb1d4ad00fa4eaaa1fbe10f729d784e96a3d28"
     },
     {
       "path": "config/ingestion/input_evidence.json",
@@ -252,7 +252,7 @@
     },
     {
       "path": "config/ingestion/layout_contracts.json",
-      "sha256": "ae5f2a7a7f62ceb2cfc6cedf79177e85e20575a4aba720428bf3aa4fbeb15fad"
+      "sha256": "3cb46b0204e5c7c7f8889fac06180be09f53da21506c3de403988b380c3edb99"
     },
     {
       "path": "config/ingestion/manual_outcomes.json",
@@ -308,15 +308,15 @@
     },
     {
       "path": "config/ingestion/unit_golden.json",
-      "sha256": "a02b2bac8d6c02f264b1447b6569a63146b16a3492a2e4f4551edbf3ac87373d"
+      "sha256": "2b0b1a962582dc0a456874e0b23a7b04e5d0566f6654d796e9fa76007296a98e"
     },
     {
       "path": "config/lakehouse/bronze_leaving_scope.json",
-      "sha256": "112053793495f2a82d4cf189a7dc002d3693bc7ef05b70174e91a08f9dc91818"
+      "sha256": "293c7df15dcd4f3af78cb24906fa4ab6c0ee58d2b64e343008cc7d78bf4d8fc5"
     },
     {
       "path": "config/lakehouse/bronze_tables.json",
-      "sha256": "a6d575228a49e0babeca1e531f24bb2ca186ca78edfcd164c45d742b6ee38902"
+      "sha256": "0319e7c37b8bcc1ec8c3de688db55b7e52efbde6dace5a19e8b78b690ae31700"
     },
     {
       "path": "config/lakehouse/retired_objects.json",
@@ -324,7 +324,7 @@
     }
   ],
   "kind": "registry_lock",
-  "map_sha256": "504d3d1c4e1bcc7955c96b21557c96e74fe7f88e5fb956db0691c163e2a7d882",
+  "map_sha256": "be6d7f0a80e63edda131b49ed4621e2b1863a4fff7077efe74f19ced435f25e1",
   "parents": {
     "source_registry": {
       "path": "config/acquisition/source_registry.json",
@@ -337,44 +337,9 @@
         "kind": "required_dictionary",
         "step": "S9",
         "table": "cms_hospital_cost_reports_dictionaries"
-      },
-      {
-        "kind": "data_table",
-        "step": "S9, S10",
-        "table": "hcai_finance_csv"
-      },
-      {
-        "kind": "data_table",
-        "step": "S9, S10",
-        "table": "hcai_util_nonresponse_csv"
-      },
-      {
-        "kind": "data_table",
-        "step": "S9, S10",
-        "table": "hcai_util_pages_csv"
-      },
-      {
-        "kind": "data_table",
-        "step": "S9",
-        "table": "hhs_capacity_csv"
-      },
-      {
-        "kind": "data_table",
-        "step": "S6a",
-        "table": "hrsa_hpsa_detail"
-      },
-      {
-        "kind": "data_table",
-        "step": "S6a",
-        "table": "hrsa_mua_detail"
-      },
-      {
-        "kind": "data_table",
-        "step": "S9",
-        "table": "illinois_report_card_csv"
       }
     ],
-    "map_sha256": "504d3d1c4e1bcc7955c96b21557c96e74fe7f88e5fb956db0691c163e2a7d882",
+    "map_sha256": "be6d7f0a80e63edda131b49ed4621e2b1863a4fff7077efe74f19ced435f25e1",
     "seat_gaps": {
       "census_acs_tables": [
         "PLAN_MODES"
@@ -382,5 +347,5 @@
     }
   },
   "schema_version": 1,
-  "scope_report_sha256": "9364214d1bfa31713e28a36406e174c3f9d34d2254508afc60fd1988788929ab"
+  "scope_report_sha256": "303f27d2dfb3c6d930923256feeffa925a07e67de09ee9559c8c5a937fc365f5"
 }

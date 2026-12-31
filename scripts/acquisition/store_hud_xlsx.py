@@ -102,13 +102,22 @@ def make_receipt(plan: dict, batch: dict, cached: Path, branch: Path) -> Path:
         },
         "export_selections": contract.selections(batch),
     }
-    timestamp = datetime.fromisoformat(download["created_at_utc"]).strftime("%Y%m%dT%H%M%SZ")
+    # A workbook from the seed folder has two times: when the person saved it and when this run captured it.
+    captured = download.get("captured_at_utc")
+    retrieved = captured or download["created_at_utc"]
+    site = "Saved by hand in Chrome from the HUD crosswalk files site"
+    saved_note = (
+        f"{site} at {download['created_at_utc']}; the retrieval time is the time of this capture from the repository, and no HTTP status or headers exist."
+        if captured
+        else f"{site}; the retrieval time is the file's creation time, and no HTTP status or headers exist."
+    )
+    timestamp = datetime.fromisoformat(retrieved).strftime("%Y%m%dT%H%M%SZ")
     receipt = base_receipt(source | {"preferred_route": "web_export"}, metadata, f"HUD_XLSX__{timestamp}__{batch['id'][:32]}", validator)
     receipt["acquisition"].update(
         transport_mode="web_export",
         requested_url=contract.ROUTE_URL,
         resolved_url=contract.ORIGIN,
-        retrieved_at_utc=download["created_at_utc"],
+        retrieved_at_utc=retrieved,
         http_status=None,
         request_method="manual_download",
         request_parameters={},
@@ -144,7 +153,7 @@ def make_receipt(plan: dict, batch: dict, cached: Path, branch: Path) -> Path:
         pagination_complete=True,
         suppressed_or_footnoted_rows=None,
         checks_passed=[
-            "recorded_download_hash_and_origin",
+            "recorded_download_hash" if captured else "recorded_download_hash_and_origin",
             "single_sheet_package",
             "exact_header_and_cell_types",
             "unique_zip_county_rows",
@@ -155,7 +164,7 @@ def make_receipt(plan: dict, batch: dict, cached: Path, branch: Path) -> Path:
             "Acquisition checks only. Linkage-only review, ZIP universe completeness, geography vintage and model eligibility remain unreviewed.",
             "Ratios are ZIP-to-county; never invert them for county-to-ZIP weighting.",
             "The workbook carries no period of its own; the quarter comes from the user's selection and HUD's file name, bound to the recorded download hash.",
-            "Saved by hand in Chrome from the HUD crosswalk files site; the retrieval time is the file's creation time, and no HTTP status or headers exist.",
+            saved_note,
             "The files site showed no terms; the accepted HUD API terms and attribution are carried as the conservative restriction set.",
             "This workbook layout has no city or state columns; none are filled in.",
             f"County identifiers follow {geography.replace('_', ' ')} geography per HUD's notes; do not mix eras without a crosswalk.",

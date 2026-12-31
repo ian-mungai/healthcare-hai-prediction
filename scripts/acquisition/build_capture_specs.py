@@ -4,10 +4,10 @@ A bootstrap capture compares nothing with an old download, but it still needs fa
 produce, the expected format, reviewed unsigned redirect and receipt template of a file unit, the reviewed archive member map, the planned item of a collector
 unit (its batch, release, year or file ID, or an MMD unit's measure and year) and the newest stored capture of a manual HUD or WONDER unit (object keys and
 versions, without the bucket). A Census table unit has no stored receipt: its spec comes from the locked plan. A previous specification can supply the specs
-of units that stay, for a queue that changed only in swapped units. A stored capture that names a removed duplicate names the kept copy instead. The result
-has one entry per queue unit and no bucket name or local path. The stored files are local only, so hosted CI cannot run this script. A receipt template
-carries the free text of old job plans: legacy agent-home pointers are rewritten as in the registry, phone examples of a public dataset profile are redacted,
-and the document header counts both.
+of units that stay, for a queue that changed only in swapped units. A stored capture that names a removed duplicate names the kept copy instead. A file whose
+stored role a reviewed manifest correction changed gets the corrected role. The result has one entry per queue unit and no bucket name or
+local path. The stored files are local only, so hosted CI cannot run this script. A receipt template carries the free text of old job plans: legacy agent-home
+pointers are rewritten as in the registry, phone examples of a public dataset profile are redacted, and the document header counts both.
 """
 
 from __future__ import annotations
@@ -38,6 +38,7 @@ PLAN_ITEM_KEYS = {
     "onc_mu_hospital": "file_id",
 }
 RETIRED = Path("config/lakehouse/retired_objects.json")
+CORRECTIONS = Path("config/acquisition/manifest_corrections.json")
 MMD_API_FLAG = "browser_export_moved_to_api"
 TABLES_MODE = "census_acs_tables"
 # A job plan binds a held source's reference document to a dated release record by that file's SHA-256. The specification names the record instead:
@@ -207,6 +208,26 @@ def with_kept_copies(specs: Mapping[str, dict[str, Any]], retired: Sequence[Mapp
     return result
 
 
+def with_corrected_roles(specs: Mapping[str, dict[str, Any]], corrections: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
+    """The specifications with each reviewed manifest correction applied to its file unit, so a new capture stores the file under the corrected role.
+
+    A unit that has the corrected role already stays as it is. A correction from a role the unit does not have is refused with its unit.
+    """
+    result = dict(specs)
+    for correction in corrections:
+        snapshot_id = correction["manifest"]["key"].split("/capture_id=", 1)[1].split("/", 1)[0]
+        if snapshot_id not in result:
+            continue
+        for change in correction["changes"]:
+            spec = result[snapshot_id]
+            role = spec["receipt_template"]["role"]
+            if role not in {change["from_role"], change["to_role"]}:
+                raise ValueError(f"Unit {snapshot_id} has the role {role}, which its manifest correction does not name")
+            names = [change["key"].rsplit("/", 1)[1]] if change["to_role"] == "data" else []
+            result[snapshot_id] = {**spec, "stored_data_files": names, "receipt_template": {**spec["receipt_template"], "role": change["to_role"]}}
+    return result
+
+
 def tables_spec(unit: dict[str, Any], plan: dict[str, Any] | None) -> dict[str, Any]:
     """The specification of a Census table unit: the plan batch its snapshot ID names, with the one stored data file the collector writes."""
     found = [batch for batch in (plan or {"batches": []})["batches"] if tables_contract.queue_snapshot_id(batch) == unit["snapshot_id"]]
@@ -265,11 +286,12 @@ def derive(
     tables_plan: dict[str, Any] | None = None,
     previous: dict[str, Any] | None = None,
     retired: Sequence[Mapping[str, Any]] = (),
+    corrections: Sequence[Mapping[str, Any]] = (),
 ) -> bytes:
     """The capture specification bytes for UNITS: one entry per snapshot ID, sorted, bound to the queue's digest.
 
     CONDITIONS: the MMD plans'. TABLES_PLAN: the locked Census table plan. PREVIOUS: an earlier specification whose specs stay for the units it names.
-    RETIRED: the objects removed from storage, which no stored capture may name.
+    RETIRED: the objects removed from storage, which no stored capture may name. CORRECTIONS: the reviewed role corrections of stored manifests.
     """
     counts: Counter = Counter()
     kept = (previous or {}).get("specs", {})
@@ -277,7 +299,7 @@ def derive(
         unit["snapshot_id"]: kept[unit["snapshot_id"]] if unit["snapshot_id"] in kept else derive_unit(unit, base, conditions, counts, tables_plan)
         for unit in sorted(units, key=lambda item: item["snapshot_id"])
     }
-    specs = with_kept_copies(specs, retired)
+    specs = with_corrected_roles(with_kept_copies(specs, retired), corrections)
     rewrites = (previous or {}).get("template_rewrites") or {"pointers": counts["pointers"], "phone_examples": counts["phone_examples"]}
     document = {"kind": "capture_specs", "queue_sha256": queue_sha256, "units": len(specs), "template_rewrites": rewrites, "specs": specs}
     return (json.dumps(document, indent=1, sort_keys=True) + "\n").encode()
@@ -305,6 +327,7 @@ def main() -> None:
         tables_contract.load_plan(),
         previous,
         read_json(RETIRED)["objects"],
+        read_json(CORRECTIONS)["corrections"],
     )
     args.output.write_bytes(result)
     sys.stdout.write(json.dumps({"units": json.loads(result)["units"], "bytes": len(result), "sha256": hashlib.sha256(result).hexdigest()}) + "\n")

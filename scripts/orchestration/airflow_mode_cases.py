@@ -923,7 +923,7 @@ def bronze_request_is_checked_and_bound() -> None:
 
 
 def a_full_bronze_run_fits_the_runtask_overrides() -> None:
-    """The bronze_stage job stages a request for every table of the table map (91 at Dec 30 2026, about 2.3 KB) and the bronze job runs it. A RunTask call
+    """The bronze_stage job stages a request for every table of the table map (87 at Dec 30 2026, about 2.2 KB) and the bronze job runs it. A RunTask call
     takes at most 8192 characters of container overrides, all containers together (the fake refuses more, as the service does). The tables travel in the
     staged request, which each phase reads and checks against its digest, and never in the overrides of the pin, load or check container. A full run is
     every table of the map, so the case proves it can see a table list in the overrides: the lists of those three containers would take more than the 4096

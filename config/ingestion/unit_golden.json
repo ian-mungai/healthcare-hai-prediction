@@ -2,9 +2,9 @@
   "counts": {
     "file": 662,
     "manual": 94,
-    "plan_mode": 1290,
+    "plan_mode": 1291,
     "receipt_bearing": 1863,
-    "units": 2046
+    "units": 2047
   },
   "kind": "unit_golden",
   "schema_version": 1,
@@ -7316,6 +7316,12 @@
       "kind": "snapshot_id",
       "receipt": false,
       "unit": "AHRQ_SYSTEM__20261108T205057Z__37e08048e1b87746893239e44485a6f9"
+    },
+    {
+      "class": "plan_mode",
+      "kind": "snapshot_id",
+      "receipt": false,
+      "unit": "HHS__20260924T183908Z__b3ef37e7e8d9888ff241caab83ec43be"
     },
     {
       "class": "manual",

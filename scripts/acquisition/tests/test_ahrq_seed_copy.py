@@ -202,7 +202,7 @@ def test_the_whole_baseline_check_refuses_a_committed_bundle_whose_copy_record_w
     check([p for p in check_run.problems(root, check_run.SEED_ROOT) if "seeded_copy" in p] == [], "the committed bundle records its copy exactly")
     path = root / "capture_specs.json"
     document = json.loads(path.read_text(encoding="utf-8"))
-    [spec] = [item for item in document["specs"].values() if "seeded_copy" in item]
+    [spec] = [item for item in document["specs"].values() if "seeded_copy" in item and item["stored_data_files"] == [seed_copy.NAME]]
     spec["seeded_copy"]["change"] = "another change"
     path.write_text(json.dumps(document, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     (root / "inputs.lock.json").write_bytes(check_run.build_lock(root))

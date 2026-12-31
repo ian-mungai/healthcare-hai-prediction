@@ -289,7 +289,7 @@ def verify_capture(receipt: dict, source: dict, lineage: dict, root: Path, evide
     proof = read_json(root / "evidence/download_proof.json")
     require(proof["origin_urls"] == [ORIGIN] and proof["file_name"] == batch["file_name"], "HUD download proof differs")
     require(proof["sha256"] == batch["sha256"] and proof["bytes"] == batch["bytes"] and proof["statistics"] == statistics, "HUD download proof differs")
-    require(proof["created_at_utc"] == acq["retrieved_at_utc"], "HUD download proof differs")
+    require(proof.get("captured_at_utc", proof["created_at_utc"]) == acq["retrieved_at_utc"], "HUD download proof differs")
     require(
         receipt["schema_profile"]["row_count"] == statistics["rows"] and receipt["schema_profile"]["native_headers"] == HEADER, "HUD schema profile differs"
     )

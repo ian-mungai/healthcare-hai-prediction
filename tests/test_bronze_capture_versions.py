@@ -58,7 +58,8 @@ def test_onc_attestations_load_from_both_capture_versions() -> None:
     check(found == {"onc_pi_attestations_csv": ["hospital_attestations.csv", "mu_report.csv"]}, f"Both versions load into the attestation table: {found}")
 
 
-def test_hcai_utilization_loads_the_version_one_pages_and_the_version_two_workbook() -> None:
+def test_hcai_utilization_loads_the_workbook_and_no_page_of_the_first_capture_version() -> None:
+    """The page tables left the load with their deferred silver models. The files stay stored, and the workbook sheet table stays loaded."""
     storage = Storage()
     store_capture(
         storage,
@@ -69,7 +70,4 @@ def test_hcai_utilization_loads_the_version_one_pages_and_the_version_two_workbo
     )
     store_capture(storage, HCAI, "UTIL__v2", "HCAI_UTIL", [("raw/hcai_util_2024.xlsx", "data", b"PK workbook bytes"), *evidence(b"[]")])
     found = selected(storage, HCAI)
-    check(found.get("hcai_util_pages_csv") == ["page_1_6.csv"], f"Version 1 pages still load: {found}")
-    check(found.get("hcai_util_nonresponse_csv") == ["nonresp_1_6.csv"], f"Version 1 nonresponse pages still load: {found}")
-    check(found.get("hcai_util_workbook_sheet_rows") == ["hcai_util_2024.xlsx"], f"The version 2 workbook loads: {found}")
-    check(len(found) == 3, f"No other table selects a file: {found}")
+    check(found == {"hcai_util_workbook_sheet_rows": ["hcai_util_2024.xlsx"]}, f"Only the version 2 workbook loads: {found}")

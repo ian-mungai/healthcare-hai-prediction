@@ -284,15 +284,15 @@ def meaning_quoted_from_a_file_no_checkout_has(root: Path) -> None:
 # The open short forms by name. The first list is the owner's (Dec 16 2026), less the forms a publisher page now explains.
 # The second holds the forms whose meaning no publisher page states in its own words.
 OPEN_SINCE_DESIGN_1 = [
-    ["1231", "1500gm", "2500gm", "abrvtn", "brz", "c", "cal", "cat", "cdrs", "cehrt", "chem", "chp", "cn", "ctr", "cy", "dc", "defib", "depend"],
-    ["dev", "dis", "ems", "emsa", "er", "exprtn", "fqhc", "fte", "geocat", "gnrl", "ic", "icu", "ip", "lev", "licee", "lvn", "mahr", "med", "mins", "mx"],
-    ["naorathr", "pci", "perm", "prin", "ptbv", "py", "rndrng", "ssa", "stateabbr", "trad", "v1", "v2", "w", "wo"],
+    ["abrvtn", "brz", "cehrt", "chp", "cn", "dc"],
+    ["er", "exprtn", "fqhc", "fte", "geocat", "gnrl", "icu", "ip", "lvn", "mahr", "mx"],
+    ["naorathr", "rndrng", "ssa", "stateabbr", "v1", "v2", "w"],
     ["zctas"],
 ]
 OPEN_WITHOUT_A_PUBLISHER_LINE = [
-    ["apr", "aug", "bh", "c01", "c02", "card", "cath", "ccns", "cen", "cens", "cntl", "dec", "diag", "ep", "feb", "gac", "gen", "hrt", "hsa", "ids", "inpat"],
-    ["jan", "jul", "jun", "lic", "lpnsthr", "mar", "may", "mup", "na", "nov", "nursehr", "oct", "oper", "outpat", "pats", "peds", "ph", "pk", "proc", "prov"],
-    ["rec", "recov", "rm", "rnahw", "rnhr", "rnsal", "rpt", "sep", "subtot", "surg", "teach", "ther", "toc", "vst", "xxx", "xxxxx"],
+    ["bh", "c01", "c02", "ccns", "cntl", "hrt", "hsa", "ids"],
+    ["lpnsthr", "mup", "na", "nursehr", "peds", "ph", "pk", "prov"],
+    ["rec", "rnahw", "rnhr", "rnsal", "rpt", "xxx", "xxxxx"],
 ]
 # Two notations of Connecticut county codes. The publishers' pages list the codes one by one and state no rule for their first digits.
 OPEN_WITHOUT_A_PUBLISHER_RULE = ["090xx", "091xx"]
@@ -308,7 +308,7 @@ PROJECT_UPPER_CASE_FORMS = ["DATE", "INTEGER"]
 def test_the_approved_open_short_forms_are_pinned() -> None:
     since_design_1, without_a_line = {*chain(*OPEN_SINCE_DESIGN_1)}, {*chain(*OPEN_WITHOUT_A_PUBLISHER_LINE)}
     pinned = since_design_1 | without_a_line | {*OPEN_WITHOUT_A_PUBLISHER_RULE}
-    check(len(since_design_1) == 53 and len(pinned) == 112, f"{len(pinned)} pinned open short forms")
+    check(len(since_design_1) == 25 and len(pinned) == 50, f"{len(pinned)} pinned open short forms")
     check(pinned == layer_glossary.APPROVED_OPEN, f"{sorted(layer_glossary.APPROVED_OPEN ^ pinned)} differ from the pinned open short forms")
 
 

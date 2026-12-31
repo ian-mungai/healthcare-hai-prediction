@@ -632,8 +632,8 @@ PLANTS: dict[str, tuple[str, str]] = {
     ),
     "invents the identity of a host with no record": ("raise CodeMissing(missing) from None", 'return "20260101T000000Z-00000000", "0" * 64'),
     "never runs the mlflow user task": (
-        "            self.mlflow_user()\n            self.reload_online_store(identity)",
-        "            self.reload_online_store(identity)",
+        "            self.catalog_recovery()\n            self.mlflow_user()\n",
+        "            self.catalog_recovery()\n",
     ),
     "never writes the code record": ("        self.write_code_record(identity)\n        return identity", "        return identity"),
     "opens a start without the data key of the code record": ('        settings = {**settings, "data_key_arn": record_key(settings)}\n', "        pass\n"),

@@ -1,8 +1,8 @@
 {
   "version": 1,
-  "basis": "Tables that left the bronze scope (owner decision of Nov 24 2026, project standard: bronze loads only the data files that silver and gold need, plus the publisher dictionaries of those tables; and owner decision of Dec 30 2026 for the document-only state sources of the group state_sources, whose layout profile gives no reason for a silver model). Silver reads the tables of config/lakehouse/bronze_silver_readers.json, and gold and features read silver only. Capture still stores every file. Only the bronze load changed.",
+  "basis": "Tables that left the bronze scope (owner decision of Nov 24 2026, project standard: bronze loads only the data files that silver and gold need, plus the publisher dictionaries of those tables; and owner decision of Dec 30 2026 for the document-only state sources of the group state_sources, whose layout profile gives no reason for a silver model, and for the California HCAI and Illinois data tables of the same group, whose silver models are deferred because a new setup has no route to their files). Silver reads the tables of config/lakehouse/bronze_silver_readers.json, and gold and features read silver only. Capture still stores every file. Only the bronze load changed.",
   "decision": "The scope switch only. No load writes these tables, and no step drops or deletes an existing table from the catalog, Glue or S3: physical retirement waits for a maintained searchable inventory (owner decision Registry Q4, Nov 18 2026).",
-  "interim_record": "The stored_copies rows of these tables, the earlier file_metadata snapshots and their object indexes, and the S3 manifests stay as the searchable record of what bronze held. The metadata build publishes only the tables of the current table map, so the file_metadata rows of a table leave it at the first publish after the table left the map. The tables of the two decisions leave at different publishes; the source_objects acceptance reads all of them at one snapshot, the last file_metadata snapshot before the first of those publishes (acceptance-sql --metadata-snapshot). Each entry keeps the group and the dataset_ids and member_pattern selectors it had in the bronze table map, so the source registry and the source verification log still derive their evidence from the same selectors.",
+  "interim_record": "The stored_copies rows of these tables, the earlier file_metadata snapshots and their object indexes, and the S3 manifests stay as the searchable record of what bronze held. The metadata build publishes only the tables of the current table map, so the file_metadata rows of a table leave it at the first publish after the table left the map. The tables of the two dates leave at different publishes; the source_objects acceptance reads all of them at one snapshot, the last file_metadata snapshot before the first of those publishes (acceptance-sql --metadata-snapshot). Each entry keeps the group and the dataset_ids and member_pattern selectors it had in the bronze table map, so the source registry and the source verification log still derive their evidence from the same selectors.",
   "trigger": "The first new capture in a leaving collection, or raw read acceptance.",
   "follow_up": "The source_objects inventory (registry design v3 section 4.4), then physical retirement.",
   "tables": [
@@ -2039,6 +2039,30 @@
       "collection": "california_cdph/infection_prevention",
       "group": "state_sources",
       "member_pattern": "(?i)\\.pdf$"
+    },
+    {
+      "table": "hcai_finance_csv",
+      "collection": "california_hcai/hospital_finance",
+      "group": "state_sources",
+      "member_pattern": "(?i)\\.csv$"
+    },
+    {
+      "table": "hcai_util_pages_csv",
+      "collection": "california_hcai/hospital_utilization",
+      "group": "state_sources",
+      "member_pattern": "^page_\\d+_\\d+\\.csv$"
+    },
+    {
+      "table": "hcai_util_nonresponse_csv",
+      "collection": "california_hcai/hospital_utilization",
+      "group": "state_sources",
+      "member_pattern": "^nonresp_\\d+_\\d+\\.csv$"
+    },
+    {
+      "table": "illinois_report_card_csv",
+      "collection": "illinois/hospital_report_card",
+      "group": "state_sources",
+      "member_pattern": "(?i)\\.csv$"
     }
   ]
 }

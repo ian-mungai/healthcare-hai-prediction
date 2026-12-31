@@ -2,13 +2,10 @@
  "grouped_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
  "grouped_units": [],
  "kind": "bootstrap_predecessors",
- "queue_sha256": "1c91be6be34fd11f48b3248c32f1631f854e8639133cfd94e47e90d98ae8b71a",
- "specs_sha256": "4340b5228aa458f0d29ea878b02eee6c59d8cb75db2b2951511485a07e3096b2",
- "uncovered_collections": [
-  "hhs/hospital_capacity",
-  "illinois/hospital_report_card"
- ],
- "uncovered_sha256": "b0854b8b5e8966d6520834b8b468644500817955a1eb0b64b2bef625f661387c",
+ "queue_sha256": "45a692a2f2f78bd97fae35df8ab1935b4c97839f496be7c9386533ec5f000e3b",
+ "specs_sha256": "957d37133e1ebdab8b933afe946793f1ca4c9be05d20f601119f5a3648230d54",
+ "uncovered_collections": [],
+ "uncovered_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
  "units": [
   {
    "collection": "census/acs",
@@ -395,6 +392,14 @@
    "unit_sha256": "065211b7b8b2bd07b43b49c870cd864bc874310537433304195c2c1c73333803"
   },
   {
+   "collection": "hud/usps_crosswalk",
+   "snapshot_ids": [
+    "HUD_XLSX__20260928T213932Z__5b07f2b7fd9afe00e1a36bee264e1aa7"
+   ],
+   "source_id": "HUD",
+   "unit_sha256": "066c7916b8318154cff8d69c117d30c7b3951a6f0d93f454a2b1cd97ddb79c97"
+  },
+  {
    "collection": "bls/local_area_unemployment",
    "snapshot_ids": [
     "BLS_API__20260926T211230Z__ca9400103cd41e4111440f2de1656a48"
@@ -737,6 +742,14 @@
    ],
    "source_id": "MMD",
    "unit_sha256": "0c2a5d84630c171406a5bc7bcad1218cd8322ddbf212e2546b580ffb983f3054"
+  },
+  {
+   "collection": "hud/usps_crosswalk",
+   "snapshot_ids": [
+    "HUD_XLSX__20260928T214140Z__e9650c319ba89604a78228403b944473"
+   ],
+   "source_id": "HUD",
+   "unit_sha256": "0c39a0cb6b3022673552862966867025cab242f34a9ebf0a0cf211464ea74864"
   },
   {
    "collection": "cms/mapping_medicare_disparities",
@@ -1539,6 +1552,14 @@
    "unit_sha256": "184ef19f7bd7453ae253707a5cca73a71d2d70a41c63c022a7469eb73e58fcdc"
   },
   {
+   "collection": "cdc/wonder_mortality",
+   "snapshot_ids": [
+    "WONDER_EXPORT__20260928T233705Z__d1d9b72c1fb31f9cd2ba532c2bf4c151"
+   ],
+   "source_id": "WONDER",
+   "unit_sha256": "18c23c50a728dc650c9a2c9763b1d8a1505120ad00f0dc283ebe995f4f7a16b9"
+  },
+  {
    "collection": "cms/mapping_medicare_disparities",
    "snapshot_ids": [
     "MMD_API_C258_53_2014__20260926T041430Z__0035e558e5c7771f51f291226b5da101"
@@ -1875,6 +1896,14 @@
    "unit_sha256": "1d3bdd3aac4d4d4a1dc6382cc8c72955255e46fb673db24e607c2f5dd5e9c5da"
   },
   {
+   "collection": "hud/usps_crosswalk",
+   "snapshot_ids": [
+    "HUD_XLSX__20260928T214238Z__cb6f918d28906d1c6250f980822969ac"
+   ],
+   "source_id": "HUD",
+   "unit_sha256": "1d40ad2b49e27e1d14a4fbd08f401edcdbe0175b27e612e51111cea8f400fbe6"
+  },
+  {
    "collection": "census/acs",
    "snapshot_ids": [
     "Census_ACS_Tables__v1__a144afbf1ca45274e60595d273cb9059"
@@ -2001,6 +2030,14 @@
    ],
    "source_id": "SAIPE",
    "unit_sha256": "1ec6c1dce23f363fb7412ef0dd86de45badb543a35bd3f5a23cd94d58101a6fd"
+  },
+  {
+   "collection": "hud/usps_crosswalk",
+   "snapshot_ids": [
+    "HUD_XLSX__20260928T213954Z__6eb775f7cd152ebf5b581a96f17c601a"
+   ],
+   "source_id": "HUD",
+   "unit_sha256": "1ede39cd8b9dab0d3ce142ab5ddf9cdf2027022351f16b6f89190e6e9e671fe1"
   },
   {
    "collection": "bls/local_area_unemployment",
@@ -2219,6 +2256,14 @@
    "unit_sha256": "225883ec3b5693a753d869e5572d8f332bf5bf1695efc9bc17bd630a6936d46b"
   },
   {
+   "collection": "hud/usps_crosswalk",
+   "snapshot_ids": [
+    "HUD_XLSX__20260928T213618Z__5c452632d2cb94d5ae6fb997a81d2429"
+   ],
+   "source_id": "HUD",
+   "unit_sha256": "226c374a8e8b72dceab9c4f9a39f51529e49ae49ced68fe1f1c7172cc3675603"
+  },
+  {
    "collection": "bls/local_area_unemployment",
    "snapshot_ids": [
     "BLS_API__20260926T202250Z__23678daf2a4f478c045026e43c34c14a"
@@ -2377,6 +2422,14 @@
    ],
    "source_id": "BLS",
    "unit_sha256": "24dabaa3239f7e1d07b11cec06f5b1cbec6f3f24f057b2dc0dcf9f65d57f5a6a"
+  },
+  {
+   "collection": "hud/usps_crosswalk",
+   "snapshot_ids": [
+    "HUD_XLSX__20260928T214225Z__3a8f4333328d688b8546d4ac78da4b6c"
+   ],
+   "source_id": "HUD",
+   "unit_sha256": "24f1de636fd7c9f22aa80e83c799c5d6404bde53e96ee7f8f44f541f4af0a01b"
   },
   {
    "collection": "cms/mapping_medicare_disparities",
@@ -2723,6 +2776,14 @@
    "unit_sha256": "2b892dbefe0ef639916238d64dd2d201fb9e904b15ebd37bde97bf3295741cb6"
   },
   {
+   "collection": "hud/usps_crosswalk",
+   "snapshot_ids": [
+    "HUD_XLSX__20260928T214023Z__6697dc875f59f46f99e66cf87a9afc44"
+   ],
+   "source_id": "HUD",
+   "unit_sha256": "2b8c505e0c96ff8131a5573aec1422b6fcfc100a815492d15ccd3aec7bdc47c9"
+  },
+  {
    "collection": "california_hcai/hospital_finance",
    "snapshot_ids": [
     "HCAI_FINANCE__20260924T175603Z__20d95af6abc64175830baf8133254894"
@@ -2993,6 +3054,14 @@
    ],
    "source_id": "ACS",
    "unit_sha256": "30458a55c26631e1f785f128c93f2cdf510db2a615349008bf1a6c1574e7c6a4"
+  },
+  {
+   "collection": "hud/usps_crosswalk",
+   "snapshot_ids": [
+    "HUD_XLSX__20260928T214242Z__38a206e8b45d7349fb796cdcbe787794"
+   ],
+   "source_id": "HUD",
+   "unit_sha256": "30741d025a74e0381ee48f56642e62ba5f3c727de12ef5cdff2fea785680c533"
   },
   {
    "collection": "census/acs",
@@ -3819,6 +3888,14 @@
    "unit_sha256": "3e35df1b36e840694c3bc9b73efe7a2c1a3311c9976555d742499b4e0f4c4624"
   },
   {
+   "collection": "cdc/wonder_mortality",
+   "snapshot_ids": [
+    "WONDER_EXPORT__20260928T233829Z__56fd478c44c5620cda897363861eb32b"
+   ],
+   "source_id": "WONDER",
+   "unit_sha256": "3e4145a973a215aac08717b3570adf2c64e1e3ee6943dee11e9f1f28f642f092"
+  },
+  {
    "collection": "cms/mapping_medicare_disparities",
    "snapshot_ids": [
     "MMD_API_C258_62_2012__20260926T045136Z__d714b90bf93c7a4fd43fd27595e17134"
@@ -3857,6 +3934,14 @@
    ],
    "source_id": "MMD",
    "unit_sha256": "3f12f88bd3ad2d164b31a371595f3f5b513f6a94957b800be2261d7cc3c8be22"
+  },
+  {
+   "collection": "hud/usps_crosswalk",
+   "snapshot_ids": [
+    "HUD_XLSX__20260928T214108Z__2384e861f2b52593798db99cd66bb225"
+   ],
+   "source_id": "HUD",
+   "unit_sha256": "3f22ca3ff7860d7588d491a6534d333c83a2d138a9ea7063a1cdfe8708eafab2"
   },
   {
    "collection": "census/acs",
@@ -3929,6 +4014,14 @@
    ],
    "source_id": "MMD",
    "unit_sha256": "400d7d4750ec7aa2b8dac854733811e25670a4060200d0b76ac04bd1a1ef0e80"
+  },
+  {
+   "collection": "hud/usps_crosswalk",
+   "snapshot_ids": [
+    "HUD_XLSX__20260928T214103Z__2c84e82b42df7871cfce8689760442fa"
+   ],
+   "source_id": "HUD",
+   "unit_sha256": "401fba63bb5c7bc14791b51b1177bfeb237518603eb4a42c33574cdfd3503450"
   },
   {
    "collection": "cms/hospital_ownership",
@@ -4307,6 +4400,14 @@
    "unit_sha256": "470f517d83a8790f6bd287d5c70ec9340b72b22fc54b2ce521998ae6b07b28de"
   },
   {
+   "collection": "hud/usps_crosswalk",
+   "snapshot_ids": [
+    "HUD_XLSX__20260928T213851Z__4744e4ad1e26c1f631048ff59ae77121"
+   ],
+   "source_id": "HUD",
+   "unit_sha256": "47434a32b59eac113e415001c610a57446d31431bdb1591cc1adbbd3cb821d08"
+  },
+  {
    "collection": "cms/mapping_medicare_disparities",
    "snapshot_ids": [
     "MMD_API_C258_53_2015__20260926T041407Z__898dad9f38efdefd6c23e49ad78d962f"
@@ -4329,6 +4430,14 @@
    ],
    "source_id": "ACS",
    "unit_sha256": "47ba4e1c6758dd85a4efee1471b62dfea92ff38288a7d449392d8b5317748059"
+  },
+  {
+   "collection": "hud/usps_crosswalk",
+   "snapshot_ids": [
+    "HUD_XLSX__20260928T214044Z__3291354dc5212539c13dd1dac989b030"
+   ],
+   "source_id": "HUD",
+   "unit_sha256": "47da4bf73d4b002a2b6531d7fe22aced558b47c90413c2b0542bd1d93941627e"
   },
   {
    "collection": "census/acs",
@@ -4609,6 +4718,14 @@
    ],
    "source_id": "MMD",
    "unit_sha256": "4cea90dbc5e9018e6a479b63620c35fa69496ea66401103cae95c038523e6660"
+  },
+  {
+   "collection": "hud/usps_crosswalk",
+   "snapshot_ids": [
+    "HUD_XLSX__20260928T214135Z__06148523bb89b1191910daf7123b072e"
+   ],
+   "source_id": "HUD",
+   "unit_sha256": "4d0ee2905553278fc457cd1f2d586455479d0e904e4854f446969b1df52a8f4f"
   },
   {
    "collection": "cms/mapping_medicare_disparities",
@@ -5803,6 +5920,14 @@
    "unit_sha256": "5d06be9d8708e757b42d3c83f52ee2ec7bc4b793d975da220fb464757b7f1783"
   },
   {
+   "collection": "cdc/wonder_mortality",
+   "snapshot_ids": [
+    "WONDER_EXPORT__20260928T233544Z__64a6a32a322a3ba8c717d0c7d7b71719"
+   ],
+   "source_id": "WONDER",
+   "unit_sha256": "5d11907ba52a31b2cf844da1979ba40022bffac9fc8638e376e2b604174cd0da"
+  },
+  {
    "collection": "cms/mapping_medicare_disparities",
    "snapshot_ids": [
     "MMD_API_C258_31_2022__20260926T024423Z__f34e2c54edb800cc4616cdee24219d39"
@@ -6011,6 +6136,14 @@
    "unit_sha256": "60307e1668d027dcdbf536d99da26aa21435ef0f2c3c0e621c585037f3bfd3e6"
   },
   {
+   "collection": "hud/usps_crosswalk",
+   "snapshot_ids": [
+    "HUD_XLSX__20260928T213937Z__cff61967891899180a4282c442872926"
+   ],
+   "source_id": "HUD",
+   "unit_sha256": "603bfeaa817b9b1ead17a07ef0e54d9e8429264df75c8d6eab01df5305dc8450"
+  },
+  {
    "collection": "census/acs",
    "snapshot_ids": [
     "Census_ACS_Tables__v1__e50e74aedd70c1efc01942f3e63ac519"
@@ -6033,6 +6166,14 @@
    ],
    "source_id": "MMD",
    "unit_sha256": "605dbd8e282cb5791b8fee5568a19c4c442944659fed802a159fede0feba5be3"
+  },
+  {
+   "collection": "cdc/wonder_mortality",
+   "snapshot_ids": [
+    "WONDER_EXPORT__20260928T232425Z__33a43d8d94b6ba991a6eacaa073363c0"
+   ],
+   "source_id": "WONDER",
+   "unit_sha256": "6064ccdce90a40c8a2d4327f457f7b071be5e5b8f6f9c865accdc469a2744389"
   },
   {
    "collection": "cms/hospital_ownership",
@@ -6643,6 +6784,14 @@
    "unit_sha256": "6a7f7d5c4668631a79483dadd4da0eb21d7327253bd4286d941097f583eaa987"
   },
   {
+   "collection": "hud/usps_crosswalk",
+   "snapshot_ids": [
+    "HUD_XLSX__20260928T213916Z__018a44840f9cbdd6f243a6b8c199ef2b"
+   ],
+   "source_id": "HUD",
+   "unit_sha256": "6a8475199c230d75f1d1e67e08b0bbf2992ab1a626ad31b92fc041d215550af2"
+  },
+  {
    "collection": "census/acs",
    "snapshot_ids": [
     "ACS__20260924T175019Z__4fd8703fdd03418f87b5f8f94c0f4e92"
@@ -6891,6 +7040,14 @@
    "unit_sha256": "6f62970d61c313240c72a0b12b50ba09dd741ee9ac6562cc402a04e2d19c4a00"
   },
   {
+   "collection": "hud/usps_crosswalk",
+   "snapshot_ids": [
+    "HUD_XLSX__20260928T214117Z__8013ebd63e0b15e8b6f73f6570b77ec8"
+   ],
+   "source_id": "HUD",
+   "unit_sha256": "6f8097eabd863c37d22b188f264a60a14a769b83468344707e24d22563677d60"
+  },
+  {
    "collection": "cms/mapping_medicare_disparities",
    "snapshot_ids": [
     "MMD_API_C258_12_2018__20260926T014017Z__79021384dfd2f7b2662b43cb9958458e"
@@ -6929,6 +7086,14 @@
    ],
    "source_id": "MMD",
    "unit_sha256": "70511bc18a80d9e77c4feb82895505c3147c95a61803476c089f704ee6dc6216"
+  },
+  {
+   "collection": "hud/usps_crosswalk",
+   "snapshot_ids": [
+    "HUD_XLSX__20260928T214221Z__2ae53ea2ca9d81d3fd1cb4c989ecf535"
+   ],
+   "source_id": "HUD",
+   "unit_sha256": "70578842374cdb307ae81f27a30552e14e8c239c2e26ad071c6b4f5f62cbf080"
   },
   {
    "collection": "cms/mapping_medicare_disparities",
@@ -7817,6 +7982,14 @@
    ],
    "source_id": "ACS",
    "unit_sha256": "7ee66370a3ef5162bd3045571dcbc630c4ca293af88c76d087c1decafa54964d"
+  },
+  {
+   "collection": "hud/usps_crosswalk",
+   "snapshot_ids": [
+    "HUD_XLSX__20260928T214029Z__2b3627c52016f45e6c48d32b638c49ce"
+   ],
+   "source_id": "HUD",
+   "unit_sha256": "7efdcb8af7cd8032f1d538c8998091a2631c36d44e296328d81c9fc2ab560be5"
   },
   {
    "collection": "california_hcai/hospital_utilization",
@@ -9059,6 +9232,14 @@
    "unit_sha256": "949b7c2bd499f82bd845567034d26b8fe4182a0b835e79094831cb64e413a9b6"
   },
   {
+   "collection": "hud/usps_crosswalk",
+   "snapshot_ids": [
+    "HUD_XLSX__20260928T213847Z__f00337180bcc58f76ad664afdce876fc"
+   ],
+   "source_id": "HUD",
+   "unit_sha256": "94a0827ba4ba5537019fc000243f9fd29b4160acee5dfbfc52e62fa5f726757c"
+  },
+  {
    "collection": "cms/mapping_medicare_disparities",
    "snapshot_ids": [
     "MMD_API_C258_70_2015__20260926T052038Z__944d008b84c00db66754946a4468dff5"
@@ -9195,6 +9376,14 @@
    "unit_sha256": "961961dc624b46387f856c2abaa429f8db611b60fae7b743d46aa4ec3dc7e44d"
   },
   {
+   "collection": "hud/usps_crosswalk",
+   "snapshot_ids": [
+    "HUD_XLSX__20260928T213944Z__563c87cd5476ee5598e18445b3f1f23c"
+   ],
+   "source_id": "HUD",
+   "unit_sha256": "962b8f4172d17199cc2014a76af2e95075bdb3c5e2bb1093fd07369a97b58d63"
+  },
+  {
    "collection": "cdc/social_vulnerability",
    "snapshot_ids": [
     "SVI__20261002T211509Z__ef98e4e676f645f4a7c42af56863bfe7"
@@ -9209,6 +9398,14 @@
    ],
    "source_id": "main-hai-pdc",
    "unit_sha256": "96411c2cf44015e62e6fe79b17c8be8b010ed84d26f25d39f0a1404749fd23cd"
+  },
+  {
+   "collection": "hud/usps_crosswalk",
+   "snapshot_ids": [
+    "HUD_XLSX__20260928T214122Z__db201ed3aeea4e64e84d114c0a524840"
+   ],
+   "source_id": "HUD",
+   "unit_sha256": "9642e700ff5675629565861cb6bc5d16be19e84cc0baeb576b21a740dac26f47"
   },
   {
    "collection": "cms/mapping_medicare_disparities",
@@ -9395,6 +9592,14 @@
    "unit_sha256": "9899a6139d4a03f12ed29d049ce826c2d4c4836943bced55e60b4a4b705f946e"
   },
   {
+   "collection": "hud/usps_crosswalk",
+   "snapshot_ids": [
+    "HUD_XLSX__20260928T213911Z__b76251664d48a5c60c22d6e46249ed50"
+   ],
+   "source_id": "HUD",
+   "unit_sha256": "9958569e257b29594ee2c0ff32fffccfe0fa955d8b2ddf25257d3bb48e848ac4"
+  },
+  {
    "collection": "cms/mapping_medicare_disparities",
    "snapshot_ids": [
     "MMD__20260925T180818Z__34bb4233b72b74504703841633e5dc32"
@@ -9475,6 +9680,14 @@
    "unit_sha256": "99f5014e95bb7dee9eff6a45f828004d10975fe87ba6f81c30b1ca1f139b2673"
   },
   {
+   "collection": "hud/usps_crosswalk",
+   "snapshot_ids": [
+    "HUD_XLSX__20260928T213901Z__8676a359e3fe2340d48e22bf651f6e05"
+   ],
+   "source_id": "HUD",
+   "unit_sha256": "99fd3011065d3aa8786a7f218bd8ceddf1a785236ebf3ae8e5971367928f8219"
+  },
+  {
    "collection": "cms/medicare_inpatient",
    "snapshot_ids": [
     "CMS-MUP-DRG__20260924T054859Z__b130fb7044554c338308d10129ab7c06"
@@ -9521,6 +9734,14 @@
    ],
    "source_id": "MMD",
    "unit_sha256": "9b28b785e908582a793e5479ea5237886562b8d160a3f6f3c95ebb87084b578c"
+  },
+  {
+   "collection": "hud/usps_crosswalk",
+   "snapshot_ids": [
+    "HUD_XLSX__20260928T213921Z__e091d738b1029c54d71b9b2a4f07c9ab"
+   ],
+   "source_id": "HUD",
+   "unit_sha256": "9b3916e5836a12bd757c26db3f9e6836818e59b651af160c361904cf5a8adb52"
   },
   {
    "collection": "cms/mapping_medicare_disparities",
@@ -10643,6 +10864,14 @@
    "unit_sha256": "af94942cafdaf120e8dc02b5b91709d44a7ca71f69511787331fb406e991ce92"
   },
   {
+   "collection": "hud/usps_crosswalk",
+   "snapshot_ids": [
+    "HUD_XLSX__20260928T214147Z__0e037e0026306c51e041d982ed0e8721"
+   ],
+   "source_id": "HUD",
+   "unit_sha256": "afbe0c020bc6027d77fb9a8707d3f2d3ce052a52eaedf6892a477c41df2d21c0"
+  },
+  {
    "collection": "cms/mapping_medicare_disparities",
    "snapshot_ids": [
     "MMD_API_C258_43_2022__20260926T033112Z__2e41095dd0bd05aa805de0d0db36c178"
@@ -10707,6 +10936,14 @@
    "unit_sha256": "b0387148b9fc7567e88c4b3a07696aca73475857b676a347453e15cc7108936f"
   },
   {
+   "collection": "hud/usps_crosswalk",
+   "snapshot_ids": [
+    "HUD_XLSX__20260928T213906Z__e8b5dd28f7393238b318aa581f0942db"
+   ],
+   "source_id": "HUD",
+   "unit_sha256": "b052323b75e3ca1ab42d1588084967437702fdf8b9d5d950a3fce9bdcb19a4d2"
+  },
+  {
    "collection": "cms/mapping_medicare_disparities",
    "snapshot_ids": [
     "MMD_API_C258_70_2017__20260926T052005Z__f4272aed6d2f407ff5ffe053c51f4062"
@@ -10753,6 +10990,14 @@
    ],
    "source_id": "MMD",
    "unit_sha256": "b0d4f073ad884f2b6b0a8b38bfda9aabcadba769750d5d7c44f10051b7cb19da"
+  },
+  {
+   "collection": "hhs/hospital_capacity",
+   "snapshot_ids": [
+    "HHS__20260924T183908Z__b3ef37e7e8d9888ff241caab83ec43be"
+   ],
+   "source_id": "HHS",
+   "unit_sha256": "b0eb75348bcce4857f36f7f11b9a06b195798acb7abae4acd428e7b67348efa7"
   },
   {
    "collection": "bls/local_area_unemployment",
@@ -11059,6 +11304,14 @@
    "unit_sha256": "b5371ac2c8e0f263e95d9c0615f9c749ae871babb98f12101f06161cab372c1f"
   },
   {
+   "collection": "hud/usps_crosswalk",
+   "snapshot_ids": [
+    "HUD_XLSX__20260928T214127Z__b7253ec3b144a8832b311aa5cdb55cf7"
+   ],
+   "source_id": "HUD",
+   "unit_sha256": "b55e0f4ab72677189982a13c7479de982bd32d88484f3ac1b52fd0423e41cbc8"
+  },
+  {
    "collection": "cms/mapping_medicare_disparities",
    "snapshot_ids": [
     "MMD_API_C258_08_2018__20260925T235655Z__5984e483787e6b82fc097f911a227add"
@@ -11073,6 +11326,14 @@
    ],
    "source_id": "ACS",
    "unit_sha256": "b595d7f99c14976d4ad0697080f66a5307254d33e84ffdc3762609cbf4bc0725"
+  },
+  {
+   "collection": "hud/usps_crosswalk",
+   "snapshot_ids": [
+    "HUD_XLSX__20260928T214019Z__13acdea8b05d3be8e74397e193cbd24b"
+   ],
+   "source_id": "HUD",
+   "unit_sha256": "b5a5a49d7e67a9331b3aa8d8ee3707adc3ff1cb58b23a77635172cf44280f4d5"
   },
   {
    "collection": "cms/mapping_medicare_disparities",
@@ -11201,6 +11462,14 @@
    ],
    "source_id": "MMD",
    "unit_sha256": "b734b82bfca5cf8be17a9ab310a02bcb2b9fa973dc550d226c20c5a44d876f06"
+  },
+  {
+   "collection": "hud/usps_crosswalk",
+   "snapshot_ids": [
+    "HUD_XLSX__20260928T213949Z__93107650cf571cec7ffe00f2910d97f4"
+   ],
+   "source_id": "HUD",
+   "unit_sha256": "b74002b8f6b83335acd149ab49921f70a9fd46970cc3249cf2a3d31978d15a47"
   },
   {
    "collection": "cms/mapping_medicare_disparities",
@@ -11891,6 +12160,14 @@
    "unit_sha256": "c382b7f2c40940fe1e1cff4260a3f1d4cad6f6cfc5a38b633c2ef6ad5075667a"
   },
   {
+   "collection": "cdc/wonder_mortality",
+   "snapshot_ids": [
+    "WONDER_EXPORT__20260928T231844Z__ac9e14990649860af8853ca77150cb1b"
+   ],
+   "source_id": "WONDER",
+   "unit_sha256": "c392b2d82fdd35929221aca9b291a9c4341d6afbe5819bc8cade621f152cce1c"
+  },
+  {
    "collection": "california_hcai/hospital_utilization",
    "snapshot_ids": [
     "HCAI_UTIL__20261002T210718Z__6f1ceb020d814f8c87aa0111a63b7490"
@@ -12009,6 +12286,14 @@
    ],
    "source_id": "BLS",
    "unit_sha256": "c4d8161cea3296ce42d0c92444bdf0a1b427b8e64b92f90fb912b7d2eb6ff434"
+  },
+  {
+   "collection": "hud/usps_crosswalk",
+   "snapshot_ids": [
+    "HUD_XLSX__20260928T214112Z__fb10aba38af5f54e1a126e1368b87b92"
+   ],
+   "source_id": "HUD",
+   "unit_sha256": "c4e5926177ea31e6797660d59ab83870067fec7cafec4abc341b77addf561377"
   },
   {
    "collection": "cms/mapping_medicare_disparities",
@@ -12171,6 +12456,14 @@
    "unit_sha256": "c75fb6d8d94204acb4a1f88afeab72cb7079599a394f2665a1566ec1feffd3ae"
   },
   {
+   "collection": "hud/usps_crosswalk",
+   "snapshot_ids": [
+    "HUD_XLSX__20260928T214234Z__3a0b3d7ec59704d76e0ea876b069a324"
+   ],
+   "source_id": "HUD",
+   "unit_sha256": "c7737b7e982b893f08cd45736c10b67889ecc10f0ac8188c3c447fb6be88c227"
+  },
+  {
    "collection": "bls/local_area_unemployment",
    "snapshot_ids": [
     "BLS_API__20260926T210534Z__35eccf871a595608718d2ec300a1727b"
@@ -12209,6 +12502,14 @@
    ],
    "source_id": "ACS",
    "unit_sha256": "c7c013a3e6d1ac047abec721339514d068e062a30c6498c42f2e81dc29bc0eca"
+  },
+  {
+   "collection": "hud/usps_crosswalk",
+   "snapshot_ids": [
+    "HUD_XLSX__20260928T214217Z__ac0797c972d850ca4a7937e580c92b7d"
+   ],
+   "source_id": "HUD",
+   "unit_sha256": "c80655f2a04fdea4a554a48a166f50b965c1734d988fc1bbd24d871d5468ee11"
   },
   {
    "collection": "cdc/places",
@@ -12385,6 +12686,14 @@
    ],
    "source_id": "BLS",
    "unit_sha256": "c9c2ac8b1e4ff36eacf234591d6b86937305faf3557a60c2c9ebc54370436277"
+  },
+  {
+   "collection": "hud/usps_crosswalk",
+   "snapshot_ids": [
+    "HUD_XLSX__20260928T214034Z__39f87705ff1cb7480afe11a5418f9423"
+   ],
+   "source_id": "HUD",
+   "unit_sha256": "c9f618c5d6d6dadda80e087496b89cacefc35525407e30cd5bc2ee406b1d1854"
   },
   {
    "collection": "bls/local_area_unemployment",
@@ -12585,6 +12894,14 @@
    ],
    "source_id": "MMD",
    "unit_sha256": "cd7e600037874105410f576afee0f37895588fdd43733c2d4a3b8214ccd7cf38"
+  },
+  {
+   "collection": "hud/usps_crosswalk",
+   "snapshot_ids": [
+    "HUD_XLSX__20260928T214131Z__35b18cbd939062781e59a65bf2f4f568"
+   ],
+   "source_id": "HUD",
+   "unit_sha256": "cd8e20577d9ddb3aed9ea6f327e919ce916ab14d8d3024229b754eddd203a9f4"
   },
   {
    "collection": "bls/local_area_unemployment",
@@ -12873,6 +13190,14 @@
    ],
    "source_id": "ACS",
    "unit_sha256": "d10248222666bdfc73995b3bfc3681e817b01b2c985ed53cdbb3eda7b8d2719d"
+  },
+  {
+   "collection": "hud/usps_crosswalk",
+   "snapshot_ids": [
+    "HUD_XLSX__20260928T214038Z__457caabe6f082af6130b8d4d79218ffc"
+   ],
+   "source_id": "HUD",
+   "unit_sha256": "d1506d852bf98511f77d2beb1fc83d0ede313610556d64996eb6b9d87b724952"
   },
   {
    "collection": "census/acs",
@@ -13371,12 +13696,28 @@
    "unit_sha256": "d84b6794604bd95327f48be8e73c577b335c5d25e8798adb25ce6dc6cbe77d7a"
   },
   {
+   "collection": "hud/usps_crosswalk",
+   "snapshot_ids": [
+    "HUD_XLSX__20260928T214230Z__528c502cb9d71a4e53c10152c13644ce"
+   ],
+   "source_id": "HUD",
+   "unit_sha256": "d88cdec3504234b3f4b2eb6058c15c237f2d1d3b4ea67fe856be99a889f4c250"
+  },
+  {
    "collection": "cms/mapping_medicare_disparities",
    "snapshot_ids": [
     "MMD_API_C258_19_2020__20260926T020558Z__6febd340c4762bb7cf64e04eb551e699"
    ],
    "source_id": "MMD",
    "unit_sha256": "d88d699be036253fb05c5f43270cd77d48d9f242503e549ad606baeacf0a91ed"
+  },
+  {
+   "collection": "hud/usps_crosswalk",
+   "snapshot_ids": [
+    "HUD_XLSX__20260928T213841Z__d61e4af567121f0503691bc22295cf22"
+   ],
+   "source_id": "HUD",
+   "unit_sha256": "d8adb7511081641982cb61b4655e08a7352cd5bbd9e75ad01a41708e884f18cb"
   },
   {
    "collection": "cms/hospital_ownership",
@@ -13393,6 +13734,14 @@
    ],
    "source_id": "MMD",
    "unit_sha256": "d90e67321c5d05fafbbab4d27f98606dbae6eadd2781d109c2289c86d66c1cbf"
+  },
+  {
+   "collection": "hud/usps_crosswalk",
+   "snapshot_ids": [
+    "HUD_XLSX__20260928T214151Z__1a43f55a126594cc5ce6c7f3cf06e518"
+   ],
+   "source_id": "HUD",
+   "unit_sha256": "d9438b5bb41c8294049d9078b4fdfbd81ccbaebfb6cadfafc6ad7ac1e1036d9f"
   },
   {
    "collection": "census/saipe",
@@ -13473,6 +13822,14 @@
    ],
    "source_id": "BLS",
    "unit_sha256": "da4f7189ce98cc510ef507df5d19a59e89b9a74ba87493b1731aa51bd0d00e05"
+  },
+  {
+   "collection": "hud/usps_crosswalk",
+   "snapshot_ids": [
+    "HUD_XLSX__20260928T214157Z__6cfd6d7fd3708f1db2bc773b3f7e70f0"
+   ],
+   "source_id": "HUD",
+   "unit_sha256": "da50bd92bd11e2b4d40fd75500b5d4d1b6dd92c74329346554e69f1163eac0dc"
   },
   {
    "collection": "cms/mapping_medicare_disparities",
@@ -13811,6 +14168,14 @@
    "unit_sha256": "df52ec4e78532874a836ad2f26f3013db28be4d64dbe156c6b42fc9a0ca8265f"
   },
   {
+   "collection": "hud/usps_crosswalk",
+   "snapshot_ids": [
+    "HUD_XLSX__20260928T213959Z__873937b098e59dec58a0dca23add9a8d"
+   ],
+   "source_id": "HUD",
+   "unit_sha256": "df545362764637c0fc64aea435707fd13d658250acef55a57d8cdd792b01aac7"
+  },
+  {
    "collection": "cms/mapping_medicare_disparities",
    "snapshot_ids": [
     "MMD_API_C258_67_2021__20260926T050739Z__48c115c00ff27583394ce3e47d4f7b12"
@@ -13881,6 +14246,14 @@
    ],
    "source_id": "main-cmi-ipps",
    "unit_sha256": "e0a19f25e281e6067f0ad62b17237fb4dcf9c3a97d13b17f9015a1ddf529b853"
+  },
+  {
+   "collection": "hud/usps_crosswalk",
+   "snapshot_ids": [
+    "HUD_XLSX__20260928T214009Z__cb7777aed2095eb78075ba3196c01e26"
+   ],
+   "source_id": "HUD",
+   "unit_sha256": "e0c607d7aab198dbdec8d8e543569c58fd9fc34940b692e809fb916122f32b5b"
   },
   {
    "collection": "bls/local_area_unemployment",
@@ -14057,6 +14430,14 @@
    ],
    "source_id": "ACS",
    "unit_sha256": "e314d38a2dc86b8e9f768d45b06816a87eeee4eb56d308aeb9f4a09c5fed40e8"
+  },
+  {
+   "collection": "hud/usps_crosswalk",
+   "snapshot_ids": [
+    "HUD_XLSX__20260928T213926Z__9aeb026771d066c8726c44e2291437c6"
+   ],
+   "source_id": "HUD",
+   "unit_sha256": "e319ddb582e82aa470569d136a3c4b9b581ee72ad2362e4e7b986d6d16d1b1f9"
   },
   {
    "collection": "census/acs",
@@ -14811,6 +15192,14 @@
    "unit_sha256": "ee25f7950d7525336c4530ccd713173309d659d7ca5c91a2d0342a975f58043e"
   },
   {
+   "collection": "hud/usps_crosswalk",
+   "snapshot_ids": [
+    "HUD_XLSX__20260928T214003Z__3f4c19435b6824a869860955961fe82a"
+   ],
+   "source_id": "HUD",
+   "unit_sha256": "ee534cb4b19ba66c790c56f0d52848643db4596837af6686558990b91ec91c34"
+  },
+  {
    "collection": "cms/mapping_medicare_disparities",
    "snapshot_ids": [
     "MMD_API_C258_74_2023__20260926T053243Z__8dbefc1fc64e39733f507568d1bd2be9"
@@ -15113,6 +15502,14 @@
    ],
    "source_id": "MMD",
    "unit_sha256": "f35aeebb6887dd82181daf6d7e86f667764cfe1988c952547477953bb9118eb2"
+  },
+  {
+   "collection": "cdc/wonder_mortality",
+   "snapshot_ids": [
+    "WONDER_EXPORT__20260928T231726Z__b65a412ad862232069b327283bbcea60"
+   ],
+   "source_id": "WONDER",
+   "unit_sha256": "f363e9d3f8653d9e7f7d2f5ae46c586e131d81a56f5254d11f2deea72ed28def"
   },
   {
    "collection": "cms/occupational_mix",
@@ -15843,6 +16240,14 @@
    "unit_sha256": "ffb4d2aede0ffe6b7a2e8e673cc20700d2014f4a6876fe68826f6fabe1a7db92"
   },
   {
+   "collection": "hud/usps_crosswalk",
+   "snapshot_ids": [
+    "HUD_XLSX__20260928T213856Z__89c6effe05950b686fa234cef0f14f20"
+   ],
+   "source_id": "HUD",
+   "unit_sha256": "ffea1d884dddfa7cc5e53bbac2e8ef110a37e139013dd3e84fd074b83a683975"
+  },
+  {
    "collection": "cms/mapping_medicare_disparities",
    "snapshot_ids": [
     "MMD_API_C258_76_2020__20260926T054118Z__cc4a2a3f1d1bae6d2717fe998dd12b18"
@@ -15851,6 +16256,6 @@
    "unit_sha256": "fffafc447e7d70c7f8333061ab7ff49f34a3e5ba9e0c8f14a00a53981527e04b"
   }
  ],
- "units_sha256": "305a659cd40e75c703fe612381f7ec525c5d7131b1557904e33677058c94c8f7",
+ "units_sha256": "a474d9ac5c5f0ad3cec5ab7f62b34b3171cd6ce4ec44b31b28e16afe2ef91a87",
  "version": 1
 }

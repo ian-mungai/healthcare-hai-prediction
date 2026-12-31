@@ -101,9 +101,9 @@ def test_the_tracked_queue_plans_eight_processes_at_once_with_every_unit_in_exac
     check(sorted(every) == sorted(active) and len(every) == len(set(every)), "every active unit is in exactly one process")
     check(pooled[0].name == "bls", f"the source of the setting ``first`` starts first: {[process.name for process in pooled[:3]]}")
     manual = sorted({unit["source_id"] for unit in units if unit["disposition"] in redownload.ACTIVE and capture_mode.served_by_handler(unit)})
-    check(manual == ["AHRQ_SYSTEM", "main-hai-pdc"], f"the manual unit handler serves these sources: {manual}")
+    check(manual == ["AHRQ_SYSTEM", "HHS", "HUD", "WONDER", "main-hai-pdc"], f"the manual unit handler serves these sources: {manual}")
     (together,) = [process for process in found if process.name == "manual"]
-    check(list(together.sources) == manual, f"the manual pair is one job: {together.sources}")
+    check(list(together.sources) == manual, f"the manual sources are one job: {together.sources}")
     single = [process for process in pooled if process.name != "manual"]
     check(all(len(process.sources) == 1 and process.part is None for process in single), "every other source has a process of its own")
     check(len({process.sources[0] for process in single}) == len(single), "no source has two pooled processes")
@@ -424,8 +424,6 @@ def test_the_merged_record_of_split_processes_equals_the_record_of_one_run(tmp_p
     world = World(alone_folder, ["a.csv"])
     fill(world, MMD_UNITS)
     alone = world.run()
-    # A bootstrap run also lists the manual units' stale records, here none; the other lists are the ones a run alone gives.
-    check(merged["units"].pop("manual_stale") == [], "no manual unit in this queue")
     check(named_units(merged["units"]) == named_units(alone["units"]), f"the same units in the same order: {merged['units']} {alone['units']}")
     check(merged["counters"] == alone["counters"], f"the same counters: {merged['counters']} {alone['counters']}")
     check(len(merged["writes"]) == len(alone["writes"]), "the same writes, the state object included")

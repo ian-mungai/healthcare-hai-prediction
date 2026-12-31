@@ -4,6 +4,9 @@ The 34 CMS hospital archives that the owner saved in a browser are too large for
 repository (owner decision "PDC archives as public GitHub release assets", Nov 21 2026). Git tracks only this manifest. After each bootstrap the host downloads
 every asset by its address and checks its size and SHA-256 before use (``host_inputs.py``). The manifest takes each size from the unit in the queue and each
 digest from the specification of the unit, so no file is needed to build it. ``--check-files`` compares a folder of the files with it.
+
+A release file (a file whose publisher retired its address) is an asset of its own release, so the published release of the archives never changes. The host
+downloads it only for a set that does not hold the file.
 """
 
 from __future__ import annotations
@@ -16,27 +19,32 @@ from pathlib import Path
 
 from scripts.acquisition.check_baseline_run import ROOT, SEED_ROOT
 from scripts.acquisition.host_inputs import RELEASE_KIND, RELEASE_MANIFEST
+from scripts.acquisition.manual_content import RELEASE_FILE
 from scripts.acquisition.redownload_route import RELEASE_SEEDED_MODES
+from scripts.acquisition.s3_store import fingerprint
 from scripts.acquisition.transport import RELEASE_DOWNLOAD_PREFIX
 
 TAG = "seed-main-hai-pdc-20261120"
 
 
 def build(queue_bytes: bytes, specs: dict, tag: str = TAG) -> bytes:
-    """The release manifest bytes of the units whose seed files come from the release, in seed path order."""
+    """The release manifest bytes of the units whose seed files come from a release, in seed path order. A release file has a release of its own: the address
+    of its unit names the tag, and its asset repeats that tag. Every other asset is one of the release TAG."""
     assets = []
     for unit in json.loads(queue_bytes)["queue"]:
         if unit["disposition"] == "approved_manual" and unit["mode"] in RELEASE_SEEDED_MODES:
             spec = specs["specs"][unit["snapshot_id"]]
             [name] = spec["stored_data_files"]
+            own = {"tag": unit["url"].removeprefix(RELEASE_DOWNLOAD_PREFIX).split("/")[0]} if unit["mode"] == RELEASE_FILE else {}
             assets.append(
                 {
                     "name": name,
                     "path": f"manual_units/{unit['snapshot_id']}/{name}",
                     "bytes": unit["bytes"],
                     "sha256": spec["receipt_template"]["expected_sha256"],
-                    "url": f"{RELEASE_DOWNLOAD_PREFIX}{tag}/{name}",
+                    "url": f"{RELEASE_DOWNLOAD_PREFIX}{own.get('tag', tag)}/{name}",
                 }
+                | own
             )
     document = {
         "kind": RELEASE_KIND,
@@ -53,7 +61,7 @@ def file_problems(manifest: dict, folder: Path) -> list[str]:
     problems = [f"{item['name']} is not in the folder" for item in manifest["assets"] if item["name"] not in found]
     for item in manifest["assets"]:
         path = found.get(item["name"])
-        if path is not None and (path.stat().st_size != item["bytes"] or hashlib.sha256(path.read_bytes()).hexdigest() != item["sha256"]):
+        if path is not None and fingerprint(path) != (item["sha256"], item["bytes"]):
             problems.append(f"{item['name']} differs from the manifest")
     problems += [f"{name} is in the folder and not in the manifest" for name in sorted(found.keys() - {item["name"] for item in manifest["assets"]})]
     return problems

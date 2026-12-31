@@ -96,6 +96,8 @@ LINEAGE_ID = {
     "cms_owners_org": "release_id",
     "onc_mu_hospital": "file_id",
     "hcai_util_workbook": "year_id",
+    "hud_xlsx": "batch_id",
+    "wonder_export": "batch_id",
 }
 URL_BOUND = frozenset({"file", "cms_owners_org", "onc_mu_hospital", "hcai_util_workbook"})
 REVERTED = "payload_reverted"
@@ -675,10 +677,6 @@ class CaptureRun:
     slots: lane_shared.HostSlots | None = None
     cache: dict[str, Any] = field(default_factory=dict)
     journal: Journal | None = None
-    # Work the run does for the units it leaves to a person, after its own units and before its record, with the run's journaled storage. It gets the run, the
-    # queue's units and the specifications, and returns the outcomes the run record keeps under ``units.manual_stale``. A write it makes is noted in the run's
-    # recorded writes.
-    manual_stale: Callable[[CaptureRun, list[dict], dict[str, dict]], list[dict[str, Any]]] | None = None
 
 
 def registry_of(run: CaptureRun, unit: dict) -> dict:
@@ -855,6 +853,8 @@ def adapt_local(files: Mapping[str, Path]) -> Callable[..., Path]:
     """The adapter of a manual unit: its checked files, which the handler staged, become the receipt of the normal capture path. Nothing is downloaded."""
 
     def adapt(unit: dict, spec: dict, folder: Path, run: CaptureRun, opener: Any) -> Path:
+        if unit["mode"] in manual_content.REBUILT_MODES:
+            return manual_receipt.capture_rebuilt(unit, spec, files, folder, run.clock())
         return manual_receipt.capture_local(unit, spec, files, folder, registry_of(run, unit), validator_of(run), run.clock())
 
     return adapt
@@ -908,6 +908,11 @@ def unit_identity(unit: dict, spec: Mapping[str, Any]) -> dict[str, Any]:
         if not (isinstance(mmd, dict) and isinstance(mmd.get("measure_id"), str) and isinstance(mmd.get("year"), int)):
             raise SpecError("An MMD unit needs its measure and year in its specification")
         selection["mmd"] = {"measure_id": mmd["measure_id"], "year": mmd["year"]}
+    elif handler in manual_content.REBUILT_MODES:
+        # The units of one mode share the address of the publisher's page and differ only by the files they store. The stale records in storage have this key.
+        if not spec.get("stored_data_files"):
+            raise SpecError("A HUD or WONDER unit needs its stored file names in its specification")
+        selection = {"pages": unit["pages"], "stored_data_files": sorted(spec["stored_data_files"])}
     elif handler in COLLECTOR_MODES:
         if not (isinstance(spec.get("plan_item"), str) and spec["plan_item"]):
             raise SpecError("A collector unit needs a plan_item in its specification")
@@ -930,13 +935,23 @@ def expectation(run: CaptureRun, unit: dict, spec: Mapping[str, Any]) -> dict[st
         raise SpecError("The unit's source has no collection route")
     handler = redownload.handler_mode(unit)
     mmd = spec.get("mmd") if handler == "mmd_api" else None
+    plan_item = spec.get("plan_item")
+    if handler in manual_content.REBUILT_MODES:
+        try:
+            _, name = manual_content.plan_unit(unit, dict(spec))
+        except manual_content.ManualUnitError as error:
+            raise SpecError(str(error)) from None
+        batch = manual_content.batch_of(handler, name, manual_content.Scopes().plan(handler))
+        if batch is None:
+            raise SpecError("No plan names the unit's original")
+        plan_item = batch["id"]
     return {
         "source_id": unit["source_id"],
         "mode": handler,
         "collection": f"{route['publisher']}/{route['collection']}",
         "url": canonical_url(unit["url"]),
         "method": "POST" if handler == "bls_api_v2" else "GET",
-        "plan_item": spec.get("plan_item"),
+        "plan_item": plan_item,
         "mmd": {"measure_id": mmd["measure_id"], "year": mmd["year"]} if mmd else None,
         "members": spec.get("archive_members") or None,
     }
@@ -982,15 +997,21 @@ def list_objects(storage: Any, prefix: str) -> list[dict]:
     return found
 
 
+def version_pages(storage: Any, prefix: str) -> Iterator[dict]:
+    """The pages of a prefix's version listing, each checked to be followed to the end."""
+    options: dict[str, str] | None = {}
+    seen: list[dict[str, str]] = []
+    while options is not None:
+        page = listing_page(storage.client.list_object_versions, "list-object-versions", storage, Prefix=prefix, **options)
+        options = s3_listing.following(page, s3_listing.VERSIONS, incomplete("list-object-versions"), seen)
+        yield page
+
+
 def list_versions(storage: Any, prefixes: Iterable[str]) -> list[dict]:
     """Every object version and delete marker under the prefixes, sorted, as plain facts a later listing can be compared with."""
     found: dict[tuple[str, str, str], dict] = {}
     for prefix in prefixes:
-        options: dict[str, str] | None = {}
-        seen: list[dict[str, str]] = []
-        while options is not None:
-            page = listing_page(storage.client.list_object_versions, "list-object-versions", storage, Prefix=prefix, **options)
-            options = s3_listing.following(page, s3_listing.VERSIONS, incomplete("list-object-versions"), seen)
+        for page in version_pages(storage, prefix):
             for item in page.get("Versions", []):
                 found[(item["Key"], item["VersionId"], "version")] = {
                     "key": item["Key"],
@@ -1339,7 +1360,13 @@ def manual_problems(storage: Any, root: str, run_record: Mapping[str, Any]) -> l
     A stale unit keeps a verified earlier capture and has a stale record, so the owner's list is complete. A missing unit has no verified capture to fall
     back on (its file is not in the seed and no stored capture verifies), so the run does not have the data: it is a problem, as a paused unit is.
     """
-    problems = [f"unit {item['unit_key']} has no seed file and no verified earlier capture ({item['reason']})" for item in run_record.get("missing_units", [])]
+    problems = [
+        item["problem"]
+        if "problem" in item
+        else f"unit {item['unit_key']} has no seed file and no verified earlier capture ({item['reason']})"
+        + (f": place the file {item['seed_file']} and start the run again" if "seed_file" in item else "")
+        for item in run_record.get("missing_units", [])
+    ]
     listed = [*run_record.get("stale_units", []), *run_record.get("missing_units", [])]
     problems.extend(
         f"unit {item['unit_key']} is listed as stale but has no stale record"
@@ -1527,8 +1554,9 @@ class Result:
 
 
 def rechecks(run: CaptureRun, unit: Mapping[str, Any]) -> bool:
-    """Whether the run downloads the unit again and compares its payload: every unit of a monthly run and the named snapshots of a retry."""
-    return run.recheck or unit["snapshot_id"] in run.recheck_units
+    """Whether the run downloads the unit again and compares its payload: every unit of a monthly run and the named snapshots of a retry, but never a release
+    file, which its publisher retired and which cannot change."""
+    return unit.get("mode") != manual_content.RELEASE_FILE and (run.recheck or unit["snapshot_id"] in run.recheck_units)
 
 
 def close_unit(run: CaptureRun, unit: dict, key: str, target: str, body: bytes, expected: Mapping[str, Any], reason: str | None = None) -> Result:
@@ -1681,9 +1709,9 @@ def recorded_units(run: CaptureRun, units: Iterable[dict], specs: Mapping[str, A
         if spec is None or rechecks(run, unit):
             continue
         try:
-            if unit_key_of(unit, spec) in names:
+            if unit_key_of(unit, spec) in names or ("first_capture" in spec and release_file_held(run, unit, spec)):
                 found.add(unit["snapshot_id"])
-        except SpecError:
+        except (SpecError, StorageError):
             continue
     return frozenset(found)
 
@@ -1806,10 +1834,77 @@ class ManualClient:
 
 
 def served_by_handler(unit: Mapping[str, Any]) -> bool:
-    """Whether the run serves the unit through the manual-unit handler: an approved manual unit of a seed-only mode. Their files come from the seed folder and
-    their receipts are written by ``manual_receipt``. The HUD and WONDER units stay outside the run until their originals are in the seed and their receipts
-    follow their own storage contracts (``store_hud_xlsx`` and ``store_wonder_export``)."""
-    return unit["disposition"] == "approved_manual" and unit.get("mode") in manual_content.SEED_ONLY_MODES
+    """Whether the run serves the unit through the manual-unit handler: an approved manual unit whose original the seed folder gives. Their receipts are
+    written by ``manual_receipt``."""
+    return unit["disposition"] == "approved_manual" and unit.get("mode") in manual_content.MODES
+
+
+def first_captured(run: CaptureRun, unit: dict, spec: Mapping[str, Any]) -> bool:
+    """Whether the bucket holds the unit's first capture at its root: a current storage manifest of the collection lists each object of it, by exact version,
+    digest and length.
+
+    Every manifest of the collection is read, because an unchanged object is listed at the version an earlier capture stored. A bucket without a trace of the
+    capture does not hold it. A trace is a manifest of the capture, deleted ones included, or an entry for one of its objects in any manifest. Any other answer
+    is unproven, so it raises: the published copy never replaces an original that a manifest once named.
+    """
+    listed: set[tuple[str, str, str, int]] = set()
+    unreadable: list[str] = []
+    traced = False
+    for page in version_pages(run.storage, f"{expectation(run, unit, spec)['collection']}/manifests/"):
+        traced = traced or any(f"/capture_id={unit['snapshot_id']}/" in item["Key"] for item in [*page.get("Versions", []), *page.get("DeleteMarkers", [])])
+        for item in page.get("Versions", []):
+            if item.get("IsLatest") and item["Key"].endswith("/manifest.json"):
+                try:
+                    listed |= manifest_objects(read_version(run.storage, item["Key"], item["VersionId"]))
+                except (StorageError, ValueError):
+                    unreadable.append(item["Key"])
+    wanted = {(item["key"], item["version_id"], item["sha256"], item["byte_count"]) for item in manual_units.pointers(spec)}
+    traced = traced or not {key for key, *_ in wanted}.isdisjoint(key for key, *_ in listed)
+    absent = sorted(wanted - listed)
+    if wanted and not absent:
+        return True
+    advice = f"The published copy does not replace it. Repair the manifest of the first capture of unit {unit['snapshot_id']} and start the run again."
+    if unreadable:
+        raise manual_units.UnprovenCapture(f"{unreadable[0]} cannot be read as a storage manifest. {advice}")
+    if traced:
+        raise manual_units.UnprovenCapture(f"No current manifest lists {absent[0][0] if absent else 'the original'} at its recorded version. {advice}")
+    return False
+
+
+def manifest_objects(body: bytes) -> set[tuple[str, str, str, int]]:
+    """The key, version, SHA-256 and length of each object a storage manifest lists. Anything but a manifest that bronze reads is refused."""
+    document = json.loads(body)
+    require(isinstance(document, dict) and {"objects", "snapshot_id", "source_id"} <= set(document), "The object is no storage manifest")
+    entries = document["objects"]
+    require(isinstance(entries, list) and all(isinstance(item, dict) and isinstance(item.get("object"), dict) for item in entries), "Its objects differ")
+    found = [tuple(item["object"].get(name) for name in ("key", "version_id", "sha256", "byte_count")) for item in entries]
+    require(all([type(value) for value in item] == [str, str, str, int] for item in found), "Its objects differ")
+    return set(found)
+
+
+def release_file_held(run: CaptureRun, unit: dict, spec: Mapping[str, Any]) -> bool:
+    """Whether the bucket holds the publisher's own copy of a release file, from the first capture of the retired unit that its specification names.
+
+    A completion record of that unit under the run's root shows it, and so does a storage manifest of that capture at the bucket root. An object alone does
+    not: a capture that stopped before its record leaves objects. A deleted record or manifest does not either: the release then gives the same file again."""
+    first = spec["first_capture"]
+    if list_objects(run.storage, records.unit_prefix(run.root, first["unit_sha256"])):
+        return True
+    prefix = f"{expectation(run, unit, spec)['collection']}/manifests/"
+    held = (item["Key"] for item in list_objects(run.storage, prefix))
+    return any(f"/capture_id={first['snapshot_id']}/" in key and key.endswith("/manifest.json") for key in held)
+
+
+def release_files_needed(run: CaptureRun) -> frozenset[str]:
+    """The snapshot IDs of the release files that the set lacks: no completion record of the unit and no first capture of the publisher's own copy."""
+    units, specs, _ = load_inputs(run)
+    wanted = [unit for unit in units_of(run, units) if unit.get("mode") == manual_content.RELEASE_FILE]
+    return frozenset(
+        unit["snapshot_id"]
+        for unit in wanted
+        if not list_objects(run.storage, records.unit_prefix(run.root, unit_key_of(unit, specs[unit["snapshot_id"]])))
+        and not release_file_held(run, unit, specs[unit["snapshot_id"]])
+    )
 
 
 def manual_context(run: CaptureRun, specs: Mapping[str, dict], base: transport.ReviewedTransport, capture_unit: Callable) -> Any:
@@ -1828,6 +1923,8 @@ def manual_context(run: CaptureRun, specs: Mapping[str, dict], base: transport.R
         handlers=base.handlers,
         seed=run.seed,
         disk_share=run.disk_share,
+        first_captured=lambda unit: first_captured(run, unit, specs[unit["snapshot_id"]]),
+        release_file_held=lambda unit: release_file_held(run, unit, specs[unit["snapshot_id"]]),
     )
 
 
@@ -1902,7 +1999,7 @@ def serve_manual(
             if result.status in {"unchanged", "changed"}:
                 counters[result.status] += 1
             done[result.status].append(entry(result))
-        else:
+        elif outcome.status != "kept":
             counters["units_attempted"] += 1
     return report
 
@@ -2155,8 +2252,6 @@ def process(run: CaptureRun, units: list[dict], specs: dict[str, dict], queue_sh
             done[result.status].append(entry(result))
             log_unit(run, done[result.status][-1], result.status, **({} if limited is None else {"retry_after_seconds": limited.retry_after_seconds}))
         note_progress(run, done, outside)
-    if run.manual_stale is not None:
-        outside["manual_stale"] = run.manual_stale(run, units, specs)
     return finish(run, started, observer, journal, state, done, outside, paused | set(cooling), counters, queue_sha256, cooling, manual_report)
 
 

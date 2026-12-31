@@ -29,6 +29,7 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from functools import partial
 from pathlib import Path, PurePosixPath
@@ -42,7 +43,6 @@ from scripts.acquisition import (
     host_inputs,
     listing_fetch,
     listing_readers,
-    manual_stale,
     plan_rebuild,
     publisher_calendar,
     publisher_lanes,
@@ -513,17 +513,15 @@ def publish(
         seed=Path.cwd() / host_inputs.SEED,
         task_keys=partial(task_role.TaskKeys, environment=env) if switched else None,
         recheck=env["PUBLISHER_RUN_KIND"] == "monthly",
-        manual_stale=manual_stale.for_run if env["PUBLISHER_RUN_KIND"] == "bootstrap" else None,
         recheck_units=recheck_units,
-        byte_cap=seed_downloads.byte_cap - seed_downloads.charged,
     )
-    if env["PUBLISHER_RUN_KIND"] == "bootstrap" and (lost := manual_stale.start_problems(run, workspace_of(env) / "manual_stale_start")):
-        emit(problem_summary(lost))
-        raise EvidenceCheckFailed(
-            f"{len(lost)} manual unit{'s have' if len(lost) != 1 else ' has'} no verified earlier capture, so the run did not start.", lost
-        )
+    try:
+        host_inputs.fetch_release_assets(Path.cwd(), opener, emit, seed_downloads, cutoff, capture_mode.release_files_needed(run))
+    except host_inputs.InputsError as error:
+        raise PublisherError(str(error), "publisher_inputs_refused") from None
+    run = replace(run, byte_cap=seed_downloads.byte_cap - seed_downloads.charged)
     record = publisher_lanes.execute(run, env, emit, lane_runner)
-    problems = capture_mode.check_run(storage, record, before) + manual_stale.evidence_problems(storage, record, workspace_of(env) / "manual_stale_evidence")
+    problems = capture_mode.check_run(storage, record, before)
     publisher_metrics.run_record(record, env["PUBLISHER_RUN_KIND"], len(problems))
     emit({"counters": record["counters"], "evidence_problems": len(problems)})
     if problems:
@@ -535,7 +533,6 @@ def publish(
         phase_failure.emit_error("check", failure)
         raise failure
     if env["PUBLISHER_RUN_KIND"] == "bootstrap":
-        emit({"manual_stale": Counter(item["status"] for item in record["units"].get("manual_stale", []))})
         body = json.dumps({"kind": "bootstrap_run", "run_id": env["RUN_ID"], "code_sha256": env["CODE_SHA256"]}, sort_keys=True).encode()
         capture_mode.put_once(run, bootstrap_key(root, env["RUN_ID"]), body)
 

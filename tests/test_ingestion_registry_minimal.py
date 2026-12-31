@@ -34,10 +34,10 @@ def signature(result: registry.Result) -> tuple[list[str], list[str]]:
 def test_perfect_files_of_every_kind_close_nothing(tmp_path: Path) -> None:
     """Central case: a perfect, bound completion record, inventory record, live check, manual outcome record, retention input and IAM plan evidence."""
     baseline = signature(release(fresh_copy(tmp_path / "committed")))
-    check(len(baseline[0]) == 101, f"The committed files no longer give 101 problems: {len(baseline[0])}")
+    check(len(baseline[0]) == 97, f"The committed files no longer give 97 problems: {len(baseline[0])}")
     root = fresh_copy(tmp_path / "perfect")
     add_evidence(root, "cms_hai_hospital")
-    add_evidence(root, "illinois_report_card_csv")
+    add_evidence(root, "hhs_capacity_csv")
     add_manual(root, collection="hrsa/shortage_areas")
     add_r4(root)
     bind(root)
@@ -47,7 +47,7 @@ def test_perfect_files_of_every_kind_close_nothing(tmp_path: Path) -> None:
     output = io.StringIO()
     with redirect_stdout(output):
         code = registry.main(["check", "--release", "--root", str(root), "--scope-report", str(report_file)])
-    check(code == 1 and "fail (101 problems)" in output.getvalue(), f"The command did not stay at exit 1 and 101 problems: {code}")
+    check(code == 1 and "fail (97 problems)" in output.getvalue(), f"The command did not stay at exit 1 and 97 problems: {code}")
 
 
 def test_files_that_only_look_right_change_no_count(tmp_path: Path) -> None:
@@ -98,7 +98,7 @@ def supply_faulty(root: Path, kind: str) -> None:
     elif kind == "completion record, an unknown property":
         add_evidence(root, "cms_hai_hospital", record=faulty_record("cms_hai_hospital", lambda record: record.update({SENTINEL: 1})))
     elif kind == "inventory record":
-        add_evidence(root, "illinois_report_card_csv", record=faulty_record("illinois_report_card_csv", lambda record: record.update(root=SENTINEL)))
+        add_evidence(root, "hhs_capacity_csv", record=faulty_record("hhs_capacity_csv", lambda record: record.update(root=SENTINEL)))
     elif kind == "live check, a text result":
         add_evidence(root, "cms_hai_hospital", live={"kind": "live_object_check", "schema_version": 1, "passed": SENTINEL, "objects": []})
     elif kind == "evidence entry, an unknown property":

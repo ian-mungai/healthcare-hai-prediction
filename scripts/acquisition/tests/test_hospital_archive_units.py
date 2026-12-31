@@ -125,7 +125,7 @@ def test_the_republished_annual_archive_is_taken_as_published_with_every_data_me
 def test_data_cms_gov_requests_come_from_the_other_units_only_and_the_34_units_add_the_two_release_hosts_only() -> None:
     queue_body = (BASELINE / "queue.json").read_bytes()
     hosts = json.loads((BASELINE / "publisher_hosts_scope.json").read_text(encoding="utf-8"))
-    others = [unit for unit in json.loads(queue_body)["queue"] if unit["source_id"] != "main-hai-pdc"]
+    others = [unit for unit in json.loads(queue_body)["queue"] if unit["mode"] not in redownload_route.RELEASE_SEEDED_MODES]
     release = {"github.com", "release-assets.githubusercontent.com"}
     check(
         redownload_route.queue_hosts({"queue": others}) | release == redownload_route.queue_hosts(json.loads(queue_body)), "the 34 units add no publisher host"
@@ -160,12 +160,13 @@ def test_every_fetched_hospital_archive_passes_the_seed_check_of_the_bundle() ->
     check(found == [], f"{found}")
 
 
-def test_the_release_manifest_lists_the_34_archives_with_the_size_digest_and_address_of_each_and_nothing_else() -> None:
+def test_the_seed_release_holds_the_34_archives_with_the_size_digest_and_address_of_each_and_nothing_else() -> None:
     queue, specs, manifest = committed()
     document = json.loads((SEED / "release_assets.json").read_text(encoding="utf-8"))
     check(document["kind"] == "bootstrap_seed_release_manifest" and document["tag"] == "seed-main-hai-pdc-20261120", "the kind and the tag")
     check(document["queue_sha256"] == hashlib.sha256((BASELINE / "queue.json").read_bytes()).hexdigest(), "the manifest follows the queue")
-    assets = document["assets"]
+    # An asset with a tag of its own is no asset of this release (test_release_file_units.py).
+    assets = [item for item in document["assets"] if "tag" not in item]
     check(len(assets) == 34 and sum(item["bytes"] for item in assets) == 578_560_347, f"{len(assets)} assets, {sum(item['bytes'] for item in assets)} bytes")
     check(all(set(item) == {"name", "path", "bytes", "sha256", "url"} for item in assets), "name, path, size, digest and address only")
     listed = {item["path"]: item["sha256"] for item in manifest["files"]}

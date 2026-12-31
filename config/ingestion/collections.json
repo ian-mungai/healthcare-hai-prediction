@@ -795,41 +795,6 @@
       "class": "required_dictionary_not_queued",
       "mode": "inventory_record",
       "step": "S9"
-    },
-    "hcai_finance_csv": {
-      "class": "numerical_route_missing_documents_only",
-      "mode": "pending_owner",
-      "step": "S9, S10"
-    },
-    "hcai_util_nonresponse_csv": {
-      "class": "numerical_route_missing_documents_only",
-      "mode": "pending_owner",
-      "step": "S9, S10"
-    },
-    "hcai_util_pages_csv": {
-      "class": "numerical_route_missing_documents_only",
-      "mode": "pending_owner",
-      "step": "S9, S10"
-    },
-    "hhs_capacity_csv": {
-      "class": "retained_history_no_unit",
-      "mode": "inventory_record",
-      "step": "S9"
-    },
-    "hrsa_hpsa_detail": {
-      "class": "unit_spec_role_mismatch",
-      "mode": "unit_records",
-      "step": "S6a"
-    },
-    "hrsa_mua_detail": {
-      "class": "unit_spec_role_mismatch",
-      "mode": "unit_records",
-      "step": "S6a"
-    },
-    "illinois_report_card_csv": {
-      "class": "retained_history_no_unit",
-      "mode": "inventory_record",
-      "step": "S9"
     }
   },
   "kind": "ingestion_collections",

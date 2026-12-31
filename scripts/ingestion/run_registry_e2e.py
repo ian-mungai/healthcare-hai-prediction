@@ -27,9 +27,9 @@ from scripts.ingestion import registry, scope
 
 ROOT = registry.ROOT
 LINKED_FOLDERS = ("baseline_run", "bootstrap_seed")
-# The files of the linked folders that a code closure names (scripts/acquisition/s3_store.py reads the approved queue and its lock): copied as real
-# files, so the code binding (I6) finds them inside the tree.
-NAMED_FILES = ("config/acquisition/baseline_run/queue.json", "config/acquisition/baseline_run/queue.lock.json")
+# The files of the linked folders that a code closure names (scripts/acquisition/s3_store.py reads the approved queue and its lock, and
+# scripts/acquisition/wonder_export_contract.py the capture specifications): copied as real files, so the code binding (I6) finds them inside the tree.
+NAMED_FILES = tuple(f"config/acquisition/baseline_run/{name}" for name in ("capture_specs.json", "queue.json", "queue.lock.json"))
 COPIED = ("scripts", "config/ingestion", "config/lakehouse", "config/acquisition")
 # What the dbt parse of a tree reads: its dbt project and the locked package archive, which may not be reached through a link.
 PARSE_FOLDERS = ("dbt", "data/analytics/dbt/package_archive")
@@ -260,8 +260,10 @@ def mutations() -> list[Mutation]:
         Mutation(
             "I7",
             "a pinned gap is removed",
-            lambda root: edit_json(root, LOCK, lambda d: d["pins"]["gaps"].remove(next(g for g in d["pins"]["gaps"] if g["table"] == "hcai_finance_csv"))),
-            "hcai_finance_csv",
+            lambda root: edit_json(
+                root, LOCK, lambda d: d["pins"]["gaps"].remove(next(g for g in d["pins"]["gaps"] if g["table"] == "cms_hospital_cost_reports_dictionaries"))
+            ),
+            "cms_hospital_cost_reports_dictionaries",
         ),
         Mutation(
             "I8",
@@ -301,7 +303,7 @@ def mutations() -> list[Mutation]:
         Mutation(
             "I12",
             "a layout contract's column list is not a list",
-            lambda root: edit_json(root, CONTRACTS, lambda d: d["tables"]["hcai_finance_csv"].update(consumer_columns="oshpd_id")),
+            lambda root: edit_json(root, CONTRACTS, lambda d: d["tables"].update(cms_hai_hospital={"consumer_columns": "a", "accepted_layouts": []})),
             CONTRACTS,
             relock=True,
         ),

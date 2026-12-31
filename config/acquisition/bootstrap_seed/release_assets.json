@@ -1,6 +1,14 @@
 {
  "assets": [
   {
+   "bytes": 481497539,
+   "name": "rows.csv",
+   "path": "manual_units/HHS__20260924T183908Z__b3ef37e7e8d9888ff241caab83ec43be/rows.csv",
+   "sha256": "b3ef37e7e8d9888ff241caab83ec43be7e26be3c592a5a4e120acbf541edea7f",
+   "tag": "seed-hhs-hospital-capacity-20261230",
+   "url": "https://github.com/ian-mungai/healthcare-hai-prediction/releases/download/seed-hhs-hospital-capacity-20261230/rows.csv"
+  },
+  {
    "bytes": 14114406,
    "name": "hospitals_2026-08-13.zip",
    "path": "manual_units/main-hai-pdc__20260924T014728Z__5163f5b17a2d48758489f3c78c19dd55/hospitals_2026-08-13.zip",
@@ -240,6 +248,6 @@
   }
  ],
  "kind": "bootstrap_seed_release_manifest",
- "queue_sha256": "1c91be6be34fd11f48b3248c32f1631f854e8639133cfd94e47e90d98ae8b71a",
+ "queue_sha256": "45a692a2f2f78bd97fae35df8ab1935b4c97839f496be7c9386533ec5f000e3b",
  "tag": "seed-main-hai-pdc-20261120"
 }

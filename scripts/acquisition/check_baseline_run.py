@@ -17,6 +17,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
+from scripts.acquisition import wonder_export_contract
 from scripts.acquisition.ahrq_seed_copy import COPIES
 from scripts.acquisition.api_keys import SHARED_KEYS
 from scripts.acquisition.history_routes import RELEASE_BINDINGS, lineage_bindings
@@ -28,12 +29,12 @@ from scripts.acquisition.manual_content import (
     ManualUnitError,
     Scopes,
     accept,
-    archive_binding,
     rebuild,
     recorded_derived,
+    seed_binding,
 )
 from scripts.acquisition.redownload_route import ACTIVE, host_problems
-from scripts.acquisition.s3_store import access_released, encoded_json
+from scripts.acquisition.s3_store import access_released, encoded_json, fingerprint
 from scripts.process import run_command
 
 ROOT = Path("config/acquisition/baseline_run")
@@ -44,7 +45,7 @@ SEED_MANIFEST = "manifest.json"
 SEED_DOCUMENTS = frozenset({SEED_MANIFEST, "README.md", "release_assets.json"})
 SEED_KIND = "bootstrap_seed_manifest"
 # The manual units whose stored files the seed holds. The ACS units are manual too, but they move to the Census API collector (owner, Nov 12 2026).
-SEED_MODES = ("hud_xlsx", "wonder_export", "ahrq_compendium", "hospital_archive")
+SEED_MODES = ("hud_xlsx", "wonder_export", "ahrq_compendium", "hospital_archive", "release_file")
 SECRETS_NAME = "required_secrets.json"
 SECRETS_KIND = "bootstrap_required_secrets"
 CONFIG = Path("config/acquisition")
@@ -235,7 +236,7 @@ def seed_problems(root: Path, seed_root: Path, manifest: dict, *, require_files:
                 problems.append(f"{path} is missing from the seed folder")
         elif sha is None:
             problems.append(f"{path} has no recorded digest")
-        elif hashlib.sha256(found.read_bytes()).hexdigest() != sha:
+        elif fingerprint(found)[0] != sha:
             problems.append(f"{path} differs from the manifest digest")
     on_disk = {item.relative_to(seed_root).as_posix() for item in seed_root.rglob("*") if item.is_file()} - SEED_DOCUMENTS
     problems += [f"{path} is not in the manifest" for path in sorted(on_disk - listed.keys())]
@@ -286,7 +287,7 @@ def seed_only_problems(root: Path, seed_root: Path, scopes: Scopes | None = None
             found.append(f"unit {unit['snapshot_id']} needs exactly one stored file")
             continue
         try:
-            binding = archive_binding(unit, specs[unit["snapshot_id"]]) if unit["mode"] == "hospital_archive" else None
+            binding = seed_binding(unit, specs[unit["snapshot_id"]])
         except ManualUnitError as refusal:
             found.append(f"unit {unit['snapshot_id']}: {refusal}")
             continue
@@ -323,6 +324,34 @@ def copy_problems(root: Path, plan: dict) -> list[str]:
         entry = planned.get(name)
         if entry is None or (entry["sha256"], entry["bytes"]) == (recorded["original_sha256"], recorded["original_bytes"]):
             found.append(f"the plan binds the original of {name}, not its seeded copy")
+    return found
+
+
+def published_copy_problems(root: Path, seed_root: Path, plan: dict) -> list[str]:
+    """Return why the seed could publish a count of nine or fewer deaths, or why a WONDER unit does not record the changed copy that the seed holds for it.
+
+    Every file of the seed folder that the export contract reads as a county export is checked, so a copy under another name or with other quoting is found too.
+    A problem names the file and the line, never the number.
+    """
+    found = []
+    for path in sorted(item for item in seed_root.rglob("*") if item.is_file()):
+        body = path.read_bytes()
+        if wonder_export_contract.is_export(body) and (line := wonder_export_contract.unpublishable_line(body)) is not None:
+            found.append(
+                f"{path.relative_to(seed_root).as_posix()} line {line} shows a number of deaths that the CDC data use restrictions forbid to publish, "
+                "or none that can be read"
+            )
+    specs = json.loads((root / "capture_specs.json").read_text(encoding="utf-8"))["specs"]
+    planned = {wonder_export_contract.stored_name(batch): batch for batch in plan["batches"]}
+    for unit in json.loads((root / "queue.json").read_bytes())["queue"]:
+        if unit["mode"] != "wonder_export":
+            continue
+        spec = specs[unit["snapshot_id"]]
+        try:
+            batch = next(planned[name] for name in spec["stored_data_files"] if name in planned)
+            wonder_export_contract.stored_file(batch, {name: spec["seeded_copy"][name] for name in wonder_export_contract.COPY_FIELDS})
+        except (KeyError, StopIteration, ValueError):
+            found.append(f"unit {unit['snapshot_id']} must record the published copy of its export and the planned original")
     return found
 
 
@@ -400,6 +429,7 @@ def problems(root: Path = ROOT, seed_root: Path = SEED_ROOT, *, require_files: b
         found += seed_only_problems(root, seed_root)
         found += release_problems_of_seed(root, seed_root)
         found += copy_problems(root, Scopes().plan("ahrq_compendium"))
+        found += published_copy_problems(root, seed_root, Scopes().plan("wonder_export"))
         found += secret_problems(root, secrets_read_by_code())
         found += host_problems((root / "queue.json").read_bytes(), root / "publisher_hosts_scope.json", root / "hosts_approval.json")
     except (OSError, ValueError, KeyError, TypeError) as error:

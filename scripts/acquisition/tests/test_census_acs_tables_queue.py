@@ -62,8 +62,8 @@ def expected_unit(batch: dict) -> dict:
 
 def test_the_tracked_queue_swaps_the_16_manual_acs_units_for_173_api_units_after_the_acs_file_units() -> None:
     queue = tracked()
-    units = [u for u in queue["queue"] if u["mode"] != "ahrq_compendium"]
-    check(len(queue["queue"]) == 2046 and queue["entries"] == 2046 and len(units) == 2036, f"{len(queue['queue'])} units")
+    units = [u for u in queue["queue"] if u["mode"] not in ("ahrq_compendium", "release_file")]
+    check(len(queue["queue"]) == 2047 and queue["entries"] == 2047 and len(units) == 2036, f"{len(queue['queue'])} units")
     check(not [u for u in units if u["source_id"] == "ACS" and u["disposition"] == "approved_manual"], "a manual ACS unit is left")
     api = [i for i, u in enumerate(units) if u["mode"] == "census_acs_tables"]
     check(len(api) == 173 and api == list(range(api[0], api[0] + 173)), "the 173 units are not one block")
@@ -71,11 +71,12 @@ def test_the_tracked_queue_swaps_the_16_manual_acs_units_for_173_api_units_after
     check(api[0] == last_file + 1, "the API units do not follow the last ACS file unit")
     check([units[i] for i in api] == [expected_unit(b) for b in plan_units()], "the unit entries differ from the plan")
     manual = Counter(u["mode"] for u in queue["queue"] if u["disposition"] == "approved_manual")
-    check(manual == {"hud_xlsx": 44, "wonder_export": 6, "ahrq_compendium": 10, "hospital_archive": 34}, f"the manual set is {dict(manual)}")
+    check(manual == {"hud_xlsx": 44, "wonder_export": 6, "ahrq_compendium": 10, "hospital_archive": 34, "release_file": 1}, f"the manual set is {dict(manual)}")
     budgets = queue["budgets"]
-    check(budgets["acquisition_units"] == 2046 and budgets["max_primary_attempts"] == 4092 and budgets["pages_recorded"] == 2046, f"budgets: {budgets}")
-    check(budgets["units_by_route"] == {"manual_browser_download": 94, "publisher_api": 1297, "publisher_url": 655}, f"routes: {budgets['units_by_route']}")
-    check(queue["dispositions"] == {"api": 1297, "approved_manual": 94, "direct_download": 655}, f"dispositions: {queue['dispositions']}")
+    check(budgets["acquisition_units"] == 2047 and budgets["max_primary_attempts"] == 4094 and budgets["pages_recorded"] == 2047, f"budgets: {budgets}")
+    routes = {"manual_browser_download": 94, "project_release": 1, "publisher_api": 1297, "publisher_url": 655}
+    check(budgets["units_by_route"] == routes, f"routes: {budgets['units_by_route']}")
+    check(queue["dispositions"] == {"api": 1297, "approved_manual": 95, "direct_download": 655}, f"dispositions: {queue['dispositions']}")
     check(check_run.queue_problems(ROOT) == [], f"queue problems: {check_run.queue_problems(ROOT)}")
 
 
@@ -111,7 +112,9 @@ def check_other_units(queue: dict) -> None:
     record = queue["derived_from"]["socrata_soda3_export"]["moved"]
     pinned = len(record) == 8 and hashlib.sha256(json.dumps(sorted(record)).encode()).hexdigest() == SODA3_MOVED_SHA256
     check(pinned, f"the queue's record of the SODA3 move differs from the eight pinned units: {record}")
-    others = [before_the_move(u, frozenset(record)) for u in with_retired_units(queue) if u["mode"] not in ("census_acs_tables", "ahrq_compendium")]
+    others = [
+        before_the_move(u, frozenset(record)) for u in with_retired_units(queue) if u["mode"] not in ("census_acs_tables", "ahrq_compendium", "release_file")
+    ]
     check(len(others) == 1867 and units_digest(others) == UNCHANGED_UNITS_SHA256, "an entry other than the swapped ones changed")
     swap = queue["derived_from"]["acs_api_swap"]
     check(swap["kept_units_sha256"] == UNCHANGED_UNITS_SHA256 and swap["dropped"] == 16 and swap["added"] == 173, f"swap record: {swap}")
@@ -230,7 +233,7 @@ def test_the_queue_flag_has_no_date_and_does_not_look_like_a_secret_or_a_moved_m
 def test_the_tracked_specs_for_the_173_units_come_from_the_plan_and_hold_no_bucket_key_or_path() -> None:
     document = json.loads((ROOT / "capture_specs.json").read_text(encoding="utf-8"))
     batches = {contract.queue_snapshot_id(b): b for b in plan_units()}
-    check(document["units"] == 2046 and len(document["specs"]) == 2046, "spec count")
+    check(document["units"] == 2047 and len(document["specs"]) == 2047, "spec count")
     for snapshot, batch in batches.items():
         expected = {"mode": "census_acs_tables", "plan_item": batch["id"], "stored_data_files": [batch["file_name"]]}
         check(document["specs"][snapshot] == expected, f"spec of {snapshot}")
@@ -328,8 +331,8 @@ def test_the_seed_manifest_binds_the_new_queue_and_holds_no_acs_file() -> None:
     modes = {u["snapshot_id"]: u["mode"] for u in json.loads(body)["queue"]}
     seeded = {item["unit"] for item in manifest["files"] if "unit" in item}
     check(
-        seeded and {modes[s] for s in seeded} == {"hud_xlsx", "wonder_export", "ahrq_compendium", "hospital_archive"},
-        "a seeded unit is not a HUD, WONDER, AHRQ or hospital unit",
+        seeded and {modes[s] for s in seeded} == {"hud_xlsx", "wonder_export", "ahrq_compendium", "hospital_archive", "release_file"},
+        "a seeded unit is not a HUD, WONDER, AHRQ, hospital or release file unit",
     )
     check(not any(Path(item["path"]).name.startswith("ACS") for item in manifest["files"]), "an ACS file is in the seed")
 

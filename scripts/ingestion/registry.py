@@ -126,6 +126,7 @@ SEAT_CLASS = {
     "wonder_export": "manual",
     "ahrq_compendium": "seed",
     "hospital_archive": "seed",
+    "release_file": "seed",
 }
 
 

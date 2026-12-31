@@ -38,10 +38,25 @@ vars:
         The two models read the long-form HCAI Complete Data Set (oshpd_id, rpe, pagecolumnline, values). Those objects were retired for privacy and are not
         queued, and bronze.hcai_finance_csv holds 20 wide-form Hospital Annual Selected File objects, so the first live silver run (silver_5763ca12, Nov 18
         2026) stopped on the missing column. The models were built only against synthetic fixtures. Nothing downstream reads their values. The bronze table
-        stays loaded; stg_bronze__file_copies reads the saved row and checksum counts of its objects from the copies table, and no column of this table.
+        left the load on Dec 30 2026, because no silver model reads its columns and a new setup cannot download its files.
       decision: "Owner A, Nov 18 2026, about 9:21 PM PST, recorded in the project standard under HCAI finance silver models deferred with a trigger"
       trigger: "A long-form HCAI finance source or a reviewed wide-form HCAI finance source is loadable in bronze (the finance source is decided with the HCAI registry decision D3)"
-      restore_from: "git show 90ab31f:dbt/models/silver/staging/stg_hcai_finance_csv.sql and git show 90ab31f:dbt/models/silver/intermediate/int_hcai_finance_values.sql; the macros hcai_finance_value_form, hcai_finance_staging_projection and hcai_finance_hold_reason, the finance branch of int_state_source_holds, the tests, YAML and contract entries are in the same commit"
+      restore_from: "git show 90ab31f:dbt/models/silver/staging/stg_hcai_finance_csv.sql and git show 90ab31f:dbt/models/silver/intermediate/int_hcai_finance_values.sql; the macros hcai_finance_value_form, hcai_finance_staging_projection and hcai_finance_hold_reason, the finance branch of int_state_source_holds, the tests, YAML and contract entries are in the same commit; the bronze map entry of hcai_finance_csv and its copy_tables entry are in c211866"
+    - models: [stg_hcai_util_pages_csv, stg_hcai_util_nonresponse_csv, int_hcai_util_facility_periods, int_state_source_holds]
+      reason: >-
+        No capture unit downloads the page and non-response files of the California HCAI utilization reports, so a new setup has no route to them. No
+        gold table, feature or model reads their values. Their bronze tables left the load in the same change. The stored files stay, and
+        the utilization workbooks still load. int_state_source_holds held the rows of this source and of the Illinois report card only.
+      decision: "Owner A, Dec 30 2026, 10:48 AM PST, recorded in the project standard under State sources"
+      trigger: "a capture unit downloads the files of this source from its publisher in a new setup"
+      restore_from: "git show c211866:dbt/models/silver/staging/stg_hcai_util_pages_csv.sql, and at the same commit stg_hcai_util_nonresponse_csv.sql, int_hcai_util_facility_periods.sql, int_state_source_holds.sql, dbt/macros/state_columns.sql, dbt/macros/bronze_shape.sql, the macro canonical_projection, the seeds state_county_names and state_facility_ccn_matches, the removed assert_state_* tests, the YAML and contract entries, the two bronze map entries and the copy_tables entries"
+    - models: [stg_illinois_report_card_csv, int_illinois_report_card_values]
+      reason: >-
+        No capture unit downloads the Illinois Hospital Report Card exports, so a new setup has no route to them. No gold table, feature or model
+        reads their values. The bronze table left the load in the same change. The stored files stay.
+      decision: "Owner A, Dec 30 2026, 10:48 AM PST, recorded in the project standard under State sources"
+      trigger: "a capture unit downloads the files of this source from its publisher in a new setup"
+      restore_from: "git show c211866:dbt/models/silver/staging/stg_illinois_report_card_csv.sql, and at the same commit int_illinois_report_card_values.sql, the Illinois branch of int_state_source_holds.sql, dbt/macros/state_columns.sql, dbt/macros/bronze_shape.sql, the macro canonical_projection, the seeds state_county_names and state_facility_ccn_matches, the removed assert_state_* tests, the YAML and contract entries, the bronze map entry and the copy_tables entry"
   copy_tables:
     cms_hai_hospital: hai
     cms_hai_state: hai
@@ -71,10 +86,6 @@ vars:
     hhs_capacity_csv: hhs_capacity
     onc_pi_attestations_csv: onc_pi
     onc_pi_chpl_linkage_csv: onc_pi
-    hcai_finance_csv: state_sources
-    hcai_util_pages_csv: state_sources
-    hcai_util_nonresponse_csv: state_sources
-    illinois_report_card_csv: state_sources
     hud_zip_county: geography
     hud_zip_county_sheet_rows: geography
     county_adjacency: geography

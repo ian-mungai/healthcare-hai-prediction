@@ -1,13 +1,13 @@
 """One-time development step: list the files of the bootstrap seed folder in its manifest.
 
 The seed folder holds what a run in an empty environment cannot fetch: the plan inputs that are data files (12 browser-history CSVs, 3 MMD references and the
-2010 county adjacency file), the stored data files of the queue's manual HUD and WONDER units (the ACS units move to the Census API) and the 10 AHRQ Compendium
-files and the 34 hospital archives, which are seed-only units. A unit's derived
+2010 county adjacency file), the stored data files of the queue's manual HUD and WONDER units (the ACS units move to the Census API) and the files of the
+seed-only units: the 10 AHRQ Compendium files, the 34 hospital archives and the release files. A unit's derived
 file (a HUD crosswalk.csv or a WONDER county_year.csv) is rebuilt on the host from its original, so the seed holds the original only. The manifest lists
 each file with the folder it takes and, where a tracked source holds one, its SHA-256: the browser CSVs from the comparison report, the MMD references
-from the MMD plan, the county adjacency file from the reviewed file vintages, the HUD workbooks from the HUD plan, the WONDER originals from the
-WONDER plan, the AHRQ files from the AHRQ plan and the hospital archives from the digest each specification records. Every other file has no digest until
-the files are added; the check then refuses a present file without one.
+from the MMD plan, the county adjacency file from the reviewed file vintages, the HUD workbooks from the HUD plan, the published copies of the WONDER
+exports from their specifications, the AHRQ files from the AHRQ plan and the release assets from the digest each specification records. Every other file
+has no digest until the files are added; the check then refuses a present file without one.
 """
 
 from __future__ import annotations
@@ -21,12 +21,11 @@ from typing import Any
 
 from scripts.acquisition.check_baseline_run import EXPECTED_NAME, ROOT, SEED_KIND, SEED_MANIFEST, SEED_MODES, SEED_ROOT, file_entries
 from scripts.acquisition.manual_content import MODES, REBUILT_MODES
-from scripts.acquisition.wonder_export_contract import stored_name
+from scripts.acquisition.redownload_route import RELEASE_SEEDED_MODES
 
 REPORT = "plan_inputs/data/e2e/mmd_api_comparison/20260925/report.json"
 MMD_PLAN = "plan_inputs/data/datasets/historical_acquisition/mmd_api_history/20260925/collection_plan.json"
 HUD_PLAN = Path("config/acquisition/hud_xlsx_plan_2010q1_2020q4.json")
-WONDER_PLAN = Path("config/acquisition/wonder_export_plan.json")
 AHRQ_PLAN = Path("config/acquisition/ahrq_compendium_plan.json")
 REVIEWED_FILES = Path("config/lakehouse/reviewed_file_vintages.json")
 STRUCTURE_FOLDER = "structure_history"
@@ -96,14 +95,21 @@ def manifest_body(root: Path) -> bytes:
     inputs = [path for path in expected if path not in tracked]
     digests |= reviewed_digests(inputs, json.loads(REVIEWED_FILES.read_text(encoding="utf-8"))["files"])
     originals = {batch["file_name"]: batch["sha256"] for batch in json.loads(HUD_PLAN.read_text(encoding="utf-8"))["batches"]}
-    originals |= {stored_name(batch): batch["sha256"] for batch in json.loads(WONDER_PLAN.read_text(encoding="utf-8"))["batches"]}
     originals |= {item["file_name"]: item["sha256"] for item in json.loads(AHRQ_PLAN.read_text(encoding="utf-8"))["files"]}
     specs = json.loads((root / "capture_specs.json").read_text(encoding="utf-8"))
     queue = json.loads((root / "queue.json").read_bytes())["queue"]
+    # The seed holds the published copy of a WONDER export, so its digest comes from the unit's specification and not from the plan.
+    originals |= {
+        name: specs["specs"][unit["snapshot_id"]]["seeded_copy"]["sha256"]
+        for unit in queue
+        if unit["disposition"] == "approved_manual" and unit["mode"] == "wonder_export"
+        for name in specs["specs"][unit["snapshot_id"]]["stored_data_files"]
+        if name != MODES["wonder_export"][1]
+    }
     originals |= {
         specs["specs"][unit["snapshot_id"]]["stored_data_files"][0]: specs["specs"][unit["snapshot_id"]]["receipt_template"]["expected_sha256"]
         for unit in queue
-        if unit["disposition"] == "approved_manual" and unit["mode"] == "hospital_archive"
+        if unit["disposition"] == "approved_manual" and unit["mode"] in RELEASE_SEEDED_MODES
     }
     return build((root / "queue.json").read_bytes(), specs, inputs, digests, originals)
 

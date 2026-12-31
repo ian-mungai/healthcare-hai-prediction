@@ -47,7 +47,7 @@ from types import FrameType
 from typing import Any, TextIO
 
 from scripts import phase_failure
-from scripts.acquisition import capture_mode, lane_plan, lane_shared, manual_stale, stored_mirror, task_role, transport
+from scripts.acquisition import capture_mode, lane_plan, lane_shared, stored_mirror, task_role, transport
 from scripts.process import LaunchPool, TimeoutExpired, run_command
 
 LANE_MODULE = "scripts.acquisition.publisher_lanes"
@@ -176,7 +176,6 @@ def write_jobs(run: capture_mode.CaptureRun, processes: Sequence[lane_plan.Proce
             "disk_share": disk_share,
             "stale_retry_seconds": run.stale_retry.total_seconds(),
             "keys": run.task_keys is not None,
-            "manual_stale": run.manual_stale is not None,
             "scratch": str(run.scratch / f"lane_{name}"),
             "holds": str(holds) if process.part is not None else None,
             "slots": {"folder": str(slots), "caps": dict(settings.host_slots)} if settings.host_slots else None,
@@ -523,7 +522,6 @@ def run_lane(
         task_keys=partial(task_role.TaskKeys, environment=environment) if spec["keys"] else None,
         recheck=spec["recheck"],
         recheck_units=frozenset(spec["recheck_units"]),
-        manual_stale=manual_stale.for_run if spec["manual_stale"] else None,
         sources=frozenset(spec["sources"]),
         part=None if spec["part"] is None else (spec["part"][0], spec["part"][1]),
         byte_cap=spec["byte_cap"],

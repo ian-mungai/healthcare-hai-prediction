@@ -3,6 +3,7 @@ a plan input without exactly one home and a bootstrap seed that differs from its
 
 from __future__ import annotations
 
+import csv
 import hashlib
 import json
 import shutil
@@ -13,13 +14,14 @@ import pytest
 
 from scripts.acquisition import build_bootstrap_queue as build
 from scripts.acquisition import check_baseline_run as check_run
-from scripts.acquisition import host_inputs, hud_xlsx_contract, legacy_versions, manual_content, s3_store, wonder_export_contract
+from scripts.acquisition import host_inputs, hud_xlsx_contract, legacy_versions, manual_content, s3_store, wonder_export_contract, wonder_seed_copy
 from scripts.acquisition import hud_api_contract as hud_api
 from scripts.acquisition.history_routes import lineage_bindings
 from scripts.acquisition.run_hud_xlsx_e2e import rows as hud_rows
 from scripts.acquisition.run_hud_xlsx_e2e import workbook as hud_workbook
 from scripts.acquisition.run_wonder_export_e2e import FLOOR
 from scripts.acquisition.run_wonder_export_e2e import export_text as wonder_export_text
+from scripts.acquisition.run_wonder_export_e2e import rows as wonder_rows
 from scripts.acquisition.tests.test_build_bootstrap_queue import HOSTS, source_bytes
 from scripts.acquisition.transport import hosts_digest
 from scripts.process import run_command
@@ -325,6 +327,10 @@ def wonder_bundle(
 
 def test_the_seed_holds_only_the_original_of_a_wonder_unit_and_refuses_the_file_rebuilt_from_it(tmp_path: Path) -> None:
     root, _ = wonder_bundle(tmp_path, present=False)
+    planned = next(batch for batch in manual_content.Scopes().plan("wonder_export")["batches"] if wonder_export_contract.stored_name(batch) == WONDER_NAME)
+    copy = {"sha256": "a" * 64, "bytes": 1, "change": wonder_export_contract.CHANGE, "rows_hidden": 1, "derived_sha256": "b" * 64, "derived_bytes": 1}
+    record_copy(root, copy | {"original_sha256": planned["sha256"], "original_bytes": planned["bytes"]})
+    relock(root)
     queue_sha = json.loads((seed_of(root) / "manifest.json").read_text())["queue_sha256"]
     original = {"path": f"manual_units/c/{WONDER_NAME}", "sha256": None, "unit": "c", "hold": "x"}
     derived = {"path": "manual_units/c/county_year.csv", "sha256": None, "unit": "c", "hold": "x"}
@@ -465,12 +471,130 @@ def test_the_committed_seed_lists_the_44_hud_workbooks_by_their_plan_digests_and
     check([item["path"] for item in manifest["files"] if item["sha256"] is None] == [], "no seed entry is left without a digest")
 
 
-def test_the_committed_seed_lists_the_six_wonder_originals_by_their_plan_digests_and_no_derived_file() -> None:
+def test_the_committed_seed_lists_the_published_copy_of_each_wonder_export_and_never_an_original() -> None:
     manifest = json.loads((check_run.SEED_ROOT / "manifest.json").read_text(encoding="utf-8"))
+    specs = json.loads((check_run.ROOT / "capture_specs.json").read_text(encoding="utf-8"))["specs"]
     plan = manual_content.Scopes().plan("wonder_export")
-    wanted = {wonder_export_contract.stored_name(batch): batch["sha256"] for batch in plan["batches"]}
-    listed = {Path(item["path"]).name: item["sha256"] for item in manifest["files"] if "WONDER_EXPORT" in item["path"]}
-    check(listed == wanted and len(listed) == 6, f"listed {sorted(listed)}")
+    listed = {item["unit"]: item["sha256"] for item in manifest["files"] if "WONDER_EXPORT" in item["path"]}
+    check(len(listed) == 6 and listed == {unit: specs[unit]["seeded_copy"]["sha256"] for unit in listed}, f"listed {sorted(listed)}")
+    check(not set(listed.values()) & {batch["sha256"] for batch in plan["batches"]}, "no listed digest is that of an original")
+
+
+def published_bundle(tmp_path: Path) -> tuple[Path, dict, bytes]:
+    """The WONDER bundle with a published copy in its seed: the bundle, the plan and the export with its row of no death."""
+    root, scopes = wonder_bundle(tmp_path, present=False)
+    plan = scopes.plan("wonder_export")
+    table = wonder_rows("D158", range(2024, 2025))
+    table[4][5:] = ["0", "800", "0.0", "0.0", "461.1", "0.0"]
+    export = wonder_export_text("D158", 2024, 2024, table)
+    plan["batches"][0] |= {"sha256": hashlib.sha256(export).hexdigest(), "bytes": len(export)}
+    copy, record = wonder_seed_copy.published(export, plan["batches"][0], plan)
+    record_copy(root, record)
+    place_export(root, f"manual_units/c/{WONDER_NAME}", copy)
+    return root, plan, export
+
+
+def record_copy(root: Path, record: dict | None) -> None:
+    specs = json.loads((root / "capture_specs.json").read_text())
+    specs["specs"]["c"].pop("seeded_copy", None)
+    specs["specs"]["c"] |= {} if record is None else {"seeded_copy": record}
+    (root / "capture_specs.json").write_text(json.dumps(specs))
+
+
+def place_export(root: Path, name: str, body: bytes) -> None:
+    (seed_of(root) / name).parent.mkdir(parents=True, exist_ok=True)
+    (seed_of(root) / name).write_bytes(body)
+
+
+def test_a_seed_with_the_published_copy_of_an_export_has_no_problem_and_rebuilds_its_file(tmp_path: Path) -> None:
+    root, plan, _export = published_bundle(tmp_path)
+    check(check_run.published_copy_problems(root, seed_of(root), plan) == [], f"{check_run.published_copy_problems(root, seed_of(root), plan)}")
+    found = check_run.derivation_problems(root, seed_of(root), manual_content.Scopes(wonder=plan))
+    check(found == [], f"county_year.csv is rebuilt from the copy: {found}")
+
+
+NO_DEATHS = b'\t"0"\t"800"\t'
+HEADER_LINES: dict[str, Callable[[bytes], bytes]] = {
+    "as_exported": lambda header: header,
+    "unquoted_first_field": lambda header: header.replace(b'"Notes"', b"Notes"),
+    "no_quotes": lambda header: header.replace(b'"', b""),
+    "one_quoted_field": lambda header: header.replace(b'"', b"").replace(b"Deaths", b'"Deaths"'),
+    "field_over_two_lines": lambda header: header.replace(b'"County Code"', b'"County \r\nCode"'),
+    "field_over_many_lines": lambda header: header.replace(b'"County Code"', b'"County ' + b"\r\n" * 40_000 + b'Code"'),
+}
+
+
+def with_header(export: bytes, change: Callable[[bytes], bytes]) -> bytes:
+    header, rest = export.split(b"\r\n", 1)
+    return change(header) + b"\r\n" + rest
+
+
+def refusal_of(name: str, line: int) -> str:
+    return f"{name} line {line} shows a number of deaths that the CDC data use restrictions forbid to publish, or none that can be read"
+
+
+@pytest.mark.parametrize("name", [f"manual_units/c/{WONDER_NAME}", "manual_units/another/export.xls", "structure_history/notes.md"])
+@pytest.mark.parametrize("header", HEADER_LINES)
+def test_an_export_that_shows_too_few_deaths_is_refused_under_every_name_and_quoting(tmp_path: Path, name: str, header: str) -> None:
+    root, plan, export = published_bundle(tmp_path)
+    body = with_header(export, HEADER_LINES[header])
+    wonder_export_contract.validate_export(body, plan["batches"][0], plan)
+    place_export(root, name, body)
+    line = next(number for number, text in enumerate(body.split(b"\r\n"), 1) if NO_DEATHS in text)
+    found = check_run.published_copy_problems(root, seed_of(root), plan)
+    check(found == [refusal_of(name, line)], f"the message names the file and the line only: {found}")
+
+
+def test_the_contract_refuses_a_header_in_another_letter_case(tmp_path: Path) -> None:
+    _root, plan, export = published_bundle(tmp_path)
+    with pytest.raises(ValueError, match="WONDER header differs"):
+        wonder_export_contract.validate_export(with_header(export, bytes.upper), plan["batches"][0], plan)
+
+
+@pytest.mark.parametrize(
+    ("deaths", "refused"),
+    [("9", True), ("10", False), ("Suppressed", False), ("Missing", False), (" 5", True), ("5.0", True), ('"5"', True), ("", True)],
+)
+def test_a_row_passes_only_with_a_known_token_or_ten_deaths_or_more(tmp_path: Path, deaths: str, refused: bool) -> None:
+    root, plan, export = published_bundle(tmp_path)
+    name = "manual_units/another/export.txt"
+    place_export(root, name, export.replace(NO_DEATHS, b"\t" + deaths.encode() + b'\t"800"\t'))
+    line = next(number for number, text in enumerate(export.split(b"\r\n"), 1) if NO_DEATHS in text)
+    found = check_run.published_copy_problems(root, seed_of(root), plan)
+    check(found == ([refusal_of(name, line)] if refused else []), f"{found}")
+
+
+def test_an_export_without_its_notes_or_with_a_cut_row_is_refused_too(tmp_path: Path) -> None:
+    root, plan, export = published_bundle(tmp_path)
+    lines = export.split(b"\r\n")
+    line = next(number for number, text in enumerate(lines, 1) if NO_DEATHS in text)
+    name = "manual_units/another/export.txt"
+    open_quote = b'"' + b"x" * (csv.field_size_limit() + 1)
+    cut = [b"\r\n".join([*lines[: line - 1], row, *lines[line:]]) for row in (b'\t"County"\t"01001"', open_quote)]
+    for body in (b"\r\n".join(lines[: line + 1]), *cut):
+        place_export(root, name, body)
+        found = check_run.published_copy_problems(root, seed_of(root), plan)
+        check(found == [refusal_of(name, line)], f"{found}")
+
+
+def test_the_first_row_after_a_header_over_two_lines_is_named_by_its_line(tmp_path: Path) -> None:
+    root, plan, export = published_bundle(tmp_path)
+    name = "manual_units/another/export.txt"
+    header = HEADER_LINES["field_over_two_lines"](export.split(b"\r\n", 1)[0])
+    place_export(root, name, header + b'\r\n\t"County"\t"01001"\r\n')
+    found = check_run.published_copy_problems(root, seed_of(root), plan)
+    check(found == [refusal_of(name, 3)], f"{found}")
+
+
+def test_a_wonder_unit_must_record_its_published_copy_and_the_planned_original(tmp_path: Path) -> None:
+    root, plan, _export = published_bundle(tmp_path)
+    record = json.loads((root / "capture_specs.json").read_text())["specs"]["c"]["seeded_copy"]
+    message = "unit c must record the published copy of its export and the planned original"
+    for wrong in (None, record | {"original_sha256": "0" * 64}, record | {"change": "none"}, {k: v for k, v in record.items() if k != "rows_hidden"}):
+        record_copy(root, wrong)
+        found = check_run.published_copy_problems(root, seed_of(root), plan)
+        check(found == [message], f"{found}")
+        check(message in seed_problems(root), "the whole check reports it too")
 
 
 def test_a_seed_path_outside_the_folder_or_listed_twice_is_refused(tmp_path: Path) -> None:

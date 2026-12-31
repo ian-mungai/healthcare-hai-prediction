@@ -33,6 +33,11 @@ jobs:
       id-token: write
     # 16.0 minutes on hosted run 52565853547 (Dec 29 2026); the timeout is at least twice that.
     timeout-minutes: 34
+    env:
+      # The HUD workbooks and WONDER copies of the seed folder stay pointer files here: no step reads them.
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: lfs.fetchexclude
+      GIT_CONFIG_VALUE_0: config/acquisition/bootstrap_seed/manual_units/HUD_XLSX__*,config/acquisition/bootstrap_seed/manual_units/WONDER_EXPORT__*
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6

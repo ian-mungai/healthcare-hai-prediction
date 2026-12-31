@@ -197,7 +197,7 @@ DATA_KEY = "arn:aws:kms:us-west-2:111111111111:key/0a1b2c3d-4e5f-4a6b-8c7d-9e0f1
 DIGEST, CODE_DIGEST = "0123456789abcdef" * 4, "fedcba9876543210" * 4
 
 # The only lines that a linear sheet may hold, each matched whole. Every repeat is possessive, so a line that fits no form is refused at once.
-REFERENCE = r"\$(?:[A-Z][A-Z0-9_]*+|[0-9?]|\{#2\}|\{2:0:12\})"
+REFERENCE = r"\$(?:[A-Z][A-Z0-9_]*+|[0-9?]|\{#2\}|\{2:0:12\}|\{PROJECT_NAME//_/-\})"
 QUOTED = rf"(?:[^\"'$`\\\n]|{REFERENCE})*+"
 WORD = rf"(?:[A-Za-z0-9_./:=+%@-]++|'[^'\n]*+'|\"{QUOTED}\")++"
 PROGRAM = rf"(?:\.venv/bin/python -m|aws|terraform|bash scripts/infrastructure/terraform\.sh|{'|'.join(owner_commands.SHELL_TOOLS)})(?: {WORD})++"

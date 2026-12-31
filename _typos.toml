@@ -18,7 +18,7 @@ froms = "froms"                                      # the FROM clauses of a que
 unparseable = "unparseable"                          # a file that cannot be parsed
 
 [type.category_codes]
-# Race and category codes the publishers truncate (Wht, Othr), state code ND, the PN measure suffix ALOS (average length of stay) and THER (therapeutic) in HCAI column names.
+# Race and category codes the publishers truncate (Wht, Othr), state code ND and the PN measure suffix.
 extend-glob = [
   "dim_measure.sql",
   "pos_columns.sql",
@@ -27,64 +27,23 @@ extend-glob = [
   "int_pos_hospital_snapshots.sql",
   "_facts_hospital__models.yml",
   "run_staging_e2e.py",
-  "state_columns.sql",
   "extract_cross_source_keys.py",
-  "layer_glossary.py",
-  "test_layer_glossary.py",
 ]
-extend-words = { wht = "wht", othr = "othr", nd = "nd", pn = "pn", alos = "alos", ther = "ther" }
+extend-words = { wht = "wht", othr = "othr", nd = "nd", pn = "pn" }
 
 [type.silver_column_codes]
-# The publisher codes ALOS (average length of stay), THER (therapeutic), Wht and Othr (race categories) in silver column names of the intermediate model file.
+# The publisher codes Wht and Othr (race categories) in silver column names of the intermediate model file.
 extend-glob = ["_intermediate__models.yml"]
-extend-words = { alos = "alos", ther = "ther", wht = "wht", othr = "othr" }
+extend-words = { wht = "wht", othr = "othr" }
 
 [type.silver_staging_codes]
-# The staging column names that hold the publisher codes ALOS (average length of stay), THER (therapeutic), Wht and Othr (race categories): only these exact
+# The staging column names that hold the publisher codes Wht and Othr (race categories): only these exact
 # names pass in the staging model file, so the same words in its descriptions are still checked.
 extend-glob = ["_staging__models.yml"]
 [type.silver_staging_codes.extend-identifiers]
-acute_psych_cdrs_alos_cy = "acute_psych_cdrs_alos_cy"
-acute_psych_cdrs_alos_py = "acute_psych_cdrs_alos_py"
-acute_psychiatric_alos_cy = "acute_psychiatric_alos_cy"
-acute_psychiatric_alos_py = "acute_psychiatric_alos_py"
-acute_respiratory_care_alos_cy = "acute_respiratory_care_alos_cy"
-acute_respiratory_care_alos_py = "acute_respiratory_care_alos_py"
 bene_race_othr_cnt = "bene_race_othr_cnt"
 bene_race_wht_cnt = "bene_race_wht_cnt"
-burn_alos_cy = "burn_alos_cy"
-burn_alos_py = "burn_alos_py"
-card_cath_ped_ip_ther_vst = "card_cath_ped_ip_ther_vst"
-card_cath_ped_op_ther_vst = "card_cath_ped_op_ther_vst"
-chem_depend_recov_alos_cy = "chem_depend_recov_alos_cy"
-chem_depend_recov_alos_py = "chem_depend_recov_alos_py"
-coronary_care_alos_cy = "coronary_care_alos_cy"
-coronary_care_alos_py = "coronary_care_alos_py"
-gac_cdrs_alos_cy = "gac_cdrs_alos_cy"
-gac_cdrs_alos_py = "gac_cdrs_alos_py"
-gac_subtot_alos_cy = "gac_subtot_alos_cy"
-gac_subtot_alos_py = "gac_subtot_alos_py"
-ic_alos_cy = "ic_alos_cy"
-ic_alos_py = "ic_alos_py"
-ic_newborn_alos_cy = "ic_newborn_alos_cy"
-ic_newborn_alos_py = "ic_newborn_alos_py"
-intermediate_care_alos_cy = "intermediate_care_alos_cy"
-intermediate_care_alos_py = "intermediate_care_alos_py"
-intermediate_care_dev_dis_alos_cy = "intermediate_care_dev_dis_alos_cy"
-intermediate_care_dev_dis_alos_py = "intermediate_care_dev_dis_alos_py"
-med_surg_alos_cy = "med_surg_alos_cy"
-med_surg_alos_py = "med_surg_alos_py"
-pediatric_alos_cy = "pediatric_alos_cy"
-pediatric_alos_py = "pediatric_alos_py"
-perinatal_alos_cy = "perinatal_alos_cy"
-perinatal_alos_py = "perinatal_alos_py"
-rehab_ctr_alos_cy = "rehab_ctr_alos_cy"
-rehab_ctr_alos_py = "rehab_ctr_alos_py"
 rsdnt_pgm_othr_sw = "rsdnt_pgm_othr_sw"
-sn_alos_cy = "sn_alos_cy"
-sn_alos_py = "sn_alos_py"
-tot_alos_cy = "tot_alos_cy"
-tot_alos_py = "tot_alos_py"
 
 [type.test_samples]
 # Samples that must stay as typed: a fake token, a Latin-1 byte string, a cut-off column name, a fake import and a document spelling.

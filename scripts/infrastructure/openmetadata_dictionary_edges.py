@@ -46,7 +46,7 @@ from scripts.infrastructure import openmetadata_lineage_check as lineage_check
 from scripts.infrastructure.openmetadata_raw_files import http_request
 
 LAYERS = ("bronze", "silver", "gold")
-# The whole acceptance: two events per rebuilt dictionary at the 0.22 s each that the lineage deadlines are sized for (134 s for the 91 bronze, 143 silver
+# The whole acceptance: two events per rebuilt dictionary at the 0.22 s each that the lineage deadlines are sized for (130 s for the 87 bronze, 137 silver
 # and 71 gold dictionaries of the largest full chain) and one lineage read per dictionary, with room for a slow catalog.
 DEADLINE_SECONDS = 900.0
 REPORT_KEY = "lakehouse/metadata_checks/lineage/{run}/dictionaries.json"

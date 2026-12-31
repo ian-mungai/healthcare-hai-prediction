@@ -60,3 +60,11 @@ config pyproject.toml -- python-discovery is a package of the official Airflow i
 config config/lakehouse/bronze_leaving_scope.json -- the departure record names each table that left the bronze load, so the cleanup of a loaded catalog finds it -- expires-when path-absent:config/lakehouse/bronze_leaving_scope.json
 config config/quality/ingestion_scope_pretrim_tables.json -- the record of the table map before the trim names every table of that time, and the scope test compares against it -- expires-when path-absent:config/quality/ingestion_scope_pretrim_tables.json
 config tests/test_ingestion_scope.py -- the test names the 15 tables that left the bronze load, to prove that each one has its departure record -- expires-when path-absent:tests/test_ingestion_scope.py
+python scripts/infrastructure/sns_template_cases.py -- the words "Started at" are message text, not the removed test class -- expires 2027-01-07
+config scripts/lakehouse/run_bronze_consumer_columns_e2e.py -- the cases prove that the deferred state tables are out of the declaration, so they name them, until that change is on main -- expires 2027-01-31
+config scripts/lakehouse/run_dbt_disabled_nodes_e2e.py -- the case proves that the deferred state tables are out of the copy lists, so it names them, until that change is on main -- expires 2027-01-31
+config dbt/models/silver/intermediate/int_change_of_ownership_holds.sql -- is_latest_release is a column of another model, unrelated to the removed state models -- expires 2027-01-31
+config scripts/infrastructure/policy_cases.py -- census_key is the name of a secret in a made-up case, unrelated to the removed state column -- expires 2027-01-31
+config tests/test_project_config.py -- census_key is the name of a secret in a made-up case, unrelated to the removed state column -- expires 2027-01-31
+config scripts/lakehouse/run_bronze_e2e.py -- fac_no is a header of a hospital workbook table that stays, unrelated to the removed state models -- expires 2027-01-31
+config scripts/review/profile_sampled_sources.py -- fac_no is a key column of the sampled source files, unrelated to the removed state models -- expires 2027-01-31

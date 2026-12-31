@@ -6,9 +6,8 @@ Run from the repository root after a reviewed change of the bootstrap queue or i
     .venv/bin/python -m scripts.lakehouse.bootstrap_predecessors --check  # exit 1 and name the difference when the committed map is not the build
 
 The unit key and the collection come from the writer's own functions (``capture_mode.unit_key_of`` and the collection route), so the key equals the
-one the completion record of the unit carries. A unit that capture mode leaves to a person and its manual-unit handler does not serve
-(``capture_mode.served_by_handler``: the HUD and WONDER units) never gets a completion record, so it has no entry: its stale record
-(``scripts/acquisition/manual_stale.py``) names its capture. Only the collections of the bronze table map get entries, because bronze reads no other.
+one the completion record of the unit carries. A unit that capture mode leaves to a person (``capture_mode.served_by_handler`` says which units it does not)
+never gets a completion record, so it has no entry. Only the collections of the bronze table map get entries, because bronze reads no other.
 Units that share one request share one entry with every snapshot ID. The schema is ``scripts/lakehouse/bootstrap_supersession.py``.
 """
 
@@ -45,7 +44,7 @@ def build(
     """The map document: the plain units, the grouped identities and the table collections no unit covers, bound to the inputs and to itself by digest.
 
     ``identify`` gives a unit's key and collection. A unit left to a person has no completion record to supersede anything, so its key is None and only its
-    collection counts: it covers the collection with its stale record. A unit of a collection outside ``table_collections`` gets no entry. A request
+    collection counts. A unit of a collection outside ``table_collections`` gets no entry. A request
     identity that several queue units share is grouped: one completion of it cannot say which unit's history it replaces, so bronze refuses it by name
     until the identity is fixed.
     """

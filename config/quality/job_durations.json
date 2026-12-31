@@ -244,105 +244,105 @@
     },
     {
       "job": "Policy Role Boundary Defects (Shard 1 of 17)",
-      "measured_minutes": 18.0,
-      "timeout_minutes": 40,
-      "basis": "estimate, made before hosted run 51424023238, which took 8.7 minutes: 1 item of the role_boundary_defects suite, 900 s saved cost; sampled on the Mac Dec 11 2026: 756 CPU s in 220 s wall with two workers; the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (900) on the two hosted cores at 2.0 times the Mac CPU time (15.0 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 18.0 min measured-basis estimate"
+      "measured_minutes": 12.6,
+      "timeout_minutes": 31,
+      "basis": "estimate from measured rows: 5 items of the role_boundary_defects suite, 1156 s in hosted run 52835855789 of Dec 30 2026, on two workers, plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.5 times it, rounded down"
     },
     {
       "job": "Policy Role Boundary Defects (Shard 2 of 17)",
-      "measured_minutes": 17.4,
-      "timeout_minutes": 39,
-      "basis": "estimate, made before hosted run 51424023238, which took 10.6 minutes: 5 items of the role_boundary_defects suite, 866 s saved cost; sampled on the Mac Dec 11 2026: 741 CPU s in 178 s wall with two workers; the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (866) on the two hosted cores at 2.0 times the Mac CPU time (14.4 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 17.4 min measured-basis estimate"
+      "measured_minutes": 12.7,
+      "timeout_minutes": 31,
+      "basis": "estimate from measured rows: 5 items of the role_boundary_defects suite, 1160 s in hosted run 52835855789 of Dec 30 2026, on two workers, plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.5 times it, rounded down"
     },
     {
       "job": "Policy Role Boundary Defects (Shard 3 of 17)",
-      "measured_minutes": 17.4,
-      "timeout_minutes": 39,
-      "basis": "estimate, made before hosted run 51424023238, which took 9.6 minutes: 4 items of the role_boundary_defects suite, 865 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (865) on the two hosted cores at 2.0 times the Mac CPU time (14.4 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 17.4 min measured-basis estimate"
+      "measured_minutes": 12.6,
+      "timeout_minutes": 31,
+      "basis": "estimate from measured rows: 5 items of the role_boundary_defects suite, 1156 s in hosted run 52835855789 of Dec 30 2026, on two workers, plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.5 times it, rounded down"
     },
     {
       "job": "Policy Role Boundary Defects (Shard 4 of 17)",
-      "measured_minutes": 17.4,
-      "timeout_minutes": 39,
-      "basis": "estimate, made before hosted run 51424023238, which took 9.4 minutes: 6 items of the role_boundary_defects suite, 866 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (866) on the two hosted cores at 2.0 times the Mac CPU time (14.4 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 17.4 min measured-basis estimate"
+      "measured_minutes": 12.6,
+      "timeout_minutes": 31,
+      "basis": "estimate from measured rows: 5 items of the role_boundary_defects suite, 1156 s in hosted run 52835855789 of Dec 30 2026, on two workers, plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.5 times it, rounded down"
     },
     {
       "job": "Policy Role Boundary Defects (Shard 5 of 17)",
-      "measured_minutes": 17.5,
-      "timeout_minutes": 39,
-      "basis": "estimate, made before hosted run 51424023238, which took 9.4 minutes: 4 items of the role_boundary_defects suite, 872 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (872) on the two hosted cores at 2.0 times the Mac CPU time (14.5 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 17.5 min measured-basis estimate"
+      "measured_minutes": 12.6,
+      "timeout_minutes": 31,
+      "basis": "estimate from measured rows: 6 items of the role_boundary_defects suite, 1157 s in hosted run 52835855789 of Dec 30 2026, on two workers, plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.5 times it, rounded down"
     },
     {
       "job": "Policy Role Boundary Defects (Shard 6 of 17)",
-      "measured_minutes": 17.4,
-      "timeout_minutes": 39,
-      "basis": "estimate, made before hosted run 51424023238, which took 13.7 minutes: 5 items of the role_boundary_defects suite, 866 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (866) on the two hosted cores at 2.0 times the Mac CPU time (14.4 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 17.4 min measured-basis estimate"
+      "measured_minutes": 12.6,
+      "timeout_minutes": 31,
+      "basis": "estimate from measured rows: 6 items of the role_boundary_defects suite, 1156 s in hosted run 52835855789 of Dec 30 2026, on two workers, plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.5 times it, rounded down"
     },
     {
       "job": "Policy Role Boundary Defects (Shard 7 of 17)",
-      "measured_minutes": 17.6,
-      "timeout_minutes": 39,
-      "basis": "estimate, made before hosted run 51424023238, which took 11.2 minutes: 4 items of the role_boundary_defects suite, 875 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (875) on the two hosted cores at 2.0 times the Mac CPU time (14.6 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 17.6 min measured-basis estimate"
+      "measured_minutes": 12.6,
+      "timeout_minutes": 31,
+      "basis": "estimate from measured rows: 5 items of the role_boundary_defects suite, 1156 s in hosted run 52835855789 of Dec 30 2026, on two workers, plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.5 times it, rounded down"
     },
     {
       "job": "Policy Role Boundary Defects (Shard 8 of 17)",
-      "measured_minutes": 17.7,
-      "timeout_minutes": 39,
-      "basis": "estimate, made before hosted run 51424023238, which took 15.6 minutes: 4 items of the role_boundary_defects suite, 880 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (880) on the two hosted cores at 2.0 times the Mac CPU time (14.7 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 17.7 min measured-basis estimate"
+      "measured_minutes": 12.6,
+      "timeout_minutes": 31,
+      "basis": "estimate from measured rows: 7 items of the role_boundary_defects suite, 1156 s in hosted run 52835855789 of Dec 30 2026, on two workers, plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.5 times it, rounded down"
     },
     {
       "job": "Policy Role Boundary Defects (Shard 9 of 17)",
-      "measured_minutes": 19.2,
-      "timeout_minutes": 43,
-      "basis": "estimate, made before hosted run 51424023238, which took 10 minutes: 4 items of the role_boundary_defects suite, 889 s saved cost; sampled on the Mac Dec 11 2026: 971 CPU s in 101 s wall with two workers; the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (971) on the two hosted cores at 2.0 times the Mac CPU time (16.2 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 19.2 min measured-basis estimate"
+      "measured_minutes": 12.6,
+      "timeout_minutes": 31,
+      "basis": "estimate from measured rows: 5 items of the role_boundary_defects suite, 1156 s in hosted run 52835855789 of Dec 30 2026, on two workers, plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.5 times it, rounded down"
     },
     {
       "job": "Policy Role Boundary Defects (Shard 10 of 17)",
-      "measured_minutes": 17.5,
-      "timeout_minutes": 39,
-      "basis": "estimate, made before hosted run 51424023238, which took 11.2 minutes: 5 items of the role_boundary_defects suite, 872 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (872) on the two hosted cores at 2.0 times the Mac CPU time (14.5 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 17.5 min measured-basis estimate"
+      "measured_minutes": 12.6,
+      "timeout_minutes": 31,
+      "basis": "estimate from measured rows: 6 items of the role_boundary_defects suite, 1156 s in hosted run 52835855789 of Dec 30 2026, on two workers, plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.5 times it, rounded down"
     },
     {
       "job": "Policy Role Boundary Defects (Shard 11 of 17)",
-      "measured_minutes": 17.5,
-      "timeout_minutes": 39,
-      "basis": "estimate, made before hosted run 51424023238, which took 10.4 minutes: 5 items of the role_boundary_defects suite, 872 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (872) on the two hosted cores at 2.0 times the Mac CPU time (14.5 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 17.5 min measured-basis estimate"
+      "measured_minutes": 12.8,
+      "timeout_minutes": 32,
+      "basis": "estimate from measured rows: 4 items of the role_boundary_defects suite, 1172 s in hosted run 52835855789 of Dec 30 2026, on two workers, plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.5 times it, rounded down"
     },
     {
       "job": "Policy Role Boundary Defects (Shard 12 of 17)",
-      "measured_minutes": 17.5,
-      "timeout_minutes": 39,
-      "basis": "estimate, made before hosted run 51424023238, which took 11.8 minutes: 5 items of the role_boundary_defects suite, 872 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (872) on the two hosted cores at 2.0 times the Mac CPU time (14.5 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 17.5 min measured-basis estimate"
+      "measured_minutes": 12.7,
+      "timeout_minutes": 31,
+      "basis": "estimate from measured rows: 4 items of the role_boundary_defects suite, 1170 s in hosted run 52835855789 of Dec 30 2026, on two workers, plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.5 times it, rounded down"
     },
     {
       "job": "Policy Role Boundary Defects (Shard 13 of 17)",
-      "measured_minutes": 17.5,
-      "timeout_minutes": 39,
-      "basis": "estimate, made before hosted run 51424023238, which took 9.6 minutes: 5 items of the role_boundary_defects suite, 872 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (872) on the two hosted cores at 2.0 times the Mac CPU time (14.5 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 17.5 min measured-basis estimate"
+      "measured_minutes": 12.7,
+      "timeout_minutes": 31,
+      "basis": "estimate from measured rows: 4 items of the role_boundary_defects suite, 1169 s in hosted run 52835855789 of Dec 30 2026, on two workers, plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.5 times it, rounded down"
     },
     {
       "job": "Policy Role Boundary Defects (Shard 14 of 17)",
-      "measured_minutes": 17.5,
-      "timeout_minutes": 39,
-      "basis": "estimate, made before hosted run 51424023238, which took 9.9 minutes: 5 items of the role_boundary_defects suite, 872 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (872) on the two hosted cores at 2.0 times the Mac CPU time (14.5 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 17.5 min measured-basis estimate"
+      "measured_minutes": 12.7,
+      "timeout_minutes": 31,
+      "basis": "estimate from measured rows: 4 items of the role_boundary_defects suite, 1165 s in hosted run 52835855789 of Dec 30 2026, on two workers, plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.5 times it, rounded down"
     },
     {
       "job": "Policy Role Boundary Defects (Shard 15 of 17)",
-      "measured_minutes": 17.4,
-      "timeout_minutes": 39,
-      "basis": "estimate, made before hosted run 51424023238, which took 11.1 minutes: 6 items of the role_boundary_defects suite, 866 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (866) on the two hosted cores at 2.0 times the Mac CPU time (14.4 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 17.4 min measured-basis estimate"
+      "measured_minutes": 12.7,
+      "timeout_minutes": 31,
+      "basis": "estimate from measured rows: 4 items of the role_boundary_defects suite, 1162 s in hosted run 52835855789 of Dec 30 2026, on two workers, plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.5 times it, rounded down"
     },
     {
       "job": "Policy Role Boundary Defects (Shard 16 of 17)",
-      "measured_minutes": 17.5,
-      "timeout_minutes": 39,
-      "basis": "estimate, made before hosted run 51424023238, which took 11.2 minutes: 5 items of the role_boundary_defects suite, 872 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (872) on the two hosted cores at 2.0 times the Mac CPU time (14.5 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 17.5 min measured-basis estimate"
+      "measured_minutes": 12.8,
+      "timeout_minutes": 32,
+      "basis": "estimate from measured rows: 4 items of the role_boundary_defects suite, 1177 s in hosted run 52835855789 of Dec 30 2026, on two workers, plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.5 times it, rounded down"
     },
     {
       "job": "Policy Role Boundary Defects (Shard 17 of 17)",
-      "measured_minutes": 17.4,
-      "timeout_minutes": 39,
-      "basis": "estimate, made before hosted run 51424023238, which took 10.7 minutes: 6 items of the role_boundary_defects suite, 866 s saved cost; not sampled, scaled from the five sampled shards (741 to 971 CPU s against 866 to 928 saved, 3.5 to 10 effective cores on the Mac); the hosted wall time is the larger of 2.0 times the measured Mac wall time and the CPU seconds (866) on the two hosted cores at 2.0 times the Mac CPU time (14.4 min), plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.2 times the 17.4 min measured-basis estimate"
+      "measured_minutes": 12.6,
+      "timeout_minutes": 31,
+      "basis": "estimate from measured rows: 6 items of the role_boundary_defects suite, 1156 s in hosted run 52835855789 of Dec 30 2026, on two workers, plus 3 min of setup (84 s measured on hosted run 48822406501 plus Terraform setup and the stack initialization); the timeout is 2.5 times it, rounded down"
     },
     {
       "job": "Policy Role Boundaries",

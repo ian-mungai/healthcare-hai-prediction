@@ -416,12 +416,6 @@ def storage_refused(outcome: Any, missing: str) -> bool:
     return isinstance(outcome, StorageError) and outcome.code == "listing_incomplete" and missing in str(outcome.__cause__)
 
 
-def manual_stale_manifests(store: LoopbackS3, _tmp: Path) -> Any:
-    from scripts.acquisition import manual_stale
-
-    return manual_stale.current_manifests(storage(store), "raw/cms/")
-
-
 PUBLISHER_ENVIRONMENT = {"DATA_BUCKET_NAME": BUCKET, "EXPECTED_ACCOUNT_ID": OWNER, "CAPTURE_ROOT": "raw/", "PUBLISHER_QUEUE_SHA256": "a" * 64}
 
 
@@ -1025,15 +1019,6 @@ SITES = [
         keys_of("raw/ingestion_units/"),
     ),
     Site("capture_mode_list_versions", "raw/cms/", True, versioned("raw/cms/"), capture_mode_versions, storage_refused, keys_of("raw/cms/", versions=True)),
-    Site(
-        "manual_stale_current_manifests",
-        "raw/cms/",
-        True,
-        versioned("raw/cms/"),
-        manual_stale_manifests,
-        storage_refused,
-        lambda outcome, _s: len(outcome) == 5,
-    ),
     Site(
         "publisher_run_require_latest",
         "",

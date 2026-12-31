@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import atexit
 import functools
+import hashlib
 import json
 import os
 import shutil
@@ -20,9 +21,9 @@ ROOT = Path(__file__).resolve().parents[1]
 COPIED = ("scripts", "config/ingestion")
 LINKED = ("config/acquisition", "config/lakehouse")
 LINKED_FOLDERS = ("baseline_run", "bootstrap_seed")
-# The files of the linked folders that a code closure names (scripts/acquisition/s3_store.py reads the approved queue and its lock): copied as real
-# files, so the code binding (I6) finds them inside the tree.
-NAMED_FILES = ("config/acquisition/baseline_run/queue.json", "config/acquisition/baseline_run/queue.lock.json")
+# The files of the linked folders that a code closure names (scripts/acquisition/s3_store.py reads the approved queue and its lock, and
+# scripts/acquisition/wonder_export_contract.py the capture specifications): copied as real files, so the code binding (I6) finds them inside the tree.
+NAMED_FILES = tuple(f"config/acquisition/baseline_run/{name}" for name in ("capture_specs.json", "queue.json", "queue.lock.json"))
 # What the dbt parse of a tree reads: its dbt project and the locked package archive, which may not be reached through a link.
 PARSE_FOLDERS = ("dbt", "data/analytics/dbt/package_archive")
 
@@ -59,6 +60,13 @@ def edit_json(root: Path, relative: str, change: Any) -> None:
     document = json.loads((root / relative).read_bytes())
     change(document)
     replace(root, relative, (json.dumps(document, indent=2, sort_keys=True) + "\n").encode())
+
+
+def layout_contract() -> dict[str, Any]:
+    """A valid contract of one layout with two columns."""
+    columns = ["a", "b"]
+    layout = {"id": "one", "columns": columns, "columns_sha256": hashlib.sha256("\n".join(columns).encode()).hexdigest(), "note": "n"}
+    return {"consumer_columns": ["a"], "accepted_layouts": [layout]}
 
 
 def append_text(root: Path, relative: str, text: str) -> None:

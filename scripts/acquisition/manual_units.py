@@ -8,10 +8,17 @@ generic agent header of the reviewed transport.
   reported for every other host.
 * Every request to a manual host is at least 5 s after the last one, retries and redirects included, one at a time. A redirect destination is checked
   against robots.txt before it is requested. After 2 units of a host end with 401, 403 or 429 the run stops asking that host.
-* A unit with a stale record younger than 20 hours is skipped, so a repeat run on the same day sends nothing.
+* A unit with a stale record younger than 20 hours is skipped, so a repeat run on the same day sends nothing. A seeded unit sends no request, so its file
+  is checked again and only a unit that fails for the same reason is skipped: a file that a person placed or repaired is captured by the next run.
 * A unit whose derived file is rebuilt (a HUD workbook or a WONDER export) takes its original from the seed folder when the run has one, and sends
-  no request: the run stops before any request when the seed lacks the original or the specification records no digest of the derived file. The derived
-  file is rebuilt by the contract and must equal the recorded SHA-256 and size; a mismatch makes the unit stale and hands nothing to the capture path.
+  no request. An absent original makes only that unit stale, with the path of the file to place. The run stops before any request when the specification
+  records no digest of the derived file. The derived file is rebuilt by the contract and must equal the recorded SHA-256 and size; a mismatch makes the unit
+  stale and hands nothing to the capture path.
+* The seed holds a published copy of each WONDER export with some rows hidden. A bucket whose first capture holds the export itself keeps it: the unit gets no
+  new capture, and one stale record names that first capture. Later runs only verify it. The first capture counts only when a current storage manifest lists
+  it. When that cannot be shown, the unit gets no capture, its record says the first capture is not verified and the run fails with the reason.
+* A release file is the copy of a file whose publisher retired its address. A bucket that holds the publisher's own copy keeps it: the unit gets no capture and
+  no record.
 * A stale record names, as the last capture, the data and other objects of the unit's newest completion record, and the specification's pointer only
   when the unit has no completion record. A completion record that is unreadable or refused stops the unit.
 """
@@ -36,6 +43,7 @@ from urllib.robotparser import RobotFileParser
 
 from scripts import s3_listing
 from scripts.acquisition import completion_record, manual_content, rate_limit, raw_root, redownload_controls, stale_record, transport
+from scripts.acquisition.check_baseline_run import SEED_ROOT
 from scripts.acquisition.manual_content import ContentRefusal, ManualUnitError, Scopes
 from scripts.acquisition.s3_store import StorageError
 
@@ -53,6 +61,10 @@ STABLE_IDENTITY = ("unit_key", "collection", "source_id", "snapshot_id")
 RUN_IDENTITY = (*STABLE_IDENTITY, "run_id", "code_sha256", "bundle_sha256")
 TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 __all__ = ["ContentRefusal", "Context", "ManualUnitError", "Outcome", "Report", "Scopes", "attempt", "is_manual_host", "notice_text", "run"]
+
+
+class UnprovenCapture(ManualUnitError):
+    """The bucket has a trace of a unit's first capture, but no current manifest shows that the capture is held."""
 
 
 class Clock(Protocol):
@@ -244,6 +256,9 @@ class Context:
     seed: Path | None = None
     # A lane's fixed share of the scratch volume's free space; None for a run that has the volume to itself.
     disk_share: int | None = None
+    # Whether the bucket holds the first capture of a unit, at the bucket root. A listing that fails raises, so an unknown answer is never a "no".
+    first_captured: Callable[[dict], bool] = lambda _unit: False
+    release_file_held: Callable[[dict], bool] = lambda _unit: False
     on_request: Callable[[], None] | None = None
     limits: transport.Limits = field(default_factory=transport.Limits)
     requests: int = 0
@@ -270,7 +285,7 @@ class Context:
 
 @dataclass(frozen=True)
 class Outcome:
-    """What happened to one unit: captured, stale, or skipped because a recent stale record already stands.
+    """What happened to one unit: captured, stale, skipped because a recent stale record already stands, or kept as first captured.
 
     ``record`` is the stale record that stands for the unit after the attempt: the one stored for this run, or the recent one that caused the skip.
     """
@@ -281,6 +296,7 @@ class Outcome:
     reason: str | None = None
     http_status: int | None = None
     record: dict[str, Any] | None = None
+    problem: str | None = None
 
 
 @dataclass
@@ -416,9 +432,36 @@ def last_capture(unit: dict, spec: Mapping[str, Any], context: Context) -> list[
     return pointers(spec) if completion is None else completion_pointers(completion)
 
 
-def verified(client: Any, found: Sequence[Mapping[str, Any]]) -> bool:
-    """True when a HEAD of every named version matches its recorded checksum and length. No pointer means nothing to load, so not verified."""
+def read_back(client: Any, item: Mapping[str, Any], folder: Path) -> bool:
+    """True when the exact version reads back with the recorded length, the checksum S3 holds and the recorded SHA-256."""
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / "object"
+    try:
+        reply = client.call("s3api", "get-object", ["--key", item["key"], "--version-id", item["version_id"], "--checksum-mode", "ENABLED", str(path)])
+        body = path.read_bytes()
+    except (StorageError, OSError):
+        return False
+    finally:
+        path.unlink(missing_ok=True)
+    return (
+        reply.get("VersionId") == item["version_id"]
+        and reply.get("ChecksumSHA256") == encoded_digest(item["sha256"])
+        and len(body) == item["byte_count"] == reply.get("ContentLength")
+        and hashlib.sha256(body).hexdigest() == item["sha256"]
+    )
+
+
+def verified(client: Any, found: Sequence[Mapping[str, Any]], folder: Path) -> bool:
+    """True when every named version matches its recorded checksum and length. No pointer means nothing to load, so not verified.
+
+    An object under the raw root is checked by a HEAD. The task storage refuses a HEAD of any other key and reads it only by its exact version, so a capture
+    at the bucket root is read back.
+    """
     for item in found:
+        if not item["key"].startswith(raw_root.RAW_ROOT):
+            if not read_back(client, item, folder):
+                return False
+            continue
         try:
             head = client.call("s3api", "head-object", ["--key", item["key"], "--version-id", item["version_id"], "--checksum-mode", "ENABLED"])
         except StorageError:
@@ -456,8 +499,8 @@ def unit_identity(unit: dict, context: Context) -> dict[str, str]:
     return {"unit_key": context.unit_key(unit), "collection": context.collection(unit), "source_id": unit["source_id"], "snapshot_id": unit["snapshot_id"]}
 
 
-def mark_stale(unit: dict, spec: dict, reason: str, http_status: int | None, context: Context) -> dict[str, Any]:
-    """Write the unit's create-once stale record for this run and return the record that is stored."""
+def mark_stale(unit: dict, spec: dict, reason: str, http_status: int | None, context: Context, *, unproven: bool = False) -> dict[str, Any]:
+    """Write the unit's create-once stale record for this run and return the record that is stored. An unproven last capture is recorded as not verified."""
     found = last_capture(unit, spec, context)
     key = context.unit_key(unit)
     record = stale_record.build(
@@ -468,7 +511,7 @@ def mark_stale(unit: dict, spec: dict, reason: str, http_status: int | None, con
         http_status=http_status,
         code_sha256=context.code_sha256,
         bundle_sha256=context.bundle_sha256,
-        last_capture_verified=verified(context.client, found),
+        last_capture_verified=not unproven and verified(context.client, found, scratch_for(context, key)),
         last_capture=found,
     )
     stored_key = stale_record.stale_key(context.root, key, context.run_id)
@@ -553,12 +596,13 @@ def admitted_free(folder: Path, share: int | None) -> int:
 
 
 def is_seeded(mode: str, context: Context) -> bool:
-    """True when this unit takes its original from the seed folder: the run has one and the unit's derived file is rebuilt from its original."""
-    return context.seed is not None and mode in manual_content.REBUILT_MODES
+    """True when this unit takes its original from the seed folder: a seed-only unit always, a unit with a rebuilt file when the run has a seed folder."""
+    return mode in manual_content.SEED_ONLY_MODES or (context.seed is not None and mode in manual_content.REBUILT_MODES)
 
 
-def seed_only_unit(unit: dict, spec: dict, mode: str, name: str, context: Context) -> tuple[dict[str, Path] | None, str | None]:
-    """A unit of a seed-only mode: its original is bound to the locked plan and captured as it is. Sends no request, whatever happens.
+def seeded_unit(unit: dict, spec: dict, mode: str, name: str, context: Context) -> tuple[dict[str, Path] | None, str | None]:
+    """A unit whose original the seed folder gives: the original is bound to its plan or specification and its derived file, when it has one, is rebuilt.
+    Sends no request, whatever happens.
 
     No seed folder is a stale unit ("seed_required"), and so is an absent original or a link ("seed_missing"): the unit is listed for the owner, and the
     other units still run. A file that the plan does not bind, or of another format than its name says, is stale with "contract_failed".
@@ -581,9 +625,14 @@ def seed_only_unit(unit: dict, spec: dict, mode: str, name: str, context: Contex
         return None, "not_enough_disk_space"
     staged_original = folder / name
     shutil.copyfile(original, staged_original)
-    binding = manual_content.archive_binding(unit, spec) | {"workspace": folder} if mode == "hospital_archive" else None
+    binding = manual_content.seed_binding(unit, spec)
+    if mode == "hospital_archive":
+        binding = (binding or {}) | {"workspace": folder}
     try:
-        derived = manual_content.accept(mode, staged_original, name, context.scopes, binding)
+        if mode in manual_content.REBUILT_MODES:
+            derived = manual_content.rebuild(mode, staged_original, name, spec, context.scopes)
+        else:
+            derived = manual_content.accept(mode, staged_original, name, context.scopes, binding)
     except ContentRefusal as refusal:
         return None, refusal.reason
     files = staged(staged_original, derived, spec)
@@ -594,43 +643,38 @@ def seed_original(unit: dict, name: str, context: Context) -> Path:
     return (context.seed or Path()) / "manual_units" / unit["snapshot_id"] / name
 
 
-def require_seed(unit: dict, spec: dict, mode: str, name: str, context: Context) -> None:
-    """Refuse a seeded unit whose original is not a plain file in the seed or whose specification records no digest of its derived file."""
-    original = seed_original(unit, name, context)
-    if not original.is_file() or original.is_symlink():
-        raise ManualUnitError(f"The seed lacks the original {name} of unit {unit['snapshot_id']}")
-    if manual_content.recorded_derived(mode, spec) is None:
-        raise ManualUnitError(f"Unit {unit['snapshot_id']} records no digest of its derived file {manual_content.MODES[mode][1]}")
-
-
-def seed_unit(unit: dict, spec: dict, mode: str, name: str, context: Context) -> tuple[dict[str, Path] | None, str | None]:
-    """Rebuild the unit's derived file from its seeded original. Returns the files to capture, or no files with the stale reason. Sends no request."""
-    require_seed(unit, spec, mode, name, context)
-    folder = fresh(context.scratch / context.unit_key(unit)[:16] / "download")
-    original = folder / name
-    shutil.copyfile(seed_original(unit, name, context), original)
-    try:
-        derived = manual_content.rebuild(mode, original, name, spec, context.scopes)
-    except ContentRefusal as refusal:
-        return None, refusal.reason
-    files = staged(original, derived, spec)
-    return (files, None) if files is not None else (None, "contract_failed")
+def keep_first_capture(unit: dict, spec: dict, context: Context) -> Outcome:
+    """The unit keeps its first capture. A standing record that names it and still verifies is enough; else one record is written for this run."""
+    standing = newest_stale(unit, context)
+    folder = scratch_for(context, context.unit_key(unit))
+    if standing is not None and standing["last_capture_verified"] and verified(context.client, standing["last_capture"], folder):
+        return Outcome(unit["snapshot_id"], unit["source_id"], "kept", standing["reason"], None, standing)
+    record = mark_stale(unit, spec, "manual_unit", None, context)
+    return Outcome(unit["snapshot_id"], unit["source_id"], "stale", record["reason"], None, record)
 
 
 def attempt(unit: dict, spec: dict, context: Context) -> Outcome:
-    """One unit: skip it on a recent stale record, else download, check and capture it, or mark it stale."""
+    """One unit: check and capture its seeded original, or download it unless a recent stale record stands, or mark it stale."""
     mode, name = manual_content.plan_unit(unit, spec)
     key = context.unit_key(unit)
+    seeded = is_seeded(mode, context)
     try:
+        try:
+            if manual_content.published_copy(mode, spec) and context.first_captured(unit):
+                return keep_first_capture(unit, spec, context)
+        except UnprovenCapture as problem:
+            record = mark_stale(unit, spec, "manual_unit", None, context, unproven=True)
+            return Outcome(unit["snapshot_id"], unit["source_id"], "stale", record["reason"], None, record, str(problem))
+        if mode == manual_content.RELEASE_FILE and context.release_file_held(unit):
+            return Outcome(unit["snapshot_id"], unit["source_id"], "kept")
         newest = newest_stale(unit, context)
-        if newest is not None and context.clock.now() - datetime.strptime(newest["attempted_at_utc"], TIME_FORMAT).replace(tzinfo=UTC) < RETRY_INTERVAL:
+        recent = newest is not None and context.clock.now() - datetime.strptime(newest["attempted_at_utc"], TIME_FORMAT).replace(tzinfo=UTC) < RETRY_INTERVAL
+        if newest is not None and recent and not seeded:
             return Outcome(unit["snapshot_id"], unit["source_id"], "skipped_recent_stale", newest["reason"], newest["http_status"], newest)
         files, status = None, None
         try:
-            if mode in manual_content.SEED_ONLY_MODES:
-                files, reason = seed_only_unit(unit, spec, mode, name, context)
-            elif is_seeded(mode, context):
-                files, reason = seed_unit(unit, spec, mode, name, context)
+            if seeded:
+                files, reason = seeded_unit(unit, spec, mode, name, context)
             elif (reason := context.gate.admit(unit["url"])) is None:
                 files, reason, status = download_unit(unit, spec, mode, name, context)
         except OSError as error:
@@ -639,6 +683,8 @@ def attempt(unit: dict, spec: dict, context: Context) -> Outcome:
         if files is not None:
             context.capture(unit, spec, files)
             return Outcome(unit["snapshot_id"], unit["source_id"], "captured", None, status)
+        if newest is not None and recent and newest["reason"] == reason:
+            return Outcome(unit["snapshot_id"], unit["source_id"], "skipped_recent_stale", newest["reason"], newest["http_status"], newest)
         record = mark_stale(unit, spec, str(reason), status, context)
         return Outcome(unit["snapshot_id"], unit["source_id"], "stale", record["reason"], record["http_status"], record)
     finally:
@@ -646,8 +692,9 @@ def attempt(unit: dict, spec: dict, context: Context) -> Outcome:
         shutil.rmtree(context.scratch / "records" / key[:16], ignore_errors=True)
 
 
-def summary(record: Mapping[str, Any]) -> dict[str, Any]:
-    """One stale record as a list entry: the unit, its source, the reason and the oldest retrieval date of its last capture."""
+def summary(record: Mapping[str, Any], names: Mapping[str, str]) -> dict[str, Any]:
+    """One stale record as a list entry: the unit, its source, the reason and the oldest retrieval date of its last capture. A unit whose original is not in
+    the seed folder also names the file to place, by its path in the repository. ``names`` maps a unit to the stored name of its original."""
     dates = [item["retrieved_at_utc"] for item in record["last_capture"]]
     return {
         "unit_key": record["unit_key"],
@@ -655,13 +702,17 @@ def summary(record: Mapping[str, Any]) -> dict[str, Any]:
         "source_id": record["source_id"],
         "reason": record["reason"],
         "last_retrieved_at_utc": min(dates) if dates else None,
-    }
+    } | (
+        {"seed_file": f"{SEED_ROOT.as_posix()}/manual_units/{record['snapshot_id']}/{names[record['snapshot_id']]}"}
+        if record["reason"] == "seed_missing"
+        else {}
+    )
 
 
-def split_lists(records: Sequence[Mapping[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def split_lists(records: Sequence[Mapping[str, Any]], names: Mapping[str, str]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Stale units, and apart from them the missing ones: a stale record whose last capture failed its HEAD check or names none."""
-    stale = [summary(record) for record in records if record["last_capture_verified"]]
-    missing = [summary(record) for record in records if not record["last_capture_verified"]]
+    stale = [summary(record, names) for record in records if record["last_capture_verified"]]
+    missing = [summary(record, names) for record in records if not record["last_capture_verified"]]
     return stale, missing
 
 
@@ -672,6 +723,8 @@ def section(heading: str, items: list[dict[str, Any]]) -> list[str]:
         oldest = min((item["last_retrieved_at_utc"] for item in mine if item["last_retrieved_at_utc"]), default=None)
         count = f"{len(mine)} unit" + ("" if len(mine) == 1 else "s")
         lines.append(f"{source}: {count}" + (f", oldest capture {oldest[:10]}" if oldest else ""))
+        lines += [f"  The seed folder has no file {item['seed_file']}" for item in mine if "seed_file" in item]
+        lines += [f"  {item['problem']}" for item in mine if "problem" in item]
     return lines
 
 
@@ -692,23 +745,27 @@ def run(units: list[dict], specs: Mapping[str, dict], context: Context) -> Repor
     """
     if any(unit.get("disposition") != "approved_manual" for unit in units):
         raise ManualUnitError("The manual unit handler takes approved_manual units only")
+    names: dict[str, str] = {}
     for unit in units:
-        mode, name = manual_content.plan_unit(unit, specs.get(unit["snapshot_id"]))
+        mode, names[unit["snapshot_id"]] = manual_content.plan_unit(unit, specs.get(unit["snapshot_id"]))
         pointers(specs[unit["snapshot_id"]])
-        if is_seeded(mode, context):
-            require_seed(unit, specs[unit["snapshot_id"]], mode, name, context)
+        if is_seeded(mode, context) and mode in manual_content.REBUILT_MODES and manual_content.recorded_derived(mode, specs[unit["snapshot_id"]]) is None:
+            raise ManualUnitError(f"Unit {unit['snapshot_id']} records no digest of its derived file {manual_content.MODES[mode][1]}")
     outcomes = [attempt(unit, specs[unit["snapshot_id"]], context) for unit in units]
     shutil.rmtree(context.scratch / "robots", ignore_errors=True)
     standing = [outcome.record for outcome in outcomes if outcome.record is not None]
-    stale, missing = split_lists(standing)
+    stale, missing = split_lists(standing, names)
+    problems = {outcome.snapshot_id: outcome.problem for outcome in outcomes if outcome.problem is not None}
+    missing = [item | ({"problem": problems[item["snapshot_id"]]} if item["snapshot_id"] in problems else {}) for item in missing]
     counts = Counter(outcome.status for outcome in outcomes)
     return Report(
         outcomes,
         {
-            "attempted": len(units) - counts["skipped_recent_stale"],
+            "attempted": len(units) - counts["skipped_recent_stale"] - counts["kept"],
             "captured": counts["captured"],
             "stale": counts["stale"],
             "skipped_recent_stale": counts["skipped_recent_stale"],
+            "kept": counts["kept"],
         }
         | {"missing": len(missing)},
         stale,

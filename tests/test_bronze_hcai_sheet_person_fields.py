@@ -286,7 +286,7 @@ def test_a_personal_looking_column_without_a_decision_stops_the_load(tmp_path: P
 
 def test_the_table_is_no_longer_blocked_and_other_hcai_tables_have_no_policy(tmp_path: Path) -> None:
     person_fields.refuse_blocked(TABLE)
-    check(person_fields.protect("hcai_util_pages_csv", ["a"], [None], tmp_path / "none.jsonl", None) is None, "a derived HCAI csv table gained a policy")
+    check(person_fields.protect("hcai_finance_sheet_rows", ["a"], [None], tmp_path / "none.jsonl", None) is None, "the HCAI finance table gained a policy")
 
 
 def rename_data_sheet(records: list[dict[str, Any]]) -> list[dict[str, Any]]:

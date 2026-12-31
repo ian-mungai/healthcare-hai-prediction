@@ -23,7 +23,7 @@ import pytest
 from scripts.ingestion import registry
 from scripts.ingestion import registry_records as records
 from tests.registry_perfect_support import EVIDENCE, FILES, IAM, MANUAL, RETENTION, add_evidence, add_manual, add_r4, bind, digest
-from tests.registry_support import edit_json, fresh_copy, replace, scope_report
+from tests.registry_support import edit_json, fresh_copy, layout_contract, replace, scope_report
 from tests.support import check
 
 COLLECTIONS = "config/ingestion/collections.json"
@@ -117,13 +117,9 @@ def closed_sources_relabelled(root: Path) -> None:
     edit_json(root, COLLECTIONS, change)
 
 
-def another_layout(root: Path) -> None:
-    """A second valid layout contract for a mapped table."""
-
-    def change(document: Any) -> None:
-        document["tables"]["cms_hai_hospital"] = json.loads(json.dumps(document["tables"]["hcai_finance_csv"]))
-
-    edit_json(root, CONTRACTS, change)
+def a_layout(root: Path) -> None:
+    """A valid layout contract for a mapped table."""
+    edit_json(root, CONTRACTS, lambda document: document["tables"].update(cms_hai_hospital=layout_contract()))
 
 
 def gap_routes_relabelled(root: Path) -> None:
@@ -137,7 +133,7 @@ AUTHORED_CASES: dict[str, Callable[[Path], None]] = {
     "recorded decisions turned back to pending": states_reopened,
     "match fields for the closed sources": closed_source_matches,
     "closed sources relabelled": closed_sources_relabelled,
-    "a second layout contract": another_layout,
+    "a layout contract": a_layout,
     "gap routes relabelled": gap_routes_relabelled,
 }
 
@@ -224,7 +220,7 @@ def six_record_kinds(link: Callable[[Path, str], None], word: str) -> dict[str, 
     """The same broken link in the place of each of the six record kinds."""
     return {
         f"{word} completion record": record_link(link, "cms_hai_hospital", "record"),
-        f"{word} inventory record": record_link(link, "illinois_report_card_csv", "record"),
+        f"{word} inventory record": record_link(link, "hhs_capacity_csv", "record"),
         f"{word} live check record": record_link(link, "cms_hai_hospital", "live"),
         f"{word} manual outcome record": manual_link(link),
         f"{word} retention input": r4_link(link, RETENTION),
@@ -349,7 +345,7 @@ def test_a_pattern_that_overflows_the_regex_compiler_is_a_named_i2_refusal(tmp_p
     bind(root)
     code, text, _ = run_release(root, tmp_path)
     check(code == 1 and "pattern is not a regular expression" in text and "I2 " in text, f"No named refusal: {code} {text[:600]}")
-    check("Traceback" not in text and "fail (102 problems)" in text, f"The report is not whole: {text[-300:]}")
+    check("Traceback" not in text and "fail (98 problems)" in text, f"The report is not whole: {text[-300:]}")
 
 
 SUPPLIED_SCOPE = {
@@ -446,7 +442,7 @@ def test_a_supplied_scope_report_that_cannot_be_read_is_named_in_a_whole_report(
     with redirect_stdout(output), redirect_stderr(output):
         code = registry.main(["check", "--release", "--root", str(root), "--scope-report", str(tmp_path / report)])
     text = output.getvalue()
-    check(code == 1 and "I2 scope report: cannot be read" in text and "fail (102 problems)" in text, f"No whole report: {code} {text[-600:]}")
+    check(code == 1 and "I2 scope report: cannot be read" in text and "fail (98 problems)" in text, f"No whole report: {code} {text[-600:]}")
     check(all(line in text.splitlines() for line in committed[1].splitlines()[:-1] if not line.startswith("shape:")), "The report lost readiness lines")
     before = (root / LOCK).read_bytes()
     with redirect_stdout(output), redirect_stderr(output):
@@ -524,7 +520,7 @@ def first_source(change: dict[str, Any]) -> Callable[[Any], Any]:
 
 
 def contract(change: dict[str, Any]) -> Callable[[Any], Any]:
-    return edited(lambda d: d["tables"]["hcai_finance_csv"].update(change))
+    return edited(lambda d: d["tables"].update(cms_hai_hospital=layout_contract() | change))
 
 
 UNREADABLE_DRAFTS: dict[str, tuple[str, Callable[[Any], Any]]] = {

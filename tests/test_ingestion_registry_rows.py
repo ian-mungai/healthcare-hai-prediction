@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from scripts.ingestion import registry
-from tests.registry_support import edit_json, fresh_copy, scope_report
+from tests.registry_support import edit_json, fresh_copy, layout_contract, scope_report
 from tests.support import check
 
 COLLECTIONS = "config/ingestion/collections.json"
@@ -140,11 +140,11 @@ def test_unit_keys_that_repeat_or_differ_from_the_golden_list_fail_i3() -> None:
 
 
 def test_the_committed_golden_list_names_the_class_counts_of_the_design() -> None:
-    """The golden list holds 2,046 units in classes 662 + 1,290 + 94 with 1,863 receipt-bearing, and the queue gives the same. The design's 2,050
-    units less the four file units that project standard rule 26 retires from the queue."""
+    """The golden list holds 2,047 units in classes 662 + 1,291 + 94 with 1,863 receipt-bearing, and the queue gives the same. The design's 2,050
+    units less the four file units that project standard rule 26 retires from the queue, and the one release file that takes the place of one of them."""
     golden = json.loads((registry.ROOT / GOLDEN).read_bytes())
-    check(golden["counts"] == {"units": 2046, "file": 662, "plan_mode": 1290, "manual": 94, "receipt_bearing": 1863}, f"{golden['counts']}")
-    check(len({row["unit"] for row in golden["units"]}) == 2046, "The golden list repeats a key")
+    check(golden["counts"] == {"units": 2047, "file": 662, "plan_mode": 1291, "manual": 94, "receipt_bearing": 1863}, f"{golden['counts']}")
+    check(len({row["unit"] for row in golden["units"]}) == 2047, "The golden list repeats a key")
 
 
 def test_a_migration_label_that_is_not_a_design_step_fails_i8(tmp_path: Path) -> None:
@@ -233,7 +233,7 @@ def test_a_malformed_layout_contract_fails_i12() -> None:
 def test_a_contract_whose_column_list_is_not_a_list_fails_i12(tmp_path: Path) -> None:
     """I12 by file: the schema failure of the contracts file is named under I12, not I2."""
     root = fresh_copy(tmp_path / "tree")
-    edit_json(root, CONTRACTS, lambda document: document["tables"]["hcai_finance_csv"].update(consumer_columns="oshpd_id"))
+    edit_json(root, CONTRACTS, lambda document: document["tables"].update(cms_hai_hospital=layout_contract() | {"consumer_columns": "a"}))
     check(subjects(checked(root), "I12") == [CONTRACTS], "A column list that is not a list passed")
 
 
@@ -258,11 +258,11 @@ def test_a_pin_labelled_s6_or_s13_fails_i8_and_the_lock_command_refuses_the_auth
         result = registry.check(root, scope_report=scope_report(), skip=NO_CLOSURES)
         check(subjects(result.problems, "I8") == [table], f"A pin labelled {label} did not fail I8: {result.problems}")
         root = fresh_copy(tmp_path / f"authored_{label}")
-        edit_json(root, COLLECTIONS, lambda document, label=label: document["gaps"]["hrsa_mua_detail"].update(step=label))
+        edit_json(root, COLLECTIONS, lambda document, label=label: document["gaps"]["cms_hospital_cost_reports_dictionaries"].update(step=label))
         try:
             registry.write_lock(root, scope_report())
         except registry.RegistryFileError as error:
-            check("hrsa_mua_detail" in str(error), f"The refusal does not name the table: {error}")
+            check("cms_hospital_cost_reports_dictionaries" in str(error), f"The refusal does not name the table: {error}")
         else:
             raise AssertionError(f"The lock command accepted the authored label {label}")
 

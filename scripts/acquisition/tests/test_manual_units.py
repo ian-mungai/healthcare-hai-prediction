@@ -552,16 +552,22 @@ def test_a_seeded_wonder_unit_whose_rebuilt_file_or_original_differs_is_refused_
     check(world.site.seen == [], "no request: the unit does not fall back to a download")
 
 
-@pytest.mark.parametrize(
-    ("changes", "refusal"),
-    [({"present": False}, "seed lacks the original"), ({"recorded": None}, "records no digest of its derived file")],
-    ids=["seed_without_the_original", "specification_without_the_derived_digest"],
-)
-def test_a_seeded_run_stops_before_any_request_for_a_wonder_unit_with_no_seeded_original_or_no_recorded_derived_digest(
-    world: World, changes: dict, refusal: str
-) -> None:
-    unit, seed = seeded_wonder(world, **changes)
-    with pytest.raises(manual_units.ManualUnitError, match=refusal):
+@pytest.mark.parametrize("seeded", ["wonder", "hud"])
+def test_a_seeded_unit_with_no_original_in_the_seed_is_stale_and_names_the_file_to_place(world: World, seeded: str) -> None:
+    unit, seed = {"wonder": seeded_wonder, "hud": seeded_hud}[seeded](world, present=False)
+    report = world.run([unit], seed=seed)
+    check(only_stale(world, unit)["reason"] == "seed_missing", "the absent original makes only its unit stale")
+    [listed] = report.stale_units
+    name = next(name for name in world.specs[unit["snapshot_id"]]["stored_data_files"] if name not in {"crosswalk.csv", "county_year.csv"})
+    path = f"config/acquisition/bootstrap_seed/manual_units/{unit['snapshot_id']}/{name}"
+    check(listed["seed_file"] == path and path in manual_units.notice_text(report.stale_units, []), f"the list and the notice name the file: {listed}")
+    check(world.site.seen == [] and world.sink.captured == [], "nothing was requested or captured")
+
+
+@pytest.mark.parametrize("present", [True, False])
+def test_a_seeded_run_stops_before_any_request_for_a_wonder_unit_with_no_recorded_derived_digest(world: World, present: bool) -> None:
+    unit, seed = seeded_wonder(world, recorded=None, present=present)
+    with pytest.raises(manual_units.ManualUnitError, match="records no digest of its derived file"):
         world.run([unit], seed=seed)
     check(world.site.seen == [] and world.bucket.writes() == [] and world.sink.captured == [], "nothing was requested, stored or captured")
 
@@ -619,16 +625,9 @@ def test_a_seeded_hud_unit_whose_rebuilt_crosswalk_or_workbook_differs_is_refuse
     check(world.site.seen == [], "no request: the unit does not fall back to a download")
 
 
-@pytest.mark.parametrize(
-    ("changes", "refusal"),
-    [({"present": False}, "seed lacks the original"), ({"recorded": None}, "records no digest of its derived file")],
-    ids=["seed_without_the_workbook", "specification_without_the_crosswalk_digest"],
-)
-def test_a_seeded_run_stops_before_any_request_for_a_hud_unit_with_no_seeded_workbook_or_no_recorded_crosswalk_digest(
-    world: World, changes: dict, refusal: str
-) -> None:
-    unit, seed = seeded_hud(world, **changes)
-    with pytest.raises(manual_units.ManualUnitError, match=refusal):
+def test_a_seeded_run_stops_before_any_request_for_a_hud_unit_with_no_recorded_crosswalk_digest(world: World) -> None:
+    unit, seed = seeded_hud(world, recorded=None)
+    with pytest.raises(manual_units.ManualUnitError, match="records no digest of its derived file"):
         world.run([unit], seed=seed)
     check(world.site.seen == [] and world.bucket.writes() == [] and world.sink.captured == [], "nothing was requested, stored or captured")
 
@@ -923,10 +922,12 @@ def test_every_manual_unit_of_the_tracked_bundle_is_runnable_and_bound_to_a_lock
     for unit in archives:
         spec = specs[unit["snapshot_id"]]
         check(manual_content.plan_unit(unit, spec)[1] == unit["url"].rsplit("/", 1)[-1], f"{unit['snapshot_id']} stores the file its URL names")
-        check(manual_content.archive_binding(unit, spec)["bytes"] == unit["bytes"], f"{unit['snapshot_id']} records its digest and members")
+        check((manual_content.seed_binding(unit, spec) or {})["bytes"] == unit["bytes"], f"{unit['snapshot_id']} records its digest and members")
         check(not manual_units.is_manual_host(urllib.parse.urlsplit(unit["url"]).hostname or ""), f"{unit['url']} is not a host the run requests")
+    [released] = [unit for unit in manual if unit["mode"] == manual_content.RELEASE_FILE]
+    check(manual_content.plan_unit(released, specs[released["snapshot_id"]])[1] == "rows.csv", "the one release file stores rows.csv")
     refused: Counter[tuple[str, str, bool]] = Counter()
-    for unit in (unit for unit in manual if unit not in units and unit not in ahrq and unit not in archives):
+    for unit in (unit for unit in manual if unit not in units and unit not in ahrq and unit not in archives and unit != released):
         with pytest.raises(manual_units.ManualUnitError, match="not a manual unit|no content contract") as error:
             manual_content.plan_unit(unit, specs.get(unit["snapshot_id"]))
         refused[(unit["source_id"], unit["mode"], "not a manual unit" in str(error.value))] += 1
@@ -1055,7 +1056,7 @@ def test_a_conflict_is_settled_by_the_record_that_is_stored(world: World) -> Non
     stored = seed_stale_record(world, unit)
     world.site.serve(HUD_URL, Reply(403))
     report = world.run([unit])
-    check(report.stale_units == [manual_units.summary(stored)] and report.outcomes[0].reason == "network", f"report {report.run_record()}")
+    check(report.stale_units == [manual_units.summary(stored, {})] and report.outcomes[0].reason == "network", f"report {report.run_record()}")
     check(
         world.stale_records(unit) == [stored] and world.bucket.writes().count(stale_record.stale_key(world.root, unit_key_of(unit), RUN_1)) == 1,
         "stored record kept",
@@ -1094,7 +1095,7 @@ def test_a_recent_stale_record_of_another_run_and_build_still_skips_the_unit(wor
     earlier = seed_stale_record(world, unit, run_id="ingestion_dddddddd", attempted_at_utc=RECENT_ATTEMPT, code_sha256="d" * 64, bundle_sha256="e" * 64)
     report = world.run([unit], "ingestion_bbbbbbbb")
     check(report.counts["skipped_recent_stale"] == 1 and report.http_requests == 0 and world.bucket.writes() == [], f"counts {report.counts}")
-    check(report.stale_units == [manual_units.summary(earlier)] and report.outcomes[0].record == earlier, f"lists {report.run_record()}")
+    check(report.stale_units == [manual_units.summary(earlier, {})] and report.outcomes[0].record == earlier, f"lists {report.run_record()}")
 
 
 @pytest.mark.parametrize(

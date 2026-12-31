@@ -35,10 +35,9 @@ FIELD = "raw_without_history"
 CONFIG_FILES = ("bronze_tables.json", bronze.RAW_READ.name, bronze.RETIRED.name)
 STAGED = (bronze_run.INVENTORY_FILE, bronze_run.REQUEST_FILE, bronze_run.STAGE_REPORT_FILE)
 # One table of each format that the table map uses: the collection, the file it loads, the role and the dataset of that file. census/sahie and census/acs
-# have entries in other records of the current bucket (the raw read list, the retired list). The Illinois and WONDER collections have no unit in the
-# bootstrap map.
+# have entries in other records of the current bucket (the raw read list, the retired list).
 FORMATS: dict[str, tuple[str, str, str, str, str]] = {
-    "csv": ("illinois_report_card_csv", "illinois/hospital_report_card", "report.csv", "data", "report"),
+    "csv": ("hhs_capacity_csv", "hhs/hospital_capacity", "rows.csv", "data", "capacity"),
     "text_lines": ("wonder_exports_text_lines", "cdc/wonder_mortality", "wonder_D76_2020_2020.txt", "data", "wonder"),
     "sheet_rows": ("rucc_sheet_rows", "usda/rural_urban_continuum", "codes.xlsx", "data", "rucc"),
     "sas": ("cms_ipps_sas", "cms/ipps", "impact.sas7bdat", "data", "ipps"),
@@ -47,8 +46,8 @@ FORMATS: dict[str, tuple[str, str, str, str, str]] = {
     "json_variables": ("acs_documents_json", "census/acs", "variables.json", "dictionary", "acs"),
 }
 TABLES = sorted(entry[0] for entry in FORMATS.values())
-CURRENT_INVENTORY = "cb2780263654ba0b546df21390c56cc44ee393a28228683e3df3a94c80966d66"  # the inventory of ``current_bucket`` before the setting existed
-CURRENT_RECORD = "dd77845547119db4b6eb37664c78673594479a7350e5f1546d5e32db285e0055"  # the run record of ``current_bucket`` before the setting existed
+CURRENT_INVENTORY = "d06ba9766c87a5dea4f4bd17a9293121956e7523be0dc89805e19822373acbf4"  # the inventory of ``current_bucket`` without the setting
+CURRENT_RECORD = "e6f0a166e2e302bcef6733dcb99266b314c81459aa0dce3fd5e768ffd6e2f131"  # the run record of ``current_bucket`` without the setting
 RECORD = f"lakehouse/bronze_runs/{e2e.RUN}/check.json"
 
 
@@ -220,7 +219,7 @@ def current_bucket(run: Run) -> dict[str, str]:
         "root": capture(run.client, "", "cdc/wonder_mortality", "wonder", "wonder_D76_2020_2020.txt", b"root export"),
         "both": capture(run.client, "", "cms/ipps", "ipps", "impact.sas7bdat", b"root impact"),
         "ignored": capture(run.client, "raw/", "cms/ipps", "ipps", "impact.sas7bdat", b"raw impact", snapshot="second"),
-        "raw_only": capture(run.client, "raw/", "illinois/hospital_report_card", "report", "report.csv", b"raw report"),
+        "raw_only": capture(run.client, "raw/", "hhs/hospital_capacity", "capacity", "rows.csv", b"raw report"),
     }
 
 
@@ -230,7 +229,7 @@ def test_the_current_set_keeps_its_inventory_byte_for_byte_and_leaves_a_raw_only
     check(run.stage() == 0, run.case.err)
     check(run.objects() == {"wonder_exports_text_lines": keys["root"], "cms_ipps_sas": keys["both"]}, f"{run.objects()}")
     check(run.digest(bronze_run.INVENTORY_FILE) == CURRENT_INVENTORY, f"the inventory bytes changed: {run.digest(bronze_run.INVENTORY_FILE)}")
-    check("illinois_report_card_csv" in json.loads(e2e.STAGED[bronze_run.REQUEST_FILE])["skipped_tables"], "the raw-only table is not left out")
+    check("hhs_capacity_csv" in json.loads(e2e.STAGED[bronze_run.REQUEST_FILE])["skipped_tables"], "the raw-only table is not left out")
     check(run.chain() == [0, 0, 0], run.case.err)
     record = hashlib.sha256(run.client.puts[RECORD]).hexdigest()
     check(record == CURRENT_RECORD, f"the run record bytes changed: {record}")
@@ -292,7 +291,7 @@ def test_a_unit_of_the_bootstrap_map_loads_in_a_new_bucket(run: Run, monkeypatch
 def test_a_collection_with_root_history_keeps_its_present_behavior_beside_one_without(run: Run, monkeypatch: pytest.MonkeyPatch) -> None:
     keys = current_bucket(switched(run, monkeypatch))
     check(run.stage() == 0, run.case.err)
-    wanted = {"wonder_exports_text_lines": keys["root"], "cms_ipps_sas": keys["both"], "illinois_report_card_csv": keys["raw_only"]}
+    wanted = {"wonder_exports_text_lines": keys["root"], "cms_ipps_sas": keys["both"], "hhs_capacity_csv": keys["raw_only"]}
     check(run.objects() == wanted, f"{run.objects()}")
     decided = set(run.inventory[FIELD])
     check(set(mapped()) - decided == {"cdc/wonder_mortality", "cms/ipps"}, f"{decided}")

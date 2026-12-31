@@ -29,6 +29,7 @@ INVENTORY_COLLECTIONS = (
     "california_cdph/infection_prevention",
     "cms/chronic_conditions",
     "hrsa/nursing_workforce",
+    "illinois/hospital_report_card",
     "iroquois_healthcare/workforce",
     "maryland/nurse_support",
     "massachusetts_chia/healthcare_workforce",

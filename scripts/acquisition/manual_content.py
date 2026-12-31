@@ -17,10 +17,19 @@ from pathlib import Path
 
 from scripts.acquisition import ahrq_compendium_contract, hud_xlsx_contract, redownload_route, transport, wonder_export_contract
 from scripts.acquisition.mapped_archives import TREE_BYTES, expand_tree
+from scripts.acquisition.s3_store import fingerprint
 from scripts.acquisition.source_registry import canonical_hash, read_json
 
 # The mode of each unit that has a handler, its format and the derived file its contract writes beside the original.
-MODES = {"hud_xlsx": ("xlsx", "crosswalk.csv"), "wonder_export": ("txt", "county_year.csv"), "ahrq_compendium": (None, None), "hospital_archive": ("zip", None)}
+MODES = {
+    "hud_xlsx": ("xlsx", "crosswalk.csv"),
+    "wonder_export": ("txt", "county_year.csv"),
+    "ahrq_compendium": (None, None),
+    "hospital_archive": ("zip", None),
+    "release_file": ("csv", None),
+}
+# A file whose publisher retired its address: an asset of its own release of this repository. A set captures it once, and a set that holds it keeps it.
+RELEASE_FILE = "release_file"
 # The format of an AHRQ file comes from its name: the six linkage workbooks are .xls or .xlsx and the four technical documents are .pdf.
 SUFFIX_FORMATS = {".xlsx": "xlsx", ".xls": "xls", ".pdf": "pdf", ".zip": "zip"}
 WORKBOOK_PART = "xl/workbook.xml"
@@ -84,7 +93,8 @@ def plan_unit(unit: dict, spec: dict | None) -> tuple[str, str]:
     derived = MODES[mode][1]
     originals = [name for name in names if name != derived]
     if derived is None:
-        if len(names) != 1 or Path(names[0]).suffix.lower() not in SUFFIX_FORMATS:
+        fixed = MODES[mode][0]
+        if len(names) != 1 or Path(names[0]).suffix.lower() not in (SUFFIX_FORMATS if fixed is None else {f".{fixed}"}):
             raise ManualUnitError("A seed-only unit needs exactly one stored file of a supported format")
     elif len(originals) != 1 or derived not in names:
         raise ManualUnitError("A manual unit needs exactly one original and its derived file")
@@ -106,20 +116,31 @@ def expected_format(mode: str, name: str | None = None) -> str:
 def accept(mode: str, original: Path, name: str, scopes: Scopes, binding: dict | None = None) -> dict[str, bytes]:
     """Check the downloaded original and return the derived file its contract writes. Raises ContentRefusal.
 
-    A hospital archive is bound by ``binding`` (see ``archive_binding``), not by a locked plan: the unit and its specification record what the file must be.
+    A hospital archive and a release file are bound by ``binding`` (see ``seed_binding``), not by a locked plan: the unit and its specification record what
+    the file must be.
+    The published copy of a WONDER export is bound by the record its specification holds (``published_copy``), and that record by the plan.
     """
     try:
         if mode == "hospital_archive":
             return hospital(original, binding)
+        if mode == RELEASE_FILE:
+            return release_file(original, binding)
         if mode == "ahrq_compendium":
             return ahrq(original, name, scopes.plan(mode))
-        return hud(original, name, scopes.plan(mode)) if mode == "hud_xlsx" else wonder(original, name, scopes.plan(mode))
+        return hud(original, name, scopes.plan(mode)) if mode == "hud_xlsx" else wonder(original, name, scopes.plan(mode), binding)
     except CONTRACT_ERRORS:
         raise ContentRefusal("contract_failed") from None
 
 
+def published_copy(mode: str, spec: Mapping) -> dict | None:
+    """What the specification of a WONDER unit records about the changed copy of its export that the seed holds (``wonder_seed_copy``), or None."""
+    return spec.get("seeded_copy") if mode == "wonder_export" else None
+
+
 def recorded_derived(mode: str, spec: Mapping) -> tuple[str, int] | None:
-    """The SHA-256 and size the unit's last capture records for its derived file, or None when it records none."""
+    """The SHA-256 and size recorded for the unit's derived file: that of its published copy, or that of its last capture. None when none is recorded."""
+    if copy := published_copy(mode, spec):
+        return copy["derived_sha256"], copy["derived_bytes"]
     for item in (spec.get("last_capture") or {}).get("artifacts", []):
         if item.get("role") == "data" and (item.get("stored_file_name") or str(item["key"]).rsplit("/", 1)[-1]) == MODES[mode][1]:
             return item["sha256"], item["byte_count"]
@@ -134,10 +155,16 @@ def rebuild(mode: str, original: Path, name: str, spec: Mapping, scopes: Scopes)
     recorded = recorded_derived(mode, spec)
     if recorded is None:
         raise ManualUnitError(f"The specification of a {mode} unit records no digest of its derived file {MODES[mode][1]}")
-    derived = accept(mode, original, name, scopes)
+    derived = accept(mode, original, name, scopes, published_copy(mode, spec))
     if any((hashlib.sha256(body).hexdigest(), len(body)) != recorded for body in derived.values()):
         raise ContentRefusal("contract_failed")
     return derived
+
+
+def batch_of(mode: str, name: str, plan: dict) -> dict | None:
+    """The planned batch of a rebuilt unit, by the stored name of its original."""
+    stored = {"hud_xlsx": lambda item: item["file_name"], "wonder_export": wonder_export_contract.stored_name}[mode]
+    return next((item for item in plan["batches"] if stored(item) == name), None)
 
 
 def bound(body: bytes, batch: dict | None) -> dict:
@@ -149,14 +176,18 @@ def bound(body: bytes, batch: dict | None) -> dict:
 
 def hud(original: Path, name: str, plan: dict) -> dict[str, bytes]:
     body = original.read_bytes()
-    batch = bound(body, next((item for item in plan["batches"] if item["file_name"] == name), None))
+    batch = bound(body, batch_of("hud_xlsx", name, plan))
     derived, _statistics = hud_xlsx_contract.validate_workbook(body, batch, plan)
     return {"crosswalk.csv": derived}
 
 
-def wonder(original: Path, name: str, plan: dict) -> dict[str, bytes]:
+def wonder(original: Path, name: str, plan: dict, copy: dict | None = None) -> dict[str, bytes]:
     body = original.read_bytes()
-    batch = bound(body, next((item for item in plan["batches"] if wonder_export_contract.stored_name(item) == name), None))
+    batch = batch_of("wonder_export", name, plan)
+    if batch is None:
+        raise ContentRefusal("contract_failed")
+    sha256, size = wonder_export_contract.stored_file(batch, {field: copy[field] for field in wonder_export_contract.COPY_FIELDS} if copy else None)
+    bound(body, {"sha256": sha256, "bytes": size})
     derived, _statistics = wonder_export_contract.validate_export(body, batch, plan)
     return {"county_year.csv": derived}
 
@@ -228,15 +259,30 @@ def required_space(size: int, expansion: int) -> int:
     return 2 * size + expansion + ADMISSION_HEADROOM
 
 
-def archive_binding(unit: Mapping, spec: Mapping) -> dict:
-    """What binds a seeded hospital archive: the SHA-256 its specification records in the receipt template, the size of its unit and its reviewed members."""
+def seed_binding(unit: Mapping, spec: Mapping) -> dict | None:
+    """What binds the seeded file of a hospital archive or a release file: the SHA-256 its specification records in the receipt template and the size of its
+    unit, and for an archive its reviewed members. None for a unit that a locked plan binds."""
+    if unit["mode"] not in redownload_route.RELEASE_SEEDED_MODES:
+        return None
     digest = (spec.get("receipt_template") or {}).get("expected_sha256")
     if not (isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)):
-        raise ManualUnitError("The specification of a hospital archive unit records no digest of its archive")
+        raise ManualUnitError(f"The specification of a {unit['mode']} unit records no digest of its file")
+    binding = {"sha256": digest, "bytes": unit["bytes"]}
+    if unit["mode"] == RELEASE_FILE:
+        return binding
     members = {tuple(item["member_chain"]) for item in spec.get("archive_members") or []}
     if not members:
         raise ManualUnitError("The specification of a hospital archive unit lists no member")
-    return {"sha256": digest, "bytes": unit["bytes"], "members": members}
+    return binding | {"members": members}
+
+
+def release_file(original: Path, binding: dict | None) -> dict[str, bytes]:
+    """A release file bound to its recorded SHA-256 and size and checked for the CSV format, with no derived file. The file is read in blocks, never whole."""
+    if binding is None:
+        raise ManualUnitError("A release file is checked against the digest and size its unit records")
+    if fingerprint(original) != (binding["sha256"], binding["bytes"]) or transport.inspect_payload(original, "csv", "data") is not None:
+        raise ContentRefusal("contract_failed")
+    return {}
 
 
 def hospital(original: Path, binding: dict | None) -> dict[str, bytes]:

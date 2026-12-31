@@ -15,7 +15,7 @@ DENIED_ROUTE_STATUSES = frozenset({"access_failed", "HTTP_403_file_route_unverif
 # The modes whose original comes from the bootstrap seed only. The run never requests their URL, so their host is not a host of the run (owner, Nov 19 2026
 # for the AHRQ files and Nov 20 2026 for the CMS hospital archives, which the content delivery network refuses to a script). Storage reads their receipts
 # as it reads a file unit's: the exact approved file route of the unit.
-SEED_ONLY_MODES = frozenset({"ahrq_compendium", "hospital_archive"})
+SEED_ONLY_MODES = frozenset({"ahrq_compendium", "hospital_archive", "release_file"})
 
 
 def route_denied(route: dict) -> bool:

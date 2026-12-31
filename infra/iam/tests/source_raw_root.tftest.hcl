@@ -113,7 +113,7 @@ variables {
         Effect    = "Allow"
         Action    = ["s3:ListBucketVersions"]
         Resource  = "arn:aws:s3:::example-data-bucket"
-        Condition = { StringLike = { "s3:prefix" = ["hud/usps_crosswalk/manifests/*", "cdc/wonder_mortality/manifests/*"] } }
+        Condition = { StringLike = { "s3:prefix" = ["hud/usps_crosswalk/manifests/*", "cdc/wonder_mortality/manifests/*", "hhs/hospital_capacity/manifests/*"] } }
       },
       {
         Sid    = "ReadManualCollectionManifestVersions"
@@ -281,7 +281,6 @@ run "source_roots_default_to_the_bucket_root_only" {
                     "hhs/hospital_capacity/*",
                     "hrsa/shortage_areas/*",
                     "hud/usps_crosswalk/*",
-                    "illinois/hospital_report_card/*",
                     "onc/promoting_interoperability/*",
                     "usda/rural_urban_commuting/*",
                     "usda/rural_urban_continuum/*",
@@ -289,6 +288,7 @@ run "source_roots_default_to_the_bucket_root_only" {
                     "california_cdph/infection_prevention/*",
                     "cms/chronic_conditions/*",
                     "hrsa/nursing_workforce/*",
+                    "illinois/hospital_report_card/*",
                     "iroquois_healthcare/workforce/*",
                     "maryland/nurse_support/*",
                     "massachusetts_chia/healthcare_workforce/*",
@@ -336,7 +336,6 @@ run "source_roots_default_to_the_bucket_root_only" {
                 "arn:aws:s3:::example-data-bucket/hhs/hospital_capacity/*",
                 "arn:aws:s3:::example-data-bucket/hrsa/shortage_areas/*",
                 "arn:aws:s3:::example-data-bucket/hud/usps_crosswalk/*",
-                "arn:aws:s3:::example-data-bucket/illinois/hospital_report_card/*",
                 "arn:aws:s3:::example-data-bucket/onc/promoting_interoperability/*",
                 "arn:aws:s3:::example-data-bucket/usda/rural_urban_commuting/*",
                 "arn:aws:s3:::example-data-bucket/usda/rural_urban_continuum/*",
@@ -345,6 +344,7 @@ run "source_roots_default_to_the_bucket_root_only" {
                 "arn:aws:s3:::example-data-bucket/california_cdph/infection_prevention/manifests/*",
                 "arn:aws:s3:::example-data-bucket/cms/chronic_conditions/manifests/*",
                 "arn:aws:s3:::example-data-bucket/hrsa/nursing_workforce/manifests/*",
+                "arn:aws:s3:::example-data-bucket/illinois/hospital_report_card/manifests/*",
                 "arn:aws:s3:::example-data-bucket/iroquois_healthcare/workforce/manifests/*",
                 "arn:aws:s3:::example-data-bucket/maryland/nurse_support/manifests/*",
                 "arn:aws:s3:::example-data-bucket/massachusetts_chia/healthcare_workforce/manifests/*",
@@ -454,11 +454,11 @@ run "source_roots_add_raw_for_the_bronze_writer_and_qualification_roles" {
           "arn:aws:s3:::example-data-bucket/bronze_objects/sha256/*", "arn:aws:s3:::example-data-bucket/raw/bronze_objects/sha256/*",
           "arn:aws:s3:::example-data-bucket/raw/ingestion_units/*", "arn:aws:s3:::example-data-bucket/raw/ingestion_stale/*"
           ], flatten([
-            for collection in ["ahrq/patient_safety_indicators", "california_cdph/infection_prevention", "cms/chronic_conditions", "hrsa/nursing_workforce", "iroquois_healthcare/workforce", "maryland/nurse_support", "massachusetts_chia/healthcare_workforce", "mississippi_hospitals/workforce", "new_york_health/hospital_infections", "nsi/retention_and_staffing", "patientcarelink/nursing_workforce", "texas_dshs/hospital_nurse_staffing", "vermont_health/hospital_reports"] :
+            for collection in ["ahrq/patient_safety_indicators", "california_cdph/infection_prevention", "cms/chronic_conditions", "hrsa/nursing_workforce", "illinois/hospital_report_card", "iroquois_healthcare/workforce", "maryland/nurse_support", "massachusetts_chia/healthcare_workforce", "mississippi_hospitals/workforce", "new_york_health/hospital_infections", "nsi/retention_and_staffing", "patientcarelink/nursing_workforce", "texas_dshs/hospital_nurse_staffing", "vermont_health/hospital_reports"] :
             ["arn:aws:s3:::example-data-bucket/${collection}/manifests/*", "arn:aws:s3:::example-data-bucket/raw/${collection}/manifests/*"]
       ]))) &&
       toset(jsondecode(aws_iam_policy.bronze_writer["source_lists"].policy).Statement[0].Condition.StringLike["s3:prefix"]) == toset(concat(flatten([
-        for collection in concat(distinct([for table in jsondecode(file("../../config/lakehouse/bronze_tables.json")).tables : table.collection]), ["ahrq/patient_safety_indicators", "california_cdph/infection_prevention", "cms/chronic_conditions", "hrsa/nursing_workforce", "iroquois_healthcare/workforce", "maryland/nurse_support", "massachusetts_chia/healthcare_workforce", "mississippi_hospitals/workforce", "new_york_health/hospital_infections", "nsi/retention_and_staffing", "patientcarelink/nursing_workforce", "texas_dshs/hospital_nurse_staffing", "vermont_health/hospital_reports"]) :
+        for collection in concat(distinct([for table in jsondecode(file("../../config/lakehouse/bronze_tables.json")).tables : table.collection]), ["ahrq/patient_safety_indicators", "california_cdph/infection_prevention", "cms/chronic_conditions", "hrsa/nursing_workforce", "illinois/hospital_report_card", "iroquois_healthcare/workforce", "maryland/nurse_support", "massachusetts_chia/healthcare_workforce", "mississippi_hospitals/workforce", "new_york_health/hospital_infections", "nsi/retention_and_staffing", "patientcarelink/nursing_workforce", "texas_dshs/hospital_nurse_staffing", "vermont_health/hospital_reports"]) :
         ["${collection}/*", "raw/${collection}/*"]
       ]), ["raw/ingestion_units/*", "raw/ingestion_stale/*", "bronze_objects/sha256/*", "raw/bronze_objects/sha256/*"])) &&
       jsondecode(aws_iam_policy.bronze_writer["source_objects_raw"].policy).Statement[0].Action == ["s3:GetObjectVersion"]
@@ -524,7 +524,7 @@ run "without_root_history_bronze_reads_every_mapped_collection_under_raw" {
       toset(jsondecode(aws_iam_policy.bronze_writer["source_objects_raw"].policy).Statement[0].Resource) == toset(concat([
         for table in jsondecode(file("../../config/lakehouse/bronze_tables.json")).tables : "arn:aws:s3:::example-data-bucket/raw/${table.collection}/*"
         ], [
-        for collection in ["ahrq/patient_safety_indicators", "cms/chronic_conditions", "hrsa/nursing_workforce", "nsi/retention_and_staffing"] : "arn:aws:s3:::example-data-bucket/raw/${collection}/manifests/*"
+        for collection in ["ahrq/patient_safety_indicators", "california_cdph/infection_prevention", "cms/chronic_conditions", "hrsa/nursing_workforce", "illinois/hospital_report_card", "iroquois_healthcare/workforce", "maryland/nurse_support", "massachusetts_chia/healthcare_workforce", "mississippi_hospitals/workforce", "new_york_health/hospital_infections", "nsi/retention_and_staffing", "patientcarelink/nursing_workforce", "texas_dshs/hospital_nurse_staffing", "vermont_health/hospital_reports"] : "arn:aws:s3:::example-data-bucket/raw/${collection}/manifests/*"
         ], [
         "arn:aws:s3:::example-data-bucket/raw/bronze_objects/sha256/*", "arn:aws:s3:::example-data-bucket/raw/ingestion_units/*", "arn:aws:s3:::example-data-bucket/raw/ingestion_stale/*"
       ])) &&
@@ -636,9 +636,10 @@ run "publisher_job_class_writes_raw_once_and_never_deletes" {
       toset([for statement in jsondecode(aws_iam_role_policy.job_publisher[0].policy).Statement : statement if statement.Sid == "ListManualCollectionManifestVersions"][0].Condition.StringLike["s3:prefix"]) == toset([
         "hud/usps_crosswalk/manifests/*",
         "cdc/wonder_mortality/manifests/*",
+        "hhs/hospital_capacity/manifests/*",
       ])
     )
-    error_message = "The two manual collection manifest prefixes are read with GetObjectVersion on their objects and listed with ListBucketVersions on the bucket under those two prefixes only."
+    error_message = "The two manual collection manifest prefixes are read with GetObjectVersion on their objects. The bucket lists them and the manifests of the hospital capacity file with ListBucketVersions, and no other manifest prefix."
   }
 
   assert {

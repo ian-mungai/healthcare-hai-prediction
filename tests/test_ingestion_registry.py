@@ -24,6 +24,7 @@ from tests.registry_support import append_text, edit_json, fresh_copy, replace, 
 from tests.support import check
 
 LOCK = "config/ingestion/registry.lock.json"
+GAP = "cms_hospital_cost_reports_dictionaries"  # a table with a pinned gap and no feed
 QUEUE = "config/acquisition/baseline_run/queue.json"
 COLLECTIONS = "config/ingestion/collections.json"
 NO_CLOSURES = frozenset({"I6"})
@@ -88,14 +89,19 @@ def test_a_removed_pinned_gap_names_the_unexpected_gap(tmp_path: Path) -> None:
     A table with a declared feed also fails I5 when its pin goes, because the feed no longer has a pinned gap to excuse it.
     """
     root = fresh_copy(tmp_path / "tree")
-    edit_json(root, LOCK, lambda lock: lock["pins"]["gaps"].remove(next(gap for gap in lock["pins"]["gaps"] if gap["table"] == "hcai_finance_csv")))
+    edit_json(root, LOCK, lambda lock: lock["pins"]["gaps"].remove(next(gap for gap in lock["pins"]["gaps"] if gap["table"] == GAP)))
     result = registry.check(root, scope_report=scope_report(), skip=NO_CLOSURES)
-    check(named(result.problems, "I7") == ["hcai_finance_csv"], f"I7 did not name the removed pin: {result.problems}")
+    check(named(result.problems, "I7") == [GAP], f"I7 did not name the removed pin: {result.problems}")
     check({problem.predicate for problem in result.problems} == {"I7"}, f"Other predicates failed on a pin edit: {result.problems}")
     root = fresh_copy(tmp_path / "fed")
-    edit_json(root, LOCK, lambda lock: lock["pins"]["gaps"].remove(next(gap for gap in lock["pins"]["gaps"] if gap["table"] == "hrsa_mua_detail")))
+    feed = {"table": GAP, "source_id": "HPSA", "name_regex": "^HPSA_DATAMART_METADATA\\.XLSX$"}
+    edit_json(root, "config/ingestion/collections.json", lambda document: document["feeds"].append(feed))
+    edit_json_digest(root, COLLECTIONS)
     result = registry.check(root, scope_report=scope_report(), skip=NO_CLOSURES)
-    check(named(result.problems, "I7") == ["hrsa_mua_detail"] and named(result.problems, "I5") == ["hrsa_mua_detail"], f"{result.problems}")
+    check(result.problems == [], f"the pinned gap excuses the feed: {result.problems}")
+    edit_json(root, LOCK, lambda lock: lock["pins"]["gaps"].remove(next(gap for gap in lock["pins"]["gaps"] if gap["table"] == GAP)))
+    result = registry.check(root, scope_report=scope_report(), skip=NO_CLOSURES)
+    check(named(result.problems, "I7") == [GAP] and named(result.problems, "I5") == [GAP], f"{result.problems}")
 
 
 def test_a_pinned_gap_that_is_closed_fails_until_the_pin_changes(tmp_path: Path) -> None:
@@ -290,7 +296,7 @@ def test_a_supplied_scope_report_that_differs_is_refused_by_both_commands_and_re
     check((root / LOCK).read_bytes() == before, "The refused lock command wrote the lock")
     code, text = command(["check", "--release", "--root", str(root), "--scope-report", str(report_file)])
     check(code == 1 and "I1 scope report" in text, f"The check took a reduced scope report: {code} {text[-600:]}")
-    check("R1 cms_hai_hospital:" in text and "fail (102 problems)" in text, f"The reduced report removed readiness: {text[-600:]}")
+    check("R1 cms_hai_hospital:" in text and "fail (98 problems)" in text, f"The reduced report removed readiness: {text[-600:]}")
 
 
 def drop_row(root: Path, name: str) -> None:

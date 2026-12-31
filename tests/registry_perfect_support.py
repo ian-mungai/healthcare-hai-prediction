@@ -23,7 +23,7 @@ EVIDENCE = "config/ingestion/input_evidence.json"
 MANUAL = "config/ingestion/manual_outcomes.json"
 OBJECTS = {
     "cms_hai_hospital": ("cms/hospitals/datasets/x/Healthcare_Associated_Infections-Hospital.csv", "unit_records", "cms/hospitals", "main-hai-pdc"),
-    "illinois_report_card_csv": ("illinois/hospital_report_card/datasets/il/report.csv", "inventory_record", "illinois/hospital_report_card", "IL"),
+    "hhs_capacity_csv": ("hhs/hospital_capacity/datasets/capacity/rows.csv", "inventory_record", "hhs/hospital_capacity", "HHS"),
 }
 
 
@@ -62,7 +62,7 @@ def record_for(table: str, listed_name: str | None = None) -> tuple[dict[str, An
             "sha256": "2" * 64,
             "byte_count": 10,
             "role": "data",
-            "dataset_id": "il",
+            "dataset_id": "capacity",
             "member_chain": [],
             "header_sha256": "9" * 64,
             "column_count": 2,

@@ -219,6 +219,12 @@
       "basis": "The California open data portal created the 2025 file on May 29 2026."
     },
     {
+      "source_id": "HHS",
+      "title": "HHS hospital COVID/influenza capacity weekly PUF",
+      "no_calendar": "The series ended: the duty of hospitals to report ended on May 1 2024 (source registry). HHS ended the download address on Dec 10 2026, so a new setup takes the file from a release of this repository.",
+      "publisher_page": "https://healthdata.gov/Hospital/COVID-19-Reported-Patient-Impact-and-Hospital-Capa/anag-cw7u"
+    },
+    {
       "source_id": "HPSA",
       "title": "HRSA primary-care shortage designations",
       "no_calendar": "HRSA replaces the one current file every day and keeps no periods, so each monthly run fetches the newest state.",

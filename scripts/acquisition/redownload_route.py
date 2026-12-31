@@ -116,9 +116,9 @@ def confirmation_problems(confirmation_path: Path, removal: dict) -> list[str]:
     return problems
 
 
-# The modes whose seed files are public assets of one GitHub release that the host downloads after each bootstrap (owner, Nov 21 2026). Their units add the
-# release download host and the one host it redirects to; the units themselves still add no publisher host.
-RELEASE_SEEDED_MODES = frozenset({"hospital_archive"})
+# The modes whose seed files are public assets of a GitHub release that the host downloads (owner, Nov 21 2026 and Dec 30 2026). Their units add the release
+# download host and the one host it redirects to; the units themselves still add no publisher host.
+RELEASE_SEEDED_MODES = frozenset({"hospital_archive", "release_file"})
 
 
 def queue_hosts(queue: dict) -> set[str]:

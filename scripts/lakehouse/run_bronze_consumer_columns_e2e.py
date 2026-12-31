@@ -5,7 +5,7 @@ Run from the repository root: ``.venv/bin/python -m scripts.lakehouse.run_bronze
 - the engine on small compiled models written as the compile writes them: quoted names, literals and comments, flag inputs, output aliases, lambda parameters,
   pass-through chains, ambiguous reads, set operations, models the parser refuses and the union of several readers of one table;
 - the declaration of the real project: the committed file equals what the compiled models give, every staged and every deferred table is declared, the tables
-  read through any column are named with their reasons, and the three state tables keep the lists that their projections read;
+  read through any column are named with their reasons, a table keeps the list its model reads, and no table of a deferred state source is declared;
 - scratch plants in a copy of the real dbt project, compiled once with the pinned dbt: a quoted read, a flag input, a literal and a comment, a second reader
   of one table, a read of a staging view that selects every column, a pass-through chain, an ambiguous read, a new staging model without a declaration and a
   new ACS column;
@@ -34,20 +34,29 @@ from scripts.lakehouse import bronze_consumer_precheck as precheck
 from scripts.lakehouse import dbt_package_archive
 
 ROOT = Path(__file__).resolve().parents[2]
-MACRO = "dbt/macros/state_columns.sql"
 SOURCES = "dbt/models/silver/staging/_bronze__sources.yml"
 PROJECT = "dbt/dbt_project.yml"
 SEED = "dbt/seeds/acs_variable_map.csv"
-UTIL = "hcai_util_pages_csv"
-NONRESPONSE = "hcai_util_nonresponse_csv"
-ILLINOIS = "illinois_report_card_csv"
-ANCHOR = "    nullif(trim(bronze.name_friendly), '') as name_friendly,\n"
-FLAG_ANCHOR = "{%- endfor %}\n{%- endmacro %}"
-QUOTED_PLANT = (
-    '    bronze."review_quoted_column" as review_quoted_column,\n'
-    "    'bronze.review_literal_only' as review_literal_only,\n"
-    "    -- bronze.review_comment_only\n"
+HHS = "hhs_capacity_csv"
+HSA = "cms_hsa_csv"
+DEFERRED_STATE_TABLES = {"hcai_finance_csv", "hcai_util_nonresponse_csv", "hcai_util_pages_csv", "illinois_report_card_csv"}
+PROJECTION_PLANT = """with
+
+bronze as (
+    select
+        *,
+        review_flag_input as review_flag_output
+    from {{ pinned_bronze_source('cms_hsa_csv') }}
 )
+
+select
+    bronze."review_quoted_column" as review_quoted_column,
+    'bronze.review_literal_only' as review_literal_only,
+    -- bronze.review_comment_only
+    bronze.review_flag_output,
+    bronze._object_key
+from bronze
+"""
 SOURCE_PLANT = "      - name: review_added\n        description: A table added by a plant.\n        meta:\n          classification: Public\n"
 LINEAGE = {"_object_key", "_member_sha256", "_row_number"}
 
@@ -240,11 +249,10 @@ def scratch_plants(root: Path) -> None:
             raise AssertionError(f"{path} no longer has the anchor this plant edits: {old.strip()[:60]}")
         (root / path).write_text(text.replace(old, new, 1))
 
-    replace(MACRO, ANCHOR, ANCHOR + QUOTED_PLANT)
-    replace(MACRO, FLAG_ANCHOR, "{%- endfor %}\n,\nreview_flag_input as review_flag_output\n{%- endmacro %}")
     models = root / "dbt/models/silver"
-    (models / "staging/stg_review_second.sql").write_text("{{ canonical_projection('illinois_report_card_csv', 'bronze._object_key') }}\n")
-    (models / "staging/stg_review_third.sql").write_text("{{ canonical_projection('illinois_report_card_csv', 'bronze.review_third_only') }}\n")
+    (models / "staging/stg_review_projection.sql").write_text(PROJECTION_PLANT)
+    (models / "staging/stg_review_second.sql").write_text("select _object_key from {{ pinned_bronze_source('cms_hsa_csv') }}\n")
+    (models / "staging/stg_review_third.sql").write_text("select review_third_only from {{ pinned_bronze_source('cms_hsa_csv') }}\n")
     (models / "intermediate/int_review_unlisted.sql").write_text("select review_unlisted_column from {{ ref('stg_cms_hai_hospital') }}\n")
     (models / "intermediate/int_review_chain.sql").write_text("with s as (select * from {{ ref('stg_cms_hai_national') }}) select review_chain_column from s\n")
     (models / "intermediate/int_review_leaf.sql").write_text("select * from {{ ref('stg_cms_hai_state') }}\n")
@@ -340,7 +348,7 @@ def real_cases(base: dict[str, dict[str, Any]], contract: dict[str, columns.Decl
     copies = set(project["vars"]["copy_tables"])
     out["real_every_copied_table_is_declared"] = copies <= set(contract)
     out["real_every_target_and_env_var_line_of_the_models_and_macros_is_reviewed"] = declare.target_branches(ROOT) == []
-    out["real_the_deferred_finance_table_is_declared_as_deferred_by_name"] = "hcai_finance_csv" in contract and bool(contract["hcai_finance_csv"].deferred)
+    out["real_no_table_of_a_deferred_state_source_is_declared"] = not DEFERRED_STATE_TABLES & set(contract)
     anys = {table for table, declaration in contract.items() if declaration.columns is None}
     out["real_the_tables_read_through_any_column_are_named_with_a_reason"] = anys == {"cms_geographic_variation_csv", "svi"} and all(
         contract[t].reason for t in anys
@@ -348,32 +356,32 @@ def real_cases(base: dict[str, dict[str, Any]], contract: dict[str, columns.Decl
     out["real_every_declared_list_has_the_lineage_columns_it_is_read_with"] = all(
         set(declaration.columns or LINEAGE) >= LINEAGE for table, declaration in contract.items() if table in copies
     )
-    out["real_the_three_state_tables_keep_the_lists_their_projections_read"] = (
-        len(contract[UTIL].columns or {}) == 240 and len(contract[NONRESPONSE].columns or {}) == 240 and len(contract[ILLINOIS].columns or {}) == 17
-    )
+    out["real_a_table_declares_exactly_the_columns_its_model_reads"] = set(contract[HSA].columns or {}) == LINEAGE | {
+        "medicare_prov_num",
+        "zip_cd_of_residence",
+        "total_cases",
+        "total_charges",
+        "total_days_of_care",
+    }
     out["real_an_acs_table_declares_its_mapped_columns_and_geo_id_from_the_seed"] = "geo_id" in (contract["acs_b16005"].columns or {}) and "b16005_001e" in (
         contract["acs_b16005"].columns or {}
     )
-    out["real_a_declaration_keeps_which_models_read_each_column"] = (contract[ILLINOIS].columns or {}).get("county_name") == ("stg_illinois_report_card_csv",)
+    out["real_a_declaration_keeps_which_models_read_each_column"] = (contract[HSA].columns or {}).get("medicare_prov_num") == ("int_hsa_zip_cases",)
     return out
 
 
 def plant_cases(planted: dict[str, dict[str, Any]], failures: list[str], contract: dict[str, columns.Declaration], project: dict[str, Any]) -> dict[str, bool]:
     """The scratch plants: what the declaration derived from the planted project says."""
     out: dict[str, bool] = {}
-    illinois = planted[ILLINOIS]["columns"]
-    out["plant_a_quoted_read_is_declared"] = "review_quoted_column" in illinois
-    out["plant_a_literal_and_a_comment_are_not_declared"] = not {"review_literal_only", "review_comment_only"} & set(illinois)
-    out["plant_a_flag_input_is_declared_and_its_output_is_not"] = (
-        "review_flag_input" in planted[UTIL]["columns"] and "review_flag_output" not in planted[UTIL]["columns"]
-    )
+    hsa = planted[HSA]["columns"]
+    out["plant_a_quoted_read_is_declared"] = "review_quoted_column" in hsa
+    out["plant_a_literal_and_a_comment_are_not_declared"] = not {"review_literal_only", "review_comment_only"} & set(hsa)
+    out["plant_a_flag_input_is_declared_and_its_output_is_not"] = "review_flag_input" in hsa and "review_flag_output" not in hsa
     out["plant_a_second_reader_adds_a_union_and_keeps_both_readers"] = (
-        "review_third_only" in illinois
-        and {"stg_illinois_report_card_csv", "stg_review_second"} <= set(illinois["_object_key"])
-        and illinois["review_third_only"] == ["stg_review_third"]
+        "review_third_only" in hsa and {"stg_cms_hsa_csv", "stg_review_second"} <= set(hsa["_object_key"]) and hsa["review_third_only"] == ["stg_review_third"]
     )
     out["plant_the_check_names_the_new_read_by_table_and_column"] = any(
-        ILLINOIS in line and "review_quoted_column" in line for line in declare.differences(planted, contract)
+        HSA in line and "review_quoted_column" in line for line in declare.differences(planted, contract)
     )
     out["plant_a_read_of_a_staging_view_that_selects_every_column_is_declared"] = planted["cms_hai_hospital"]["columns"].get("review_unlisted_column") == [
         "int_review_unlisted"
@@ -393,8 +401,13 @@ def plant_cases(planted: dict[str, dict[str, Any]], failures: list[str], contrac
         contract, {**project, "vars": {**project["vars"], "copy_tables": {**project["vars"]["copy_tables"], "review_added": "geography"}}}
     )
     out["plant_a_staged_table_with_no_declaration_fails_the_completeness_check_by_table"] = any("review_added" in line for line in gaps)
-    gaps = declare.completeness({**contract, "hcai_finance_csv": columns.Declaration({}, "", "")}, project)
-    out["plant_a_deferred_table_without_its_note_fails_the_completeness_check"] = any("hcai_finance_csv" in line for line in gaps)
+    deferral = {
+        **project["vars"],
+        "copy_tables": {**project["vars"]["copy_tables"], "review_deferred": "geography"},
+        "deferred_models": [{"models": ["stg_review_deferred"]}],
+    }
+    gaps = declare.completeness({**contract, "review_deferred": columns.Declaration({}, "", "")}, {**project, "vars": deferral})
+    out["plant_a_deferred_table_without_its_note_fails_the_completeness_check"] = any("review_deferred" in line for line in gaps)
     out["plant_the_sixteen_models_the_parser_refuses_are_listed_not_hidden"] = len(failures) == 16 and all(name.startswith("fct_") for name in failures)
     return out
 
@@ -402,39 +415,39 @@ def plant_cases(planted: dict[str, dict[str, Any]], failures: list[str], contrac
 def load_cases(contract: dict[str, columns.Declaration]) -> dict[str, bool]:
     """The load check on stand-ins for each kind of table, and the live pre-check."""
     out: dict[str, bool] = {}
-    wanted = list(contract[ILLINOIS].columns or {})
+    wanted = list(contract[HSA].columns or {})
     wide = [*wanted, *(f"extra_{index}" for index in range(300))]
-    check = columns.check_loaded(ILLINOIS, True, wide, 5, contract)
+    check = columns.check_loaded(HSA, True, wide, 5, contract)
     out["load_a_wide_table_with_extra_columns_passes"] = check.status == "ok" and not check.missing
-    release_a = [name for name in wanted if name != "county_name"] + ["county"]
+    release_a = [name for name in wanted if name != "medicare_prov_num"] + ["prov_num"]
     release_b = [*wanted, "another_release_column"]
     union = sorted({*release_a, *release_b})
     out["load_a_table_whose_layout_varies_by_release_passes_when_the_union_holds_every_column"] = (
-        columns.check_loaded(ILLINOIS, True, union, 9, contract).status == "ok"
+        columns.check_loaded(HSA, True, union, 9, contract).status == "ok"
     )
-    out["load_a_table_that_lacks_a_column_in_every_release_is_refused_by_name"] = columns.check_loaded(
-        ILLINOIS, True, release_a, 9, contract
-    ).missing.keys() == {"county_name"}
-    out["load_an_empty_table_passes_whatever_its_columns"] = columns.check_loaded(UTIL, True, ["_object_key"], 0, contract).status == "empty"
+    out["load_a_table_that_lacks_a_column_in_every_release_is_refused_by_name"] = columns.check_loaded(HSA, True, release_a, 9, contract).missing.keys() == {
+        "medicare_prov_num"
+    }
+    out["load_an_empty_table_passes_whatever_its_columns"] = columns.check_loaded(HHS, True, ["_object_key"], 0, contract).status == "empty"
     out["load_a_dictionary_table_is_undeclared_and_passes"] = columns.check_loaded("hai_dictionary_columns", True, ["a"], 5, contract).status == "undeclared"
-    out["load_a_table_with_no_file_in_the_run_is_skipped_not_refused"] = columns.check_loaded(UTIL, False, ["_object_key"], 0, contract).status == "skipped"
+    out["load_a_table_with_no_file_in_the_run_is_skipped_not_refused"] = columns.check_loaded(HHS, False, ["_object_key"], 0, contract).status == "skipped"
     out["load_a_table_with_no_file_in_the_run_is_skipped_even_with_rows_left_from_another_run"] = (
-        columns.check_loaded(UTIL, False, ["_object_key"], 6995, contract).status == "skipped"
+        columns.check_loaded(HHS, False, ["_object_key"], 6995, contract).status == "skipped"
     )
     out["load_a_table_read_through_any_column_passes_and_says_so"] = columns.check_loaded("svi", True, ["_object_key"], 5, contract).status == "any"
-    out["load_a_table_of_another_layout_is_refused_naming_each_column_and_its_reader"] = "fac_name" in columns.check_loaded(
-        UTIL, True, ["_object_key", "u_id"], 6995, contract
-    ).missing and "stg_hcai_util_pages_csv" in columns.refusal(
-        UTIL, columns.check_loaded(UTIL, True, ["_object_key", "u_id"], 6995, contract).missing, ["_object_key", "u_id"]
+    out["load_a_table_of_another_layout_is_refused_naming_each_column_and_its_reader"] = "hospital_pk" in columns.check_loaded(
+        HHS, True, ["_object_key", "u_id"], 6995, contract
+    ).missing and "int_hhs_capacity_weeks" in columns.refusal(
+        HHS, columns.check_loaded(HHS, True, ["_object_key", "u_id"], 6995, contract).missing, ["_object_key", "u_id"]
     )
     out["load_the_refusal_names_the_table_the_column_and_the_present_columns"] = all(
-        part in columns.refusal(ILLINOIS, {"county_name": ("stg_x", "int_y")}, ["u_id"])
-        for part in (ILLINOIS, "county_name", "stg_x, int_y", "u_id", "missing")
+        part in columns.refusal(HSA, {"medicare_prov_num": ("stg_x", "int_y")}, ["u_id"])
+        for part in (HSA, "medicare_prov_num", "stg_x, int_y", "u_id", "missing")
     )
-    out["load_column_names_compare_without_case"] = columns.check_loaded(ILLINOIS, True, [name.upper() for name in wanted], 3, contract).status == "ok"
+    out["load_column_names_compare_without_case"] = columns.check_loaded(HSA, True, [name.upper() for name in wanted], 3, contract).status == "ok"
     export = [
-        {"Name": ILLINOIS, "Columns": [*wanted, "extra"], "Partitions": None},
-        {"Name": UTIL, "Columns": ["_object_key", "u_id"], "Partitions": []},
+        {"Name": HSA, "Columns": [*wanted, "extra"], "Partitions": None},
+        {"Name": HHS, "Columns": ["_object_key", "u_id"], "Partitions": []},
         {"Name": "svi", "Columns": ["a"], "Partitions": None},
         {"Name": "hai_dictionary_columns", "Columns": ["a"], "Partitions": None},
     ]
@@ -446,24 +459,22 @@ def load_cases(contract: dict[str, columns.Declaration]) -> dict[str, bool]:
             json.dumps(
                 {
                     "TableList": [
-                        {"Name": ILLINOIS, "StorageDescriptor": {"Columns": [{"Name": name} for name in wanted[:-1]]}, "PartitionKeys": [{"Name": wanted[-1]}]}
+                        {"Name": HSA, "StorageDescriptor": {"Columns": [{"Name": name} for name in wanted[:-1]]}, "PartitionKeys": [{"Name": wanted[-1]}]}
                     ]
                 }
             )
         )
         full = precheck.report(contract, precheck.read_export(path))
-    out["precheck_reports_the_missing_columns_of_a_table_by_name"] = (
-        "fac_name" in slim["tables"][UTIL]["missing"] and slim["tables"][ILLINOIS]["status"] == "ok"
-    )
+    out["precheck_reports_the_missing_columns_of_a_table_by_name"] = "hospital_pk" in slim["tables"][HHS]["missing"] and slim["tables"][HSA]["status"] == "ok"
     out["precheck_counts_absent_any_and_undeclared_tables_without_failing_them"] = (
         slim["tables"]["svi"]["status"] == "any"
         and slim["tables"]["acs_dp02"]["status"] == "absent"
         and slim["loaded_not_declared"] == ["hai_dictionary_columns"]
         and slim["counts"]["missing"] == 1
     )
-    out["precheck_reads_the_full_get_tables_shape_and_counts_partition_columns"] = full["tables"][ILLINOIS]["status"] == "ok"
-    rows = precheck.report(contract, {UTIL: ["_object_key"]}, {UTIL: 0})
-    out["precheck_passes_a_table_a_row_count_file_gives_as_empty"] = rows["tables"][UTIL]["status"] == "empty"
+    out["precheck_reads_the_full_get_tables_shape_and_counts_partition_columns"] = full["tables"][HSA]["status"] == "ok"
+    rows = precheck.report(contract, {HHS: ["_object_key"]}, {HHS: 0})
+    out["precheck_passes_a_table_a_row_count_file_gives_as_empty"] = rows["tables"][HHS]["status"] == "empty"
     return out
 
 

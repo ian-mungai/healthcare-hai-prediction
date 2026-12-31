@@ -52,6 +52,33 @@ def stage(batch: dict, downloads: Path, branch: Path) -> Path:
     return cached
 
 
+def changed_note(changed: dict, query_date: str) -> str:
+    """What the receipt of a published copy says about its change, in plain words."""
+    return (
+        f"This file is a changed copy of a CDC WONDER export of {query_date}, not the file as CDC gave it: {contract.CHANGE}. "
+        f"The export has {changed['rows_hidden']} such rows. Every other byte is unchanged. "
+        f"SHA-256 of the export: {changed['original_sha256']}. SHA-256 of this copy: {changed['sha256']}."
+    )
+
+
+def time_note(download: dict) -> str:
+    """What the retrieval time of the receipt is: the creation time of a person's download, or the time of a capture from the repository."""
+    if "captured_at_utc" in download:
+        return (
+            f"The export was saved by hand in Chrome from the WONDER query form at {download['created_at_utc']}; "
+            "the retrieval time is the time of this capture from the repository."
+        )
+    return "Saved by hand in Chrome from the WONDER query form; retrieval time is the file creation time; session identifier removed from the origin."
+
+
+def flag_note(flags: dict, changed: dict | None) -> str:
+    """What the flag counts of the table stand for. In a copy they include the values that this project hid."""
+    counts = json.dumps(flags, sort_keys=True)
+    if changed is None:
+        return f"Published flags kept as text: {counts}."
+    return f"Flags kept as text: {counts}. The Suppressed counts include {changed['rows_hidden']} rows hidden by this project."
+
+
 def make_receipt(plan: dict, batch: dict, cached: Path, branch: Path) -> Path:
     """Write the original, a CSV of the published rows, download proof, scope and receipt; carry WONDER restrictions and every hold."""
     registry, validator = load_registry(expected_sha256=plan["registry_sha256"]), receipt_validator()
@@ -61,10 +88,12 @@ def make_receipt(plan: dict, batch: dict, cached: Path, branch: Path) -> Path:
     raw = cached.read_bytes()
     derived, statistics = contract.validate_export(raw, batch, plan)
     download = read_json(cached.parent / "download.json")
-    proof = download | {"sha256": batch["sha256"], "bytes": batch["bytes"], "saved_by": "user, Chrome", "query": statistics["query"], "statistics": statistics}
+    changed = download.get("changed_copy")
+    sha256, size = contract.stored_file(batch, changed)
+    proof = download | {"sha256": sha256, "bytes": size, "saved_by": "user, Chrome", "query": statistics["query"], "statistics": statistics}
     snapshot = branch / "capture"
     files = (
-        (f"raw/{contract.stored_name(batch)}", raw, "data", True),
+        (f"raw/{contract.stored_name(batch)}", raw, "data", changed is None),
         ("derived/county_year.csv", derived, "data", False),
         ("evidence/download_proof.json", encoded_json(proof), "export_receipt", False),
         ("references/scope.json", encoded_json(plan), "layout", False),
@@ -74,12 +103,13 @@ def make_receipt(plan: dict, batch: dict, cached: Path, branch: Path) -> Path:
     database = contract.DATABASES[batch["database"]]
     first, last = batch["years"]
     span = f"{first}" if first == last else f"{first}-{last}"
+    history = f"{batch['database']} county-year export for {span}, saved by hand; measure and linkage holds preserved"
     metadata = {
         "publisher": "Centers for Disease Control and Prevention, National Center for Health Statistics",
         "release": {
             "advertised_history": f"{database['title']} on CDC WONDER",
             "dataset_version": None,
-            "observed_history": f"{batch['database']} county-year export for {span}, saved by hand; measure and linkage holds preserved",
+            "observed_history": f"Changed copy of the {history}" if changed else history,
             "publisher_release_label": database["title"],
             "publisher_updated_at": None,
             "release_date": None,
@@ -106,13 +136,15 @@ def make_receipt(plan: dict, batch: dict, cached: Path, branch: Path) -> Path:
         },
         "export_selections": {"database": batch["database"], "years": batch["years"], **contract.FIXED_PARAMETERS, "saved_by": "user, Chrome"},
     }
-    timestamp = datetime.fromisoformat(download["created_at_utc"]).strftime("%Y%m%dT%H%M%SZ")
+    captured = download.get("captured_at_utc")
+    retrieved = captured or download["created_at_utc"]
+    timestamp = datetime.fromisoformat(retrieved).strftime("%Y%m%dT%H%M%SZ")
     receipt = base_receipt(source, metadata, f"WONDER_EXPORT__{timestamp}__{batch['id'][:32]}", validator)
     receipt["acquisition"].update(
         transport_mode="web_export",
         requested_url=database["form_url"],
         resolved_url=contract.ORIGIN + batch["database"],
-        retrieved_at_utc=download["created_at_utc"],
+        retrieved_at_utc=retrieved,
         http_status=None,
         request_method="browser_export",
         request_parameters={},
@@ -127,7 +159,9 @@ def make_receipt(plan: dict, batch: dict, cached: Path, branch: Path) -> Path:
         },
     )
     receipt["artifacts"] = [artifact(snapshot / name, snapshot, role, i, original) for i, (name, _, role, original) in enumerate(files, 1)]
-    receipt["artifacts"][0].update(media_type="text/tab-separated-values", hash_scope="complete_file", original_file_name=batch["file_name"])
+    receipt["artifacts"][0].update(
+        media_type="text/tab-separated-values", hash_scope="complete_file", original_file_name=None if changed else batch["file_name"]
+    )
     receipt["schema_profile"].update(
         encoding="utf-8",
         delimiter="\t",
@@ -146,13 +180,20 @@ def make_receipt(plan: dict, batch: dict, cached: Path, branch: Path) -> Path:
         blank_identifier_rows=0,
         pagination_complete=True,
         suppressed_or_footnoted_rows=sum(statistics["flags"].get("Deaths", {}).values()),
-        checks_passed=["recorded_download_hash_and_origin", "exact_query_record", "exact_header", "planned_years_and_county_floor", "unique_county_years"],
+        checks_passed=[
+            "recorded_copy_hash" if changed else "recorded_download_hash" if captured else "recorded_download_hash_and_origin",
+            "exact_query_record",
+            "exact_header",
+            "planned_years_and_county_floor",
+            "unique_county_years",
+        ],
         warnings=[
             "Acquisition checks only. Definitions, geography changes, joins and model eligibility remain unreviewed.",
             "Crude rates per 100,000 by county of residence; WONDER offers no county age-adjusted rates.",
             "Never publish statistics based on nine or fewer deaths, including rates; never reconstruct suppressed values.",
-            f"Published flags kept as text: {json.dumps(statistics['flags'], sort_keys=True)}.",
-            "Saved by hand in Chrome from the WONDER query form; retrieval time is the file creation time; session identifier removed from the origin.",
+            flag_note(statistics["flags"], changed),
+            *([changed_note(changed, statistics["query"]["query_date"])] if changed else []),
+            time_note(download),
         ],
     )
     receipt["lineage"]["extraction_or_query"] = json.dumps(
@@ -165,10 +206,11 @@ def make_receipt(plan: dict, batch: dict, cached: Path, branch: Path) -> Path:
             "registry_sha256": canonical_hash(registry),
             "schema_sha256": canonical_hash(validator.schema),
             "terms_sha256": plan["terms"]["sha256"],
-            "expected_sha256": batch["sha256"],
+            "expected_sha256": sha256,
             "code_sha256": contract.require_code(),
             "model_eligible": False,
         }
+        | ({"changed_copy": changed} if changed else {})
     )
     path = snapshot / "receipt.json"
     if path.exists():

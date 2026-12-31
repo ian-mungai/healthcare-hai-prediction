@@ -72,7 +72,7 @@ def test_a_scene_names_whatever_else_its_run_leaves(tmp_path: Path, line: str, n
 
 @pytest.mark.parametrize(("code", "end", "errors", "good"), [(0, "", "", True), (7, "", "", False), (0, "\r", "", False), (0, "", "failed", False)])
 def test_a_command_is_judged_by_all_that_it_leaves(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, code: int, end: str, errors: str, good: bool) -> None:
-    settings = {"aws_profile": owner.PROFILE, "aws_region": owner.REGION}
+    settings = {"aws_profile": owner.PROFILE, "aws_region": owner.REGION, "project_name": owner.PROJECT}
 
     def answer(_program: str, arguments: list[str], **options: Any) -> CompletedProcess[str]:
         value = settings.get(arguments[-1], "")

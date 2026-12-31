@@ -1827,10 +1827,10 @@ def layer_cases(work: Path) -> list[dict[str, Any]]:
 
 DECLARATION_COMMAND = "-m scripts.lakehouse.bronze_consumer_columns"
 DECLARATION_INPUTS = (
-    "dbt/models/silver/staging/stg_illinois_report_card_csv.sql",
+    "dbt/models/silver/staging/stg_cms_hsa_csv.sql",
     "dbt/models/silver/staging/stg_cms_hai_hospital.sql",
     "dbt/models/silver/intermediate/int_hud_zip_county_holds.sql",
-    "dbt/macros/state_columns.sql",
+    "dbt/macros/geography_columns.sql",
     "dbt/macros/canonical_rows.sql",
     "dbt/seeds/acs_variable_map.csv",
     "dbt/tests/assert_staging_unique_grain.sql",

@@ -10,6 +10,7 @@ import csv
 import io
 import re
 import urllib.parse
+from _csv import Reader
 from pathlib import Path
 
 from scripts.acquisition.bls_api_contract import digest
@@ -21,6 +22,7 @@ from scripts.acquisition.source_registry import REPO_ROOT, canonical_hash, load_
 
 PLAN_PATH = REPO_ROOT / "config/acquisition/wonder_export_plan.json"
 VERSIONS_PATH = REPO_ROOT / "config/acquisition/wonder_export_code_versions.json"
+SPECS_PATH = REPO_ROOT / "config/acquisition/baseline_run/capture_specs.json"
 CODE_ENTRY = "scripts.acquisition.store_wonder_export"
 ORIGIN = "https://wonder.cdc.gov/controller/datarequest/"
 DATABASES = {
@@ -56,6 +58,11 @@ TOKENS = {
     "Crude Rate": {"Suppressed", "Unreliable", "Not Available", "Missing"},
 }
 DIVIDER = '"---"'
+# CDC's data use restrictions forbid publishing a statistic that represents nine or fewer deaths. The public repository therefore holds a changed copy of each
+# export (``wonder_seed_copy``). A receipt of such a copy names the original, the copy and the change with these fields.
+LARGEST_HIDDEN_COUNT = 9
+CHANGE = "each row with 0 deaths shows the token Suppressed in Deaths, Crude Rate, both confidence limits and the standard error"
+COPY_FIELDS = ("original_sha256", "original_bytes", "sha256", "bytes", "change", "rows_hidden")
 
 
 def collector_code_hashes(entry: str = CODE_ENTRY) -> dict[str, str]:
@@ -152,6 +159,25 @@ def listed_years(value: str) -> list[int]:
     return sorted(years)
 
 
+def table_rows(lines: list[str]) -> Reader:
+    """The rows of an export's table, read the one way this contract reads them."""
+    return csv.reader(lines, delimiter="\t", quotechar='"')
+
+
+def table_of(raw: bytes) -> Reader:
+    """The rows of the table of any file, up to the divider line when the file has one."""
+    lines = raw.decode("utf-8", errors="replace").splitlines()
+    return table_rows(lines[: lines.index(DIVIDER)] if DIVIDER in lines else lines)
+
+
+def is_export(raw: bytes) -> bool:
+    """Whether a file has the header of a county export, whatever its name and quoting. The whole file is read: a quoted field can go over many lines."""
+    try:
+        return next(table_of(raw), None) == HEADER
+    except csv.Error:
+        return False
+
+
 def split_export(raw: bytes) -> tuple[list[list[str]], list[str]]:
     """Separate the tab-delimited table from the notes section that follows the first divider line."""
     try:
@@ -160,8 +186,7 @@ def split_export(raw: bytes) -> tuple[list[list[str]], list[str]]:
         raise ValueError("WONDER export is not UTF-8 text") from None
     require(DIVIDER in lines, "WONDER query record missing")
     cut = lines.index(DIVIDER)
-    table = list(csv.reader(lines[:cut], delimiter="\t", quotechar='"'))
-    return table, lines[cut + 1 :]
+    return list(table_rows(lines[:cut])), lines[cut + 1 :]
 
 
 def check_value(column: str, value: str) -> None:
@@ -174,6 +199,44 @@ def check_value(column: str, value: str) -> None:
         )
     require(allowed, f"WONDER {column} value invalid")
     require(not (column == "Deaths" and value.isdigit() and 1 <= int(value) <= 9), "WONDER export shows a count of 1-9 deaths")
+
+
+def unpublishable_line(raw: bytes) -> int | None:
+    """The line of the first table row that shows nine or fewer deaths, zero included, or no number of deaths that can be read. None means no such row.
+
+    A row passes only with a known token or a larger number, so a file that is cut or has no notes section is read to its end and never passes unread.
+    """
+    rows = table_of(raw)
+    next(rows, None)
+    first = rows.line_num + 1
+    try:
+        for row in rows:
+            deaths = row[HEADER.index("Deaths")] if len(row) == len(HEADER) else ""
+            if deaths not in TOKENS["Deaths"] and not (re.fullmatch(r"[0-9]+", deaths) and int(deaths) > LARGEST_HIDDEN_COUNT):
+                return first
+            first = rows.line_num + 1
+    except csv.Error:
+        return first
+    return None
+
+
+def locked_copy(batch: dict) -> dict:
+    """The copy that the locked specification of this export's unit records. The specifications must be the ones the run's input lock binds."""
+    body = SPECS_PATH.read_bytes()
+    locked = [item["sha256"] for item in read_json(SPECS_PATH.with_name("inputs.lock.json"))["files"] if item["path"].rsplit("/", 1)[-1] == SPECS_PATH.name]
+    require(locked == [digest(body)], "WONDER specifications differ from their lock")
+    specs = [s for s in read_json(SPECS_PATH)["specs"].values() if s["mode"] == "wonder_export" and stored_name(batch) in s["stored_data_files"]]
+    require(len(specs) == 1 and set(COPY_FIELDS) <= set(specs[0].get("seeded_copy", {})), "WONDER specification records no copy of this export")
+    return {name: specs[0]["seeded_copy"][name] for name in COPY_FIELDS}
+
+
+def stored_file(batch: dict, changed: dict | None) -> tuple[str, int]:
+    """The SHA-256 and size of the file a capture of this export stores: the planned original, or its published copy, which must name that original."""
+    if changed is None:
+        return batch["sha256"], batch["bytes"]
+    require(set(changed) == set(COPY_FIELDS) and changed["change"] == CHANGE and changed["rows_hidden"] > 0, "WONDER changed copy record differs")
+    require((changed["original_sha256"], changed["original_bytes"]) == (batch["sha256"], batch["bytes"]), "WONDER changed copy names another original")
+    return changed["sha256"], changed["bytes"]
 
 
 def sort_key(row: list[str]) -> tuple[str, str]:
@@ -251,14 +314,23 @@ def verify_capture(receipt: dict, source: dict, lineage: dict, root: Path, evide
     paths = {a["storage_path"] for a in receipt["artifacts"]}
     require(paths == {raw_path, "derived/county_year.csv", "evidence/download_proof.json", "references/scope.json"}, "WONDER artifact set differs")
     raw = (root / raw_path).read_bytes()
-    require(digest(raw) == lineage["expected_sha256"] == batch["sha256"] and len(raw) == batch["bytes"], "WONDER raw hash differs")
+    changed = lineage.get("changed_copy")
+    sha256, size = stored_file(batch, changed)
+    require(digest(raw) == lineage["expected_sha256"] == sha256 and len(raw) == size, "WONDER raw hash differs")
+    require(changed is None or unpublishable_line(raw) is None, "WONDER changed copy shows a count of nine or fewer deaths")
+    require(
+        changed is None or canonical_hash(changed) == canonical_hash(locked_copy(batch)),
+        "WONDER changed copy differs from the locked specification of its unit",
+    )
     derived, statistics = validate_export(raw, batch, plan)
     require((root / "derived/county_year.csv").read_bytes() == derived, "WONDER derived CSV differs")
     require(canonical_hash(read_json(root / "references/scope.json")) == lineage["plan_sha256"], "WONDER stored scope differs")
     proof = read_json(root / "evidence/download_proof.json")
     require(proof["origin_urls"] == [ORIGIN + batch["database"]] and proof["file_name"] == batch["file_name"], "WONDER download proof differs")
-    require(proof["sha256"] == batch["sha256"] and proof["statistics"] == statistics and proof["query"] == statistics["query"], "WONDER download proof differs")
-    require(proof["created_at_utc"] == acq["retrieved_at_utc"], "WONDER download proof differs")
+    require(proof.get("changed_copy") == changed, "WONDER download proof differs")
+    require(proof["sha256"] == sha256 and proof["statistics"] == statistics and proof["query"] == statistics["query"], "WONDER download proof differs")
+    require(changed is None or "captured_at_utc" in proof, "WONDER download proof differs")
+    require(proof.get("captured_at_utc", proof["created_at_utc"]) == acq["retrieved_at_utc"], "WONDER download proof differs")
     require(
         receipt["schema_profile"]["row_count"] == statistics["rows"] and receipt["schema_profile"]["native_headers"] == HEADER, "WONDER schema profile differs"
     )

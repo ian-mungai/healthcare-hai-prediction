@@ -1220,18 +1220,6 @@
       ]
     },
     {
-      "table": "hcai_finance_csv",
-      "group": "state_sources",
-      "collection": "california_hcai/hospital_finance",
-      "member_pattern": "(?i)\\.csv$",
-      "format": "csv",
-      "encodings": [
-        "utf-8",
-        "cp1252"
-      ],
-      "byte_order_mark": true
-    },
-    {
       "table": "hcai_finance_sheet_rows",
       "group": "state_sources",
       "collection": "california_hcai/hospital_finance",
@@ -1239,46 +1227,11 @@
       "format": "sheet_rows"
     },
     {
-      "table": "hcai_util_pages_csv",
-      "group": "state_sources",
-      "collection": "california_hcai/hospital_utilization",
-      "member_pattern": "^page_\\d+_\\d+\\.csv$",
-      "format": "csv",
-      "encodings": [
-        "utf-8",
-        "cp1252"
-      ],
-      "unnamed_headers": true
-    },
-    {
-      "table": "hcai_util_nonresponse_csv",
-      "group": "state_sources",
-      "collection": "california_hcai/hospital_utilization",
-      "member_pattern": "^nonresp_\\d+_\\d+\\.csv$",
-      "format": "csv",
-      "encodings": [
-        "utf-8",
-        "cp1252"
-      ],
-      "unnamed_headers": true
-    },
-    {
       "table": "hcai_util_workbook_sheet_rows",
       "group": "state_sources",
       "collection": "california_hcai/hospital_utilization",
       "member_pattern": "^hcai_util_\\d{4}\\.xlsx$",
       "format": "sheet_rows"
-    },
-    {
-      "table": "illinois_report_card_csv",
-      "group": "state_sources",
-      "collection": "illinois/hospital_report_card",
-      "member_pattern": "(?i)\\.csv$",
-      "format": "csv",
-      "encodings": [
-        "utf-8",
-        "cp1252"
-      ]
     },
     {
       "table": "cms_cc_complications_and_deaths_hospital",

@@ -16,6 +16,11 @@ permissions:
 # Every run is a full run: scripts/run_ci.sh runs every check group.
 env:
   CI_SCOPE: full
+  # The 44 HUD workbooks and 6 WONDER copies (84 MB in Git LFS) stay pointer files in every checkout but those of acquisition_shard and acquisition,
+  # which read them.
+  GIT_CONFIG_COUNT: "1"
+  GIT_CONFIG_KEY_0: lfs.fetchexclude
+  GIT_CONFIG_VALUE_0: config/acquisition/bootstrap_seed/manual_units/HUD_XLSX__*,config/acquisition/bootstrap_seed/manual_units/WONDER_EXPORT__*
 
 # A newer push cancels the run in progress on its own branch (pushes never reach main); every scheduled or manual run has a group of its own, so none is cancelled or replaced.
 concurrency:
@@ -771,11 +776,12 @@ jobs:
 
   # The role boundary check and its planted defects of the policy E2E (scripts/infrastructure/role_boundary_shards.py) run as 25 shard jobs in two suites of
   # config/quality/shard_costs.json: role_boundary_checks (8 shards: the graph, the names and one item for each declared activation case) and
-  # role_boundary_defects (17 shards, the longest item alone in the first: the baseline and one item for each planted defect), packed by their saved costs (scripts/quality/case_shards.py). Each shard
+  # role_boundary_defects (17 shards: the baseline and one item for each planted defect), packed by their saved costs (scripts/quality/case_shards.py). Each shard
   # initializes the stacks once, copies that workspace for each of its items, and runs each item in its own process with its own deadline, two at a time. Each writes the
   # manifest of its items. The combining job below is the "Policy Role Boundaries" gate: it fails when a shard job did not succeed, a shard manifest is missing, an
   # item ran in no shard or in two, an item failed or a decided IAM resource is created by no case. Core Configuration Policy Checks runs the rest of the policy E2E.
-  # Estimate made before hosted run 51424023238, whose longest shard took 16.0 minutes, per leg below and in config/quality/job_durations.json: the hosted wall time of a shard is the larger of 2.0 times its measured Mac wall time (hosted run 46065260865 ran the registry tests at 2.0 times the Mac) and its CPU seconds on the two hosted cores at 2.0 times the Mac CPU time (the sum of its saved item costs, or its measured CPU seconds when that is larger; five shards were sampled on the Mac on Dec 11 2026), plus 3 minutes of setup; each timeout is 2.2 times that estimate. The item deadline of 1,500 s (role_boundary_shards.ITEM_SECONDS) stays under every timeout.
+  # The legs of role_boundary_defects: half the hosted seconds of their items (run 52835855789) plus 3 minutes of setup, with a timeout of 2.5 times that.
+  # The legs of role_boundary_checks: estimate made before hosted run 51424023238, whose longest shard took 16.0 minutes, per leg below and in config/quality/job_durations.json: the hosted wall time of a shard is the larger of 2.0 times its measured Mac wall time (hosted run 46065260865 ran the registry tests at 2.0 times the Mac) and its CPU seconds on the two hosted cores at 2.0 times the Mac CPU time (the sum of its saved item costs, or its measured CPU seconds when that is larger; five shards were sampled on the Mac on Dec 11 2026), plus 3 minutes of setup; each timeout is 2.2 times that estimate. The item deadline of 1,500 s (role_boundary_shards.ITEM_SECONDS) stays under every timeout.
   policy_role_boundaries:
     name: ${{ matrix.title }}
     needs: start_order
@@ -829,87 +835,87 @@ jobs:
             shard: 1
             count: 17
             title: Policy Role Boundary Defects (Shard 1 of 17)
-            timeout: 40  # 18.0 min: 1 item, 900 s saved cost
+            timeout: 31  # 12.6 min: 5 items, 1156 s saved cost
           - suite: role_boundary_defects
             shard: 2
             count: 17
             title: Policy Role Boundary Defects (Shard 2 of 17)
-            timeout: 39  # 17.4 min: 5 items, 866 s saved cost
+            timeout: 31  # 12.7 min: 5 items, 1160 s saved cost
           - suite: role_boundary_defects
             shard: 3
             count: 17
             title: Policy Role Boundary Defects (Shard 3 of 17)
-            timeout: 39  # 17.4 min: 4 items, 865 s saved cost
+            timeout: 31  # 12.6 min: 5 items, 1156 s saved cost
           - suite: role_boundary_defects
             shard: 4
             count: 17
             title: Policy Role Boundary Defects (Shard 4 of 17)
-            timeout: 39  # 17.4 min: 6 items, 866 s saved cost
+            timeout: 31  # 12.6 min: 5 items, 1156 s saved cost
           - suite: role_boundary_defects
             shard: 5
             count: 17
             title: Policy Role Boundary Defects (Shard 5 of 17)
-            timeout: 39  # 17.5 min: 4 items, 872 s saved cost
+            timeout: 31  # 12.6 min: 6 items, 1157 s saved cost
           - suite: role_boundary_defects
             shard: 6
             count: 17
             title: Policy Role Boundary Defects (Shard 6 of 17)
-            timeout: 39  # 17.4 min: 5 items, 866 s saved cost
+            timeout: 31  # 12.6 min: 6 items, 1156 s saved cost
           - suite: role_boundary_defects
             shard: 7
             count: 17
             title: Policy Role Boundary Defects (Shard 7 of 17)
-            timeout: 39  # 17.6 min: 4 items, 875 s saved cost
+            timeout: 31  # 12.6 min: 5 items, 1156 s saved cost
           - suite: role_boundary_defects
             shard: 8
             count: 17
             title: Policy Role Boundary Defects (Shard 8 of 17)
-            timeout: 39  # 17.7 min: 4 items, 880 s saved cost
+            timeout: 31  # 12.6 min: 7 items, 1156 s saved cost
           - suite: role_boundary_defects
             shard: 9
             count: 17
             title: Policy Role Boundary Defects (Shard 9 of 17)
-            timeout: 43  # 19.2 min: 4 items, 889 s saved cost
+            timeout: 31  # 12.6 min: 5 items, 1156 s saved cost
           - suite: role_boundary_defects
             shard: 10
             count: 17
             title: Policy Role Boundary Defects (Shard 10 of 17)
-            timeout: 39  # 17.5 min: 5 items, 872 s saved cost
+            timeout: 31  # 12.6 min: 6 items, 1156 s saved cost
           - suite: role_boundary_defects
             shard: 11
             count: 17
             title: Policy Role Boundary Defects (Shard 11 of 17)
-            timeout: 39  # 17.5 min: 5 items, 872 s saved cost
+            timeout: 32  # 12.8 min: 4 items, 1172 s saved cost
           - suite: role_boundary_defects
             shard: 12
             count: 17
             title: Policy Role Boundary Defects (Shard 12 of 17)
-            timeout: 39  # 17.5 min: 5 items, 872 s saved cost
+            timeout: 31  # 12.7 min: 4 items, 1170 s saved cost
           - suite: role_boundary_defects
             shard: 13
             count: 17
             title: Policy Role Boundary Defects (Shard 13 of 17)
-            timeout: 39  # 17.5 min: 5 items, 872 s saved cost
+            timeout: 31  # 12.7 min: 4 items, 1169 s saved cost
           - suite: role_boundary_defects
             shard: 14
             count: 17
             title: Policy Role Boundary Defects (Shard 14 of 17)
-            timeout: 39  # 17.5 min: 5 items, 872 s saved cost
+            timeout: 31  # 12.7 min: 4 items, 1165 s saved cost
           - suite: role_boundary_defects
             shard: 15
             count: 17
             title: Policy Role Boundary Defects (Shard 15 of 17)
-            timeout: 39  # 17.4 min: 6 items, 866 s saved cost
+            timeout: 31  # 12.7 min: 4 items, 1162 s saved cost
           - suite: role_boundary_defects
             shard: 16
             count: 17
             title: Policy Role Boundary Defects (Shard 16 of 17)
-            timeout: 39  # 17.5 min: 5 items, 872 s saved cost
+            timeout: 32  # 12.8 min: 4 items, 1177 s saved cost
           - suite: role_boundary_defects
             shard: 17
             count: 17
             title: Policy Role Boundary Defects (Shard 17 of 17)
-            timeout: 39  # 17.4 min: 6 items, 866 s saved cost
+            timeout: 31  # 12.6 min: 6 items, 1156 s saved cost
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -1552,6 +1558,8 @@ jobs:
     # Four shards were too few: on hosted run 48387217941 (Dec 9 2026) two of four passed 40 minutes. The longest of the six took 34.4 minutes on
     # hosted run 52580026127 (Dec 29 2026); the timeout is at least twice that.
     timeout-minutes: 73
+    env:
+      GIT_CONFIG_COUNT: "0"
     strategy:
       fail-fast: false
       matrix:
@@ -1646,6 +1654,9 @@ jobs:
     runs-on: ubuntu-24.04
     # Measured job wall time on main (3 runs, Oct 28 2026): max 1.8 min.
     timeout-minutes: 10
+    env:
+      # The full seed check of this job reads the HUD workbooks and the WONDER copies.
+      GIT_CONFIG_COUNT: "0"
     steps:
       - name: Require every shard job to have succeeded
         env:

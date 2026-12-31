@@ -1,4 +1,4 @@
-"""E2E check of the staging copy, label, twin, sheet, POS, CMI, spine, Care Compare, geography and state-source models.
+"""E2E check of the staging copy, label, twin, sheet, POS, CMI, spine, Care Compare and geography models.
 
 Run from the repository root with Docker running:
 
@@ -9,8 +9,7 @@ Run from the repository root with Docker running:
 Each fixture case writes a small bronze database, runs ``dbt build`` against it in the analytics image and compares the
 models with expectations computed here, independently of the SQL. Each case runs on its own copy of the dbt project,
 whose label and twin seeds are written by the real generator (``ipps_file_labels``) from the fixture's names. Its
-``bronze.file_periods`` holds the periods of the fixture's files. The state sources (California HCAI utilization and Illinois report card) are checked
-for the latest release, the held rows, the county and reviewed CCN matches and the absence of every person, phone and address cell.
+``bronze.file_periods`` holds the periods of the fixture's files.
 The failing cases must fail one named dbt test each: a name clash under
 one release, copies with different row counts, a stale label hold, an object with two checksums, an unheld label
 conflict, an unlabelled copy, a POS file without a period, a POS value that does not cast, a CCN twice in one POS file,
@@ -105,10 +104,6 @@ TABLES = (
     "hhs_capacity_csv",
     "onc_pi_attestations_csv",
     "onc_pi_chpl_linkage_csv",
-    "hcai_finance_csv",
-    "hcai_util_pages_csv",
-    "hcai_util_nonresponse_csv",
-    "illinois_report_card_csv",
     "hud_zip_county",
     "hud_zip_county_sheet_rows",
     "county_adjacency",
@@ -731,67 +726,6 @@ ONC_ATTESTATION_COLUMNS = (
 )
 
 
-def macro_list(macro: str) -> tuple[str, ...]:
-    """Return the quoted names a dbt macro of macros/state_columns.sql returns, so the fixture and the models share one list."""
-    text = (REPO_ROOT / "dbt/macros/state_columns.sql").read_text()
-    body = text.split("{% macro " + macro + "() %}", 1)[1].split("{% endmacro %}", 1)[0]
-    return tuple(re.findall(r"^\s+'([a-z0-9_]+)',$", body, flags=re.MULTILINE))
-
-
-# The bronze columns of the state sources (group E): the HCAI selected file (wide; no silver model reads it),
-# HCAI utilization (one 354-column layout whose person columns bronze pseudonymizes) and the Illinois Hospital Report Card.
-# The wide-form Hospital Annual Selected File that bronze holds as hcai_finance_csv (a sample of its columns). No silver model reads it.
-HCAI_FINANCE_COLUMNS = ("u_id", "data_item", "definition", "fac_no", "fac_name", "end_date", "day_per", "county_name", "bed_lic", "gr_pt_rev", "net_income")
-HCAI_UTIL_COLUMNS = (
-    "description",
-    # The descriptor columns the utilization model keeps as text.
-    "fac_no",
-    "fac_name",
-    "fac_city",
-    "fac_zip",
-    "fac_operated_this_yr",
-    "fac_op_per_begin_dt",
-    "fac_op_per_end_dt",
-    "license_no",
-    "license_status",
-    "facility_level",
-    "trauma_ctr",
-    "teach_hosp",
-    "teach_rural",
-    "longitude",
-    "latitude",
-    "census_key",
-    "cens_tract",
-    "county",
-    "lic_cat",
-    "licee_toc",
-    "prin_service_type",
-    "emsa_trauma_designation",
-    "emsa_trauma_designation_pediatric",
-    "lic_ed_lev_begin",
-    "lic_ed_lev_end",
-    *macro_list("hcai_util_withheld_columns"),
-    *macro_list("hcai_util_numeric_columns"),
-)
-IL_COLUMNS = (
-    "entity_id",
-    "name",
-    "city",
-    "county_name",
-    "aha_service_id",
-    "measure_id",
-    "name_friendly",
-    "description_friendly",
-    "rationale_friendly",
-    "evidence",
-    "measure_type",
-    "default_unit",
-    "date_start",
-    "date_end",
-    "value",
-    "numerator",
-    "denominator",
-)
 # The County geography tables' bronze columns.
 HUD_COLUMNS = ("zip", "geoid", "res_ratio", "bus_ratio", "oth_ratio", "tot_ratio", "state", "city")
 ADJACENCY_COLUMNS = ("county_name", "county_geoid", "neighbor_name", "neighbor_geoid", "length")
@@ -1136,10 +1070,6 @@ WIDE_COLUMNS = {
     "hhs_capacity_csv": HHS_COLUMNS,
     "onc_pi_chpl_linkage_csv": ONC_CHPL_COLUMNS,
     "onc_pi_attestations_csv": ONC_ATTESTATION_COLUMNS,
-    "hcai_finance_csv": HCAI_FINANCE_COLUMNS,
-    "hcai_util_pages_csv": HCAI_UTIL_COLUMNS,
-    "hcai_util_nonresponse_csv": HCAI_UTIL_COLUMNS,
-    "illinois_report_card_csv": IL_COLUMNS,
     "hud_zip_county": HUD_COLUMNS,
     "county_adjacency": ADJACENCY_COLUMNS,
     "rucc": RUCC_COLUMNS,
@@ -2295,282 +2225,6 @@ GROUP_B5B = (
             # A version 2 clinician row: the silver model leaves it out (assert_onc_attestations_are_hospitals).
             cc(provider_type="EP", program_type="Medicare/Medicaid", program_year="2014", attestation_year="2014", vendor_name="Fixture Developer C"),
         ),
-    ),
-)
-
-
-# State sources (group E). HCAI financial disclosure: two releases of one facility and period (the later one revises a value and adds a line), a
-# redacted cell, a value in parentheses, a four-component code, and rows the silver models hold without echoing them (free text that could name a
-# person, a facility, period or line that cannot be keyed). HCAI utilization: a facility with a full-year and a part-year report, Excel serial dates, a
-# missing-value token, a spreadsheet error, a county no list names, a blank county, a reversed period, numbers that do not type, a description row that
-# is no facility and a non-respondent; the person cells (pseudonym-shaped, as bronze pseudonymizes them), the phone and address cells
-# and every rejected text carry sentinel text that no silver column may keep. Illinois: two releases of one entity, measure and period, a county written
-# De Kalb, a blank value, a missing token and rows the model holds (entity or measure that is no number, reversed period, value that is no number,
-# counties no list names).
-SENTINEL_TEXT = ("SENTINEL_PSEUDONYM_ADMIN", "SENTINEL_PSEUDONYM_PREPARER", "SENTINEL_PHONE", "SENTINEL_STREET", "SENTINEL_PARENT")
-
-
-def util_row(**fields: str) -> tuple[tuple[str, str], ...]:
-    """Return one HCAI utilization row: the sentinel person, phone and address cells, then the given bronze columns."""
-    sentinels = {
-        "fac_admin_name": SENTINEL_TEXT[0],
-        "rept_prep_name": SENTINEL_TEXT[1],
-        "rev_rept_prep_name": SENTINEL_TEXT[1],
-        "fac_phone": SENTINEL_TEXT[2],
-        "fac_str_addr": SENTINEL_TEXT[3],
-        "fac_par_corp_name": SENTINEL_TEXT[4],
-    }
-    return tuple({**sentinels, **fields}.items())
-
-
-UTIL_FULL_YEAR = {"fac_op_per_begin_dt": "01/01/2023", "fac_op_per_end_dt": "12/31/2023", "fac_operated_this_yr": "Yes"}
-IL_PERIOD = {"date_start": "2022-01-01", "date_end": "2022-12-31"}
-GROUP_E = (
-    Stored(
-        "hcai_finance_csv",
-        "hf1",
-        "2023-06-30",
-        "CA_history_fixture_a.csv",
-        sha("state_finance_a"),
-        3,
-        records=(
-            cc(u_id="1", fac_no="100000001", fac_name="FIXTURE HEALTH SYSTEM", end_date="06/30/2015", day_per="365", bed_lic="120", gr_pt_rev="1,234,567"),
-            cc(u_id="2", fac_no="100000002", fac_name="FIXTURE REGIONAL", end_date="12/31/2015", day_per="365", bed_lic="80", net_income="-45.5"),
-            cc(u_id="3", fac_no="100000003", fac_name="FIXTURE CLINIC", end_date="06/30/2015", day_per="181", bed_lic="10", net_income="(250)"),
-        ),
-    ),
-    Stored(
-        "hcai_finance_csv",
-        "hf2",
-        "2024-06-30",
-        "CA_history_fixture_b.csv",
-        sha("state_finance_b"),
-        1,
-        records=(cc(u_id="1", fac_no="100000001", fac_name="FIXTURE HEALTH SYSTEM", end_date="06/30/2015", day_per="365", gr_pt_rev="1,300,000"),),
-    ),
-    Stored(
-        "hcai_util_pages_csv",
-        "hu1",
-        "2024-12-31",
-        "page_1_6.csv",
-        sha("state_util_pages"),
-        13,
-        records=(
-            util_row(
-                fac_no="106000001",
-                fac_name="FIXTURE GENERAL HOSPITAL",
-                fac_city="Fixtureville",
-                fac_zip="94501-1234",
-                county="ALAMEDA",
-                license_no="LIC-FIXTURE-1",
-                teach_hosp="Yes",
-                longitude="-122.25",
-                latitude="37.75",
-                census_key="06001400100",
-                tot_lic_beds="250",
-                tot_lic_bed_days="91,250",
-                tot_discharges="12,000",
-                tot_alos_cy="4.5",
-                emer_dept_hr_diversion_tot="#DIV/0!",
-                **UTIL_FULL_YEAR,
-            ),
-            util_row(
-                fac_no="106000001",
-                fac_name="FIXTURE GENERAL HOSPITAL",
-                county="ALAMEDA",
-                tot_lic_beds="240",
-                fac_op_per_begin_dt="20240101",
-                fac_op_per_end_dt="20240630",
-                fac_operated_this_yr="Yes",
-            ),
-            # The workbook's own date cells: Excel serial numbers for 2023-01-01 and 2023-12-31.
-            util_row(
-                fac_no="106000002",
-                fac_name="SECOND FIXTURE MEDICAL CENTER",
-                county="Los Angeles County",
-                tot_lic_beds="N/A",
-                fac_op_per_begin_dt="44927",
-                fac_op_per_end_dt="45291",
-            ),
-            util_row(fac_no="106000003", fac_name="THIRD FIXTURE HOSPITAL", county="ATLANTIS", tot_lic_beds="12", **UTIL_FULL_YEAR),
-            util_row(description="Description of the field", fac_no="Facility number", fac_op_per_begin_dt="Period begin", fac_op_per_end_dt="Period end"),
-            util_row(
-                fac_no="106000005", fac_name="NO PERIOD HOSPITAL", county="ALAMEDA", fac_op_per_begin_dt="SENTINEL_PERIOD", fac_op_per_end_dt="12/31/2023"
-            ),
-            util_row(fac_no="106000006", county="ALAMEDA", fac_op_per_begin_dt="01/01/2025", fac_op_per_end_dt="12/31/2023"),
-            util_row(fac_no="106000007", county="ALAMEDA", longitude="SENTINEL_LONGITUDE", **UTIL_FULL_YEAR),
-            util_row(fac_no="106000008", county="ALAMEDA", tot_lic_beds="SENTINEL_NUMBER", **UTIL_FULL_YEAR),
-            util_row(fac_no="SENTINEL_FAC", county="ALAMEDA", **UTIL_FULL_YEAR),
-            util_row(fac_no="106000009", county="", **UTIL_FULL_YEAR),
-            # The last serial of the 2000s (2099-12-31, with a fraction of a day) is kept; the next day is no date.
-            util_row(fac_no="106000010", county="ALAMEDA", fac_op_per_begin_dt="73050", fac_op_per_end_dt="73050.5"),
-            util_row(fac_no="106000011", county="ALAMEDA", fac_op_per_begin_dt="73051", fac_op_per_end_dt="73051.2"),
-        ),
-    ),
-    # A newer release whose value for 106000001 does not type: that value is held, so the older release must not be marked latest.
-    Stored(
-        "hcai_util_pages_csv",
-        "hu2",
-        "2025-12-31",
-        "page_1_6_2025.csv",
-        sha("state_util_pages_newer"),
-        2,
-        records=(
-            util_row(fac_no="106000001", fac_name="FIXTURE GENERAL HOSPITAL", county="ALAMEDA", tot_lic_beds="SENTINEL_NUMBER", **UTIL_FULL_YEAR),
-            util_row(fac_no="106000012", fac_name="FOURTH FIXTURE HOSPITAL", county="ALAMEDA", tot_lic_beds="7", **UTIL_FULL_YEAR),
-        ),
-    ),
-    Stored(
-        "hcai_util_nonresponse_csv",
-        "hn1",
-        "2024-12-31",
-        "nonresp_1_6.csv",
-        sha("state_util_nonresponse"),
-        1,
-        records=(util_row(fac_no="106000004", fac_name="SILENT FIXTURE HOSPITAL", county="alameda", **UTIL_FULL_YEAR),),
-    ),
-    Stored(
-        "illinois_report_card_csv",
-        "il1",
-        "2023-12-31",
-        "IL_history_fixture_a.csv",
-        sha("state_il_a"),
-        10,
-        records=(
-            cc(
-                entity_id="1001",
-                name="FIXTURE MEMORIAL",
-                city="Fixtureville",
-                county_name="Cook",
-                aha_service_id="6990001",
-                measure_id="101",
-                name_friendly="Fixture measure",
-                measure_type="Rate",
-                default_unit="per 1,000",
-                value="1.5",
-                numerator="3",
-                denominator="2,000",
-                **IL_PERIOD,
-            ),
-            cc(entity_id="1001", county_name="Cook", measure_id="101", date_start="2021-01-01", date_end="2021-12-31", value="", numerator=""),
-            cc(entity_id="1002", county_name="De Kalb", measure_id="102", value="N/A", **IL_PERIOD),
-            cc(entity_id="1003", county_name="Atlantis", measure_id="102", value="7", **IL_PERIOD),
-            cc(entity_id="", county_name="Cook", measure_id="101", value="1", **IL_PERIOD),
-            cc(entity_id="1001", county_name="Cook", measure_id="abc", value="1", **IL_PERIOD),
-            cc(entity_id="1004", county_name="Cook", measure_id="101", date_start="2022-12-31", date_end="2022-01-01", value="1"),
-            cc(entity_id="1005", county_name="Cook", measure_id="101", value="high", **IL_PERIOD),
-            cc(entity_id="SENTINEL_ENTITY", county_name="Cook", measure_id="101", value="1", **IL_PERIOD),
-            cc(entity_id="1006", county_name="SENTINEL_COUNTY", measure_id="101", value="1", **IL_PERIOD),
-        ),
-    ),
-    Stored(
-        "illinois_report_card_csv",
-        "il2",
-        "2024-12-31",
-        "IL_history_fixture_b.csv",
-        sha("state_il_b"),
-        1,
-        records=(cc(entity_id="1001", county_name="Cook", measure_id="101", value="1.6", numerator="4", **IL_PERIOD),),
-    ),
-    # A newer release whose 2021 value for entity 1001 does not type: held, so the older 2021 row must not stay latest.
-    Stored(
-        "illinois_report_card_csv",
-        "il3",
-        "2025-12-31",
-        "IL_history_fixture_c.csv",
-        sha("state_il_c"),
-        2,
-        records=(
-            cc(entity_id="1001", county_name="Cook", measure_id="101", date_start="2021-01-01", date_end="2021-12-31", value="high"),
-            cc(entity_id="1007", county_name="Cook", measure_id="103", value="2", **IL_PERIOD),
-        ),
-    ),
-)
-
-
-# The shapes of the first live silver run (Nov 19 2026), which the synthetic group above did not have. A non-response file is five label rows (text where the
-# facility number belongs) and listing rows with a facility number and every period cell empty. A page file keeps the workbook's serial dates. The Illinois
-# demonstration facilities carry the county text "Demo" in every row, and one real county can fail to match in every row of a file.
-UTIL_LABEL_ROWS = tuple(
-    util_row(description=text, fac_no=text, fac_op_per_begin_dt="Period begin", fac_op_per_end_dt="Period end")
-    for text in ("Description of the field", "Data type", "Format", "Source", "Note")
-)
-
-
-def util_listing(fac_no: str) -> tuple[tuple[str, str], ...]:
-    """Return one non-response listing row: a facility and its county, with no period cell."""
-    return util_row(fac_no=fac_no, fac_name="LISTED FIXTURE HOSPITAL", fac_city="Fixtureville", county="Alameda")
-
-
-UTIL_LISTING = (
-    Stored(
-        "hcai_util_nonresponse_csv",
-        "hn2",
-        "2025-12-31",
-        "nonresp_1_6_2025.csv",
-        sha("state_util_nonresponse_listing"),
-        8,
-        records=(*UTIL_LABEL_ROWS, util_listing("106000021"), util_listing("106000022"), util_listing("106000023")),
-    ),
-)
-# The same file with one more row whose period cell holds text that is no date: that row is held for another reason, so the file is not exempt.
-UTIL_LISTING_WITH_TEXT_PERIOD = tuple(
-    with_record(item, util_row(fac_no="106000024", county="Alameda", fac_op_per_begin_dt="SENTINEL_PERIOD")) for item in UTIL_LISTING
-)
-UTIL_PAGES_SERIALS = (
-    Stored(
-        "hcai_util_pages_csv",
-        "hu3",
-        "2025-12-31",
-        "page_1_6_2026.csv",
-        sha("state_util_pages_serials"),
-        7,
-        records=(
-            *UTIL_LABEL_ROWS,
-            util_row(fac_no="106000031", fac_name="SERIAL FIXTURE HOSPITAL", county="Alameda", fac_op_per_begin_dt="44927", fac_op_per_end_dt="45291"),
-            util_row(fac_no="106000032", fac_name="SERIAL FIXTURE CLINIC", county="Los Angeles", fac_op_per_begin_dt="44927", fac_op_per_end_dt="45291"),
-        ),
-    ),
-)
-
-
-def il_county_file(key: str, name: str, county: str, rows: int) -> tuple[Stored, ...]:
-    """Return one Illinois file whose every row is valid except that its county is the given text."""
-    records = tuple(
-        cc(entity_id=str(9000 + number), name="FIXTURE ENTITY", city="Fixtureville", county_name=county, measure_id="101", value="1.0", **IL_PERIOD)
-        for number in range(rows)
-    )
-    return (Stored("illinois_report_card_csv", key, "2025-12-31", name, sha(f"state_il_{key}"), rows, records=records),)
-
-
-IL_DEMONSTRATION_FILE = il_county_file("il4", "IL_history_fixture_demo.csv", "Demo", 3)
-IL_REAL_COUNTY_UNMATCHED_FILE = il_county_file("il5", "IL_history_fixture_unmatched.csv", "Atlantis", 3)
-# A non-response listing with one more facility-failing row that is a real row (a facility number with a stray character): six rows fail the facility number
-# and the file holds no more than five label rows.
-UTIL_LISTING_WITH_MALFORMED_FACILITY = tuple(
-    with_record(item, util_row(fac_no="10600009X", fac_name="MALFORMED FIXTURE HOSPITAL", county="Alameda")) for item in UTIL_LISTING
-)
-# A non-response listing with an empty period row that carries an unsafe number, and another whose county no list names: each keeps its own reason, so the
-# file holds more than listing rows and label rows.
-UTIL_LISTING_WITH_UNSAFE_VALUE = tuple(
-    with_record(item, util_row(fac_no="106000025", fac_name="UNSAFE FIXTURE HOSPITAL", county="Alameda", tot_lic_beds="SENTINEL_NUMBER"))
-    for item in UTIL_LISTING
-)
-UTIL_LISTING_WITH_UNMATCHED_COUNTY = tuple(
-    with_record(item, util_row(fac_no="106000026", fac_name="UNMATCHED FIXTURE HOSPITAL", county="Atlantis")) for item in UTIL_LISTING
-)
-# A newer demonstration row on the entity, measure and period of a real value (the base fixture's entity 1001, measure 101 and 2022). Like any held newest row
-# it takes part in the ranking of releases, so no older row of that key is latest: the same result as before the demonstration reason existed, when the row
-# was held as county_not_matched.
-IL_DEMONSTRATION_ON_REAL_KEY = (
-    Stored(
-        "illinois_report_card_csv",
-        "il6",
-        "2026-12-31",
-        "IL_history_fixture_demo_key.csv",
-        sha("state_il_il6"),
-        1,
-        records=(cc(entity_id="1001", name="DEMO HOSPITAL", city="Demo City", county_name="Demo", measure_id="101", value="9.9", **IL_PERIOD),),
     ),
 )
 
@@ -4023,7 +3677,6 @@ BASE = (
     *GROUP_B4,
     *GROUP_B5A,
     *GROUP_B5B,
-    *GROUP_E,
     *GROUP_C1,
     *GROUP_C2,
     *GROUP_C3,
@@ -4037,27 +3690,6 @@ BASE = (
     *GROUP_AL5,
     *GROUP_G4,
 )
-# The base fixture plus the files of the live shapes that hold no typed row by nature (a non-response listing, the Illinois demonstration facilities) and a
-# page file with serial dates: assert_state_rows_reconcile accepts the first two and the page file types.
-STATE_UNREPORTED = (*BASE, *UTIL_LISTING, *IL_DEMONSTRATION_FILE, *UTIL_PAGES_SERIALS)
-STATE_UNREPORTED_CASE = "state_unreported_files"
-STATE_DEMONSTRATION_KEY_CASE = "state_demonstration_row_on_a_real_key"
-# The hold reasons of the base fixture and the three added files.
-STATE_UNREPORTED_HOLDS = [
-    ("hcai_util_nonresponse_csv", "facility_not_a_facility_number", "5"),
-    ("hcai_util_nonresponse_csv", "nonresponse_without_period", "3"),
-    ("hcai_util_pages_csv", "county_not_matched", "2"),
-    ("hcai_util_pages_csv", "facility_not_a_facility_number", "7"),
-    ("hcai_util_pages_csv", "period_not_a_date", "2"),
-    ("hcai_util_pages_csv", "period_reversed", "1"),
-    ("hcai_util_pages_csv", "value_not_a_number", "3"),
-    ("illinois_report_card_csv", "county_not_matched", "2"),
-    ("illinois_report_card_csv", "demonstration_entity", "3"),
-    ("illinois_report_card_csv", "entity_not_a_number", "2"),
-    ("illinois_report_card_csv", "measure_not_a_number", "1"),
-    ("illinois_report_card_csv", "period_reversed", "1"),
-    ("illinois_report_card_csv", "value_not_a_number", "2"),
-]
 CMI_STAGE_TEST, SHEET_STAGE_TEST = "int_cmi_hospital_rows_one_rule_stage", "assert_sheet_stages_name_read_sheets"
 # Each failing case changes the base fixture, or drops label and period rows, and names the one dbt test that must catch it.
 FAILING: dict[str, tuple[str, tuple[Stored, ...], frozenset[str]]] = {
@@ -4243,45 +3875,6 @@ FAILING: dict[str, tuple[str, tuple[Stored, ...], frozenset[str]]] = {
     "hhs_week_uncast": (
         "assert_hhs_onc_values_cast",
         tuple(with_record(item, cc(hospital_pk="010009", collection_week="2021-01-17")) if item.key == "hh1" else item for item in BASE),
-        frozenset(),
-    ),
-    # Every row of one state-source file is held: nothing of the file reaches silver, which the row reconciliation refuses.
-    "state_file_all_held": (
-        "assert_state_rows_reconcile",
-        tuple(
-            replace(item, records=(cc(entity_id="x", county_name="Cook", measure_id="101", value="1.6", **IL_PERIOD),)) if item.key == "il2" else item
-            for item in BASE
-        ),
-        frozenset(),
-    ),
-    # A real county that no list names in every row of an Illinois file: a file that is all held for the generic county reason is no demonstration file.
-    "state_real_county_file_all_held": (
-        "assert_state_rows_reconcile",
-        (*BASE, *IL_REAL_COUNTY_UNMATCHED_FILE),
-        frozenset(),
-    ),
-    # A non-response listing with one more row whose period cell holds text that is no date: one row is held for another reason, so the file is not exempt.
-    "state_nonresponse_file_with_other_hold": (
-        "assert_state_rows_reconcile",
-        (*BASE, *UTIL_LISTING_WITH_TEXT_PERIOD),
-        frozenset(),
-    ),
-    # A facility number with a stray character is no label row: a file with six rows that fail the facility number is not exempt.
-    "state_nonresponse_file_with_malformed_facility": (
-        "assert_state_rows_reconcile",
-        (*BASE, *UTIL_LISTING_WITH_MALFORMED_FACILITY),
-        frozenset(),
-    ),
-    # An empty period row with an unsafe number keeps value_not_a_number, so the listing's exemption does not hide it.
-    "state_nonresponse_listing_with_unsafe_value": (
-        "assert_state_rows_reconcile",
-        (*BASE, *UTIL_LISTING_WITH_UNSAFE_VALUE),
-        frozenset(),
-    ),
-    # An empty period row whose county no list names keeps county_not_matched.
-    "state_nonresponse_listing_with_unmatched_county": (
-        "assert_state_rows_reconcile",
-        (*BASE, *UTIL_LISTING_WITH_UNMATCHED_COUNTY),
         frozenset(),
     ),
     # A Promoting Interoperability criterion that is neither Y nor N.
@@ -4597,44 +4190,12 @@ FAILING: dict[str, tuple[str, tuple[Stored, ...], frozenset[str]]] = {
         frozenset(),
     ),
 }
-# A bronze table whose columns differ from the ones its staging view reads (live finding of Nov 18 2026: silver_5763ca12 stopped on a Binder Error
-# for the HCAI finance staging view, whose bronze table held another dataset). Each case rewrites the table after the fixture tables exist. A table with
-# no row reads as a typed empty result whatever its columns; a table with rows and other columns, or one column fewer, stops the view with a message that
-# names the table and the columns.
-LINEAGE_ONLY = "CREATE OR REPLACE TABLE bronze.{table} AS SELECT _object_key, _member_sha256, _row_number FROM bronze.{table} WHERE false;"
-OTHER_COLUMNS = "CREATE OR REPLACE TABLE bronze.{table} AS SELECT _object_key, _member_sha256, _row_number, 'page' AS page_text FROM bronze.{table}{rows};"
-WITHOUT_NONRESPONSE = tuple(item for item in BASE if item.table != "hcai_util_nonresponse_csv")
-# case -> (objects, SQL on the fixture tables, the view that reads the table)
-BRONZE_SHAPES: dict[str, tuple[tuple[Stored, ...], str, str]] = {
-    "nonresponse_without_data_columns": (WITHOUT_NONRESPONSE, LINEAGE_ONLY.format(table="hcai_util_nonresponse_csv"), "stg_hcai_util_nonresponse_csv"),
-    "nonresponse_other_columns_no_rows": (
-        WITHOUT_NONRESPONSE,
-        OTHER_COLUMNS.format(table="hcai_util_nonresponse_csv", rows=" WHERE false"),
-        "stg_hcai_util_nonresponse_csv",
-    ),
-    "util_pages_other_columns": (BASE, OTHER_COLUMNS.format(table="hcai_util_pages_csv", rows=""), "stg_hcai_util_pages_csv"),
-    "util_nonresponse_other_columns": (BASE, OTHER_COLUMNS.format(table="hcai_util_nonresponse_csv", rows=""), "stg_hcai_util_nonresponse_csv"),
-    "illinois_other_columns": (BASE, OTHER_COLUMNS.format(table="illinois_report_card_csv", rows=""), "stg_illinois_report_card_csv"),
-    "illinois_one_column_short": (
-        BASE,
-        "CREATE OR REPLACE TABLE bronze.illinois_report_card_csv AS SELECT * EXCLUDE (county_name) FROM bronze.illinois_report_card_csv;",
-        "stg_illinois_report_card_csv",
-    ),
-}
-BRONZE_SHAPES_EMPTY = ("nonresponse_without_data_columns", "nonresponse_other_columns_no_rows")
-# case -> the words the refusal of the view must hold: the table and the columns it names
-BRONZE_SHAPES_REFUSED: dict[str, tuple[str, ...]] = {
-    "util_pages_other_columns": ("hcai_util_pages_csv", "missing fac_no, fac_name", "page_text"),
-    "util_nonresponse_other_columns": ("hcai_util_nonresponse_csv", "missing fac_no, fac_name", "page_text"),
-    "illinois_other_columns": ("illinois_report_card_csv", "missing entity_id, name", "page_text"),
-    "illinois_one_column_short": ("illinois_report_card_csv", "missing county_name;"),
-}
 # The two global staging tests (rows against files, one row per file row) read every staged table. A planted bronze defect must fail the test that names
 # it, so a removed model can never leave them disabled without a failing case (dbt disables a test whose ref names a missing model and skips nothing).
 GLOBAL_CHECKS: dict[str, tuple[str, str]] = {
     "staging_row_repeated_in_bronze": (
         "assert_staging_unique_grain",
-        "INSERT INTO bronze.hcai_util_pages_csv SELECT * FROM bronze.hcai_util_pages_csv WHERE _row_number = 1;",
+        "INSERT INTO bronze.cms_hsa_csv SELECT * FROM bronze.cms_hsa_csv WHERE _row_number = 1;",
     ),
 }
 # A file whose recorded row count differs from the rows its staging view holds (a copy counted twice, or a lost row). The case patches the row count of the
@@ -4790,14 +4351,6 @@ CREATE TABLE bronze.onc_pi_chpl_linkage_csv AS SELECT * REPLACE (_row_number::BI
     FROM read_csv(getvariable('onc_pi_chpl_linkage_csv_csv'), header = true, all_varchar = true, delim = ',', quote = '"', escape = '"');
 CREATE TABLE bronze.onc_pi_attestations_csv AS SELECT * REPLACE (_row_number::BIGINT AS _row_number)
     FROM read_csv(getvariable('onc_pi_attestations_csv_csv'), header = true, all_varchar = true, delim = ',', quote = '"', escape = '"');
-CREATE TABLE bronze.hcai_finance_csv AS SELECT * REPLACE (_row_number::BIGINT AS _row_number)
-    FROM read_csv(getvariable('hcai_finance_csv_csv'), header = true, all_varchar = true, delim = ',', quote = '"', escape = '"');
-CREATE TABLE bronze.hcai_util_pages_csv AS SELECT * REPLACE (_row_number::BIGINT AS _row_number)
-    FROM read_csv(getvariable('hcai_util_pages_csv_csv'), header = true, all_varchar = true, delim = ',', quote = '"', escape = '"');
-CREATE TABLE bronze.hcai_util_nonresponse_csv AS SELECT * REPLACE (_row_number::BIGINT AS _row_number)
-    FROM read_csv(getvariable('hcai_util_nonresponse_csv_csv'), header = true, all_varchar = true, delim = ',', quote = '"', escape = '"');
-CREATE TABLE bronze.illinois_report_card_csv AS SELECT * REPLACE (_row_number::BIGINT AS _row_number)
-    FROM read_csv(getvariable('illinois_report_card_csv_csv'), header = true, all_varchar = true, delim = ',', quote = '"', escape = '"');
 CREATE TABLE bronze.hud_zip_county AS SELECT * REPLACE (_row_number::BIGINT AS _row_number)
     FROM read_csv(getvariable('hud_zip_county_csv'), header = true, all_varchar = true, delim = ',', quote = '"', escape = '"');
 CREATE TABLE bronze.county_adjacency AS SELECT * REPLACE (_row_number::BIGINT AS _row_number)
@@ -5283,29 +4836,6 @@ ONC_CHPL_SQL = (
 ONC_ATTESTATIONS_SQL = (
     "SELECT ccn, coalesce(program_year::VARCHAR, ''), coalesce(attestation_month::VARCHAR, ''), coalesce(attestation_year::VARCHAR, ''), "
     "coalesce(vendor_name, '') FROM int_onc_attestation_rows ORDER BY ALL;"
-)
-HCAI_UTIL_SQL = (
-    "SELECT fac_no, response_status, period_begin_date::VARCHAR, period_end_date::VARCHAR, period_begin_published, period_end_published, "
-    "report_year::VARCHAR, coalesce(county_fips, ''), county_source, coalesce(zip_code, ''), coalesce(tot_lic_beds::VARCHAR, ''), "
-    "coalesce(tot_lic_bed_days::VARCHAR, ''), coalesce(tot_discharges::VARCHAR, ''), coalesce(tot_alos_cy::VARCHAR, ''), nulled_values_published, "
-    "coalesce(ccn, ''), coalesce(ccn_source, ''), is_latest_release::VARCHAR FROM int_hcai_util_facility_periods ORDER BY ALL;"
-)
-ILLINOIS_SQL = (
-    "SELECT entity_id, measure_id, period_start::VARCHAR, period_end::VARCHAR, coalesce(county_fips, ''), county_source, "
-    "coalesce(value_number::VARCHAR, ''), coalesce(value_published, ''), coalesce(numerator::VARCHAR, ''), coalesce(denominator::VARCHAR, ''), "
-    "coalesce(ccn, ''), publication_date::VARCHAR, is_latest_release::VARCHAR FROM int_illinois_report_card_values ORDER BY ALL;"
-)
-STATE_HOLDS_SQL = "SELECT bronze_table, hold_reason, count(*)::VARCHAR FROM int_state_source_holds GROUP BY ALL ORDER BY ALL;"
-STATE_HOLD_DETAIL_SQL = "SELECT bronze_table, hold_reason, hold_detail FROM int_state_source_holds WHERE hold_detail IS NOT NULL ORDER BY ALL;"
-# Every published state table, staging views included: a sentinel in any of them is a leak. The second figure counts the planted ones in bronze.
-STATE_SENTINELS_SQL = (
-    "SELECT (SELECT count(*) FROM ("
-    "SELECT t::VARCHAR AS line FROM stg_hcai_util_pages_csv AS t "
-    "UNION ALL SELECT t::VARCHAR FROM stg_hcai_util_nonresponse_csv AS t UNION ALL SELECT t::VARCHAR FROM stg_illinois_report_card_csv AS t "
-    "UNION ALL SELECT t::VARCHAR FROM int_hcai_util_facility_periods AS t "
-    "UNION ALL SELECT t::VARCHAR FROM int_illinois_report_card_values AS t UNION ALL SELECT t::VARCHAR FROM int_state_source_holds AS t"
-    ") WHERE line LIKE '%SENTINEL_%')::VARCHAR, "
-    "(SELECT count(*) FROM lakehouse.bronze.hcai_util_pages_csv WHERE fac_admin_name LIKE 'SENTINEL_%')::VARCHAR;"
 )
 PHONE_COLUMNS_SQL = (
     "SELECT count(*)::VARCHAR FROM information_schema.columns WHERE table_name = 'int_onc_chpl_linkage_rows' AND column_name LIKE '%telephone%';"
@@ -5991,10 +5521,6 @@ def generator_objects(objects: Iterable[Stored]) -> list[ipps_file_labels.Stored
     ]
 
 
-# The reviewed state-facility CCN matches of the fixture project; the committed seed holds the header only until the owner reviews a match.
-STATE_CCN_MATCHES = "source_id,facility_key,ccn,evidence\nHCAI_UTIL,106000001,050001,synthetic fixture match\nIL,1001,140001,synthetic fixture match\n"
-
-
 # The case whose label map misses one loaded copy, its test, the copy, and the texts that the refusal holds: the file and the command that makes its row.
 UNLABELLED = (
     "unlabelled_copy",
@@ -6017,7 +5543,6 @@ def fixture_project(source: Path, case_dir: Path, objects: tuple[Stored, ...], u
     twin_rows = ipps_file_labels.twins(stored, FIXTURE_RENAMED)
     (project / "seeds/ipps_occmix_twins.csv").write_text(ipps_file_labels.as_csv(twin_rows, ipps_file_labels.TWIN_COLUMNS))
     (project / "seeds/acs_variable_map.csv").write_text(acs_map_csv(FIXTURE_ACS_MAP))
-    (project / "seeds/state_facility_ccn_matches.csv").write_text(STATE_CCN_MATCHES)
     (project / SHEET_STAGES_SEED).write_text(SHEET_STAGES)
 
 
@@ -6133,7 +5658,7 @@ def run_fixture(case: str, objects: tuple[Stored, ...], unlabelled: frozenset[st
     (case_dir / "file_preambles.csv").write_text(file_preambles_csv(objects))
     variables += f"SET VARIABLE file_preambles_csv = '{CONTAINER_OUT}/e2e/{case}/file_preambles.csv';\n"
     variables += f"SET VARIABLE column_map_csv = '{CONTAINER_OUT}/e2e/{case}/column_map.csv';\n"
-    rewrite = BRONZE_SHAPES[case][1] + "\n" if case in BRONZE_SHAPES else GLOBAL_CHECKS[case][1] + "\n" if case in GLOBAL_CHECKS else ""
+    rewrite = GLOBAL_CHECKS[case][1] + "\n" if case in GLOBAL_CHECKS else ""
     broken = COPY_COUNT_REFUSALS[case][0] + "\n" if case in COPY_COUNT_REFUSALS else ""
     (case_dir / "bronze.sql").write_text(fixture_bronze_sql(variables, rewrite, broken))
     database = f"{CONTAINER_OUT}/e2e/{case}/fixture_lakehouse.duckdb"
@@ -6192,11 +5717,6 @@ def read_models(case: str) -> dict[str, Any]:
         "hhs_sources": [tuple(row) for row in duckdb_csv(database, HHS_SOURCES_SQL)],
         "onc_chpl": [tuple(row) for row in duckdb_csv(database, ONC_CHPL_SQL)],
         "onc_attestations": [tuple(row) for row in duckdb_csv(database, ONC_ATTESTATIONS_SQL)],
-        "hcai_util": [tuple(row) for row in duckdb_csv(database, HCAI_UTIL_SQL)],
-        "illinois": [tuple(row) for row in duckdb_csv(database, ILLINOIS_SQL)],
-        "state_holds": [tuple(row) for row in duckdb_csv(database, STATE_HOLDS_SQL)],
-        "state_hold_detail": [tuple(row) for row in duckdb_csv(database, STATE_HOLD_DETAIL_SQL)],
-        "state_sentinels": [tuple(row) for row in duckdb_csv(database, STATE_SENTINELS_SQL, init)],
         "phone_columns": [tuple(row) for row in duckdb_csv(database, PHONE_COLUMNS_SQL)],
         "occmix": [tuple(row) for row in duckdb_csv(database, OCCMIX_SQL)],
         "hud": [tuple(row) for row in duckdb_csv(database, HUD_SQL)],
@@ -6239,19 +5759,6 @@ def read_models(case: str) -> dict[str, Any]:
             )
         ],
     }
-
-
-VIEW_SHAPE_SQL = (
-    "SELECT column_name || ' ' || data_type FROM information_schema.columns WHERE table_name = getvariable('checked_view') ORDER BY ordinal_position;"
-    "SELECT count(*)::VARCHAR FROM query_table(getvariable('checked_view'));"
-)
-
-
-def view_shape(case: str, view: str) -> tuple[list[str], str]:
-    """The columns (name and type, in order) and the row count of a staging view in a fixture case's build."""
-    database = f"{CONTAINER_OUT}/e2e/{case}/staging.duckdb"
-    rows = duckdb_csv(database, f"SET VARIABLE checked_view = '{view}';\n{VIEW_SHAPE_SQL}")
-    return [row[0] for row in rows[:-1]], rows[-1][0]
 
 
 GLOBAL_STAGING_TESTS = ("assert_staging_rows_match_files", "assert_staging_unique_grain")
@@ -7003,11 +6510,8 @@ def _fixture_jobs() -> list[tuple[str, tuple[Stored, ...], frozenset[str]]]:
         ("reversed_order", tuple(reversed(BASE)), frozenset()),
         ("owner_bridge", OWNER_BRIDGE, frozenset()),
         ("county_code_reused_in_latest_list", COUNTY_CODE_REUSED, frozenset()),
-        (STATE_UNREPORTED_CASE, STATE_UNREPORTED, frozenset()),
-        (STATE_DEMONSTRATION_KEY_CASE, (*BASE, *IL_DEMONSTRATION_ON_REAL_KEY), frozenset()),
     ]
     jobs += [(case, objects, unlabelled) for case, (_test, objects, unlabelled) in FAILING.items()]
-    jobs += [(case, objects, frozenset()) for case, (objects, _sql, _view) in BRONZE_SHAPES.items()]
     jobs += [(case, BASE, frozenset()) for case in GLOBAL_CHECKS]
     jobs += [(case, BASE, frozenset()) for case in COPY_COUNT_REFUSALS]
     jobs += [(COUNT_OFF_BY_ONE, BASE, frozenset()), (UNLABELLED[0], BASE, UNLABELLED[2])]
@@ -7128,111 +6632,6 @@ EXPECTED_IMPACT_VALUES = [
     ("2026", "final", "", "010005", "resident_to_bed_ratio", "", ""),
     ("2026", "final", "", "010005", "urgeo", "RURAL", ""),
     ("2026", "final", "", "010005", "wage_index", "0.8", "0.8"),
-]
-
-
-EXPECTED_HCAI_UTIL = [
-    (
-        "106000001",
-        "responded",
-        "2023-01-01",
-        "2023-12-31",
-        "01/01/2023",
-        "12/31/2023",
-        "2023",
-        "06001",
-        "name_match",
-        "94501",
-        "250.0",
-        "91250.0",
-        "12000.0",
-        "4.5",
-        '{"emer_dept_hr_diversion_tot":"#DIV/0!"}',
-        "050001",
-        "reviewed_match",
-        "false",
-    ),
-    (
-        "106000001",
-        "responded",
-        "2024-01-01",
-        "2024-06-30",
-        "20240101",
-        "20240630",
-        "2024",
-        "06001",
-        "name_match",
-        "",
-        "240.0",
-        "",
-        "",
-        "",
-        "{}",
-        "050001",
-        "reviewed_match",
-        "true",
-    ),
-    (
-        "106000002",
-        "responded",
-        "2023-01-01",
-        "2023-12-31",
-        "44927",
-        "45291",
-        "2023",
-        "06037",
-        "name_match",
-        "",
-        "",
-        "",
-        "",
-        "",
-        '{"tot_lic_beds":"N/A"}',
-        "",
-        "",
-        "true",
-    ),
-    (
-        "106000004",
-        "nonresponse",
-        "2023-01-01",
-        "2023-12-31",
-        "01/01/2023",
-        "12/31/2023",
-        "2023",
-        "06001",
-        "name_match",
-        "",
-        "",
-        "",
-        "",
-        "",
-        "{}",
-        "",
-        "",
-        "true",
-    ),
-    ("106000010", "responded", "2099-12-31", "2099-12-31", "73050", "73050.5", "2099", "06001", "name_match", "", "", "", "", "", "{}", "", "", "true"),
-    (
-        "106000012",
-        "responded",
-        "2023-01-01",
-        "2023-12-31",
-        "01/01/2023",
-        "12/31/2023",
-        "2023",
-        "06001",
-        "name_match",
-        "",
-        "7.0",
-        "",
-        "",
-        "",
-        "{}",
-        "",
-        "",
-        "true",
-    ),
 ]
 
 
@@ -7600,39 +6999,6 @@ def _hhs_and_onc_checks(base: dict[str, Any]) -> dict[str, bool]:
         ("010005", "", "2024-07-01", "2024-09-30", "2024", "15.04.04.2345.Cern.01.01.1.220202", "Fixture Developer B"),
     ]
     checks["onc_chpl_has_no_telephone"] = base.get("phone_columns") == [("0",)]
-    return checks
-
-
-def _state_source_checks(base: dict[str, Any]) -> dict[str, bool]:
-    checks: dict[str, bool] = {}
-    checks["hcai_util_match_expected"] = base.get("hcai_util") == EXPECTED_HCAI_UTIL
-    checks["illinois_match_expected"] = base.get("illinois") == [
-        ("1001", "101", "2021-01-01", "2021-12-31", "17031", "name_match", "", "", "", "", "140001", "2023-12-31", "false"),
-        ("1001", "101", "2022-01-01", "2022-12-31", "17031", "name_match", "1.5", "1.5", "3.0", "2000.0", "140001", "2023-12-31", "false"),
-        ("1001", "101", "2022-01-01", "2022-12-31", "17031", "name_match", "1.6", "1.6", "4.0", "", "140001", "2024-12-31", "true"),
-        ("1002", "102", "2022-01-01", "2022-12-31", "17037", "name_match", "", "N/A", "", "", "", "2023-12-31", "true"),
-        ("1007", "103", "2022-01-01", "2022-12-31", "17031", "name_match", "2.0", "2", "", "", "", "2025-12-31", "true"),
-    ]
-    checks["state_holds_match_expected"] = base.get("state_holds") == [
-        ("hcai_util_pages_csv", "county_not_matched", "2"),
-        ("hcai_util_pages_csv", "facility_not_a_facility_number", "2"),
-        ("hcai_util_pages_csv", "period_not_a_date", "2"),
-        ("hcai_util_pages_csv", "period_reversed", "1"),
-        ("hcai_util_pages_csv", "value_not_a_number", "3"),
-        ("illinois_report_card_csv", "county_not_matched", "2"),
-        ("illinois_report_card_csv", "entity_not_a_number", "2"),
-        ("illinois_report_card_csv", "measure_not_a_number", "1"),
-        ("illinois_report_card_csv", "period_reversed", "1"),
-        ("illinois_report_card_csv", "value_not_a_number", "2"),
-    ]
-    checks["state_hold_details_name_fields_only"] = base.get("state_hold_detail") == [
-        ("hcai_util_pages_csv", "value_not_a_number", "longitude"),
-        ("hcai_util_pages_csv", "value_not_a_number", "tot_lic_beds"),
-        ("hcai_util_pages_csv", "value_not_a_number", "tot_lic_beds"),
-        ("illinois_report_card_csv", "value_not_a_number", "value"),
-        ("illinois_report_card_csv", "value_not_a_number", "value"),
-    ]
-    checks["state_silver_keeps_no_person_cell_or_rejected_text"] = base.get("state_sentinels") == [("0", "15")]
     checks["onc_attestations_match_expected"] = base.get("onc_attestations") == [("010001", "2014", "7", "2014", "Fixture Developer A")]
     return checks
 
@@ -7731,20 +7097,8 @@ def _failure_checks(results: FixtureResults) -> dict[str, bool]:
     return checks
 
 
-def _bronze_shape_checks(results: FixtureResults) -> dict[str, bool]:
+def _copy_count_checks(results: FixtureResults) -> dict[str, bool]:
     checks: dict[str, bool] = {}
-    for case in BRONZE_SHAPES_EMPTY:
-        view = BRONZE_SHAPES[case][2]
-        code, statuses = built(results, case)
-        checks[f"{case}_builds"] = code == 0 and bool(statuses) and all(node_passes(name, status) for name, status in statuses.items())
-        checks[f"{case}_reads_typed_and_empty"] = view_shape(case, view) == (view_shape("base", view)[0], "0")
-    for case, fragments in BRONZE_SHAPES_REFUSED.items():
-        view = BRONZE_SHAPES[case][2]
-        result = results[case]
-        message = model_message(case, view)
-        checks[f"{case}_refused_by_name"] = (
-            not isinstance(result, BaseException) and result[0] != 0 and result[1].get(view) == "error" and all(part in message for part in fragments)
-        )
     for case, (_sql, node, fragments) in COPY_COUNT_REFUSALS.items():
         result = results[case]
         message = model_message(case, node)
@@ -7779,47 +7133,14 @@ def fixture_scenarios(workers: int = 1) -> dict[str, bool]:
     checks.update(_enrollment_checks(base))
     checks.update(_ownership_change_checks(base))
     checks.update(_hhs_and_onc_checks(base))
-    checks.update(_state_source_checks(base))
     checks.update(_occupational_mix_checks(base))
     checks.update(_context_checks(base))
     checks.update(_rebuild_checks(results, base))
     checks.update(_failure_checks(results))
-    checks.update(_bronze_shape_checks(results))
-    checks.update(state_unreported_checks(results, base.get("illinois")))
+    checks.update(_copy_count_checks(results))
     FIXTURE_EVIDENCE["base_outputs_sha256"] = hashlib.sha256(json.dumps(base, sort_keys=True, default=str).encode()).hexdigest()
     FIXTURE_EVIDENCE["case_errors"] = {case: str(result) for case, result in sorted(results.items()) if isinstance(result, BaseException)}
     return checks
-
-
-def state_case_rows(case: str, sql: str) -> list[tuple[str, ...]]:
-    """Return the rows of a query on a fixture case's build file, read as read_models reads the base case."""
-    database = f"{CONTAINER_OUT}/e2e/{case}/staging.duckdb"
-    (CASES / case / "attach.sql").write_text(f"ATTACH '{CONTAINER_OUT}/e2e/{case}/fixture_lakehouse.duckdb' AS lakehouse (READ_ONLY);\n")
-    return [tuple(row) for row in duckdb_csv(database, sql, f"{CONTAINER_OUT}/e2e/{case}/attach.sql")]
-
-
-def state_unreported_checks(results: dict[str, tuple[int, dict[str, str]] | BaseException], base_illinois: Any) -> dict[str, bool]:
-    """Check the files of the live shapes: a non-response listing and a demonstration file hold no typed row by nature and the whole project builds;
-    a page file with serial dates types; and both a real county that fails in every row and a listing row held for another reason still fail."""
-    code, statuses = built(results, STATE_UNREPORTED_CASE)
-    demonstration_code, demonstration_statuses = built(results, STATE_DEMONSTRATION_KEY_CASE)
-    typed = state_case_rows(
-        STATE_UNREPORTED_CASE,
-        "SELECT fac_no, period_begin_date::VARCHAR, period_end_date::VARCHAR FROM int_hcai_util_facility_periods WHERE fac_no LIKE '10600003%' ORDER BY ALL;",
-    )
-    return {
-        "state_unreported_files_build_passes": code == 0 and bool(statuses) and all(node_passes(name, status) for name, status in statuses.items()),
-        "state_unreported_files_hold_reasons": state_case_rows(STATE_UNREPORTED_CASE, STATE_HOLDS_SQL) == [tuple(row) for row in STATE_UNREPORTED_HOLDS],
-        "state_unreported_page_file_with_serials_types": typed == [("106000031", "2023-01-01", "2023-12-31"), ("106000032", "2023-01-01", "2023-12-31")],
-        # A demonstration file with keys of its own changes no typed Illinois row and no latest flag.
-        "state_demonstration_file_leaves_typed_illinois_unchanged": state_case_rows(STATE_UNREPORTED_CASE, ILLINOIS_SQL) == base_illinois,
-        # A newer demonstration row on a real key is a held newest row, as county_not_matched was before: the real key keeps its three rows and none is latest.
-        "state_demonstration_row_on_a_real_key_leaves_no_older_row_latest": demonstration_code == 0
-        and bool(demonstration_statuses)
-        and all(node_passes(name, status) for name, status in demonstration_statuses.items())
-        and state_case_rows(STATE_DEMONSTRATION_KEY_CASE, ILLINOIS_SQL)
-        == [(*row[:-1], "false") if row[:2] == ("1001", "101") else row for row in base_illinois],
-    }
 
 
 FIXTURE_EVIDENCE: dict[str, Any] = {}
@@ -8470,24 +7791,6 @@ def real_stage(once: bool = False) -> dict[str, Any]:
         "|| min(program_year)::VARCHAR || '-' || max(program_year)::VARCHAR FROM int_onc_attestation_rows;"
     )
     outcome["hhs_onc"] = dict(duckdb_csv(database, hhs_onc_sql))
-    state_sql = (
-        "SELECT 'hcai_util', count(*)::VARCHAR || ' rows, ' || count(DISTINCT fac_no)::VARCHAR || ' facilities, ' "
-        "|| count(*) FILTER (WHERE response_status = 'nonresponse')::VARCHAR || ' non-respondents, ' "
-        "|| count(DISTINCT member_sha256)::VARCHAR || ' files' FROM int_hcai_util_facility_periods "
-        "UNION ALL SELECT 'illinois', count(*)::VARCHAR || ' rows, ' || count(DISTINCT entity_id)::VARCHAR || ' entities, ' "
-        "|| count(DISTINCT measure_id)::VARCHAR || ' measures' "
-        "FROM int_illinois_report_card_values "
-        "UNION ALL SELECT 'state_holds ' || bronze_table || ' ' || hold_reason, count(*)::VARCHAR "
-        "FROM int_state_source_holds GROUP BY bronze_table, hold_reason "
-        "UNION ALL SELECT 'reconcile hcai_util', "
-        "((SELECT count(*) FROM stg_hcai_util_pages_csv) + (SELECT count(*) FROM stg_hcai_util_nonresponse_csv))::VARCHAR "
-        "|| ' = ' || ((SELECT count(*) FROM int_hcai_util_facility_periods) + (SELECT count(*) FROM int_state_source_holds "
-        "WHERE bronze_table IN ('hcai_util_pages_csv', 'hcai_util_nonresponse_csv')))::VARCHAR "
-        "UNION ALL SELECT 'reconcile illinois', (SELECT count(*) FROM stg_illinois_report_card_csv)::VARCHAR || ' = ' || "
-        "((SELECT count(*) FROM int_illinois_report_card_values) + (SELECT count(*) FROM int_state_source_holds "
-        "WHERE bronze_table = 'illinois_report_card_csv'))::VARCHAR;"
-    )
-    outcome["state_sources"] = dict(duckdb_csv(database, state_sql))
     outcome["occmix_periods"] = duckdb_csv(
         database,
         "SELECT year(survey_end_date)::VARCHAR, is_deleted::VARCHAR, count(*)::VARCHAR, count(DISTINCT member_sha256)::VARCHAR "

@@ -27,6 +27,7 @@ from scripts.lakehouse import dbt_package_archive, deferred_models
 ROOT = Path(__file__).resolve().parents[2]
 SOURCES = "dbt/models/silver/staging/_bronze__sources.yml"
 TABLE = "scratch_without_view"
+DEFERRED_STATE_TABLES = {"hcai_finance_csv", "hcai_util_nonresponse_csv", "hcai_util_pages_csv", "illinois_report_card_csv"}
 GLOBAL_TESTS = ("test.hai.assert_staging_rows_match_files", "test.hai.assert_staging_unique_grain")
 
 
@@ -69,9 +70,10 @@ def cases() -> dict[str, bool]:
         results["the_macro_and_the_python_helper_agree_on_the_staged_tables"] = macro_tables == sorted(deferred_models.staged_tables(project)) and bool(
             macro_tables
         )
-        results["the_deferred_finance_table_is_in_copy_tables_and_not_staged"] = (
-            "hcai_finance_csv" in project["vars"]["copy_tables"] and "hcai_finance_csv" not in macro_tables
-        )
+        results["no_table_of_a_deferred_state_source_is_in_copy_tables_or_staged"] = not DEFERRED_STATE_TABLES & {
+            *project["vars"]["copy_tables"],
+            *macro_tables,
+        }
         removed = disabled_of(scratch(base / "removed", defer=False), base / "removed" / "target")
         results["a_table_without_a_staging_view_disables_both_global_tests_and_the_check_names_them"] = all(name in removed for name in GLOBAL_TESTS)
         deferred = disabled_of(scratch(base / "deferred", defer=True), base / "deferred" / "target")

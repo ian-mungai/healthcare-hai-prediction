@@ -443,8 +443,12 @@ def test_the_release_route_follows_one_redirect_to_the_asset_host_and_saves_no_s
     check(other.asked == [url], "the other host was never asked")
 
 
+AHRQ_COPY = {"original_sha256": "a" * 64, "original_bytes": 7, "change": "one element removed"}
+
+
+@pytest.mark.parametrize("copy", [None, AHRQ_COPY], ids=["original", "changed_copy"])
 def test_a_seeded_ahrq_original_bound_to_its_plan_is_captured_through_the_normal_path_with_no_request(
-    manual: ManualHost, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    manual: ManualHost, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], copy: dict[str, Any] | None
 ) -> None:
     """The AHRQ file is in the seed folder only (its host is on no approved list), bound to the plan by SHA-256 and size. It is a held source, so the receipt
     carries the binding of its access release record, and the unit completes with the file stored as it is."""
@@ -471,7 +475,7 @@ def test_a_seeded_ahrq_original_bound_to_its_plan_is_captured_through_the_normal
         "source_id": "AHRQ_SYSTEM",
         "stored_data_files": [XLSX_NAME],
         "saved": {"vintage": "2018"},
-    }
+    } | ({"seeded_copy": copy} if copy else {})
     specs = json.loads((manual.bundle / "capture_specs.json").read_text(encoding="utf-8"))["specs"]
     manual.world.units.append(unit)
     manual.world.write_inputs(specs | {unit["snapshot_id"]: spec})
@@ -487,7 +491,15 @@ def test_a_seeded_ahrq_original_bound_to_its_plan_is_captured_through_the_normal
     run = manual.run_record()
     check(unit["snapshot_id"] in {item["snapshot_id"] for item in run["units"]["completed"]}, f"the AHRQ unit completed: {run['units']}")
     [stored] = manual.world.bucket.names(f"raw/ingestion_units/{capture_mode.unit_key_of(unit, spec)}/")
-    data = json.loads(manual.world.bucket.objects[stored][1])["data_objects"]
+    completion = json.loads(manual.world.bucket.objects[stored][1])
+    data = completion["data_objects"]
+    receipt = json.loads(manual.world.bucket.objects[completion["receipt"]["key"]][1])
+    [artifact] = receipt["artifacts"]
+    check(artifact["original_unchanged"] is (copy is None), f"the receipt says whether the file is a changed copy: {artifact}")
+    check(artifact["original_file_name"] == (XLSX_NAME if copy is None else None), "a changed copy does not take the name of the original")
+    said = receipt["release"]["observed_history"]
+    check(("changed copy" in said and copy["original_sha256"] in said and copy["change"] in said) if copy else "changed copy" not in said, said)
+    check(copy is None or "original as the owner saved it" not in receipt["lineage"]["extraction_or_query"], "the scope does not call the copy the original")
     check(
         [item["stored_file_name"] for item in data] == [XLSX_NAME] and data[0]["sha256"] == hashlib.sha256(body).hexdigest(),
         f"the file is stored as it is: {data}",

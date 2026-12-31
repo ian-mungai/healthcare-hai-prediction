@@ -204,7 +204,7 @@ class Refused(Exception):
     """The compiler error a dbt macro raises."""
 
 
-MACROS = ("file_metadata", "copy_counts", "bronze_shape", "canonical_rows")
+MACROS = ("file_metadata", "copy_counts", "canonical_rows")
 PROVENANCE_RULE = re.compile(r"macro hai_provenance_required\(\) %\}\s*\{\{ return\((.*?)\) \}\}", re.DOTALL)
 COPIES_MODEL = "dbt/models/silver/staging/stg_bronze__file_copies.sql"
 REAL_SCENARIOS = {"task": {"task": True, "bounded": True}, "bounded": {"task": False, "bounded": True}, "session": {"task": False, "bounded": False}}
@@ -357,52 +357,6 @@ def test_every_real_silver_build_the_selector_makes_reads_the_pinned_snapshots(t
         check("lakehouse.bronze.file_metadata at (version => 3)" in metadata, f"{name} ({target}): the generation is read at its pin: {metadata}")
         rows = render("{{ canonical_rows('t_a') }}", {"t_a": "9"}, target, variables)
         check("select * from lakehouse.bronze.t_a at (version => 9)" in rows, f"{name} ({target}): the canonical rows read the pinned snapshot: {rows}")
-        projected = render("{{ bronze_source_rows('t_a', ['_object_key'], 'present') }}", {"t_a": "9"}, target, variables)
-        check(
-            "lakehouse.bronze.t_a at (version => 9)" in projected, f"{name} ({target}): the rows a projection reads come from the pinned snapshot: {projected}"
-        )
-
-
-def test_the_shape_check_reads_the_columns_and_the_count_of_the_pinned_snapshot() -> None:
-    queries: list[str] = []
-    shape = "{{ bronze_shape('t_a', ['_object_key', 'extra']) }}"
-    with pytest.raises(
-        Refused, match="does not have the columns"
-    ):  # the stand-in ``return`` does not leave the macro, so the count of 0 rows goes on to refuse
-        render(shape, {"t_a": "9"}, "lakehouse_task", {"pinned_bronze_reads": True}, queries=queries, described=["_object_key"])
-    check(
-        queries
-        == [
-            "select column_name from (describe select * from lakehouse.bronze.t_a at (version => 9))",
-            "select count(*) from lakehouse.bronze.t_a at (version => 9)",
-        ],
-        f"the shape check reads the columns and the count of the pinned snapshot: {queries}",
-    )
-
-
-def test_a_pinned_snapshot_without_a_column_and_without_rows_is_empty_whatever_the_current_table_has() -> None:
-    returned: list[Any] = []
-    with pytest.raises(Refused, match="does not have the columns"):  # the stand-in ``return`` does not leave the macro
-        render(
-            "{{ bronze_shape('t_a', ['_object_key', 'extra']) }}",
-            {"t_a": "9"},
-            "lakehouse_task",
-            {"pinned_bronze_reads": True},
-            described=["_object_key"],
-            returns=returned,
-        )
-    check(returned[:1] == ["empty"], f"the current table has the column, the pinned snapshot has not and holds no row: {returned}")
-    returned.clear()
-    with pytest.raises(Refused):  # the stand-in ``return`` does not leave the macro, so the code after the first value runs on
-        render(
-            "{{ bronze_shape('t_a', ['_object_key']) }}",
-            {"t_a": "9"},
-            "lakehouse_task",
-            {"pinned_bronze_reads": True},
-            described=["_object_key"],
-            returns=returned,
-        )
-    check(returned[:1] == ["present"], f"a pinned snapshot with every column is present: {returned}")
 
 
 def test_a_real_silver_build_without_a_table_pin_refuses_for_every_profile(tmp_path: Path) -> None:

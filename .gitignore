@@ -69,6 +69,8 @@ mlruns/
 # The 34 CMS hospital archives are public assets of a GitHub release, tracked by their manifest only (release_assets.json). The host downloads them into this
 # folder; they are never committed, through LFS or otherwise.
 config/acquisition/bootstrap_seed/manual_units/*/hospitals_*.zip
+# The HHS hospital capacity file is an asset of its own release and is never committed either.
+config/acquisition/bootstrap_seed/manual_units/HHS__*/rows.csv
 config/acquisition/bootstrap_seed/.release_download/
 *.jsonl
 
