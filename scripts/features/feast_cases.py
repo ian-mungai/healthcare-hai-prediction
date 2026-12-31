@@ -19,8 +19,10 @@ import argparse
 import ast
 import contextlib
 import copy
+import functools
 import http.server
 import importlib
+import io
 import json
 import os
 import re
@@ -89,6 +91,7 @@ class StubTable:
         self.uncommitted: dict[str, str] = {}
         self.removed: set[str] = set()
         self.widened: dict[str, str] = {}
+        self.older: dict[int, dict[str, str]] = {}
         self.rows = rows or []
         self.scans: list[int | None] = []
         self.selected: tuple[str, ...] = ()
@@ -97,11 +100,14 @@ class StubTable:
         return SimpleNamespace(snapshot_id=self.main) if name == "main" and self.main is not None else None
 
     def snapshot_by_id(self, snapshot_id: int) -> Any:
+        if snapshot_id in self.older:
+            return SimpleNamespace(snapshot_id=snapshot_id, schema_id=snapshot_id)
         return SimpleNamespace(snapshot_id=self.main, schema_id=0) if snapshot_id == self.main else None
 
     def schemas(self) -> dict[int, Any]:
         """Schema 0 is the one of the ``main`` snapshot (``columns``). Schema 1 is the current one: it lacks the ``removed`` columns, holds the
-        ``widened`` ones under another type and the ``uncommitted`` ones under new field IDs, as a column change without a snapshot leaves it."""
+        ``widened`` ones under another type and the ``uncommitted`` ones under new field IDs, as a column change without a snapshot leaves it. Each
+        ``older`` snapshot has a schema of its own under its snapshot ID; a column that ``main`` holds too keeps its field ID."""
         held = [SimpleNamespace(field_id=number, name=name, field_type=kind) for number, (name, kind) in enumerate(self.columns.items(), start=1)]
         added = [SimpleNamespace(field_id=number, name=name, field_type=kind) for number, (name, kind) in enumerate(self.uncommitted.items(), start=1001)]
         kept = [
@@ -109,7 +115,12 @@ class StubTable:
             for item in held
             if item.name not in self.removed
         ]
-        return {0: SimpleNamespace(fields=held), 1: SimpleNamespace(fields=kept + added)}
+        numbers = {item.name: item.field_id for item in held}
+        older = {
+            snapshot: SimpleNamespace(fields=[SimpleNamespace(field_id=numbers.get(name, 2001), name=name, field_type=kind) for name, kind in columns.items()])
+            for snapshot, columns in self.older.items()
+        }
+        return {0: SimpleNamespace(fields=held), 1: SimpleNamespace(fields=kept + added), **older}
 
     def schema(self) -> Any:
         return self.schemas()[1]
@@ -1010,6 +1021,200 @@ def case_e32_set_hold(c: Checker) -> None:
             "per-set online store",
         )
         del feature_sets
+
+
+EXTENDED_SCHEMA_LOAD = "EXTENDED_SCHEMA_LOAD"
+OLD_RUN, OLD_SNAPSHOT = "features_00000a00", 3990
+
+
+class ExtendedSet:
+    """A model set whose newest run added its last predictor: an older committed run holds every other column and recorded the schema hash it had then.
+
+    ``records`` holds the ``feast_materialize.json`` of the older run. ``stand_ins`` puts the catalog and those records behind the names that the Feast phase,
+    the release and the reload open for themselves."""
+
+    def __init__(self, folder: Path, feature_set: str = "m1", committed: datetime = T0) -> None:
+        feature_schema: Any = importlib.import_module("scripts.features.feature_schema")
+        self.feast_sets: Any = importlib.import_module("scripts.features.feast_sets")
+        self.feature_set, self.folder = feature_set, folder
+        self.catalog, self.schema, self.base_run, self.run = set_catalog(feature_set, committed=committed)
+        self.sha = reads.read_schema()[1]
+        entry = self.schema["model_sets"][feature_set]
+        self.table = self.catalog.tables[entry["table"]]
+        self.added = str(entry["columns"][-1]["name"])
+        before = {**self.schema, "model_sets": {**self.schema["model_sets"], feature_set: {**entry, "columns": entry["columns"][:-1]}}}
+        self.hash = str(feature_schema.set_schema_sha256(feature_set, schema=self.schema))
+        self.old_hash = str(feature_schema.set_schema_sha256(feature_set, schema=before))
+        self.table.older[OLD_SNAPSHOT] = {name: kind for name, kind in self.table.columns.items() if name != self.added}
+        self.catalog.tables[reads.RUNS_TABLE].rows.insert(0, runs_row(OLD_RUN, committed - timedelta(days=1), {entry["table"]: OLD_SNAPSHOT}))
+        self.records = self.feast_sets.FolderHoldStore(folder / "records")
+        self.record(OLD_RUN, self.old_hash)
+        self.requests: list[Any] = []
+
+    def record(self, run: str, set_hash: Any, **changes: Any) -> None:
+        """Store the load record of ``run``; a second call replaces the first."""
+        document = {"step": "materialize", "feature_set": self.feature_set, "run_id": run, "mode": "publish_fixture", "online": "load", **changes}
+        self.records.path("feast_materialize.json", run).unlink(missing_ok=True)
+        self.records.write_new("feast_materialize.json", run, {**document, "set_schema_sha256": set_hash})
+
+    def load(self, request: Any) -> str:
+        self.requests.append(request)
+        return f"load-{len(self.requests)}"
+
+    def covers(self) -> list[tuple[str, ...]]:
+        """The covered schemas of each load that was asked for."""
+        return [tuple(getattr(request, "covers", ())) for request in self.requests]
+
+    def environ(self, switch: str | None = "true") -> dict[str, str]:
+        environ = {"FEAST_RUN_FOLDER": str(self.folder), "FEAST_REGISTRY_PATH": f"{self.folder}/feast/registry.pb"}
+        return environ if switch is None else {**environ, EXTENDED_SCHEMA_LOAD: switch}
+
+    @contextlib.contextmanager
+    def stand_ins(self) -> Iterator[None]:
+        with (
+            mock.patch.object(feast_job, "catalog_session", lambda *_a, **_k: contextlib.nullcontext(self.catalog)),
+            mock.patch.object(self.feast_sets, "hold_store", lambda *_a, **_k: self.records),
+        ):
+            yield
+
+    def materialize(self, production: list[str | None], switch: str | None = "true") -> tuple[dict[str, Any], dict[str, Any] | None, str]:
+        """One materialize step in a run folder of its own: its record, its hold record and what it wrote to stderr."""
+        run_folder = Path(tempfile.mkdtemp(dir=self.folder))
+        set_folder(run_folder, self.base_run, self.feature_set)
+        settings, err = replace(fixture_settings(run_folder), run=self.run), io.StringIO()
+        self.catalog.log.clear()
+        self.requests.clear()
+        with self.stand_ins(), contextlib.redirect_stderr(err):
+            self.feast_sets.run_set_materialize(
+                settings, self.environ(switch), self.feature_set, schema=(self.schema, self.sha), production=lambda: list(production), loader=self.load
+            )
+        hold = run_folder / "online_hold.json"
+        record = json.loads((run_folder / "feast_materialize.json").read_text())
+        return record, json.loads(hold.read_text()) if hold.is_file() else None, err.getvalue()
+
+
+def case_e32_extended_schema(c: Checker) -> None:
+    """With the switch on, a run whose table holds every column of a Production model's schema with the same type loads online at once and its record names
+    that schema. Every case that is not proved holds the set with its reason, and with the switch off every other hash holds it as before."""
+    fields = {"schema", "step", "run_id", "mode", "feature_set", "base_run", "online", "feature_schema_sha256", "set_schema_sha256"}
+    with tempfile.TemporaryDirectory(prefix="feast_cases_") as raw:
+        places = iter(range(100))
+
+        def world() -> ExtendedSet:
+            folder = Path(raw) / str(next(places))
+            folder.mkdir()
+            return ExtendedSet(folder)
+
+        good = world()
+        other = "e" * 64
+        record, hold, err = good.materialize([good.old_hash, good.hash])
+        c.check("a run that extends the Production schema loads once", record["online"] == "load" and len(good.requests) == 1)
+        c.check("the load is asked to name the covered schema", good.covers() == [(good.old_hash,)])
+        c.check("the record names the covered schema", record.get("covers_set_schema_sha256") == [good.old_hash] and "hold_reason" not in record)
+        c.check("no hold is written and nothing is reported", hold is None and err == "")
+        record, _, _ = good.materialize([good.hash])
+        c.check("a load on the Production schema itself keeps its record as before", set(record) == fields | {"load_id"} and good.covers() == [()])
+        c.check("and it opens no catalog for a comparison", good.catalog.log == [])
+        for switch in (None, "", "false", "1", "TRUE"):
+            record, hold, err = good.materialize([good.old_hash], switch)
+            c.check(f"switch {switch!r}: another hash holds the set and loads nothing", record["online"] == "hold" and hold is not None and good.requests == [])
+            c.check(f"switch {switch!r}: the record, the catalog and stderr are as before", set(record) == fields and good.catalog.log == [] and err == "")
+        off = good.materialize([good.old_hash], None)[1]
+
+        def held(label: str, item: ExtendedSet, production: list[str | None], reason: str, *words: str) -> None:
+            record, hold, err = item.materialize(production)
+            c.check(f"{label}: the set is held and nothing is loaded", record["online"] == "hold" and hold is not None and item.requests == [])
+            c.check(f"{label}: the record gives the reason {reason}", record.get("hold_reason") == reason and "covers_set_schema_sha256" not in record)
+            c.check(f"{label}: the hold is reported with its cause", f"set m1 is held: run {item.run}" in err and all(word in err for word in words))
+
+        lacks = world()
+        lacks.table.older[OLD_SNAPSHOT] |= {"gone_1": "double", "gone_2": "long"}
+        held("a run that lacks two columns", lacks, [lacks.old_hash], "columns_differ", "2 columns", lacks.old_hash)
+        c.check("the hold record itself is the one of today", lacks.materialize([lacks.old_hash])[1] == {**(off or {}), "run_id": lacks.run})
+        retyped = world()
+        name = next(name for name, kind in retyped.table.older[OLD_SNAPSHOT].items() if kind == "double")
+        retyped.table.older[OLD_SNAPSHOT][name] = "string"
+        held("a run that retypes a column", retyped, [retyped.old_hash], "columns_differ", "1 column")
+        replaced = world()
+        replaced.table.removed.add(name)
+        held("a column that the current schema lost", replaced, [replaced.old_hash], "columns_differ", "1 column")
+        behind = world()
+        behind.table.older[OLD_SNAPSHOT][name] = behind.table.widened[name] = "string"
+        held("a column that only the older run and the current schema hold under one type", behind, [behind.old_hash], "columns_differ", "1 column")
+        held("a schema that no run records", good, [other], "no_run_of_schema", other)
+        for label, change in (("mode", {"mode": "real"}), ("set", {"feature_set": "m2"}), ("run", {"run_id": good.base_run}), ("step", {"step": "apply"})):
+            foreign = world()
+            foreign.record(OLD_RUN, foreign.old_hash, **change)
+            held(f"a record of another {label}", foreign, [foreign.old_hash], "no_run_of_schema")
+        for value in (None, "", "abc", "A" * 64):
+            held(f"a Production model with the schema hash {value!r}", good, [value], "production_schema_unknown")
+        expired = world()
+        expired.table.older.clear()
+        held("an older snapshot that the table no longer holds", expired, [expired.old_hash], "comparison_unreadable", "no longer holds snapshot")
+        closed = world()
+        del closed.catalog.tables[reads.RUNS_TABLE]
+        held("a catalog that does not answer", closed, [closed.old_hash], "comparison_unreadable")
+        damaged = world()
+        damaged.records.path("feast_materialize.json", OLD_RUN).write_text("{not json")
+        held("a stored record that is not JSON", damaged, [damaged.old_hash], "comparison_unreadable", "JSONDecodeError")
+        held("a covered schema beside a model without a hash", good, [good.old_hash, None], "production_schema_unknown")
+        held("one covered schema beside one that is not", good, [good.old_hash, other], "no_run_of_schema", other)
+        newer = world()
+        newer.catalog.tables[reads.RUNS_TABLE].rows.insert(1, runs_row("features_00000a01", T0 - timedelta(hours=1), {newer.table.name: OLD_SNAPSHOT + 1}))
+        newer.table.older[OLD_SNAPSHOT + 1] = newer.table.older.pop(OLD_SNAPSHOT)
+        newer.record("features_00000a01", newer.old_hash)
+        record, _, _ = newer.materialize([newer.old_hash])
+        c.check("the newest run that records the schema is the one compared", record["online"] == "load" and newer.covers() == [(newer.old_hash,)])
+        own = world()
+        own.records.path("feast_materialize.json", OLD_RUN).unlink()
+        own.record(own.run, own.old_hash)
+        held("a schema that only the run's own record names", own, [own.old_hash], "no_run_of_schema", own.old_hash)
+        later = world()
+        later.records.path("feast_materialize.json", OLD_RUN).unlink()
+        later.catalog.tables[reads.RUNS_TABLE].rows.append(runs_row("features_00000a02", T0 + timedelta(hours=2), {later.table.name: OLD_SNAPSHOT}))
+        later.record("features_00000a02", later.old_hash)
+        held("a schema that only a later run records", later, [later.old_hash], "no_run_of_schema", later.old_hash)
+        again = world()
+        ledger = again.catalog.tables.pop(reads.RUNS_TABLE)
+        held("the first try of a run whose comparison fails", again, [again.old_hash], "comparison_unreadable")
+        first = again.materialize([again.old_hash])[1] or {}
+        again.records.write_new("online_hold.json", again.run, first)
+        again.catalog.tables[reads.RUNS_TABLE] = ledger
+        acceptance: Any = importlib.import_module("scripts.lakehouse.layer_acceptance")
+
+        def accepted(hold: dict[str, Any] | None) -> bool:
+            records = SimpleNamespace(load_in=lambda *_: hold or {})
+            return bool(acceptance.hold_matches(records, Path(), "m1", again.run, again.base_run, again.hash))
+
+        c.check("the acceptance check takes the hold of the first try", accepted(first))
+        tries: list[tuple[str, list[str | None]]] = [
+            ("the comparison works now", [again.old_hash]),
+            ("another Production schema is there now", [other]),
+            ("the Production models are on its schema now", [again.hash]),
+            ("the set has no Production model now", []),
+        ]
+        for label, production in tries:
+            held(f"a second try of a held run when {label}", again, production, "held_before", "release")
+            hold = again.materialize(production)[1]
+            c.check(f"a second try of a held run when {label}: the hold is the stored one and is accepted", hold == first and accepted(hold))
+        c.check("with the switch off that second try loads as before", again.materialize([again.hash], None)[0]["online"] == "load")
+        path = again.records.path("online_hold.json", again.run)
+        damaged_holds = {text: text for text in ("null", "[]", "1", "{not json")}
+        for name, stored in (("run_id", OLD_RUN), ("feature_set", "m2"), ("base_run", OLD_RUN), ("set_schema_sha256", other), ("schema", 2)):
+            damaged_holds[f"of another {name}"] = json.dumps({**first, name: stored})
+        for name, wrong in (
+            ("schema", True),
+            ("schema", 1.0),
+            *(("production_set_schema_sha256", item) for item in (None, [], ["x"], [again.hash], {other: 1})),
+        ):
+            refused = {**first, name: wrong}
+            damaged_holds[f"with {name} {json.dumps(wrong)[:12]}"] = json.dumps(refused)
+            c.check(f"the acceptance check refuses a hold with {name} {json.dumps(wrong)[:12]}", not accepted(refused))
+        for label, text in damaged_holds.items():
+            path.write_text(text)
+            for current in (again.old_hash, again.hash):
+                c.refused(f"a second try whose stored hold is {label} stops", functools.partial(again.materialize, [current]), f"hold of run {again.run}")
+                c.check(f"a second try whose stored hold is {label} loads nothing and keeps it", again.requests == [] and path.read_text() == text)
 
 
 def case_e32_release(c: Checker) -> None:
@@ -2498,14 +2703,17 @@ LOCAL_CASES: dict[str, tuple[Callable[[Checker], None], str]] = {
     "E31_model_views": (case_e31_model_views, "FS5"),
     "E32_set_apply": (case_e32_set_apply, "FS3 FS5"),
     "E32_set_hold": (case_e32_set_hold, "FS6"),
+    "E32_extended_schema": (case_e32_extended_schema, "FS6"),
     "E32_release": (case_e32_release, "FS6"),
     "E32_release_command": (case_e32_release_command, "FS6"),
     "E33_held_release": (online_release_cases.case_e33_held_release, "FS6"),
     "E33_not_held": (online_release_cases.case_e33_not_held, "FS6"),
     "E33_command": (online_release_cases.case_e33_command, "FS6"),
     "E33_not_held_checked": (online_release_cases.case_e33_not_held_checked, "FS6"),
+    "E33_extended_schema": (online_release_cases.case_e33_extended_schema, "FS6"),
     "E33_cached_release": (online_release_cases.case_e33_cached_release, "FS6"),
     "E33_s3_store": (online_release_cases.case_e33_s3_store_lists_before_it_reads, "FS6"),
+    "E34_reload_extended_schema": (online_release_cases.case_e34_reload_names_the_covered_schemas, "FS6"),
     "E34_reload_newest_evidence": (online_release_cases.case_e34_reload_picks_the_newest_run_with_load_evidence, "FS6"),
     "E34_reload_no_evidence": (online_release_cases.case_e34_reload_skips_a_set_without_load_evidence, "FS6"),
     "E34_reload_held_changed_schema": (online_release_cases.case_e34_reload_skips_a_held_newer_run_on_a_changed_schema, "FS6"),

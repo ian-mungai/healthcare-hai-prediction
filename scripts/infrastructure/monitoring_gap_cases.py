@@ -796,7 +796,7 @@ def the_loaded_record_carries_the_rows_of_a_fresh_load(root: Path) -> dict[str, 
     with (
         mock.patch.object(online_reload, "evidence_of", lambda *_a, **_k: ({"base_run": RUN}, False)),
         mock.patch.object(online_reload.feature_schema, "set_schema_sha256", lambda *_a, **_k: "h"),
-        mock.patch.object(online_reload.feast_sets, "check_production", lambda *_a, **_k: None),
+        mock.patch.object(online_reload.feast_sets, "check_production", lambda *_a, **_k: ()),
     ):
         fresh = online_reload.reload_checked("m4", loader=loader, **common)
         again = online_reload.reload_checked("m4", loader=recovered, **common)

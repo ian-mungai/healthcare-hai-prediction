@@ -2,7 +2,8 @@
 
 The prediction API must follow this contract; the online cases drive this client against the writer. For each request:
 
-1. Read the marker hash. 503 unless ``state`` is ``ready`` and ``feature_schema_sha256`` equals the hash the model was trained with.
+1. Read the marker hash. 503 unless ``state`` is ``ready`` and ``feature_schema_sha256`` equals the hash the model was trained with or the marker's
+   ``covers_schema_sha256`` names that hash (``online_protocol.serves_schema``): the loaded table then still has every column of the model's schema.
 2. Build ``spine_key = ccn + ":" + window_year`` and read the model's feature references plus ``feature_matrix_hospital_window:has_pos_snapshot`` (a registered
    predictor that is never null for a published key), without duplicates, with event times.
 3. Read the marker again. 503 unless it is ``ready`` with the same ``load_id`` as the first read; the values of step 2 are discarded otherwise.
@@ -122,12 +123,12 @@ def feast_name(reference: str) -> str:
 
 
 def checked_marker(raw: Mapping[str, str], schema_hash: str | None = None) -> Mapping[str, str]:
-    """The marker, or Unavailable when it is not ``ready`` (or the schema hash differs)."""
+    """The marker, or Unavailable when it is not ``ready`` (or its load does not serve the schema hash)."""
     state = raw.get("state")
     if state != "ready":
         reason = {None: "marker_absent", "loading": "marker_loading"}.get(state, "marker_not_ready")
         raise Unavailable("the online store is not ready", reason=reason)
-    if schema_hash is not None and raw.get("feature_schema_sha256") != schema_hash:
+    if schema_hash is not None and not online.serves_schema(schema_hash, raw.get("feature_schema_sha256"), online.covered_schemas(raw)):
         raise ModelMismatch("the online store holds another feature schema than the model", reason="schema_hash_mismatch")
     return raw
 

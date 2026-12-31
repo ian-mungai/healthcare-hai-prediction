@@ -299,7 +299,7 @@ def world(count: int = 4, rate: int = 600, burst: int = 1000, deployment: bool =
             limiter=options.pop("limiter", None) or limiter.RateLimiter(rate_per_minute=rate, burst=burst, clock=clock),
             read_marker=crashes.guard(read_marker),
             read_features=crashes.guard(reading),
-            set_readers=online_cases.set_readers(server),
+            set_readers=options.pop("wrap_sets", lambda inner: inner)(online_cases.set_readers(server)),
             manifests=crashes.stand_in(store, "read_active"),
             loader=crashes.stand_in(loader, "load", "release"),
             buffer=predictions.PredictionBuffer(
@@ -2942,6 +2942,21 @@ def on_set(feature_set: str) -> Callable[[Loader], None]:
     return configure
 
 
+def recorded_reads(asked: list[list[str]], inner: Callable[[str], Any]) -> Callable[[str], Any]:
+    """The readers of the model sets, which keep the references of each feature read in ``asked``."""
+
+    def readers(feature_set: str) -> Any:
+        read_marker, read_features = inner(feature_set)
+
+        def reading(references: list[str], key: str) -> Mapping[str, Sequence[Any]]:
+            asked.append(list(references))
+            return read_features(references, key)
+
+        return read_marker, reading
+
+    return readers
+
+
 def case_set_model_served(c: Checker) -> None:
     """A model trained on a model set is served from that set's marker, database and view, and a refused set names its reason in the log."""
     with world(single=False, sets=("m2",), configure=on_set("m2")) as w:
@@ -2972,6 +2987,44 @@ def case_set_model_served(c: Checker) -> None:
         "a set with another schema",
         "schema_hash_mismatch",
         lambda w: w.server.write_hash(online.CONTROL_DB, marker, {"feature_schema_sha256": online_cases.OTHER_HASH}),
+    )
+    older = online_cases.OTHER_HASH
+
+    def covering(*hashes: str) -> Callable[[World], None]:
+        return lambda w: w.server.write_hash(online.CONTROL_DB, marker, {"covers_schema_sha256": ",".join(hashes)})
+
+    def on_older(loader: Loader) -> None:
+        on_set("m2")(loader)
+        loader.schema_hashes.update({PRODUCTION: older, CANDIDATE: older})
+
+    for label, covered in (("the one covered schema", (older,)), ("one of two covered schemas", (older, "e" * 64))):
+        asked: list[list[str]] = []
+        with world(single=False, sets=("m2",), configure=on_older, wrap_sets=partial(recorded_reads, asked)) as w:
+            covering(*covered)(w)
+            reply = ask(w)
+            c.check(f"a model trained on {label} is served with 200", reply.status == 200)
+            c.check(f"{label}: the response names the model's own schema hash", reply.body.get("feature_schema_sha256") == older)
+            c.check(f"{label}: the store is asked for the model's own references only", asked == [online_cases.SET_SERVED])
+    with world(single=False, sets=("m2",), configure=on_set("m2")) as w:
+        covering(older)(w)
+        c.check("a model on the marker's own schema is served beside a covered one", ask(w).status == 200)
+    for label, covered in (
+        ("a schema that the list does not name", ("e" * 64,)),
+        ("a schema under an empty list", ("",)),
+        ("a schema that the list holds only as a part of a longer text", (older + "0",)),
+    ):
+        refusal(label, "schema_hash_mismatch", covering(*covered), configure=on_older)
+    refusal(
+        "a model with an empty schema hash under an empty list",
+        "schema_hash_mismatch",
+        covering(""),
+        configure=lambda loader: (on_set("m2")(loader), loader.schema_hashes.update({PRODUCTION: "", CANDIDATE: ""})),
+    )
+    refusal(
+        "a covered schema of a set that is loading",
+        "marker_loading",
+        lambda w: w.server.write_hash(online.CONTROL_DB, marker, {"state": "loading", "covers_schema_sha256": older}),
+        configure=on_older,
     )
     refusal("a restarted store with no set marker", "marker_absent", lambda w: w.server.restart())
     refusal("a set that was never loaded", "marker_absent", lambda w: None, sets=())

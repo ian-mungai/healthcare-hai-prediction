@@ -2,20 +2,21 @@
 
     python -m scripts.features.online_release --model <SET> --features-run <RUN_ID> [--mode real|publish_fixture]
 
-A model set whose schema differs from the Production model's is published offline and trained, and its online load is held (``feast_sets.set_materialize``:
-``online_hold.json`` in the run's prefix); the served model keeps serving the last online data. When the promotion of a model trained on that set reaches full
-rollout, it calls ``release_promoted`` (or this command) with the model and the run that trained it. The result is one of
+A model set whose schema differs from the Production model's is published offline and trained, and its online load is held unless its table is proved to
+extend that schema (``feast_sets.set_materialize``: ``online_hold.json`` in the run's prefix); the served model keeps serving the last online data. When the
+promotion of a model trained on that set reaches full rollout, it calls ``release_promoted`` (or this command) with the model and the run that trained it. The
+result is one of
 
 - ``released``: the held run was loaded online, once, and the release was recorded beside the hold;
 - ``already_released``: an earlier call did it, nothing is loaded again and the first release's load is named. The stored release record must be this hold's
   (its set, run, base run and schema hash) and name a load, or it is refused;
-- ``not_held``: the run was loaded online by its own Feast phase (its schema equalled the Production model's), so there is nothing to release. Its
+- ``not_held``: the run was loaded online by its own Feast phase (its schema equalled or extended the Production model's), so there is nothing to release. Its
   ``feast_materialize.json`` must be that successful load (set, run, mode, schema hash, base run and load ID) and the run must pass the checks of a release.
 
-Every other case is refused by name and loads nothing: a set that is offline only (m3, m5, m6) or not a model set, a run with neither a hold nor a load record,
-a run that is not the set's newest, an unresolved promotion, and a set while any Production model of it is on another schema (``feast_sets.release``). The set
-decides what is online, so the caller does not compare schemas itself. A release retried after its load finished and its receipt write failed records the
-load the ready marker holds and loads nothing again. Records hold names, counts and hashes only.
+Every other case is refused by name and loads nothing: a set that is offline only (m3, m5, m6) or not a model set, a run with neither a hold nor a load
+record, a run that is not the set's newest, an unresolved promotion, and a set while any Production model of it is on another schema that the run does not
+extend (``feast_sets.release``). The set decides what is online, so the caller does not compare schemas itself. A release retried after its load finished and
+its receipt write failed records the load the ready marker holds and loads nothing again. Records hold names, counts and hashes only.
 """
 
 from __future__ import annotations

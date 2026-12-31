@@ -595,6 +595,38 @@ run "lineage_off_leaves_every_layer_container_as_before" {
   }
 }
 
+run "extended_schema_load_is_off_by_default" {
+  command = plan
+
+  variables {
+    layer_jobs_enabled = true
+  }
+
+  assert {
+    condition = alltrue([for layer in ["silver", "gold", "features"] : alltrue([
+      for container in jsondecode(output.host_container_definitions[layer]) : !contains([for variable in container.environment : variable.name], "EXTENDED_SCHEMA_LOAD")
+    ])])
+    error_message = "With extended_schema_load_enabled unset no layer container holds its variable, so every set definition stays as before."
+  }
+}
+
+run "extended_schema_load_reaches_only_the_feast_container" {
+  command = plan
+
+  variables {
+    layer_jobs_enabled           = true
+    extended_schema_load_enabled = true
+  }
+
+  assert {
+    condition = alltrue([for layer in ["silver", "gold", "features"] : alltrue([
+      for container in jsondecode(output.host_container_definitions[layer]) :
+      join(",", [for variable in container.environment : variable.value if variable.name == "EXTENDED_SCHEMA_LOAD"]) == (container.name == "feast" ? "true" : "")
+    ])])
+    error_message = "With extended_schema_load_enabled the feast container of the features job, which applies, releases and reloads, holds EXTENDED_SCHEMA_LOAD=true and no other container does."
+  }
+}
+
 run "job_lineage_needs_the_host_address" {
   command = plan
 

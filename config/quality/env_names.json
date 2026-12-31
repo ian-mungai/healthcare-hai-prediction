@@ -123,6 +123,7 @@
     "DUCKDB_MEMORY_LIMIT": {"category": "container", "reason": "Computed per launch from the memory free at launch, or derived inside an ECS task from its capacity."},
     "DVC_REMOTE_URL": {"category": "container", "set_in": "orchestration/training_render.py", "reason": "The DVC remote of a training job, set by the job template."},
     "ECS_CONTAINER_METADATA_URI_V4": {"category": "container", "set_by": "ecs", "reason": "Set by ECS in every task container; the task guard reads it."},
+    "EXTENDED_SCHEMA_LOAD": {"category": "container", "reason": "Set in the job definition of a Feast job on AWS while its switch is on."},
     "FEAST_PROFILE": {"category": "container", "reason": "Set in the job definition of a Feast job on AWS."},
     "FEAST_REGISTRY_BUCKET": {"category": "container", "reason": "Set in the job definition of a Feast job on AWS."},
     "FEATURE_SET": {"category": "container", "reason": "Passed by the launch to the containers of an AWS task."},

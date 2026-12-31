@@ -14,7 +14,8 @@ the held run and the reason, until the held run is released. Only a well-formed 
 hashes of the older run's records must be SHA-256 values, and an unresolved promotion still refuses. The result is one of
 
 - ``loaded``: the run's table was loaded online (the store was empty or held another load);
-- ``already_loaded``: the set's marker is ready for this run, schema and publication, so nothing is loaded again (``SetLoader.recover``);
+- ``already_loaded``: the set's marker is ready for this run, schema and publication and names every covered schema, so nothing is loaded again
+  (``SetLoader.recover``);
 - ``skipped``: no committed run of the set has load evidence, so there is nothing that was ever online (a set that was never loaded, such as a fresh stack), or
   a held newer run sits over loaded runs on an older schema, so nothing may be loaded, or the catalog itself says that the runs table does not exist yet
   (``tables_absent``, a new account before its first features run).
@@ -23,10 +24,10 @@ A runs table that is missing although the set has a Production model is lost and
 cannot show that: they are stored by run ID, only the runs table names the runs, and the task role may list the exact keys of a run but not the runs.
 
 Every other case is refused by name and loads nothing: a hold of another set or run, a release record or a load record that is not that run's, a set whose
-schema changed since the evidence was written and that has no held newer run, a Production model of the set on another schema, an unresolved promotion
-(an open lease), a set that is offline only or not a model set, and a publication whose table heads moved (``verify_heads`` inside the load). A reload writes
-no hold, release or load record: it changes the online store only, and the writer lease of the load serializes it with a release or a Feast load of the same
-set. Records hold names, counts and hashes only.
+schema changed since the evidence was written and that has no held newer run, a Production model of the set on another schema that the run does not extend, an
+unresolved promotion (an open lease), a set that is offline only or not a model set, and a publication whose table heads moved (``verify_heads`` inside the
+load). A reload writes no hold, release or load record: it changes the online store only, and the writer lease of the load serializes it with a release or a
+Feast load of the same set. Records hold names, counts and hashes only.
 """
 
 from __future__ import annotations
@@ -36,41 +37,27 @@ import contextlib
 import functools
 import json
 import os
-import re
 import sys
 from collections.abc import Callable, Mapping, MutableMapping, Sequence
+from dataclasses import replace
 from typing import Any
 
 from scripts.command_flags import Once
-from scripts.features import feast_sets, feature_schema, feature_sets, retired_publications
+from scripts.features import feast_sets, feature_schema, feature_sets
 from scripts.features import publication_reads as reads
 from scripts.features.publication_reads import ReadError
 
 LOADED, ALREADY_LOADED, SKIPPED = "loaded", "already_loaded", "skipped"
-SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 class SchemaChanged(ReadError):
     """A run's load evidence is on another schema than the set has now and is otherwise its own (the one fault that a held newer run turns into a skip)."""
 
 
-def committed_runs(catalog: reads.IcebergCatalog, namespace: str, feature_set: str, schema: Mapping[str, Any]) -> list[str]:
-    """The committed runs that publish the set's table, newest first by the commit time the row records (a tie by the larger run ID, which is no time); a
-    run committed before the namespace's cutover is no publication."""
-    table = schema["model_sets"][feature_set]["table"]
-    rows = reads.load_table(catalog, namespace, reads.RUNS_TABLE).scan(selected_fields=("run_id", "committed_at", "snapshot_set")).to_arrow().to_pylist()
-    found = []
-    for row in rows:
-        run = str(row.get("run_id"))
-        if table in reads.parse_snapshot_set(run, row.get("snapshot_set")) and not retired_publications.is_retired(namespace, row["committed_at"]):
-            found.append((reads.as_utc(row["committed_at"]), run))
-    return [run for _, run in sorted(found, reverse=True)]
-
-
 def fits_but_for_schema(model: str, run: str, mode: str, loaded: Mapping[str, Any], holds: feast_sets.HoldStore) -> bool:
     """True when ``loaded`` is the run's own successful load of the set for this request in every field but the schema hash it carries."""
     recorded = loaded.get("set_schema_sha256")
-    if not isinstance(recorded, str) or not SHA256.fullmatch(recorded):
+    if not isinstance(recorded, str) or not feast_sets.SHA256.fullmatch(recorded):
         return False
     try:
         feast_sets.direct_load_record(model, run, mode, recorded, holds)
@@ -94,7 +81,7 @@ def evidence_of(model: str, run: str, set_hash: str, mode: str, holds: feast_set
         record = feast_sets.bound_release(released, hold, model, run)
         if not reads.STORED_RUN.fullmatch(record["base_run"]):
             raise ReadError(f"the release record of run {run} carries a base_run that is no run ID; nothing was loaded")
-        if not SHA256.fullmatch(record["set_schema_sha256"]):
+        if not feast_sets.SHA256.fullmatch(record["set_schema_sha256"]):
             raise ReadError(f"the release record of run {run} carries a set_schema_sha256 that is not a SHA-256; nothing was loaded")
         if record["set_schema_sha256"] != set_hash:
             raise SchemaChanged(f"the schema of set {model} changed since run {run} was released; nothing was loaded")
@@ -134,6 +121,7 @@ def reload_checked(
     loader: feast_sets.OnlineLoader,
     runs: Callable[[str], Sequence[str]],
     production: Callable[[], Mapping[str, str | None]],
+    extension: feast_sets.Extension = feast_sets.no_extension,
 ) -> dict[str, Any]:
     """Select the newest run with load evidence and load it online, or report that the set has none.
 
@@ -160,8 +148,8 @@ def reload_checked(
         if record is None:
             skipped += [run] if held else []
             continue
-        feast_sets.check_production(model, run, set_hash, production)
         request = feast_sets.LoadRequest(model, run, str(record["base_run"]), set_hash)
+        request = replace(request, covers=feast_sets.check_production(request, production, extension))
         recovered = loader.recover(request) if isinstance(loader, feast_sets.SetLoader) else None
         load_id = recovered if recovered else loader(request)
         record = {
@@ -229,24 +217,28 @@ def reload_set(
         try:
             catalog = opened.enter_context(session())
             checked = aws  # the AWS session has read the table of runs, so a missing table from here on went away
-            committed = runs(model) if runs is not None else committed_runs(catalog, reads.NAMESPACES[mode], model, document)
+            committed = runs(model) if runs is not None else feast_sets.committed_runs(catalog, reads.NAMESPACES[mode], model, document)
         except reads.RunsTableAbsent as absent:
             if checked:
                 raise
             return without_runs_table(model, absent, models)
         # The load reuses the open catalog: the AWS session takes the reader pair out of the environment, so a second session could not open.
         profile_file = feast_aws.AWS_SETTINGS_FILE if aws else feast_job.SETTINGS_FILE
-        set_loader = feast_sets.online_loader(
-            settings, live, schema=(document, sha), session=lambda: contextlib.nullcontext(catalog), settings_file=profile_file
-        )
+
+        def shared() -> contextlib.AbstractContextManager[reads.IcebergCatalog]:
+            return contextlib.nullcontext(catalog)
+
+        set_loader = feast_sets.online_loader(settings, live, schema=(document, sha), session=shared, settings_file=profile_file)
+        records = holds if holds is not None else feast_sets.hold_store(settings, live)
         return reload_checked(
             model,
             mode=mode,
             schema=(document, sha),
-            holds=holds if holds is not None else feast_sets.hold_store(settings, live),
+            holds=records,
             loader=loader if loader is not None else set_loader,
             runs=lambda _: committed,
             production=models,
+            extension=feast_sets.schema_extension(settings, live, document, shared, records),
         )
 
 

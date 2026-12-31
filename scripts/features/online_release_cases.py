@@ -276,6 +276,55 @@ def case_e33_not_held_checked(c: Checker) -> None:
         c.check("no refusal and no answer loaded anything online", online.loads == [])
 
 
+def extended_set(folder: Path, feature_set: str = "m1") -> Any:
+    """A set whose newest run extends the schema of an older run (``feast_cases.ExtendedSet``), with the records of both runs in one store."""
+    folder.mkdir()
+    return importlib.import_module("scripts.features.feast_cases").ExtendedSet(folder, feature_set)
+
+
+def case_e33_extended_schema(c: Checker) -> None:
+    """After a promotion, the release of a run that loaded itself loads nothing while another type is still on a schema that the run extends, and a held run is
+    loaded with that schema named. A schema that the run does not extend, or that its own load did not name, refuses as before. So does every other hash with
+    the switch off."""
+    online_release: Any = importlib.import_module("scripts.features.online_release")
+    with tempfile.TemporaryDirectory(prefix="online_release_cases_") as raw:
+
+        def release(world: Any, others: dict[str, str | None], switch: str | None = "true") -> dict[str, Any]:
+            world.requests.clear()
+            with world.stand_ins():
+                return online_release.release_promoted(
+                    "m1",
+                    world.run,
+                    mode="publish_fixture",
+                    environ=world.environ(switch),
+                    schema=(world.schema, world.sha),
+                    loader=world.load,
+                    production=lambda: {"HAI_1": world.hash, **others},
+                )
+
+        direct = extended_set(Path(raw) / "direct")
+        record, _, _ = direct.materialize([direct.old_hash])
+        direct.records.write_new(feast_sets.MATERIALIZE_NAME, direct.run, record)
+        covered = {"HAI_2": direct.old_hash}
+        c.refused("switch off: another type on another schema refuses the release", lambda: release(direct, covered, None), "HAI_2")
+        result = release(direct, covered)
+        c.check("a run that loaded itself is not held while another type is on a covered schema", result["outcome"] == "not_held" and direct.requests == [])
+        message = c.refused("a schema that the run does not extend refuses", lambda: release(direct, {**covered, "HAI_3": OLD_HASH}), "HAI_3")
+        c.check("the refusal names that type and the reason only", "does not extend" in message and "no_run_of_schema" in message and "HAI_2" not in message)
+        c.refused("a Production model without a schema hash refuses", lambda: release(direct, {"HAI_3": None}), "HAI_3 (no schema hash)")
+        direct.record(direct.run, direct.hash, base_run=direct.base_run, load_id="load-1")
+        c.refused("a covered schema that the run's own load did not name refuses", lambda: release(direct, covered), "does not name")
+        direct.record(direct.run, direct.hash, base_run=direct.base_run, load_id="load-1", covers_set_schema_sha256=direct.old_hash)
+        c.refused("a list of covered schemas that is no list names none", lambda: release(direct, covered), "does not name")
+        c.check("no refusal loaded anything", direct.requests == [])
+        held = extended_set(Path(raw) / "held")
+        held.records.write_new(feast_sets.HOLD_NAME, held.run, hold_of("m1", held.run, held.hash))
+        c.refused("switch off: the held run stays held", lambda: release(held, {"HAI_2": held.old_hash}, None), "HAI_2")
+        result = release(held, {"HAI_2": held.old_hash})
+        c.check("a held run is released while another type is on a covered schema", result["outcome"] == "released" and len(held.requests) == 1)
+        c.check("and its load names that schema", held.covers() == [(held.old_hash,)])
+
+
 def case_e33_cached_release(c: Checker) -> None:
     """A release record is returned only when it is the release of this hold: its set, run, base run and schema hash match, and it names a load."""
     online_release: Any = importlib.import_module("scripts.features.online_release")
@@ -392,6 +441,12 @@ def case_e33_s3_store_lists_before_it_reads(c: Checker) -> None:
             store.write_new(feast_sets.HOLD_NAME, run, {"held": True}) and not store.write_new(feast_sets.HOLD_NAME, run, {"held": False}),
         )
     c.check("a record that is there is read back as it was first written", store.read(feast_sets.HOLD_NAME, run) == {"held": True})
+    key = f"{feast_sets.RUN_PREFIX}/{run}/{feast_sets.HOLD_NAME}"
+    whole = client.objects[key]
+    for text in (b"null", b"[]", b"1"):
+        client.objects[key] = text
+        c.refused(f"a stored record that is {text.decode()} is refused, not absent", lambda: store.read(feast_sets.HOLD_NAME, run), "no JSON object")
+    client.objects[key] = whole
     client.objects[f"{feast_sets.RUN_PREFIX}/{run}/{feast_sets.RELEASE_NAME}.old"] = b"{}"
     c.check("a key that only starts with the name is not the record", store.read(feast_sets.RELEASE_NAME, run) is None)
     c.check(
@@ -754,6 +809,38 @@ def case_e34_reload_refuses_what_does_not_fit(c: Checker) -> None:
                 "not an online model set",
             )
         c.refused("a name that is not a model set is refused", lambda: online_reload.reload_set("base", mode="publish_fixture"), "not a model set")
+
+
+def case_e34_reload_names_the_covered_schemas(c: Checker) -> None:
+    """The reload after a host start loads the newest run and names again the schemas it extends. A Production model on a schema that the run does not extend
+    refuses, and so does every other hash with the switch off."""
+    online_reload: Any = importlib.import_module("scripts.features.online_reload")
+    with tempfile.TemporaryDirectory(prefix="online_reload_cases_") as raw:
+        world = extended_set(Path(raw) / "set")
+        record, _, _ = world.materialize([world.old_hash])
+        world.records.write_new(feast_sets.MATERIALIZE_NAME, world.run, record)
+
+        def reload(others: dict[str, str | None], switch: str | None = "true") -> dict[str, Any]:
+            world.requests.clear()
+            with world.stand_ins():
+                return online_reload.reload_set(
+                    "m1",
+                    mode="publish_fixture",
+                    launch_run=LAUNCH_RUN,
+                    environ=world.environ(switch),
+                    schema=(world.schema, world.sha),
+                    loader=world.load,
+                    production=lambda: {"HAI_1": world.hash, **others},
+                )
+
+        c.refused("switch off: a Production model on another schema refuses the reload", lambda: reload({"HAI_2": world.old_hash}, None), "HAI_2")
+        result = reload({"HAI_2": world.old_hash})
+        c.check("the newest run is loaded once", (result["outcome"], result["run_id"], len(world.requests)) == ("loaded", world.run, 1))
+        c.check("and the load names the covered schema again", world.covers() == [(world.old_hash,)])
+        reload({})
+        c.check("a reload with every type on the run's schema names none", world.covers() == [()])
+        c.refused("a schema that the run does not extend refuses", lambda: reload({"HAI_2": world.old_hash, "HAI_3": OLD_HASH}), "HAI_3")
+        c.check("the refused reload loaded nothing", world.requests == [])
 
 
 def case_e34_reload_is_idempotent(c: Checker) -> None:

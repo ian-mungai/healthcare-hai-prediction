@@ -1,7 +1,6 @@
 """Automatic promotion: a challenger that passed the promotion rule goes to the canary, the canary checks decide the full rollout, the owner is told.
 
     python -m scripts.training.auto_promotion plan --research research_HAI_1.json
-    python -m scripts.training.auto_promotion release --model m2 --features-run <run ID>
     python -m scripts.training.auto_promotion notify --hai-type HAI_1 --outcome promoted --detail <text>
 
 ``plan`` reads the research record of a type and prints the closed request of the canary deployment (the type and the mode canary: the launch derives the
@@ -13,9 +12,8 @@ report of another form, run, type, version or deployment, and a registry version
 model, type, base run or selected training run), so a record and replay from another tracking store certify nothing. It then applies the owner's pass rule
 and, on a pass, tags the challenger's version with the result, bound to the version and its model run; the ``promote`` action refuses a version without it.
 
-``release`` loads the held online data of the model's feature set, which only a model with another feature schema than the online one needs
-(``schema_changed``); a set that has no hold releases nothing (``scripts.features.online_release``). ``notify`` publishes the outcome to the project's
-alerts topic named by ``ALERTS_TOPIC_ARN``. No step needs the owner's approval, and none moves an alias: the ``promote`` action does.
+``notify`` publishes the outcome to the project's alerts topic named by ``ALERTS_TOPIC_ARN``. No step needs the owner's approval, and none moves an alias:
+the ``promote`` action does. The held online data of a feature set is released by the features job (``scripts.features.online_release``), not here.
 """
 
 from __future__ import annotations
@@ -23,7 +21,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import sys
 from collections import Counter
 from collections.abc import Mapping, Sequence
@@ -32,12 +29,10 @@ from typing import Any
 
 from orchestration import owner_notice, training_contract
 from scripts.command_flags import Once
-from scripts.process import run_command
 from scripts.serving import canary as canary_split
 from scripts.serving import replay
 from scripts.training import job_inputs, promote, registry
 
-RELEASE_SECONDS = 1800.0
 MAX_RELATIVE_DIFFERENCE = 1e-6
 OUTCOMES = training_contract.PROMOTION_OUTCOMES
 # The names people read beside the check keys of the canary judgment (the readable keys rule). A test reads the code that appends each key and requires
@@ -331,23 +326,6 @@ def replay_detail(canary: Mapping[str, Any] | None) -> str:
     return f"{reason} It sent {counts['requests']} requests, answered {counts['stable']} by the stable model and {counts['canary']} by the challenger."
 
 
-def schema_changed(promoted_tags: Mapping[str, str], online_tags: Mapping[str, str] | None) -> bool:
-    """True when the promoted version was trained on another feature schema than the version the online store serves, or when none is served."""
-    return online_tags is None or promoted_tags["feature_list_sha256"] != online_tags["feature_list_sha256"]
-
-
-def release(model: str, features_run: str) -> str:
-    """Load the held online data of the model's feature set for the run that trained the promoted model, after the canary's full rollout.
-
-    Returns ``released``, ``already_released`` or ``not_held`` (the run loaded online by itself): ``scripts.features.online_release`` explains each."""
-    if model not in training_contract.MODELS or not re.fullmatch(training_contract.RUN_ID, features_run):
-        raise ValueError("release needs a model m1 to m6 and a feature run ID")
-    done = run_command(sys.executable, ["-m", "scripts.features.online_release", "--model", model, "--features-run", features_run], timeout=RELEASE_SECONDS)
-    if done.returncode != 0:
-        raise RuntimeError(f"the release of {model} for {features_run} failed with exit code {done.returncode}: {done.stderr.strip()[-300:]}")
-    return str(json.loads(done.stdout)["outcome"])
-
-
 AIRFLOW = "Open Airflow with: bash scripts/open_ui.sh airflow"
 FOLLOWS = (
     "No action is needed now. The research run follows the promotion by itself, for about two hours, and sends one more message when it has ended. "
@@ -435,9 +413,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     planned = commands.add_parser("plan")
     planned.add_argument("--research", type=Path, required=True)
-    released = commands.add_parser("release")
-    released.add_argument("--model", action=Once, required=True)
-    released.add_argument("--features-run", required=True)
     told = commands.add_parser("notify")
     told.add_argument("--hai-type", action=Once, required=True)
     told.add_argument("--outcome", required=True)
@@ -449,9 +424,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             if record is None:
                 raise PlanRefused("the research file holds no JSON object")
             result: Any = plan(record)
-        elif arguments.command == "release":
-            outcome = release(arguments.model, arguments.features_run)
-            result = {"released": arguments.model, "features_run": arguments.features_run, "outcome": outcome}
         else:
             import boto3
 

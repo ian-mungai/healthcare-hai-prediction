@@ -190,7 +190,8 @@ def release_set(
     With ``direct`` a run that has no hold is accepted when its own load record is a successful load of the set in the request's mode (``feast_sets.release``);
     the command line never sets it.
 
-    The release is refused while a Production model of the set is on another schema (``feast_sets.release``); the Production records are read from S3."""
+    The release is refused while a Production model of the set is on another schema that the run does not extend (``feast_sets.release``); the Production
+    records are read from S3."""
     parser = argparse.ArgumentParser(description="Load a held model set run online and record the release.", prog="feast_materialize")
     parser.add_argument("--release", action=Once, nargs=2, metavar=("SET", "RUN_ID"), required=True)
     parser.add_argument("--mode", action=Once, choices=reads.MODES, default="real")
@@ -224,9 +225,11 @@ def release_set(
     with session() as catalog:
         # The load reuses the open catalog: the AWS session takes the reader pair out of the environment, so a second session could not open.
         profile_file = feast_aws.AWS_SETTINGS_FILE if aws else feast_job.SETTINGS_FILE
-        set_loader = feast_sets.online_loader(
-            settings, live, schema=(document, sha), session=lambda: contextlib.nullcontext(catalog), settings_file=profile_file
-        )
+
+        def opened() -> contextlib.AbstractContextManager[reads.IcebergCatalog]:
+            return contextlib.nullcontext(catalog)
+
+        set_loader = feast_sets.online_loader(settings, live, schema=(document, sha), session=opened, settings_file=profile_file)
         return feast_sets.release(
             feature_set,
             run,
@@ -237,6 +240,7 @@ def release_set(
             newest_run=newest_run if newest_run is not None else (lambda name: feast_sets.newest_set_run(catalog, reads.NAMESPACES[args.mode], name, document)),
             production=production if production is not None else feast_sets.production_reader(settings, feature_set),
             direct_mode=args.mode if direct else None,
+            extension=feast_sets.schema_extension(settings, live, document, opened, holds),
         )
 
 

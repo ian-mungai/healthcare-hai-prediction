@@ -9,18 +9,18 @@
   (``newest_base_row``). The run records the base run it read as ``base_run`` in its publish record. Runs of the old single path (before the
   cutover in ``retired_publications``) are never a base run of the real namespace.
 
-``online_action`` decides what the Feast phase does with a set: nothing for base, offline only for a set the rules keep offline, a held online load when the
-set's schema hash differs from the hash of a Production model of that set, otherwise the online load. The Production models are the newest Production
-record of each infection type that the promote action writes to the data bucket (``scripts.training.production_record``), so the features job needs no MLflow
-access: a model belongs to a set when its record's ``feature_set`` names it, and its ``feature_set_schema_sha256`` is the hash it was trained on
-(``feature_schema.set_schema_sha256``).
+``online_action`` decides what the Feast phase does with a set: nothing for base, offline only for a set the rules keep offline, a held online load when a
+Production model of that set was trained on another schema that the run's table is not proved to extend, otherwise the online load. The Production models are
+the newest Production record of each infection type that the promote action writes to the data bucket (``scripts.training.production_record``), so the
+features job needs no MLflow access: a model belongs to a set when its record's ``feature_set`` names it, and its ``feature_set_schema_sha256`` is the hash it
+was trained on (``feature_schema.set_schema_sha256``).
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -128,12 +128,15 @@ def production_models(records: Mapping[str, Mapping[str, Any] | None], feature_s
     return {hai_type: record.get(HASH_TAG) for hai_type, record in sorted(records.items()) if record is not None and record.get(SET_TAG) == feature_set}
 
 
-def online_action(feature_set: str, schema: Mapping[str, Any], set_hash: str, production: Sequence[str | None]) -> str:
+def online_action(feature_set: str, schema: Mapping[str, Any], set_hash: str, production: Sequence[str | None], covered: Collection[str] = ()) -> str:
     """What the Feast phase does with the set: ``none`` (base), ``offline`` (a set that is not online), ``hold`` (a Production model of the set was trained on
-    another schema) or ``load``. No Production model of the set means ``load``."""
+    another schema that is not in ``covered``, the schemas proved to be extended by the run's table) or ``load``. No Production model of the set means
+    ``load``."""
+    from scripts.features.online_protocol import serves_schema
+
     feature_set = checked(feature_set)
     if feature_set in ("", BASE):
         return NONE
     if not schema["model_sets"][feature_set]["online"]:
         return OFFLINE
-    return HOLD if any(value != set_hash for value in production) else LOAD
+    return LOAD if all(serves_schema(value, set_hash, covered) for value in production) else HOLD

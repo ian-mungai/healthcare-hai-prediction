@@ -113,18 +113,26 @@ def canary_tags(world: SimpleNamespace) -> dict[str, dict[str, str]]:
 
 
 @contextlib.contextmanager
-def served_core(record: dict[str, Any], hospitals: int, before: Callable[[int, Any], None] = lambda number, w: None) -> Iterator[tuple[ModelApi, str, Any]]:
+def served_core(
+    record: dict[str, Any],
+    hospitals: int,
+    before: Callable[[int, Any], None] = lambda number, w: None,
+    prepare: Callable[[Any], None] = lambda w: None,
+    **options: Any,
+) -> Iterator[tuple[ModelApi, str, Any]]:
     """The model API's own service core behind a local HTTP port at the live limits (60 a minute, burst 20), on the same clock as the replay.
 
-    The record's rows become the hospital-windows the core holds and its versions the ones the core serves. The FastAPI adapter runs only in the serving
+    The record's rows become the hospital-windows the core holds and its versions the ones the core serves. ``prepare`` changes the world before the canary
+    is deployed. The FastAPI adapter runs only in the serving
     image, so this handler passes the key, the request id and the body to the core as that adapter does."""
     from scripts.serving import deploy, serving_cases
 
     promotion = record["promotion"]
     version = str(promotion["challenger"]["version"])
-    with serving_cases.world(count=hospitals, rate=60, burst=20, deployment=False) as w:
+    with serving_cases.world(count=hospitals, rate=60, burst=20, deployment=False, **options) as w:
         w.registry.aliases["production"] = promotion["production_version"]
         w.registry.versions = {name: {"bundle_sha256": "f" * 64} for name in (promotion["production_version"], version)}
+        prepare(w)
         deploy.run(
             registry=w.registry,
             manifests=w.store,
@@ -459,6 +467,81 @@ def promotion_chain_cases(cases: Any, folder: Path) -> None:
             else:
                 require(result["failed"] == ["replay_incomplete"] and result["stopped"] == reason and 429 in core.statuses, f"a met limit passed: {result}")
 
+    def an_extended_schema_goes_through_the_canary() -> None:
+        """The set's table gained a column and its marker covers the older schema: the stable model is trained on the older one, the challenger on the new one.
+        The challenger passes and is promoted, or its predictions differ and it is held. Either way the steps from the canary deployment to the last notice
+        change nothing of the set's database, its marker or what the stable model answers."""
+        from scripts.features import online_cases, online_protocol
+        from scripts.features import serving_contract_client as contract
+        from scripts.serving import deploy, serving_cases
+
+        keys, older, gained = serving_cases.hospital_keys(640), online_cases.OTHER_HASH, "feature_matrix_care_compare:c200__value__number"
+        layout = online_protocol.set_layout("m2")
+
+        def load(w: Any) -> None:
+            """The online load of the run whose table gained the column, over the stable model in full rollout."""
+            online_cases.model_set_load(w.server, online_cases.ModelSetHooks(w.server, "s1", "m2", keys), covers=(older,))
+            column = contract.feast_name(contract.served_reference("m2", gained))
+            for key in keys:
+                values = {column: f"s1|{key}|{gained}", column + contract.TIMESTAMP_POSTFIX: str(online_cases.WINDOW_SECONDS)}
+                w.server.write_hash(layout.feature_db, key.encode(), values)
+            deployed(w, serving_cases.RUN_1)
+
+        def deployed(w: Any, deployment_id: str) -> dict[str, Any]:
+            """A stable deployment of the version that production names, and the active record after it."""
+            deploy.run(registry=w.registry, manifests=w.store, hai_type=HAI_TYPE, candidate_version=None, percent=0, mode="stable", deployment_id=deployment_id)
+            return dict(json.loads(w.store.read_active(HAI_TYPE).body))
+
+        for name, difference, decision in (("extended_pass", 0.0, "promote"), ("extended_hold", 0.5, "hold")):
+            world = fresh(name)
+            promotion = world.record["promotion"]
+            stable, challenger = promotion["production_version"], str(promotion["challenger"]["version"])
+
+            def configure(loader: Any, stable: str = stable, challenger: str = challenger) -> None:
+                loader.set_models.update({stable: "m2", challenger: "m2"})
+                loader.schema_hashes[stable] = older
+                loader.extra_references[challenger] = (gained,)
+
+            offline = serving_cases.Loader()
+            configure(offline)
+            model, references = offline.load(HAI_TYPE, challenger), (*online_cases.SET_MODEL, gained)
+            predicted = {key: model.predict({reference: f"s1|{key}|{reference}" for reference in references}) + difference for key in keys}
+            promotion["challenger_predictions"] = predicted
+            world.bucket.objects[key_of("research")] = json.dumps(world.record).encode()
+            before: list[Any] = []
+
+            def online_state(w: Any, stable: str = stable) -> list[Any]:
+                """The set's database and marker, and what the stable model reads and answers for every hospital-window."""
+                read = {key: online_cases.set_request(w.server, key, schema_hash=older).values for key in keys}
+                asked = w.loader.load(HAI_TYPE, stable)
+                marker = w.server.read_hash(online_protocol.CONTROL_DB, layout.marker_key)
+                return [online_protocol.database_digest(w.server.client(layout.feature_db)), marker, read, {key: asked.predict(read[key]) for key in keys}]
+
+            def prepare(w: Any, before: list[Any] = before, state: Callable[[Any], list[Any]] = online_state) -> None:
+                load(w)
+                before.extend(state(w))
+
+            with served_core(world.record, 640, prepare=prepare, single=False, configure=configure) as (clock, url, core):
+                world.api = clock
+                with mock.patch.object(aws_run, "model_api_url", return_value=url):
+                    result = result_of(world, MODEL_API_KEY=core.key)
+                w = core.world
+                require(result["decision"] == decision, f"{name}: {result}")
+                require(core.statuses == [200] * 600, f"{name}: statuses {sorted(set(core.statuses))} in {len(core.statuses)} requests")
+                require(result["failed"] == ([] if decision == "promote" else ["predictions_match_offline"]), f"{name}: another check failed: {result}")
+                if decision == "promote":
+                    w.registry.aliases["production"] = challenger  # what the promote action does; its own cases prove it
+                active = deployed(w, serving_cases.RUN_2)
+                served = challenger if decision == "promote" else stable
+                require((active["stable_version"], active["candidate_version"]) == (served, None), f"{name}: the active deployment is {active}")
+                code, _, error = phase(world, "notify", notice_parameters("promoted" if decision == "promote" else "held"))
+                require(code == 0 and len(world.sent) == 1, f"{name}: the notice was not sent: {code} {error}")
+                w.pause(31.0)
+                answer = serving_cases.ask(w, keys[0]).body
+                require((answer["model_version"], answer["served_by"]) == (served, "stable"), f"{name}: the API answers {answer}")
+                for label, was, now in zip(("database", "marker", "stable reads", "stable answers"), before, online_state(w), strict=True):
+                    require(was == now, f"{name}: the chain changed the {label}")
+
     def drain(number: int, w: Any) -> None:
         """Another caller of the same key uses up its tokens before the hundredth request."""
         while number == 100 and w.api.limiter.check("ops") is None:
@@ -766,6 +849,7 @@ def promotion_chain_cases(cases: Any, folder: Path) -> None:
     cases.check("canary_replay_holds_a_canary_that_expired", holds_a_canary_that_expired)
     cases.check("canary_replay_holds_a_prediction_beyond_a_float", holds_a_prediction_beyond_a_float)
     cases.check("canary_replay_passes_over_http_against_the_service_core_at_the_live_limits", passes_against_the_service_core)
+    cases.check("canary_replay_of_a_challenger_on_an_extended_schema_changes_nothing_online", an_extended_schema_goes_through_the_canary)
     cases.check("canary_check_rerun_keeps_the_first_result_and_refuses_another", rerun_keeps_the_first_result)
     cases.check("canary_check_refuses_a_type_without_a_challenger", refuses_a_type_without_a_challenger)
     cases.check("canary_check_refuses_a_research_record_of_another_type", refuses_a_record_of_another_type)

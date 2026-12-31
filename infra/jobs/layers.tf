@@ -28,6 +28,13 @@ variable "layer_jobs" {
   }
 }
 
+variable "extended_schema_load_enabled" {
+  description = "Let the features job load a model set online at once when its table only gained columns over the schema of each Production model of the set. The same setting governs the release and the reload of a set. False keeps such a load held until every type is promoted to the new schema. Deploy a model API image that reads the covered schemas of the set marker before this is true: an older image answers 503 for the models on the old schema."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
 locals {
   layer_jobs = var.layer_jobs_enabled ? var.layer_jobs : toset([])
   layer_roles = {
@@ -156,6 +163,7 @@ locals {
             { name = "FEAST_PROFILE", value = "aws" },
             { name = "FEAST_REGISTRY_BUCKET", value = var.data_bucket_name },
           ] : [],
+          step.name == "feast" && var.extended_schema_load_enabled ? [{ name = "EXTENDED_SCHEMA_LOAD", value = "true" }] : [],
           contains(local.layer_lineage_phases, step.name) ? local.layer_lineage_environment : []
         )
         secrets = concat(

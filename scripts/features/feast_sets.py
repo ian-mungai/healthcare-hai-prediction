@@ -7,8 +7,10 @@ A model set run publishes one table, ``feature_matrix_<set>``. Its Feast phase
    verified before and after the apply.
 2. ``set_materialize`` decides what happens online (``scripts.features.feature_sets.online_action``): nothing for base, offline only for a set that is not
    online, a held load when the set's schema hash differs from the hash of a Production model of that set (the newest Production record of each infection
-   type in the data bucket, ``production_reader``), otherwise the load. A held load writes
-   ``online_hold.json`` in the run's prefix and loads nothing; the set's table is published and registered offline either way. While a promotion of any model
+   type in the data bucket, ``production_reader``), otherwise the load. While ``EXTENDED_SCHEMA_LOAD`` is ``true`` a run whose table holds every column of
+   that other schema with the same type loads too (``schema_extension``): its record and the set's marker name the schema, and a model on it reads its own
+   columns from the new rows. A held load writes ``online_hold.json`` in the run's prefix and loads nothing. After a comparison the record of the step gives
+   the reason of the hold. The set's table is published and registered offline either way. While a promotion of any model
    is unresolved (an open lease generation, or a newest closed generation without its Production record) the step is refused (``unresolved_promotion``).
 3. ``release`` loads a held run online. The training side calls it after the model trained on the new schema is promoted:
    ``python -m scripts.features.feast_materialize --release <SET> <RUN_ID>``. A repeat changes nothing. An unresolved promotion refuses it too.
@@ -21,20 +23,23 @@ Records hold names, counts and hashes only.
 from __future__ import annotations
 
 import contextlib
+import functools
 import importlib
 import importlib.metadata
 import json
 import os
+import re
+import sys
 import tempfile
 import urllib.parse
-from collections.abc import Callable, Mapping, MutableMapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Collection, Iterator, Mapping, MutableMapping, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import UTC
 from pathlib import Path
 from typing import Any, Protocol
 
 from scripts import data_key, s3_listing
-from scripts.features import feast_job, feature_schema, feature_sets, historical
+from scripts.features import feast_job, feature_schema, feature_sets, historical, retired_publications
 from scripts.features import online_protocol as online
 from scripts.features import publication_reads as reads
 from scripts.features.publication_reads import ReadError
@@ -45,22 +50,40 @@ RELEASE_NAME = "online_release.json"
 MATERIALIZE_NAME = "feast_materialize.json"
 SNAPSHOT_RECORD = "features_snapshot.json"
 RUN_PREFIX = "lakehouse/layer_runs/features"
+COVERS_NAME = "covers_set_schema_sha256"
+EXTENDED_LOAD_VARIABLE = "EXTENDED_SCHEMA_LOAD"
+SHA256 = re.compile(r"[0-9a-f]{64}")
 PRECONDITION_CODES = ("PreconditionFailed", "ConditionalRequestConflict")
 
 
 @dataclass(frozen=True)
 class LoadRequest:
-    """What one online load of a set needs: the set, the run whose table is loaded, the base run it read and the set's schema hash."""
+    """What one online load of a set needs: the set, the run whose table is loaded, the base run it read, the set's schema hash and the other schemas that the
+    table is proved to extend (``schema_extension``)."""
 
     feature_set: str
     run: str
     base_run: str
     set_schema_sha256: str
+    covers: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Coverage:
+    """Which other schemas a run's table extends, and for each schema that is not proved a reason code and the cause in words."""
+
+    covered: tuple[str, ...] = ()
+    gaps: Mapping[str | None, tuple[str, str]] = field(default_factory=dict)
+
+    def reasons(self) -> str:
+        return ", ".join(sorted({code for code, _ in self.gaps.values()}))
 
 
 OnlineLoader = Callable[[LoadRequest], str]
 Recovery = Callable[[LoadRequest], str | None]
 Production = Callable[[], Sequence[str | None]]
+Extension = Callable[[LoadRequest, Collection[str | None]], Coverage]
+Session = Callable[[], contextlib.AbstractContextManager[reads.IcebergCatalog]]
 
 
 class SetLoader:
@@ -84,6 +107,14 @@ class HoldStore(Protocol):
     def write_new(self, name: str, run: str, document: Mapping[str, Any]) -> bool: ...
 
 
+def stored_record(content: str | bytes, name: str, run: str) -> dict[str, Any]:
+    """A stored record. Content that is no JSON object is refused, so it never reads as a record that is not there."""
+    document = json.loads(content)
+    if not isinstance(document, dict):
+        raise ReadError(f"the stored {name} of run {run} is no JSON object")
+    return document
+
+
 class FolderHoldStore:
     """The records in a local folder, one subfolder per run (fixture runs and the cases)."""
 
@@ -97,8 +128,7 @@ class FolderHoldStore:
         path = self.path(name, run)
         if not path.is_file():
             return None
-        document: dict[str, Any] = json.loads(path.read_text())
-        return document
+        return stored_record(path.read_text(), name, run)
 
     def write_new(self, name: str, run: str, document: Mapping[str, Any]) -> bool:
         path = self.path(name, run)
@@ -149,8 +179,7 @@ class S3HoldStore:
         s3_listing.following(page, s3_listing.OBJECTS, lambda reason: ReadError(f"the listing of {key} is refused: {reason}"))
         if key not in {item["Key"] for item in page.get("Contents", [])}:
             return None
-        document: dict[str, Any] = json.loads(self.client.get_object(Bucket=self.bucket, Key=key)["Body"].read())
-        return document
+        return stored_record(self.client.get_object(Bucket=self.bucket, Key=key)["Body"].read(), name, run)
 
     def write_new(self, name: str, run: str, document: Mapping[str, Any]) -> bool:
         body = json.dumps(document, indent=2, sort_keys=True) + "\n"
@@ -251,8 +280,8 @@ def online_loader(
 ) -> SetLoader:
     """The online load of one set: the protocol of ``online_protocol`` with the set's own database and marker, so a load flushes and marks nothing else.
 
-    The result also recovers a finished load (``SetLoader.recover``): the set's marker is ``ready`` for the run, set schema hash and publication digest,
-    and it is still that same ready marker when read again after the publication is read."""
+    The result also recovers a finished load (``SetLoader.recover``): the set's marker is ``ready`` for the run, set schema hash and publication digest, names
+    every schema that the request covers, and it is still that same ready marker when read again after the publication is read."""
 
     entities: dict[str, int] = {}
 
@@ -266,7 +295,7 @@ def online_loader(
             deadline("selecting the publication")
             publication = reads.read_publication(catalog, reads.NAMESPACES[settings.mode], request.run)
             version = importlib.metadata.version("feast") if hooks_for is None else "test"
-            plan = set_load_plan(catalog, publication, entry, request.set_schema_sha256, version)
+            plan = replace(set_load_plan(catalog, publication, entry, request.set_schema_sha256, version), covers=request.covers)
             hooks = (
                 hooks_for(catalog, publication, entry)
                 if hooks_for is not None
@@ -297,6 +326,7 @@ def online_loader(
                 or not online.SAFE_TEXT.fullmatch(load_id)
                 or marker.get("feature_run_id") != request.run
                 or marker.get("feature_schema_sha256") != request.set_schema_sha256
+                or not online.covered_schemas(marker).issuperset(request.covers)
             ):
                 return None
             return marker
@@ -406,6 +436,122 @@ def set_apply(
     }
 
 
+def no_extension(request: LoadRequest, others: Collection[str | None]) -> Coverage:
+    """The comparison while its switch is off: nothing is compared, so every other schema holds the set."""
+    return Coverage()
+
+
+def committed_runs(catalog: reads.IcebergCatalog, namespace: str, feature_set: str, schema: Mapping[str, Any]) -> list[str]:
+    """The committed runs that publish the set's table, newest first by the commit time the row records (a tie by the larger run ID, which is no time); a
+    run committed before the namespace's cutover is no publication."""
+    table = schema["model_sets"][feature_set]["table"]
+    rows = reads.load_table(catalog, namespace, reads.RUNS_TABLE).scan(selected_fields=("run_id", "committed_at", "snapshot_set")).to_arrow().to_pylist()
+    found = []
+    for row in rows:
+        run = str(row.get("run_id"))
+        if table in reads.parse_snapshot_set(run, row.get("snapshot_set")) and not retired_publications.is_retired(namespace, row["committed_at"]):
+            found.append((reads.as_utc(row["committed_at"]), run))
+    return [run for _, run in sorted(found, reverse=True)]
+
+
+def compared_schemas(
+    catalog: reads.IcebergCatalog, holds: HoldStore, request: LoadRequest, wanted: Collection[str], mode: str, schema: Mapping[str, Any]
+) -> Coverage:
+    """Compare the table of the request's run with the table of the newest older run that recorded each ``wanted`` schema hash, both read from Iceberg."""
+    namespace, table = reads.NAMESPACES[mode], schema["model_sets"][request.feature_set]["table"]
+    recorded: dict[str, str] = {}
+    committed = committed_runs(catalog, namespace, request.feature_set, schema)
+    for run in committed[committed.index(request.run) + 1 :] if request.run in committed else ():
+        if len(recorded) == len(wanted):
+            break
+        record = holds.read(MATERIALIZE_NAME, run) or {}
+        value = record.get("set_schema_sha256")
+        expected = {"step": "materialize", "feature_set": request.feature_set, "run_id": run, "mode": mode}
+        if isinstance(value, str) and value in wanted and value not in recorded and not record_problems(record, expected, ()):
+            recorded[value] = run
+
+    def columns(run: str) -> dict[str, str]:
+        return reads.iceberg_columns(catalog, reads.read_publication(catalog, namespace, run), table)
+
+    own, covered = columns(request.run), []
+    gaps: dict[str | None, tuple[str, str]] = {}
+    for value in sorted(wanted):
+        if value not in recorded:
+            gaps[value] = ("no_run_of_schema", f"no committed run records schema {value}")
+            continue
+        older = columns(recorded[value])
+        differing = sum(1 for name, kind in older.items() if own.get(name) != kind or kind.endswith(reads.CHANGED_COLUMN))
+        if differing:
+            gaps[value] = ("columns_differ", f"it lacks or retypes {differing} column{'s' if differing > 1 else ''} of schema {value}")
+        else:
+            covered.append(value)
+    return Coverage(tuple(covered), gaps)
+
+
+def schema_extension(
+    settings: feast_job.JobSettings, environ: Mapping[str, str], schema: Mapping[str, Any], session: Session, holds: HoldStore | None = None
+) -> Extension:
+    """The comparison of a run's table with the other schemas of the set's Production models, or ``no_extension`` while the switch is off.
+
+    A schema is covered only when an older committed run recorded its hash and every column of that run's table is in this run's table with the same type.
+    The table of a set can only gain predictors, so a model on a covered schema reads its own columns from the new rows. Whatever cannot be compared is a
+    gap with its reason, never a failure: the set is then held or refused as with the switch off."""
+    if environ.get(EXTENDED_LOAD_VARIABLE) != "true":
+        return no_extension
+
+    def compare(request: LoadRequest, others: Collection[str | None]) -> Coverage:
+        wanted = {value for value in others if value is not None and SHA256.fullmatch(value)}
+        unknown = {value: ("production_schema_unknown", "a Production model has no schema hash") for value in others if value not in wanted}
+        if not wanted:
+            return Coverage((), unknown)
+        try:
+            with session() as catalog:
+                found = compared_schemas(catalog, holds if holds is not None else hold_store(settings, environ), request, wanted, settings.mode, schema)
+        except Exception as error:
+            cause = str(error) if isinstance(error, ReadError) else type(error).__name__
+            unread = ("comparison_unreadable", f"its table could not be compared with schema {', '.join(sorted(wanted))}: {cause}")
+            found = Coverage((), dict.fromkeys(wanted, unread))
+        return Coverage(found.covered, {**unknown, **found.gaps})
+
+    return compare
+
+
+def not_held() -> dict[str, Any] | None:
+    """The hold of an earlier try while the switch is off: it is not looked for."""
+    return None
+
+
+def earlier_hold(settings: feast_job.JobSettings, environ: Mapping[str, str]) -> Callable[[], dict[str, Any] | None]:
+    """The hold that an earlier try of this features run stored, or ``not_held`` while the switch is off. A hold that cannot be read stops the step, as it
+    stops the release and the reload: nothing is loaded and the stored record stays."""
+    if environ.get(EXTENDED_LOAD_VARIABLE) != "true":
+        return not_held
+
+    def look() -> dict[str, Any] | None:
+        try:
+            return hold_store(settings, environ).read(HOLD_NAME, settings.run)
+        except Exception as error:
+            cause = str(error) if isinstance(error, ReadError) else type(error).__name__
+            raise ReadError(f"the stored hold of run {settings.run} cannot be read ({cause}); nothing was loaded") from error
+
+    return look
+
+
+@contextlib.contextmanager
+def shared_session(session: Session) -> Iterator[Session]:
+    """One catalog session for every use in the block, opened at the first and closed at the end. The AWS session takes the reader pair out of the
+    environment, so the comparison and the load that follows it cannot each open their own."""
+    with contextlib.ExitStack() as stack:
+        opened: list[reads.IcebergCatalog] = []
+
+        def shared() -> contextlib.AbstractContextManager[reads.IcebergCatalog]:
+            if not opened:
+                opened.append(stack.enter_context(session()))
+            return contextlib.nullcontext(opened[0])
+
+        yield shared
+
+
 def set_materialize(
     settings: feast_job.JobSettings,
     feature_set: str,
@@ -416,14 +562,33 @@ def set_materialize(
     production: Production,
     loader: OnlineLoader,
     holds: HoldStore,
+    extension: Extension = no_extension,
+    earlier: Callable[[], dict[str, Any] | None] = not_held,
 ) -> dict[str, Any]:
     """Decide and perform what the Feast phase does online for a set; returns the record of ``feast_materialize.json``.
 
-    ``production`` returns the schema hash tag of each Production model of the set; it is called only for a set that is online."""
+    ``production`` returns the schema hash tag of each Production model of the set; it is called only for a set that is online. ``extension`` compares the
+    run's table with each other schema among them (``schema_extension``). A load on a table that extends other schemas names them in its record and its
+    request. A hold after a comparison gives its reason in the record. ``earlier`` gives the hold that an earlier try of the run stored. Only its release ends
+    a hold, so the run then stays held with that same record, whatever the Production models are by now."""
     set_hash = feature_schema.set_schema_sha256(feature_set, schema=schema) if feature_set in feature_sets.MODEL_SETS else ""
     needs_models = feature_set in feature_sets.MODEL_SETS and bool(schema["model_sets"][feature_set]["online"])
-    models = list(production()) if needs_models else []
-    action = feature_sets.online_action(feature_set, schema, set_hash, models)
+    request = LoadRequest(feature_set, settings.run, base_run, set_hash)
+    identity = {"schema": 1, "feature_set": feature_set, "run_id": settings.run, "base_run": base_run, "set_schema_sha256": set_hash}
+    stored = earlier() if needs_models else None
+    if stored is not None:
+        if problems := hold_problems(stored, identity):
+            raise ReadError(
+                f"the stored hold of run {settings.run} is not the hold of this run (fields that do not fit: {', '.join(problems)}); nothing was loaded"
+            )
+        hold, action = stored, feature_sets.HOLD
+        coverage = Coverage((), {None: ("held_before", "it was held at an earlier try, so only its release loads it")})
+    else:
+        models = list(production()) if needs_models else []
+        others = {value for value in models if not online.serves_schema(value, set_hash)}
+        coverage = extension(request, others) if others else Coverage()
+        action = feature_sets.online_action(feature_set, schema, set_hash, models, coverage.covered)
+        hold = {**identity, "production_set_schema_sha256": sorted(set(models), key=lambda value: value or "")}
     record: dict[str, Any] = {
         "schema": feast_job.SCHEMA_VERSION,
         "step": "materialize",
@@ -435,20 +600,16 @@ def set_materialize(
         "feature_schema_sha256": schema_sha256,
         "set_schema_sha256": set_hash,
     }
-    request = LoadRequest(feature_set, settings.run, base_run, set_hash)
     if action == feature_sets.HOLD:
-        hold = {
-            "schema": 1,
-            "feature_set": feature_set,
-            "run_id": settings.run,
-            "base_run": base_run,
-            "set_schema_sha256": set_hash,
-            "production_set_schema_sha256": sorted(set(models), key=lambda value: value or ""),
-        }
+        if coverage.gaps:
+            record["hold_reason"] = coverage.reasons()
+            sys.stderr.write(f"set {feature_set} is held: run {settings.run}: {'; '.join(sorted({words for _, words in coverage.gaps.values()}))}\n")
         if not holds.write_new(HOLD_NAME, settings.run, hold) and holds.read(HOLD_NAME, settings.run) != hold:
             raise ReadError(f"run {settings.run} already has an online hold record with other content")
     elif action == feature_sets.LOAD:
-        record["load_id"] = loader(request)
+        if coverage.covered:
+            record[COVERS_NAME] = list(coverage.covered)
+        record["load_id"] = loader(replace(request, covers=coverage.covered))
     return record
 
 
@@ -459,22 +620,38 @@ def check_newest(feature_set: str, run: str, newest_run: Callable[[str], str]) -
         raise ReadError(f"run {run} is not the newest committed run of set {feature_set} ({newest}): its held load is superseded")
 
 
-def check_production(feature_set: str, run: str, set_hash: str, production: Callable[[], Mapping[str, str | None]]) -> None:
-    """Refuse while any Production model of the set is on another schema than the run's, and while a promotion is unresolved (``production`` raises)."""
-    differing = {hai_type: value for hai_type, value in sorted(production().items()) if value != set_hash}
+def check_production(request: LoadRequest, production: Callable[[], Mapping[str, str | None]], extension: Extension = no_extension) -> tuple[str, ...]:
+    """The other schemas of the set's Production models that the run's table extends. Refused while any Production model of the set is on a schema that is
+    neither the run's nor one of these, and while a promotion is unresolved (``production`` raises)."""
+    set_hash, models = request.set_schema_sha256, production()
+    others = {value for value in models.values() if not online.serves_schema(value, set_hash)}
+    coverage = extension(request, others) if others else Coverage()
+    differing = {hai_type: value for hai_type, value in sorted(models.items()) if not online.serves_schema(value, set_hash, coverage.covered)}
     if differing:
         named = ", ".join(f"{hai_type} ({value or 'no schema hash'})" for hai_type, value in differing.items())
+        compared = f" that the run does not extend ({coverage.reasons()})" if coverage.gaps else ""
         raise ReadError(
-            f"set {feature_set} stays held: the Production models of {named} are on another schema than run {run} ({set_hash}); "
+            f"set {request.feature_set} stays held: the Production models of {named} are on another schema than run {request.run} ({set_hash}){compared}; "
             "release it once every Production model of the set is trained on this schema"
         )
+    return coverage.covered
 
 
 def record_problems(record: Mapping[str, Any], expected: Mapping[str, Any], text_fields: Sequence[str]) -> list[str]:
-    """The fields of a stored record that do not equal what is expected, and the text fields that are missing or empty, by name."""
-    problems = [name for name, value in expected.items() if record.get(name) != value]
+    """The fields of a stored record that do not equal what is expected, and the text fields that are missing or empty, by name. ``true`` and ``1.0`` are not
+    ``1``."""
+    problems = [name for name, value in expected.items() if type(record.get(name)) is not type(value) or record.get(name) != value]
     problems += [name for name in text_fields if not isinstance(record.get(name), str) or not record[name]]
     return sorted(set(problems))
+
+
+def hold_problems(hold: Mapping[str, Any], identity: Mapping[str, Any]) -> list[str]:
+    """The fields of a stored hold that do not fit the run, by name. They are the fields that the acceptance check of the run reads: the identity, and the
+    schema hashes of the Production models, of which one at least is not the run's."""
+    names = hold.get("production_set_schema_sha256")
+    known = isinstance(names, list) and all(item is None or (isinstance(item, str) and SHA256.fullmatch(item)) for item in names)
+    differs = known and any(item != identity["set_schema_sha256"] for item in names or ())
+    return record_problems(hold, identity, ()) + ([] if differs else ["production_set_schema_sha256"])
 
 
 def direct_load_record(feature_set: str, run: str, mode: str, set_hash: str, holds: HoldStore) -> dict[str, Any]:
@@ -508,21 +685,23 @@ def release(
     newest_run: Callable[[str], str],
     production: Callable[[], Mapping[str, str | None]],
     direct_mode: str | None = None,
+    extension: Extension = no_extension,
 ) -> dict[str, Any]:
     """Load the held run of a set online and record the release. A run that was released returns its release record and loads nothing again.
 
     ``newest_run`` returns the newest committed run of the set: an older held run is refused, because its table is no longer the set's data.
     ``production`` returns the schema hash of each Production model of the set by infection type (``production_reader``). While any of them differs from the
     run's schema hash the release is refused by name and the hold stays, so no model is served online features of another schema: a new schema waits until
-    every consumer of the set has promoted a model trained on it (owner decision "Shared online set release", Nov 10 2026).
+    every consumer of the set has promoted a model trained on it. The one exception is a schema that the run's table is proved to extend (``extension``): a
+    model on it reads its own columns from the new rows, so it does not refuse and the load names it.
 
     A cached release record is returned only when it is this hold's: its set, run, base run and set schema hash equal the hold's and it names a load.
     A set loader that can recover (``SetLoader``) is asked for a finished load of the request before it loads: a retry after the load finished and the receipt
     write failed records that load and loads nothing again.
 
     A run without a hold is accepted when ``direct_mode`` is given and the run's own ``feast_materialize.json`` is a successful load of the set in that mode
-    (the run's schema equalled the Production model's, so nothing was held). It is checked like a held run (newest run, Production models) and loads nothing;
-    the record returned is that load record."""
+    (the run's schema equalled or extended the Production model's, so nothing was held). It is checked like a held run (newest run, Production models) and
+    loads nothing; the record returned is that load record. A covered schema must be one that this record names, because its load wrote the marker."""
     if feature_sets.checked(feature_set) not in feature_sets.MODEL_SETS or not schema["model_sets"][feature_set]["online"]:
         raise ReadError(f"set {feature_set} is not an online model set: only m1, m2 and m4 have a held online load")
     hold = holds.read(HOLD_NAME, run)
@@ -531,7 +710,11 @@ def release(
             raise ReadError(f"run {run} has no online hold record, so there is nothing to release")
         loaded = direct_load_record(feature_set, run, direct_mode, feature_schema.set_schema_sha256(feature_set, schema=schema), holds)
         check_newest(feature_set, run, newest_run)
-        check_production(feature_set, run, str(loaded["set_schema_sha256"]), production)
+        covers = check_production(LoadRequest(feature_set, run, str(loaded["base_run"]), str(loaded["set_schema_sha256"])), production, extension)
+        named = loaded.get(COVERS_NAME)
+        missing = sorted(set(covers) - set(named if isinstance(named, list) else ()))
+        if missing:
+            raise ReadError(f"the online load of run {run} does not name schema {', '.join(missing)} of a Production model of set {feature_set}")
         return loaded
     if hold.get("feature_set") != feature_set:
         raise ReadError(f"the hold of run {run} belongs to set {hold.get('feature_set')}, not to set {feature_set}")
@@ -544,8 +727,8 @@ def release(
     set_hash = feature_schema.set_schema_sha256(feature_set, schema=schema)
     if hold.get("set_schema_sha256") != set_hash:
         raise ReadError(f"the schema of set {feature_set} changed since run {run} was held")
-    check_production(feature_set, run, set_hash, production)
     request = LoadRequest(feature_set, run, str(hold["base_run"]), set_hash)
+    request = replace(request, covers=check_production(request, production, extension))
     recovered = loader.recover(request) if isinstance(loader, SetLoader) else None
     load_id = recovered if recovered else loader(request)
     record = {
@@ -581,15 +764,10 @@ def bound_release(released: Mapping[str, Any], hold: Mapping[str, Any], feature_
 
 def newest_set_run(catalog: reads.IcebergCatalog, namespace: str, feature_set: str, schema: Mapping[str, Any]) -> str:
     """The newest committed run that publishes the set's table."""
-    table = schema["model_sets"][feature_set]["table"]
-    rows = reads.load_table(catalog, namespace, reads.RUNS_TABLE).scan(selected_fields=("run_id", "committed_at", "snapshot_set")).to_arrow().to_pylist()
-    mine = []
-    for row in rows:
-        if table in reads.parse_snapshot_set(str(row.get("run_id")), row.get("snapshot_set")):
-            mine.append((reads.as_utc(row["committed_at"]), str(row["run_id"])))
-    if not mine:
-        raise ReadError(f"no committed run publishes {table}")
-    return max(mine)[1]
+    runs = committed_runs(catalog, namespace, feature_set, schema)
+    if not runs:
+        raise ReadError(f"no committed run publishes {schema['model_sets'][feature_set]['table']}")
+    return runs[0]
 
 
 def records_bucket(settings: feast_job.JobSettings) -> str:
@@ -708,19 +886,24 @@ def run_set_materialize(
     production: Production | None = None,
     loader: OnlineLoader | None = None,
     holds: HoldStore | None = None,
+    session: Session | None = None,
 ) -> dict[str, Any]:
-    """The materialize step of a set: decide online, offline or hold, and write ``feast_materialize.json``."""
+    """The materialize step of a set: decide online, offline or hold, and write ``feast_materialize.json``. ``session`` replaces the local profile's catalog
+    session, for a ``loader`` that shares it."""
     document, schema_sha256 = schema if schema is not None else reads.read_schema()
     base_run = base_run_of(settings.folder) if feature_set in feature_sets.MODEL_SETS else ""
-    record = set_materialize(
-        settings,
-        feature_set,
-        schema=document,
-        schema_sha256=schema_sha256,
-        base_run=base_run,
-        production=production if production is not None else (lambda: list(production_reader(settings, feature_set)().values())),
-        loader=loader if loader is not None else online_loader(settings, environ, schema=(document, schema_sha256)),
-        holds=holds if holds is not None else RunFolderStore(settings.folder, settings.run),
-    )
+    with shared_session(session if session is not None else functools.partial(feast_job.catalog_session, settings, environ)) as shared:
+        record = set_materialize(
+            settings,
+            feature_set,
+            schema=document,
+            schema_sha256=schema_sha256,
+            base_run=base_run,
+            production=production if production is not None else (lambda: list(production_reader(settings, feature_set)().values())),
+            loader=loader if loader is not None else online_loader(settings, environ, schema=(document, schema_sha256), session=shared),
+            holds=holds if holds is not None else RunFolderStore(settings.folder, settings.run),
+            extension=schema_extension(settings, environ, document, shared),
+            earlier=earlier_hold(settings, environ),
+        )
     feast_job.write_record(settings.folder / "feast_materialize.json", record)
     return record

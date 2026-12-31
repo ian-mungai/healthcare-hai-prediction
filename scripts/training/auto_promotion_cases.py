@@ -1,4 +1,4 @@
-"""Synthetic cases for automatic promotion: the plan from a research record, the canary checks, the release of held online data and the owner notice."""
+"""Synthetic cases for automatic promotion: the plan from a research record, the canary checks and the owner notice."""
 
 from __future__ import annotations
 
@@ -217,7 +217,7 @@ def command(arguments: list[str]) -> tuple[int, str, str]:
 
 
 def auto_promotion_cases(cases: Cases, folder: Path) -> None:
-    """Plan, judge, release and notify without a service."""
+    """Plan, judge and notify without a service."""
     folder.mkdir(parents=True)
 
     def plans_canary_and_promotion() -> None:
@@ -463,36 +463,6 @@ def auto_promotion_cases(cases: Cases, folder: Path) -> None:
         bare = auto_promotion.canary_result(RESEARCH_RUN, RESEARCH, {}, {"decision": "hold", "failed": ["replay_incomplete"]})
         require(bare["counts"] == {"requests": 0, "stable": 0, "canary": 0}, f"a report without rows: {bare}")
 
-    def schema_comparison() -> None:
-        promoted, online = {"feature_list_sha256": "a" * 64}, {"feature_list_sha256": "a" * 64}
-        require(not auto_promotion.schema_changed(promoted, online), "the same feature schema was reported as changed")
-        require(auto_promotion.schema_changed(promoted, {"feature_list_sha256": "b" * 64}), "another feature schema was not reported")
-        require(auto_promotion.schema_changed(promoted, None), "a model with no online predecessor needs its online data")
-
-    def release_calls_the_feast_command() -> None:
-        calls: list[tuple[str, list[str]]] = []
-
-        def stand_in(program: str, args: list[str], **_: Any) -> Any:
-            calls.append((program, args))
-            return SimpleNamespace(returncode=0, stderr="", stdout='{"feature_set": "m2", "outcome": "not_held", "run_id": "' + RUN + '"}\n')
-
-        with mock.patch.object(auto_promotion, "run_command", side_effect=stand_in):
-            outcome = auto_promotion.release("m2", RUN)
-        require(len(calls) == 1 and calls[0][1] == ["-m", "scripts.features.online_release", "--model", "m2", "--features-run", RUN], f"calls: {calls}")
-        require(outcome == "not_held", f"the release outcome was not returned: {outcome}")
-        with mock.patch.object(auto_promotion, "run_command", side_effect=stand_in):
-            code, out, _ = command(["release", "--model", "m2", "--features-run", RUN])
-        require(code == 0 and json.loads(out) == {"features_run": RUN, "outcome": "not_held", "released": "m2"}, f"release command: {code} {out}")
-
-    def release_failure_is_visible() -> None:
-        def failing(program: str, args: list[str], **_: Any) -> Any:
-            return SimpleNamespace(returncode=3, stderr="no held run")
-
-        with mock.patch.object(auto_promotion, "run_command", side_effect=failing):
-            raises(lambda: auto_promotion.release("m2", RUN), "exit code 3")
-            raises(lambda: auto_promotion.release("m7", RUN), "release needs")
-            raises(lambda: auto_promotion.release("m2", "latest"), "release needs")
-
     def notice_reaches_the_topic() -> None:
         sent: list[dict[str, Any]] = []
 
@@ -709,9 +679,6 @@ def auto_promotion_cases(cases: Cases, folder: Path) -> None:
     cases.check("auto_promotion_refuses_a_report_of_another_canary", record_refuses_a_report_of_another_canary)
     cases.check("auto_promotion_refuses_a_report_of_the_local_diagnostic", the_local_diagnostic_never_certifies)
     cases.check("auto_promotion_diagnostic_replay_keeps_every_attempt", the_diagnostic_keeps_every_attempt_of_a_retried_request)
-    cases.check("auto_promotion_compares_the_feature_schema_with_the_online_one", schema_comparison)
-    cases.check("auto_promotion_release_calls_the_feast_release_command", release_calls_the_feast_command)
-    cases.check("auto_promotion_release_failure_is_visible", release_failure_is_visible)
     cases.check("auto_promotion_notice_reaches_the_alerts_topic", notice_reaches_the_topic)
     cases.check("auto_promotion_notice_says_what_happened", notice_says_what_happened)
     cases.check("auto_promotion_command_line_prints_one_json_line_or_refuses", command_line)

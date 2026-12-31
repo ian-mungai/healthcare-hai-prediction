@@ -1873,6 +1873,57 @@ def case_fa30(c: Checker) -> None:
     c.check("the image holds the retirement record that the loader reads", "data_contracts/features/retired_publications.json" in held)
 
 
+def case_fa31(c: Checker) -> None:
+    """FA31: the deployed feast container of a run that extends the Production schema compares the two tables and loads the set through one catalog session, and
+    the marker it leaves lets the API serve a model on either schema. It finds the older run by its stored record under the features prefix of the bucket."""
+    serving: Any = importlib.import_module("scripts.features.serving_contract_client")
+    release_cases: Any = importlib.import_module("scripts.features.online_release_cases")
+    feast_sets: Any = importlib.import_module("scripts.features.feast_sets")
+    layout = online.set_layout("m1")
+
+    def run(switch: str | None, stored: bool = True) -> tuple[Deployed, Any, Any, dict[str, Any], tuple[int, str, str]]:
+        extended = feast_cases.ExtendedSet(Path(tempfile.mkdtemp(dir=raw)), "m1", COMMITTED)
+        rows = [{"spine_key": key, "event_timestamp": online_cases.T0} for key in SET_KEYS]
+        extended.table.rows = rows
+        world = Deployed(extended.folder, ProductionBucket({"HAI_1": [{"feature_set": "m1", "feature_set_schema_sha256": extended.old_hash}]}))
+        world.catalog, world.guarded = extended.catalog, GuardedCatalog(extended.catalog)
+        records = release_cases.ListedBucket()
+        if stored:
+            key = f"{feast_sets.RUN_PREFIX}/{feast_cases.OLD_RUN}/{feast_sets.MATERIALIZE_NAME}"
+            records.objects[key] = extended.records.path(feast_sets.MATERIALIZE_NAME, feast_cases.OLD_RUN).read_bytes()
+        store = feast_sets.S3HoldStore(records, FEATURE_BUCKET)
+        environment = deployed_environment(world.folder, **{feast_cases.EXTENDED_SCHEMA_LOAD: switch})
+        with world.running(environment), mock.patch.object(feast_sets, "hold_store", lambda *_: store):
+            answer = entry_point(lambda: feast_job.main(["materialize", "--run", extended.run, "--mode", "publish_fixture"]))
+        return world, extended, records, json.loads((world.folder / "feast_materialize.json").read_text()), answer
+
+    with tempfile.TemporaryDirectory(prefix="feast_aws_extended_") as raw:
+        world, extended, records, record, (code, out, err) = run("true")
+        marker = world.server.read_hash(online.CONTROL_DB, layout.marker_key)
+        c.check("the step exits 0 and reports no failure", code == 0 and err == "")
+        c.check("the set was loaded once, for the new run", record["online"] == "load" and world.loaded == [(extended.run, layout.feature_db)])
+        c.check("the comparison and the load shared one session: the secret store was asked once", world.store.asked == [feast_aws.redis_secret_name()])
+        c.check("the marker is ready on the new schema", (marker.get("state"), marker.get("feature_schema_sha256")) == ("ready", extended.hash))
+
+        def served(schema_hash: str) -> bool:
+            try:
+                serving.checked_marker(marker, schema_hash)
+            except serving.ServingError:
+                return False
+            return True
+
+        answers = [served(value) for value in (extended.hash, extended.old_hash, "e" * 64)]
+        c.check("the API serves a model on either schema and no other", answers == [True, True, False])
+        c.check("the bucket was only listed and read", records.calls != [] and all(call.startswith(("list ", "get ")) for call in records.calls))
+        c.check("the catalog was only read", world.guarded.other == [])
+        c.check("no output holds the reader secret", SENTINEL not in out + err)
+        for label, switch, stored, reason in (("the switch off", None, True, None), ("no stored record of the older run", "true", False, "no_run_of_schema")):
+            world, _, records, record, (code, _, _) = run(switch, stored)
+            c.check(f"{label}: the set is held, exit 0", code == 0 and record["online"] == "hold" and record.get("hold_reason") == reason)
+            c.check(f"{label}: nothing was loaded", world.loaded == [] and world.server.read_hash(online.CONTROL_DB, layout.marker_key) == {})
+        c.check("the switch off reads no record", run(None)[2].calls == [])
+
+
 CASES: dict[str, tuple[Callable[[Checker], None], str]] = {
     "FA1": (case_fa1, "FA1"),
     "FA2": (case_fa2, "FA2"),
@@ -1903,4 +1954,5 @@ CASES: dict[str, tuple[Callable[[Checker], None], str]] = {
     "FA28": (case_fa28, "FA28"),
     "FA29": (case_fa29, "FA29"),
     "FA30": (case_fa30, "FA30"),
+    "FA31": (case_fa31, "FA31"),
 }

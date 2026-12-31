@@ -29,6 +29,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -418,13 +419,13 @@ class ModelSetHooks(Hooks):
                 self.actions["written"](index)
 
 
-def model_set_load(server: Any, hooks: ModelSetHooks, set_hash: str = SET_HASH, feature_set: str = SET_ID) -> online.LoadResult:
+def model_set_load(server: Any, hooks: ModelSetHooks, set_hash: str = SET_HASH, feature_set: str = SET_ID, covers: tuple[str, ...] = ()) -> online.LoadResult:
     """One load of a model set the way ``feast_sets.online_loader`` runs it: the writer protocol with the set's layout."""
     layout = online.set_layout(feature_set)
     return online.run_load(
         server.client(online.CONTROL_DB),
         server.client(layout.feature_db),
-        plan_for(schema=set_hash),
+        replace(plan_for(count=len(hooks.keys), schema=set_hash), covers=covers),
         hooks,
         deadline=never,
         lease_ms=60_000,
@@ -1856,6 +1857,56 @@ def serving_set_adapter_checks(c: Checker) -> None:
         c.check("the Feast clients have zero retries", all(store_.online_store._client.retry.retries == 0 for store_ in stores))
 
 
+def case_e38(c: Checker, make: Callable[[], Any]) -> None:
+    """The marker of a set names the older schemas its table extends, from the flush until the next load, so a model on one of them is served from the same
+    rows. A load that covers none writes no field, and a ready marker answers a retried load only when it names every schema the request names."""
+    server = make()
+    feast_sets: Any = importlib.import_module("scripts.features.feast_sets")
+    older = ("1" * 64, "2" * 64)
+
+    def covered_load(version: str, covers: tuple[str, ...], during: list[dict[str, str]]) -> None:
+        def written(index: int) -> None:
+            during.append(server.read_hash(online.CONTROL_DB, SET_MARKER))
+            if covers and index == len(KEYS) - 1:
+                server.write_hash(online.CONTROL_DB, SET_MARKER, {"covers_schema_sha256": "changed during the load"})
+
+        model_set_load(server, ModelSetHooks(server, version, written=written), covers=covers)
+
+    loading: list[dict[str, str]] = []
+    covered_load("s1", older[::-1], loading)
+    ready = server.read_hash(online.CONTROL_DB, SET_MARKER)
+    named = ",".join(older)
+    c.check("the marker names the covered schemas in order while the set loads", {row.get("covers_schema_sha256") for row in loading} == {named})
+    c.check("and it is still loading then", {row.get("state") for row in loading} == {"loading"})
+    c.check(
+        "the ready marker names them too, whatever the marker said during the load",
+        ready.get("state") == "ready" and ready.get("covers_schema_sha256") == named,
+    )
+    c.check("a model on a covered schema is served from the same rows", set_request(server, schema_hash=older[0]).values == set_request(server).values)
+    c.check("a schema that the marker does not name is 503", refusal_of(lambda: set_request(server, schema_hash=OTHER_HASH)) == (503, "schema_hash_mismatch"))
+
+    def recovered(covers: tuple[str, ...]) -> str | None:
+        catalog, publication = world(RUN_A, {"feature_matrix_m2": 1})
+        server.write_hash(online.CONTROL_DB, SET_MARKER, {"snapshot_set_sha256": publication.snapshot_set_sha256})
+        loader = feast_sets.online_loader(
+            feast_cases.fixture_settings(Path("/nonexistent")),
+            {},
+            session=lambda: contextlib.nullcontext(catalog),
+            control=server.client(online.CONTROL_DB),
+        )
+        found: str | None = loader.recover(feast_sets.LoadRequest(SET_ID, RUN_A, RUN_A, SET_HASH, covers))
+        return found
+
+    c.check("a ready marker answers a request for the schemas it names", recovered(older) == ready.get("load_id"))
+    c.check("and a request for fewer", recovered(older[:1]) == recovered(()) == ready.get("load_id"))
+    c.check("a request for a schema it does not name is loaded again", recovered((*older, OTHER_HASH)) is None)
+    plain: list[dict[str, str]] = []
+    covered_load("s2", (), plain)
+    after = server.read_hash(online.CONTROL_DB, SET_MARKER)
+    c.check("a load that covers none writes no field, also over a marker that had one", not any("covers_schema_sha256" in row for row in [*plain, after]))
+    reset(server)
+
+
 FAKE_CASES: dict[str, tuple[Callable[[Checker, Callable[[], Any]], None], str]] = {
     "E20": (case_e20, "LO1 D1 RS5 B9"),
     "E21": (case_e21, "LO8 LO17 D1 D9 CR5"),
@@ -1869,6 +1920,7 @@ FAKE_CASES: dict[str, tuple[Callable[[Checker, Callable[[], Any]], None], str]] 
     "E35": (case_e35, "FS6"),
     "E36": (case_e36, "FS6"),
     "E37": (case_e37, "FS6"),
+    "E38": (case_e38, "FS6"),
     "E24_serving": (case_serving_read, "LO13 LO16"),
     "E24_materialize": (case_materialize, "LO11 D7"),
 }

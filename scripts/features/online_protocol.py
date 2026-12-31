@@ -2,7 +2,9 @@
 
 Redis (lane B's service ``redis:6379``, nothing persisted, ``noeviction``) holds three databases: 0 stays empty, 1 holds only Feast's entity hashes, 2 holds
 the control keys ``hai:fs:lease`` (value: the writer's ``owner_token``) and ``hai:fs:marker`` (a hash: ``state`` ``loading`` or ``ready``, ``load_id``,
-``owner_token``, ``feature_run_id``, ``snapshot_set_sha256``, ``feature_schema_sha256``, ``entity_count``, ``materialized_at``, ``feast_version``).
+``owner_token``, ``feature_run_id``, ``snapshot_set_sha256``, ``feature_schema_sha256``, ``entity_count``, ``materialized_at``, ``feast_version``). The marker
+of a model set can also hold ``covers_schema_sha256``: the older schema hashes, joined by commas, whose every column the loaded table still has.
+``serves_schema`` is the one rule that says whether loaded rows serve a model.
 
 No counter lives in Redis. ``load_id`` is a UUID4 value the writer makes and ``owner_token`` is a UUID4 value followed by ``:`` and the writer's feature run
 (``lease_token``), so a restart, which empties every database, cannot make a new value equal an old one, and a refused writer can name the holder's run. Every
@@ -23,7 +25,7 @@ import re
 import sys
 import time
 import uuid
-from collections.abc import Callable, Iterator, Mapping, MutableMapping
+from collections.abc import Callable, Collection, Iterator, Mapping, MutableMapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Protocol
@@ -52,6 +54,7 @@ MEMORY_SHARE = 0.60
 BYTES_PER_FIELD = 48
 SCAN_COUNT = 1000
 SAFE_TEXT = re.compile(r"[A-Za-z0-9:_.-]{1,64}")
+COVERS_FIELD = "covers_schema_sha256"
 
 # The three compare-and-act scripts. Each runs in database 2 (KEYS[1] is the lease, KEYS[2] the marker). The in-process fake of the cases
 # (online_cases.FakeServer) is a line-by-line translation of exactly these sources and is looked up by the exact text.
@@ -129,7 +132,8 @@ class LoadHooks(Protocol):
 
 @dataclass(frozen=True)
 class LoadPlan:
-    """What one load writes and what it must find: the selected publication, the schema digest and the entity and column counts."""
+    """What one load writes and what it must find: the selected publication, the schema digest and the entity and column counts. ``covers`` are the other
+    set schemas that the loaded table extends."""
 
     feature_run_id: str
     snapshot_set_sha256: str
@@ -139,6 +143,7 @@ class LoadPlan:
     window_start: datetime
     window_end: datetime
     feast_version: str
+    covers: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -210,6 +215,16 @@ def read_marker(control: RedisClient, marker_key: str = MARKER_KEY) -> dict[str,
     """The marker hash as text; empty when there is none."""
     raw = call("marker read", lambda: control.hgetall(marker_key))
     return {(k.decode() if isinstance(k, bytes) else str(k)): (v.decode() if isinstance(v, bytes) else str(v)) for k, v in raw.items()}
+
+
+def covered_schemas(marker: Mapping[str, str]) -> frozenset[str]:
+    """The older schema hashes that the marker says its load covers; none when it has no such field."""
+    return frozenset(name for name in marker.get(COVERS_FIELD, "").split(",") if name)
+
+
+def serves_schema(wanted: str | None, held: str | None, covered: Collection[str] = ()) -> bool:
+    """Whether rows of the schema ``held``, which extend the ``covered`` schemas, serve a model trained on ``wanted``; never a model of no known schema."""
+    return wanted is not None and (wanted == held or wanted in covered)
 
 
 def lease_token(feature_run: str, new_id: Callable[[], str] = lambda: str(uuid.uuid4())) -> str:
@@ -305,9 +320,15 @@ def memory_guard(control: RedisClient, plan: LoadPlan, bytes_per_field: int = BY
         raise OnlineError(f"the estimated size ({estimate} bytes for {plan.entity_count} entities) is above 60 % of maxmemory ({limit} bytes)")
 
 
+def covers_fields(plan: LoadPlan) -> list[str]:
+    """The marker field that names the schemas the load covers; none for a load that covers no other schema."""
+    return [COVERS_FIELD, ",".join(sorted(plan.covers))] if plan.covers else []
+
+
 def begin_load(control: RedisClient, token: str, load_id: str, plan: LoadPlan, layout: Layout = DEFAULT_LAYOUT) -> None:
     """Replace the marker (``loading``, new ``load_id``) and flush the layout's feature database in one script, only while this writer holds the lease."""
     extra = ["feature_run_id", plan.feature_run_id, "snapshot_set_sha256", plan.snapshot_set_sha256, "feature_schema_sha256", plan.feature_schema_sha256]
+    extra += covers_fields(plan)
     if not call("begin load", lambda: control.eval(BEGIN_LOAD, 2, LEASE_KEY, layout.marker_key, token, load_id, layout.feature_db, *extra)):
         raise OnlineError("the flush was refused: this writer no longer holds the lease")
 
@@ -327,6 +348,7 @@ def publish(control: RedisClient, token: str, load_id: str, plan: LoadPlan, now:
         now.astimezone(UTC).isoformat(),
         "feast_version",
         plan.feast_version,
+        *covers_fields(plan),
     ]
     if not call("publish", lambda: control.eval(PUBLISH, 2, LEASE_KEY, layout.marker_key, token, load_id, *fields)):
         raise OnlineError("the publish was refused: the lease or the load is no longer this writer's")

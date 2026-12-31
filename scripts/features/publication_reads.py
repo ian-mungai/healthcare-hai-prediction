@@ -327,6 +327,9 @@ def column_problems(schema: Mapping[str, Any], iceberg: Mapping[str, Mapping[str
     return problems
 
 
+CHANGED_COLUMN = ", changed in the current schema"
+
+
 def iceberg_columns(catalog: IcebergCatalog, publication: Publication, name: str) -> dict[str, str]:
     """Column name to Iceberg type text (``string``, ``long``, ``double``, ``boolean``, ``timestamptz``, ``date``, ``int``) of one table of the publication:
     every column of the published snapshot.
@@ -341,7 +344,7 @@ def iceberg_columns(catalog: IcebergCatalog, publication: Publication, name: str
         raise ReadError(f"{publication.namespace}.{name} no longer holds snapshot {snapshot_id} of publication {publication.run_id} or its schema")
     current = {(field_.field_id, field_.name, str(field_.field_type)) for field_ in table.schema().fields}
     held = [(field_.field_id, field_.name, str(field_.field_type)) for field_ in published.fields]
-    return {item[1]: item[2] if item in current else f"{item[2]}, changed in the current schema" for item in held}
+    return {item[1]: item[2] if item in current else f"{item[2]}{CHANGED_COLUMN}" for item in held}
 
 
 def unresolved_variables(text: str, environ: Mapping[str, str]) -> list[str]:

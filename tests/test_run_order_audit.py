@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from scripts.features import online_reload, retired_publications
+from scripts.features import feast_sets, retired_publications
 from scripts.infrastructure import openmetadata_raw_files as raw_files
 from tests.support import check
 
@@ -74,9 +74,9 @@ def test_the_committed_runs_of_a_set_are_newest_first_by_commit_time_whatever_th
         {"run_id": "features_elastic_net_00000000", "committed_at": datetime(2026, 12, 3, tzinfo=UTC), "snapshot_set": {"features_m2": 2}},
         {"run_id": "features_elastic_net_7a7a7a7a", "committed_at": datetime(2026, 12, 2, tzinfo=UTC), "snapshot_set": {"features_m2": 3}},
     ]
-    monkeypatch.setattr(online_reload.reads, "load_table", lambda catalog, namespace, name: Table(rows))
+    monkeypatch.setattr(feast_sets.reads, "load_table", lambda catalog, namespace, name: Table(rows))
     catalog: Any = object()
-    found = online_reload.committed_runs(catalog, "features_e2e", "m2", schema)
+    found = feast_sets.committed_runs(catalog, "features_e2e", "m2", schema)
     check(found == ["features_elastic_net_00000000", "features_elastic_net_7a7a7a7a", "features_elastic_net_ffffffff"], f"{found}")
 
 
