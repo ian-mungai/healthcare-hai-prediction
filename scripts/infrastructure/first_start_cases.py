@@ -22,7 +22,7 @@ from scripts.process import run_command
 
 ROOT = Path(__file__).resolve().parents[2]
 WRAPPER = "scripts/infrastructure/terraform.sh"
-CLONED = ("scripts", "infra", "data_contracts", "orchestration")
+CLONED = ("scripts", "infra", "data_contracts", "orchestration", "monitoring")
 IMAGE_RECORD = "infra/services/images.auto.tfvars.json"
 SETTINGS = {
     "AWS_ACCOUNT_ID": stand_ins.ACCOUNT,

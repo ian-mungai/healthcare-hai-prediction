@@ -1295,7 +1295,7 @@ run "container_definitions_match_the_approved_versions" {
       "polaris/polaris"                             = "313dcd43710a25f90d64389be4ac93ca6a2fdda5d4335ff4db92cf6adaa865c8"
       "polaris_bootstrap/polaris_bootstrap"         = "04b507146928d2ff715597bac458162038e76f8b825dba11e122433255346425"
       "postgres/postgres"                           = "7ca08d6586421f04f31b1479c2cf0e0f5f4a0cd4350b94bec1e757001bc67135"
-      "postgres/postgres_databases"                 = "496fb0fde0e03ea3054d138d12802aab977b1f4a37080ba1d4e38f2ef32f3671"
+      "postgres/postgres_databases"                 = "640f2f9aaf27d9f9ad33b0ef336bc59a989be96048a3a26a2bbaab4b45e40944"
       "redis/redis"                                 = "61cef9b8d040ae40bce6a832a7f545d91e8edd2f548d4b207ad2f8666e411dcf"
     }
     error_message = "A container script changed from its reviewed version. Review the change, then record its digest here. Current digests: ${jsonencode(output.execution_digests)}"

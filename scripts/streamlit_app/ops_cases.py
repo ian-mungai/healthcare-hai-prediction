@@ -135,7 +135,7 @@ def finish(outcome: str, since: float, **labels: str) -> Item:
 
 
 UPS = [scraped(source, ops.UP, float(source != "hai_api")) for source in SCRAPES]
-READS = [exported(ops.READ_AT, 0, 100, source=source) for source in ("host", "services", "probes", "disk", "openmetadata", "opensearch", "bootstrap")]
+READS = [exported(ops.READ_AT, 0, 100, source=source) for source in ops.READ_SOURCES]
 DISKS = [exported(name, value, volume=volume) for volume in ops.VOLUMES for name, value in ((ops.DISK_FREE, 25e9), (ops.DISK_TOTAL, 100e9))]
 FULL: list[Item] = [
     *UPS,
@@ -889,6 +889,7 @@ def case_page_text(c: Checker) -> None:
 MAIN_STACK = "infra/services/main.tf"
 ALERT_PANEL = "monitoring/grafana/dashboards/hai_grafana.json"
 JOB_RULES = "monitoring/grafana/provisioning/alerting/rules_jobs.yml"
+JOB_OUTCOMES = {"running", *metrics_push.FINAL_OUTCOMES}  # only the Spark counts have the outcome "unknown" as well, and the page does not read them
 
 
 def stack_services() -> set[str]:
@@ -955,7 +956,7 @@ def case_repository(c: Checker) -> None:
     c.check("the alert states are those that the alert panel names", panel_states() == list(ops.ALERT_STATES))
     rules = (ROOT / JOB_RULES).read_text()
     failed = {word for words in re.findall(r'outcome=~"([^"]*)"', rules) for word in words.split("|")}
-    c.check("the alert rules and the producer have the same outcomes", {*failed, *re.findall(r'outcome="([^"]*)"', rules)} == set(metrics_push.OUTCOMES))
+    c.check("the alert rules and the producer have the same outcomes", {*failed, *re.findall(r'outcome="([^"]*)"', rules)} == JOB_OUTCOMES)
     c.check("a heartbeat is silent here when the alert rule fires", f"> bool {ops.BEAT_AGE})" in rules)
     instance_keys: dict[str, set[str]] = {job: set() for job in metrics_push.JOB_PHASES}
     for run in writer_runs():

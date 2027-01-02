@@ -271,6 +271,7 @@ ROWS: list[Row] = [
         "jobs",
         "train_enabled",
         "layer_jobs_enabled",
+        "extended_schema_load_enabled",
         "job_lineage_enabled",
         "drift_enabled",
         "bronze_job_enabled",

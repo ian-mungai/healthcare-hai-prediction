@@ -456,8 +456,9 @@ def test_a_manifest_that_arrives_whole_is_read_whole(source: Path, tmp_path: Pat
 )
 def test_a_part_of_a_manifest_is_never_taken_for_the_whole(source: Path, tmp_path: Path, pad_to: int, lost: int, said: str) -> None:
     """The bytes that arrive are complete JSON, so only the length tells that they are a part."""
-    with pytest.raises(history.HistoryError, match=f"{ulid(1)}: the manifest cannot be read: .*(?:{said})"):
+    with pytest.raises(history.HistoryError, match=f"{ulid(1)}: the manifest cannot be read: ") as refused:
         restore(manifest_read(source, tmp_path, io.BytesIO, pad_to, lost), tmp_path)
+    check(said in str(refused.value.__cause__), f"the cause says what was wrong: {refused.value.__cause__!r}")
     check(not (tmp_path / "volume" / "prometheus" / ulid(1)).exists(), "the block is not placed")
 
 

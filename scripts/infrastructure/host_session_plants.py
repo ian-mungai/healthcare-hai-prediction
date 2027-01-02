@@ -876,7 +876,7 @@ ANSWER_PLANTS: dict[str, tuple[str, str]] = {
     "accepts a repeated task": (' or len(described["tasks"]) != len(asked):', ":"),
     "accepts a failure entry beside the tasks": ('    if described["failures"]:\n', "    if False:\n"),
     "answers the tasks in the order of the reply": ("return [tasks[arn] for arn in asked]", "return list(tasks.values())"),
-    "accepts a container twice": ("        if len(set(names)) != len(names):\n", "        if False:\n"),
+    "accepts a container twice": ("    if len(found) != len(listed):\n", "    if False:\n"),
     "accepts a task twice in a listing": ("    if len(set(arns)) != len(arns):\n", "    if False:\n"),
     "takes the first page of a listing for all": ('    if "nextToken" in page:\n', "    if False:\n"),
     "takes a missing list for an empty one": ('                raise refuse(f"the {shape} reply lacks {name}")', "                reply[name] = []"),
@@ -905,10 +905,10 @@ RELOAD_PLANTS: dict[str, tuple[str, str]] = {
     "takes a held run without its base run": ('("base_run", "set_schema_sha256"))', '("set_schema_sha256",))'),
     "takes a held run on another schema": ('{"feature_set": model, "run_id": run, "set_schema_sha256": set_hash}', '{"feature_set": model, "run_id": run}'),
     "takes any text as the schema hash of a load record": (
-        "    if not isinstance(recorded, str) or not SHA256.fullmatch(recorded):\n        return False\n",
+        "    if not isinstance(recorded, str) or not feast_sets.SHA256.fullmatch(recorded):\n        return False\n",
         "",
     ),
-    "takes any text as the schema hash of a release record": ('if not SHA256.fullmatch(record["set_schema_sha256"]):', "if False:"),
+    "takes any text as the schema hash of a release record": ('if not feast_sets.SHA256.fullmatch(record["set_schema_sha256"]):', "if False:"),
     "skips a lost runs table of a set with a Production model": (
         "    promoted = sorted(production())\n    if promoted:\n",
         "    if False:\n        promoted = []\n",

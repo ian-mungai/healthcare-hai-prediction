@@ -60,7 +60,7 @@ TARGETS = {
     PUSHGATEWAY: ("127.0.0.1:9091", (RUNNING_JOBS, JOB_RESULTS)),
     GRAFANA: ("127.0.0.1:3001", (ALERT_COUNTS,)),
 }
-READ_SOURCES = ("host", "services", "probes", "disk", "openmetadata", "opensearch", "bootstrap")
+READ_SOURCES = ("host", "services", "probes", "disk", "openmetadata", "opensearch", "bootstrap", "airflow")
 PROBED = {name: name for name in ("polaris", "mlflow", "airflow_scheduler", "model_api", "streamlit", "evidently_ui")} | {
     "airflow_apiserver": "airflow_api",
     "openmetadata": "opensearch",

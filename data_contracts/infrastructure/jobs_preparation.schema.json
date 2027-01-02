@@ -294,6 +294,9 @@
         "promote_enabled": {
           "type": "boolean"
         },
+        "extended_schema_load_enabled": {
+          "type": "boolean"
+        },
         "serve_enabled": {
           "type": "boolean"
         },
