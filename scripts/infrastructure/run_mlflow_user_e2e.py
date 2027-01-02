@@ -21,9 +21,10 @@ from pathlib import Path
 from typing import Any
 
 from scripts.infrastructure import secret_store
-from scripts.infrastructure.mlflow_auth_stand_in import MlflowAuthStandIn
+from scripts.infrastructure.mlflow_auth_stand_in import CREATE_USER, MlflowAuthStandIn
 from scripts.infrastructure.secret_store_cases import captured
 from scripts.infrastructure.secret_store_stand_in import StandIn
+from scripts.loopback_trickle import forwarded, shaping_server
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = REPO_ROOT / "infra" / "services" / "scripts" / "mlflow_user.py"
@@ -81,13 +82,16 @@ def environment(url: str, types: str = "HAI_1") -> dict[str, str]:
     }
 
 
-def run(server: MlflowAuthStandIn, parameters: Parameters, types: str = "HAI_1", run_seconds: float | None = None) -> tuple[int, str]:
+def run(server: MlflowAuthStandIn, parameters: Parameters, types: str = "HAI_1", run_seconds: float | None = None, url: str = "") -> tuple[int, str]:
     script = load()
     out, err = io.StringIO(), io.StringIO()
     arguments = () if run_seconds is None else (run_seconds,)
     with contextlib.nullcontext() if server.thread.is_alive() else server, contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        code = script.run(environment(server.url, types), parameters, *arguments)
-    return code, out.getvalue() + err.getvalue()
+        code = script.run(environment(url or server.url, types), parameters, *arguments)
+    output = out.getvalue() + err.getvalue()
+    if not no_values(output):
+        raise AssertionError("a password reached the output of a run")
+    return code, output
 
 
 def no_values(text: str) -> bool:
@@ -372,6 +376,35 @@ def case_a_slow_answer_body_stops_at_the_run_deadline() -> dict[str, bool]:
     }
 
 
+def case_a_part_of_an_answer_is_never_taken_for_the_whole() -> dict[str, bool]:
+    """Every request goes through a loopback server that sends the answers of the stand-in in another shape. A lost answer of the user create is the failure
+    that a lost connection gives, and a rerun finishes the work."""
+    limit = load().MAX_BYTES
+    checks: dict[str, bool] = {}
+
+    def through(server: MlflowAuthStandIn, shape: str, part: str = "") -> tuple[int, str]:
+        with shaping_server(forwarded(server.server.server_address[1]), shape, limit, part) as url:
+            return run(server, Parameters(), url=url)
+
+    for shape in ("pieces", "no_length", "at_the_limit"):
+        with stand_in() as server:
+            code, output = through(server, shape)
+            checks[f"{shape}: the user is ready"] = code == 0 and "mlflow_user: ready" in output and server.users.get(USER_NAME) == USER_VALUE
+    for shape, said in (
+        ("dropped_late", "MLflow did not answer (IncompleteRead)"),
+        ("dropped_early", "MLflow did not answer (IncompleteRead)"),
+        ("over_the_limit", f"answered more than {limit} bytes"),
+    ):
+        with stand_in() as server:
+            code, output = through(server, shape)
+            checks[f"{shape}: exit 1 by name before any write"] = code == 1 and said in output and "ready" not in output and not posts(server)
+            code, output = through(server, shape, CREATE_USER)
+            checks[f"{shape} of the create: exit 1 by name"] = code == 1 and said in output and "ready" not in output and not server.grants
+            code, output = run(server, Parameters())
+            checks[f"{shape} of the create: a rerun finishes"] = code == 0 and len([call for call in posts(server) if CREATE_USER in call[1]]) == 1
+    return checks
+
+
 def case_a_deny_on_an_experiment_in_the_trash_is_refused() -> dict[str, bool]:
     server = stand_in()
     server.experiments = {"hai_training_HAI_1": ("7", "deleted")}
@@ -469,6 +502,7 @@ CASES: dict[str, Callable[[], dict[str, bool]]] = {
     "a_deny_grant_is_refused_and_never_reported_ready": case_a_deny_grant_is_refused_and_never_reported_ready,
     "a_deny_on_an_experiment_in_the_trash_is_refused": case_a_deny_on_an_experiment_in_the_trash_is_refused,
     "a_missing_login_parameter_skips_the_step": case_a_missing_login_parameter_skips_the_step,
+    "a_part_of_an_answer_is_never_taken_for_the_whole": case_a_part_of_an_answer_is_never_taken_for_the_whole,
     "a_refused_administrator_login_fails_before_any_write": case_a_refused_administrator_login_fails_before_any_write,
     "a_refused_create_fails_by_name": case_a_refused_create_fails_by_name,
     "a_rerun_changes_nothing": case_a_rerun_changes_nothing,

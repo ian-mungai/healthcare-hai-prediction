@@ -33,10 +33,11 @@ import urllib.request
 from typing import Any, cast
 from urllib.parse import urlencode, urlsplit
 
+from scripts.http_answers import answer_bytes
+
 ENDPOINT = "/api/2.0/mlflow/registered-models/alias"
 TIMEOUT_SECONDS = 30.0
 MAX_BYTES = 1_048_576
-CHUNK_BYTES = 65_536
 ABSENT = "RESOURCE_DOES_NOT_EXIST"
 INVALID = "INVALID_PARAMETER_VALUE"
 VERSION = re.compile(r"[0-9]+")
@@ -164,12 +165,11 @@ class DeadlineHTTPSHandler(urllib.request.HTTPSHandler):
 
 
 def body_of(response: Any) -> bytes:
-    """Read at most ``MAX_BYTES`` of the answer. A read that outlasts the deadline raises TimeoutError."""
-    data = b""
-    while chunk := response.read(CHUNK_BYTES):
-        data += chunk
-        if len(data) > MAX_BYTES:
-            raise AliasReadError(f"the answer is longer than {MAX_BYTES} bytes")
+    """The whole answer, which holds at most ``MAX_BYTES``. A read that outlasts the deadline raises TimeoutError and an answer that ended early
+    IncompleteRead."""
+    data = answer_bytes(response, MAX_BYTES)
+    if len(data) > MAX_BYTES:
+        raise AliasReadError(f"the answer is longer than {MAX_BYTES} bytes")
     return data
 
 
@@ -198,7 +198,7 @@ def read_version(uri: str, model: str, alias: str, username: str, password: str,
         if isinstance(error.reason, TimeoutError):
             raise AliasReadError(f"MLflow did not answer within {limit:g} seconds") from None
         raise AliasReadError(f"MLflow cannot be reached at the tracking address: {type(error.reason).__name__}") from None
-    except OSError as error:
+    except (OSError, http.client.HTTPException) as error:
         raise AliasReadError(f"the answer of MLflow cannot be read: {type(error).__name__}") from None
     if error is None:
         return version_in(body, model), tags_in(body, model)

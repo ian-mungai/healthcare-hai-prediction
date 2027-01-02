@@ -68,6 +68,7 @@ from botocore.config import Config
 
 from orchestration.ecs_adapter import FamilyNames
 from scripts import data_key, resource_peaks
+from scripts.http_answers import answer_bytes
 from scripts.infrastructure import secret_store
 from scripts.infrastructure.aws_answers import error_code, refusal_code
 from scripts.lakehouse import bronze_writer, catalog_restore, polaris_writer, principal_credentials
@@ -338,7 +339,7 @@ class CatalogRequest:
                     raise TimeoutError
                 connection.request(method, path, body=data, headers=headers)
                 response = connection.getresponse()
-                raw = response.read(MAX_REPLY_BYTES + 1)
+                raw = answer_bytes(response, MAX_REPLY_BYTES)
             except (OSError, http.client.HTTPException) as error:
                 if expired.is_set() or self.clock() >= self.deadline:
                     raise SetupError("deadline", f"{method} {path} passed its deadline; it is not repeated") from None

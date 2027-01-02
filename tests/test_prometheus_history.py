@@ -18,6 +18,7 @@ from typing import Any
 
 import pytest
 from botocore.exceptions import ClientError
+from botocore.response import StreamingBody
 
 from monitoring import prometheus_history as history
 from tests.support import SYNTHETIC_DATA_KEY, check
@@ -50,6 +51,7 @@ class Pages:
         self.fail_after: int | None = None
         self.vanish: set[str] = set()
         self.denied: set[str] = set()
+        self.bodies: dict[str, Any] = {}  # a key to the body that its read gets instead of the whole object
 
     def allow(self, action: str) -> None:
         if action not in {"shipper": {"put_object", "list_objects_v2"}, "restore": {"get_object", "list_objects_v2"}}[self.role]:
@@ -74,6 +76,8 @@ class Pages:
             raise error("AccessDenied", "GetObject")
         if call["Key"] not in self.objects or call["Key"] in self.vanish:
             raise error("NoSuchKey", "GetObject")
+        if call["Key"] in self.bodies:
+            return {"Body": self.bodies[call["Key"]]}
         return {"Body": io.BytesIO(self.objects[call["Key"]])}
 
     def list_objects_v2(self, **call: Any) -> dict[str, Any]:
@@ -418,6 +422,43 @@ def test_a_malformed_manifest_stops_the_restore(source: Path, tmp_path: Path) ->
     store.objects[f"prometheus/blocks/{ulid(1)}/manifest.json"] = b"{not json"
     with pytest.raises(history.HistoryError, match="manifest"):
         restore(Pages("restore", store.objects), tmp_path)
+
+
+class FewBytes(io.BytesIO):
+    """A stream that gives at most seven bytes for one read, as a connection may."""
+
+    def read(self, size: int | None = -1) -> bytes:
+        return super().read(7 if size is None or size < 0 else min(7, size))
+
+
+def manifest_read(source: Path, tmp_path: Path, stream: type[io.BytesIO], pad_to: int = 0, lost: int = 0) -> Pages:
+    """The restore's client for two archived blocks. The manifest of the first is filled with spaces up to ``pad_to`` bytes and read through the real body
+    class of botocore, which was told ``lost`` bytes more than arrive."""
+    store = Pages("shipper")
+    ship(store, source)
+    key = f"prometheus/blocks/{ulid(1)}/manifest.json"
+    text = store.objects[key].ljust(pad_to)
+    reader = Pages("restore", store.objects)
+    reader.bodies[key] = StreamingBody(stream(text), len(text) + lost)
+    return reader
+
+
+@pytest.mark.parametrize(("stream", "pad_to"), [(FewBytes, 0), (io.BytesIO, history.READ_SIZE)], ids=["in_pieces", "of_exactly_the_limit"])
+def test_a_manifest_that_arrives_whole_is_read_whole(source: Path, tmp_path: Path, stream: type[io.BytesIO], pad_to: int) -> None:
+    report = restore(manifest_read(source, tmp_path, stream, pad_to), tmp_path)
+    check(report.restored == [ulid(1), ulid(2)], f"both blocks return: {report}")
+
+
+@pytest.mark.parametrize(
+    ("pad_to", "lost", "said"),
+    [(0, 1, "read, but total bytes expected is"), (history.READ_SIZE + 1, 0, f"larger than {history.READ_SIZE} bytes")],
+    ids=["ended_early", "one_byte_over_the_limit"],
+)
+def test_a_part_of_a_manifest_is_never_taken_for_the_whole(source: Path, tmp_path: Path, pad_to: int, lost: int, said: str) -> None:
+    """The bytes that arrive are complete JSON, so only the length tells that they are a part."""
+    with pytest.raises(history.HistoryError, match=f"{ulid(1)}: the manifest cannot be read: .*(?:{said})"):
+        restore(manifest_read(source, tmp_path, io.BytesIO, pad_to, lost), tmp_path)
+    check(not (tmp_path / "volume" / "prometheus" / ulid(1)).exists(), "the block is not placed")
 
 
 HEADERS = {

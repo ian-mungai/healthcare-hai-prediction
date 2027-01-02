@@ -38,7 +38,7 @@ from scripts.lakehouse import catalog_setup_state as state_module
 from scripts.lakehouse import polaris_writer, principal_credentials
 from scripts.lakehouse.catalog_setup_stand_in import ACCOUNT, STAND_IN_DATA_KEY, FakeClock, FakeEcs, FakeHold, FakeS3, TimedClients, refusal
 from scripts.lakehouse.catalog_setup_state import CatalogState, Deadline, LaunchGuard, LaunchSpec, StateError, client_options
-from scripts.loopback_trickle import trickling_server
+from scripts.loopback_trickle import shaping_server, trickling_server
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BUCKET = "example-lakehouse-bucket"
@@ -1443,6 +1443,37 @@ def case_request_expiry(_: Path) -> dict[str, bool]:
     return checks
 
 
+def case_part_of_a_reply(_: Path) -> dict[str, bool]:
+    """A reply that ended early or is over the limit fails by name, also with an error status, and is never repeated. Any other shape is read whole."""
+    checks: dict[str, bool] = {}
+    asked: list[str] = []
+
+    def replied(shape: str, status: int, method: str) -> Any:
+        def answer(sent: str, *_: Any) -> tuple[int, bytes]:
+            asked.append(sent)
+            return status, b'{"catalogs": []}'
+
+        asked.clear()
+        with shaping_server(answer, shape, setup.MAX_REPLY_BYTES) as server:
+            request = setup.CatalogRequest(int(server.rsplit(":", 1)[1]), deadline=time.monotonic() + 10)
+            try:
+                return request(method, setup.CATALOG_PATH, "token", body={} if method == "POST" else None)
+            except setup.SetupError as error:
+                return error.code, str(error)
+
+    for shape in ("whole", "pieces", "no_length", "at_the_limit"):
+        checks[f"{shape}: the document is read"] = replied(shape, 200, "GET") == (200, {"catalogs": []})
+    cut = "got no complete reply (IncompleteRead); it is not repeated"
+    long = f"replied with more than {setup.MAX_REPLY_BYTES} bytes"
+    for shape, said in (("dropped_late", cut), ("dropped_early", cut), ("over_the_limit", long)):
+        for method, status in (("GET", 200), ("POST", 201), ("GET", 404)):
+            found = replied(shape, status, method)
+            checks[f"{shape} of a {method} with HTTP {status}: fails by name after one request"] = (
+                found[0] == "catalog_http" and said in found[1] and asked == [method]
+            )
+    return checks
+
+
 def case_lock_before_changes(_: Path) -> dict[str, bool]:
     """P11, every wait has a deadline: while another update holds the principal's lease past the step deadline, the step stops at its deadline
     before any approval, namespace, role, assignment or pair read."""
@@ -2012,6 +2043,7 @@ def case_import_closure(_: Path) -> dict[str, bool]:
         # catalog_restore lists S3 through it (the S3 listing truncation fix); it imports only the standard library.
         "scripts.s3_listing",
         "scripts.data_key",
+        "scripts.http_answers",  # the reader of an HTTP answer; stdlib only
         "scripts.project_names",  # the project of the task definition family; stdlib only
     }
     standard = sys.stdlib_module_names
@@ -2104,6 +2136,7 @@ CASES: dict[str, Case] = {
     "job_family_names": case_job_family_names,
     "extra_role_membership": case_extra_role_membership,
     "request_expiry": case_request_expiry,
+    "part_of_a_reply": case_part_of_a_reply,
     "late_credential_write": case_late_credential_write,
     "stored_pair_mismatch": case_stored_pair_mismatch,
     "late_server_write": case_late_server_write,

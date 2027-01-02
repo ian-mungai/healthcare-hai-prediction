@@ -123,6 +123,8 @@ def call(url: str, method: str, path: str, login: tuple[str, str], deadline: flo
             if size > MAX_BYTES:
                 raise Refused(f"{what} answered more than {MAX_BYTES} bytes")
         raw = b"".join(chunks)
+        if reply.length:  # the connection ended before the Content-Length, which http.client does not report for a read with a size
+            raise http.client.IncompleteRead(raw, reply.length)
         remaining(deadline, what)
     except (OSError, http.client.HTTPException) as error:
         if expired.is_set() or time.monotonic() >= deadline:

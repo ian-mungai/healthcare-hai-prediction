@@ -144,6 +144,7 @@
     ],
     "orchestration_engine_e2e": [
       "^scripts/orchestration/",
+      "^scripts/loopback_trickle\\.py$",
       "^scripts/serving/",
       "^data_contracts/serving/",
       "^scripts/streamlit_app/",
@@ -225,7 +226,7 @@
     ],
     "configuration_checks": [
       "^scripts/(infrastructure|quality|training)/",
-      "^scripts/http_answers\\.py$",
+      "^scripts/(http_answers|loopback_trickle)\\.py$",
       "^monitoring/",
       "^data_contracts/monitoring/",
       "^data_contracts/infrastructure/",
@@ -260,6 +261,7 @@
     ],
     "configuration_monitoring_checks": [
       "^scripts/(infrastructure|quality|training)/",
+      "^scripts/loopback_trickle\\.py$",
       "^monitoring/",
       "^data_contracts/monitoring/",
       "^data_contracts/infrastructure/",
@@ -277,6 +279,7 @@
     ],
     "configuration_pytest_checks": [
       "^scripts/(infrastructure|quality|training)/",
+      "^scripts/loopback_trickle\\.py$",
       "^monitoring/",
       "^data_contracts/monitoring/",
       "^data_contracts/infrastructure/",
@@ -362,6 +365,7 @@
     ],
     "configuration_host_checks": [
       "^scripts/(infrastructure|quality|training)/",
+      "^scripts/loopback_trickle\\.py$",
       "^monitoring/",
       "^data_contracts/monitoring/",
       "^data_contracts/infrastructure/",
@@ -397,7 +401,7 @@
     ],
     "configuration_host_plant_checks": [
       "^scripts/(infrastructure|quality|training)/",
-      "^scripts/(data_key|sdk_logs)\\.py$",
+      "^scripts/(data_key|http_answers|loopback_trickle|sdk_logs)\\.py$",
       "^monitoring/",
       "^data_contracts/monitoring/",
       "^data_contracts/infrastructure/",

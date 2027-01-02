@@ -19,6 +19,7 @@ are valid JSON, so a reader that does not count its bytes takes a part for the w
 from __future__ import annotations
 
 import contextlib
+import http.client
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
@@ -80,6 +81,22 @@ def trickling_server(body: bytes, *, pad: int, interval: float) -> Iterator[Tric
 
 
 PAUSE_SECONDS = 0.02
+FORWARD_SECONDS = 10
+
+
+def forwarded(port: int) -> Callable[[str, str, Mapping[str, str], bytes | None], tuple[int, bytes]]:
+    """The answers of another loopback server, for ``shaping_server`` in front of a stand-in that is a server itself."""
+
+    def answer(method: str, path: str, headers: Mapping[str, str], body: bytes | None) -> tuple[int, bytes]:
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=FORWARD_SECONDS)
+        try:
+            connection.request(method, path, body, {name: value for name, value in headers.items() if name.lower() in ("authorization", "content-type")})
+            response = connection.getresponse()
+            return response.status, response.read()
+        finally:
+            connection.close()
+
+    return answer
 
 
 @contextlib.contextmanager

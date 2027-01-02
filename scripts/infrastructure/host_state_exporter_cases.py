@@ -26,6 +26,7 @@ from unittest import mock
 from monitoring import host_state_exporter
 from monitoring.scheduled_dags import DAGS, scheduled_dags
 from scripts.infrastructure.metrics_push_cases import quiet, valid_exposition
+from scripts.loopback_trickle import shaping_server
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CLUSTER = "example-project-dev"
@@ -1084,6 +1085,35 @@ def a_refusing_or_unreachable_mlflow_gives_an_empty_502_and_no_credential(root: 
     }
 
 
+def the_relay_never_gives_a_part_of_the_metrics_text_as_the_whole(root: Path) -> dict[str, bool]:
+    limit = host_state_exporter.RELAY_LIMIT_BYTES
+    text = b"# TYPE mlflow_http_request_total counter\nmlflow_http_request_total 3\n"
+    checks: dict[str, bool] = {}
+
+    def relayed(shape: str, status: int = 200) -> tuple[int, str, str]:
+        with shaping_server(lambda *_: (status, text), shape, limit) as server:
+            running = running_with_relay(host_state_exporter.mlflow_relay(f"{server}/metrics", RELAY_PHRASE, 3.0))
+            try:
+                answer, said = quiet(lambda: fetch(running.port, "/mlflow_metrics"))
+            finally:
+                running.stop()
+        return answer[0], answer[2], said
+
+    for shape in ("whole", "pieces", "no_length", "at_the_limit"):
+        status, body, said = relayed(shape)
+        whole = text.decode().ljust(limit if shape == "at_the_limit" else 0)
+        checks[f"{shape}: the whole text is relayed"] = (status, body, said) == (200, whole, "")
+    for shape, status, reason in (
+        ("dropped_late", 200, "IncompleteRead"),
+        ("dropped_early", 200, "IncompleteRead"),
+        ("over_the_limit", 200, "HTTP_200"),
+        ("dropped_late", 401, "HTTP_401"),
+    ):
+        found = relayed(shape, status)
+        checks[f"{shape} with HTTP {status}: a 502 with no body that names {reason}"] = found == (502, "", f"event=exporter_relay_failed reason={reason}\n")
+    return checks
+
+
 def the_relay_never_logs_or_writes_the_credential(root: Path) -> dict[str, bool]:
     with MlflowStandIn(phrase="another") as wrong, tempfile.TemporaryDirectory(prefix="relay_case_") as scratch:
         relay = host_state_exporter.mlflow_relay(wrong.url, RELAY_PHRASE, 3.0)
@@ -1159,6 +1189,7 @@ CASES: dict[str, Callable[[Path], dict[str, bool]]] = {
     ),
     "exporter_the_relay_serves_only_the_mlflow_metrics_text_with_the_admin_credential": the_relay_serves_only_the_mlflow_metrics_text_with_the_admin_credential,
     "exporter_a_refusing_or_unreachable_mlflow_gives_an_empty_502_and_no_credential": a_refusing_or_unreachable_mlflow_gives_an_empty_502_and_no_credential,
+    "exporter_the_relay_never_gives_a_part_of_the_metrics_text_as_the_whole": the_relay_never_gives_a_part_of_the_metrics_text_as_the_whole,
     "exporter_the_relay_never_logs_or_writes_the_credential": the_relay_never_logs_or_writes_the_credential,
     "exporter_without_a_password_there_is_no_relay": without_a_password_there_is_no_relay,
 }

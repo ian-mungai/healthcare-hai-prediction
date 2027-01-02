@@ -72,9 +72,13 @@ def marker_keys(client: Any, bucket: str) -> list[str]:
 def read_marker(client: Any, bucket: str, key: str, run: str, databases: list[str]) -> dict[str, dict[str, Any]]:
     """The checked entries of one marker. Raises Refused unless the marker is schema 1, names its own run, holds at least one requested database and, when it
     has a ``members`` record, that record lists exactly its entries, and every entry has the expected key, a whole-number size within the limit, a SHA-256
-    and at least one table."""
+    and at least one table. The reads of the marker go on until one gives none, which raises when the connection ended early: a marker that could not be read
+    whole stops the restore and never makes an older set the newest."""
+    raw = b""
     try:
-        raw = client.get_object(Bucket=bucket, Key=key)["Body"].read(MARKER_LIMIT + 1)
+        body = client.get_object(Bucket=bucket, Key=key)["Body"]
+        while len(raw) <= MARKER_LIMIT and (piece := body.read(MARKER_LIMIT + 1 - len(raw))):
+            raw += piece
         marker = json.loads(raw) if len(raw) <= MARKER_LIMIT else None
     except ValueError:
         marker = None

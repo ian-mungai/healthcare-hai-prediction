@@ -10,8 +10,10 @@ The real programs are proved by ``run_postgres_restore_real_e2e`` against a disp
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import re
@@ -26,6 +28,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from unittest import mock
+
+from botocore.response import StreamingBody
 
 from scripts.infrastructure.postgres_backup_fakes import BUCKET, STAND_IN_DATA_KEY, StandInS3, fake_dump, install_fakes, log_lines, server, server_state, upload
 from scripts.process import run_command
@@ -737,6 +741,41 @@ def case_fetch_skips_malformed_markers_and_falls_back() -> dict[str, bool]:
         code, target = fetch(client, ["airflow"])
         checks[f"{name}: the older set is used"] = code == 0 and (target / "RUN").read_text(encoding="utf-8").strip() == RUN_A
     return checks
+
+
+class FewBytes(io.BytesIO):
+    """A stream that gives at most seven bytes for one read, as a connection may."""
+
+    def read(self, size: int | None = -1) -> bytes:
+        return super().read(7 if size is None or size < 0 else min(7, size))
+
+
+def case_fetch_never_takes_a_part_of_a_marker_for_the_whole() -> dict[str, bool]:
+    """The newest marker is read through the real body class of botocore. One that ended early is a failed read, which stops the restore as a lost connection
+    does: an older set never replaces a newest one that could not be read."""
+    limit = load("pg_restore_fetch").MARKER_LIMIT
+
+    def fetched(stream: type[io.BytesIO], pad_to: int = 0, lost: int = 0) -> tuple[int, str, str]:
+        client = StandInS3()
+        put_set(client, RUN_A, {"airflow": 3})
+        put_set(client, RUN_B, {"airflow": 3})
+        key = f"pg_backups/complete/{RUN_B}.json"
+        text, whole = client.objects[key].ljust(pad_to), client.get_object
+        answer = {"Body": StreamingBody(stream(text), len(text) + lost)}
+        err = io.StringIO()
+        with mock.patch.object(client, "get_object", lambda **call: answer if call["Key"] == key else whole(**call)), contextlib.redirect_stderr(err):
+            code, target = fetch(client, ["airflow"])
+        used = target / "RUN"
+        return code, used.read_text(encoding="utf-8").strip() if used.exists() else "", err.getvalue()
+
+    failed = fetched(io.BytesIO, lost=1)
+    return {
+        "a marker in pieces is read whole": fetched(FewBytes) == (0, RUN_B, ""),
+        "a marker of exactly the limit is used": fetched(io.BytesIO, limit) == (0, RUN_B, ""),
+        "a marker of one byte more is not a marker: the older set is used": fetched(io.BytesIO, limit + 1) == (0, RUN_A, ""),
+        "a marker that ended early stops the restore": failed[:2] == (1, ""),
+        "the failure names its class and the marker": failed[2] == f"pg_restore_fetch failed: IncompleteReadError while reading {RUN_B}.json\n",
+    }
 
 
 def case_fetch_reads_each_dump_in_bounded_chunks() -> dict[str, bool]:
@@ -1731,6 +1770,7 @@ CASES: dict[str, Callable[[], dict[str, bool]]] = {
     "upload_without_the_data_key_is_refused": case_upload_without_the_data_key_is_refused,
     "fetch_reads_each_dump_in_bounded_chunks": case_fetch_reads_each_dump_in_bounded_chunks,
     "fetch_skips_a_newest_marker_with_an_empty_manifest": case_fetch_skips_a_newest_marker_with_an_empty_manifest,
+    "fetch_never_takes_a_part_of_a_marker_for_the_whole": case_fetch_never_takes_a_part_of_a_marker_for_the_whole,
     "fetch_skips_malformed_markers_and_falls_back": case_fetch_skips_malformed_markers_and_falls_back,
     "fetch_stops_a_dump_longer_than_its_marker_says": case_fetch_stops_a_dump_longer_than_its_marker_says,
     "upload_treats_a_client_library_error_as_a_failed_try": case_upload_treats_a_client_library_error_as_a_failed_try,

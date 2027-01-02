@@ -10,6 +10,7 @@ leaves the old link and folder byte for byte; a rerun with the same inputs chang
 from __future__ import annotations
 
 import functools
+import http.client
 import json
 import os
 import re
@@ -37,6 +38,7 @@ from scripts.lakehouse import (
     run_project_evaluator,
     run_staging_e2e,
 )
+from scripts.loopback_trickle import shaping_server
 from scripts.process import CompletedProcess, SubprocessError, run_command
 from scripts.quality import (
     check_tools,
@@ -828,6 +830,20 @@ def test_standalone_multi_step_installers_do_not_publish_on_partial_failure(tmp_
             check(os.readlink(tools / name) == before[name], f"{name} link switched despite failure: {os.readlink(tools / name)}")
             check((tools / before[name] / "marker").read_text() == "preserve", f"{name} old folder disturbed")
             check([p.name for p in tools.glob(f"{name}-*")] == [before[name]], f"{name} left uncleaned generation: {list(tools.glob(f'{name}-*'))}")
+
+
+def test_a_download_that_ended_early_is_refused_by_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The bytes of a package source are taken only when all that it announced arrived. The stand-in answers over loopback without TLS."""
+    whole = b"synthetic package bytes" * 3
+    monkeypatch.setattr(dbt_package_archive.http.client, "HTTPSConnection", http.client.HTTPConnection)
+    for shape, taken in (("whole", True), ("pieces", True), ("no_length", True), ("dropped_late", False), ("dropped_early", False)):
+        with shaping_server(lambda *_: (200, whole), shape) as url:
+            address = url.replace("http://", "https://") + "/package.tar.gz"
+            if taken:
+                check(dbt_package_archive.download(address) == whole, f"{shape}: the whole package must arrive")
+                continue
+            with pytest.raises(dbt_package_archive.ArchiveError, match="ended before all of it arrived"):
+                dbt_package_archive.download(address)
 
 
 def test_the_sqlfluff_installer_takes_the_dbt_packages_from_the_pinned_archive_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

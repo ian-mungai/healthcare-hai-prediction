@@ -184,6 +184,8 @@ def download(url: str) -> bytes:
                 result.extend(block)
                 if len(result) > LIMIT:
                     raise ArchiveError("package download exceeds the byte limit")
+            if response.length:  # http.client says nothing when the connection ended before the Content-Length of a read with a size
+                raise ArchiveError("package download ended before all of it arrived")
             return bytes(result)
         finally:
             connection.close()

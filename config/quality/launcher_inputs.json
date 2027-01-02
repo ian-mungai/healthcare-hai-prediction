@@ -1895,6 +1895,7 @@
     "scripts/features/publication_reads.py",
     "scripts/features/retired_publications.py",
     "scripts/features/training_extract.py",
+    "scripts/http_answers.py",
     "scripts/infrastructure/access_logging.py",
     "scripts/infrastructure/aws_answers.py",
     "scripts/infrastructure/aws_tasks.py",

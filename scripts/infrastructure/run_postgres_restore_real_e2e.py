@@ -27,11 +27,11 @@ caller, another server that answers and a later session that reaches another ser
 folder.
 
 Steps: the reviewed ``pg_databases.sh`` creates the roles and empty databases. The runner seeds its table in each database under the intended owner
-(``airflow``, ``mlflow``, ``mlflow`` and the superuser for ``polaris``) and asserts the owners. ``pg_backup_dump.sh`` dumps each database once and
-``pg_backup_upload.py`` uploads the set to a stand-in S3 bucket. The runner hashes the column definitions and the content of every row, drops the
-databases and the polaris table, and ``pg_restore_fetch.py`` with ``pg_databases.sh`` restore them. The runner compares every hash and the owners. A second
-run of ``pg_databases.sh`` must leave everything as it is. The first setup owes no catalog recovery, the restore owes one under a new ID, the second run
-prints the same ID, a later restore of one lost database owes another one and no dump holds the table of that ID. A setup with restore off leaves the
+(``airflow``, ``mlflow``, ``mlflow`` and ``polaris_service``, whose table is in ``polaris_schema``) and asserts the owners. ``pg_backup_dump.sh`` dumps each
+database once and ``pg_backup_upload.py`` uploads the set to a stand-in S3 bucket. The runner hashes the column definitions and the content of every row,
+drops the databases and the polaris table, and ``pg_restore_fetch.py`` with ``pg_databases.sh`` restore them. The runner compares every hash and the owners. A
+second run of ``pg_databases.sh`` must leave everything as it is. The first setup owes no catalog recovery, the restore owes one under a new ID, the second
+run prints the same ID, a later restore of one lost database owes another one and no dump holds the table of that ID. A setup with restore off leaves the
 databases as they are and creates a missing one empty. A refused restore that shows no restored data puts the former ID back, or none when none was owed.
 A second part proves the limited account ``polaris_service`` on a new disposable server (``prove_the_limited_account``): the fresh server, tables that the
 administrator owns, a dump from before and after the owner change, a second run, a blocked lock, a role with more rights and every access that the account
@@ -72,22 +72,24 @@ IDENTIFIER = re.compile(r"[a-z][a-z0-9_]*")
 ROWS = 50
 START_SECONDS = 30
 SEED = (
-    'CREATE TABLE public.:"tbl" (id int PRIMARY KEY, label text NOT NULL, amount numeric(10, 2), note text, seen_at timestamptz);\n'
-    "INSERT INTO public.:\"tbl\" SELECT g, current_database() || '-' || g, g * 1.25, CASE WHEN g % 7 = 0 THEN NULL ELSE 'ünï-' || g || E'\\ttab' END, "
+    'CREATE TABLE :"space".:"tbl" (id int PRIMARY KEY, label text NOT NULL, amount numeric(10, 2), note text, seen_at timestamptz);\n'
+    "INSERT INTO :\"space\".:\"tbl\" SELECT g, current_database() || '-' || g, g * 1.25, CASE WHEN g % 7 = 0 THEN NULL ELSE 'ünï-' || g || E'\\ttab' END, "
     "timestamptz '2026-01-01 00:00:00+00' + g * interval '1 hour' FROM generate_series(1, 50) g;\n"
 )
-CONTENT_SQL = "SELECT md5(coalesce(string_agg(t::text, E'\\n' ORDER BY t::text), '')) || ':' || count(*) FROM public.:\"tbl\" t;"
+CONTENT_SQL = "SELECT md5(coalesce(string_agg(t::text, E'\\n' ORDER BY t::text), '')) || ':' || count(*) FROM :\"space\".:\"tbl\" t;"
 COLUMNS_SQL = (
     "SELECT md5(string_agg(column_name || ' ' || data_type || ' ' || is_nullable || ' ' || coalesce(numeric_precision::text, '') || ',' || "
-    "coalesce(numeric_scale::text, ''), ';' ORDER BY ordinal_position)) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = :'tbl';"
+    "coalesce(numeric_scale::text, ''), ';' ORDER BY ordinal_position)) FROM information_schema.columns WHERE table_schema = :'space' AND table_name = :'tbl';"
 )
 MONITOR_SQL = (
     "SELECT pg_has_role('postgres_exporter', 'pg_monitor', 'member')::text::char(1) || ':' || rolconnlimit || ':' || rolcanlogin::text::char(1) "
     "FROM pg_roles WHERE rolname = 'postgres_exporter';"
 )
-OWNER_SQL = "SELECT tableowner FROM pg_tables WHERE schemaname = 'public' AND tablename = :'tbl';"
+OWNER_SQL = "SELECT tableowner FROM pg_tables WHERE schemaname = :'space' AND tablename = :'tbl';"
 RECORD_SQL = "SELECT id FROM public.catalog_recovery_owed;"
 SERVICE = "polaris_service"
+TABLE_OWNERS = {name: owner or SERVICE for name, owner in OWNERS.items()}
+POLARIS_SCHEMA = "polaris_schema"
 SESSION_LIMIT = 50
 # What the bootstrap of Polaris does with its schema: tables, an index and comments that repeat safely, then rows.
 BOOTSTRAP_SQL = (
@@ -148,11 +150,11 @@ def command_environment(server_of_run: Disposable, settings: dict[str, str] | No
 
 
 def psql(server_of_run: Disposable, database: str, statement: str, **variables: str) -> str:
-    """Run fixed SQL text on a database of the disposable server, after the guard; ``tbl`` is always the proof table, other variables are named by the
-    caller and reach the text as psql variables."""
+    """Run fixed SQL text on a database of the disposable server, after the guard; ``tbl`` is always the proof table and ``space`` its schema, other
+    variables are named by the caller and reach the text as psql variables."""
     with tempfile.NamedTemporaryFile("w", suffix=".sql", delete=False) as handle:
         handle.write(GUARD + statement + GUARD_END)
-    named = {"tbl": TABLE, **variables, "disposable_data": str(server_of_run.data)}
+    named = {"tbl": TABLE, "space": POLARIS_SCHEMA if database == "polaris" else "public", **variables, "disposable_data": str(server_of_run.data)}
     arguments = ["-X", "-q", "-v", "ON_ERROR_STOP=1", *[item for key, value in named.items() for item in ("-v", f"{key}={value}")]]
     result = run_command("psql", [*arguments, "-At", "-d", database, "-f", handle.name], env=command_environment(server_of_run), timeout=60)
     Path(handle.name).unlink(missing_ok=True)
@@ -226,8 +228,7 @@ def owed(output: str) -> str:
 
 def seed(server_of_run: Disposable, name: str) -> None:
     """Create the proof table in a database under its intended owner and fill it."""
-    owner = OWNERS[name]
-    psql(server_of_run, name, ('SET ROLE :"owner";\n' if owner else "") + SEED, owner=owner or "")
+    psql(server_of_run, name, 'SET ROLE :"owner";\n' + SEED, owner=TABLE_OWNERS[name])
 
 
 def snapshot(server_of_run: Disposable) -> dict[str, dict[str, str]]:
@@ -298,7 +299,7 @@ def prove(server_of_run: Disposable, work: Path) -> dict[str, bool]:
         seed(server_of_run, name)
     before = snapshot(server_of_run)
     results["every table is owned by its intended owner before the dump"] = {name: row["owner"] for name, row in before.items()} == {
-        "polaris": SUPERUSER,
+        "polaris": "polaris_service",
         "airflow": "airflow",
         "mlflow": "mlflow",
         "mlflow_auth": "mlflow",
@@ -319,7 +320,7 @@ def prove(server_of_run: Disposable, work: Path) -> dict[str, bool]:
     )
     for name in ("airflow", "mlflow", "mlflow_auth"):
         psql(server_of_run, "postgres", 'DROP DATABASE :"db";', db=name)
-    psql(server_of_run, "polaris", 'DROP TABLE public.:"tbl";')
+    psql(server_of_run, "polaris", 'DROP TABLE :"space".:"tbl";')
     fetched = load("pg_restore_fetch").run(BUCKET, list(DATABASES), restore, client, lambda: 0.0)
     whole = (restore / "polaris.dump").read_bytes()
     (restore / "polaris.dump").write_bytes(whole[: len(whole) * 3 // 4])
@@ -342,12 +343,12 @@ def prove(server_of_run: Disposable, work: Path) -> dict[str, bool]:
     results["the monitoring role has pg_monitor, its connection limit and a login"] = psql(server_of_run, "postgres", MONITOR_SQL) == "t:3:t"
     results["no temporary database stays"] = psql(server_of_run, "postgres", "SELECT count(*) FROM pg_database WHERE datname LIKE '%\\_\\_restore'") == "0"
     for name in DATABASES:
-        psql(server_of_run, name, "INSERT INTO public.:\"tbl\" (id, label) VALUES (1000, 'kept');")
+        psql(server_of_run, name, 'INSERT INTO :"space".:"tbl" (id, label) VALUES (1000, \'kept\');')
     code, output = databases_script(server_of_run, environment)
     results["a second setup leaves databases with data as they are"] = (
         code == 0
         and output.count("left as it is") == len(DATABASES)
-        and all(psql(server_of_run, name, 'SELECT count(*) FROM public.:"tbl" WHERE id = 1000;') == "1" for name in DATABASES)
+        and all(psql(server_of_run, name, 'SELECT count(*) FROM :"space".:"tbl" WHERE id = 1000;') == "1" for name in DATABASES)
     )
     results["a setup without a restore prints the same owed ID"] = owed(output) == first
     code, output = dump_script(server_of_run, dump_env)
@@ -358,7 +359,7 @@ def prove(server_of_run: Disposable, work: Path) -> dict[str, bool]:
     )
     code, output = databases_script(server_of_run, off)
     results["a setup with restore off prints the same owed ID"] = code == 0 and owed(output) == first
-    psql(server_of_run, "polaris", 'DROP TABLE public.:"tbl";')
+    psql(server_of_run, "polaris", 'DROP TABLE :"space".:"tbl";')
     load("pg_restore_fetch").run(BUCKET, list(DATABASES), restore, client, lambda: 0.0)
     (restore / "polaris.dump").write_bytes(whole[: len(whole) * 3 // 4])
     code, output = databases_script(server_of_run, environment)

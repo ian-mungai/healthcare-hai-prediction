@@ -616,6 +616,8 @@ def mlflow_relay(url: str, login_phrase: str, timeout: float = PROBE_TIMEOUT_SEC
             if response.status != 200 or len(body) > RELAY_LIMIT_BYTES:
                 sys.stderr.write(f"event=exporter_relay_failed reason=HTTP_{response.status}\n")
                 return 502, b""
+            if response.length:  # the connection ended before the Content-Length, which http.client does not report for a read with a size
+                raise http.client.IncompleteRead(body, response.length)
             return 200, body
         except Exception as error:
             sys.stderr.write(f"event=exporter_relay_failed reason={type(error).__name__}\n")

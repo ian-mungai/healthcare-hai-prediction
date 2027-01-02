@@ -289,10 +289,16 @@ def download(client: Any, bucket: str, name: str, file: str, expected: dict[str,
 
 
 def read_manifest(client: Any, bucket: str, name: str, sizes: dict[str, int]) -> dict[str, dict[str, Any]]:
-    """The manifest of a block. It is not there any more: ``Gone``. It cannot be read or is malformed: ``HistoryError``."""
+    """The manifest of a block. It is not there any more: ``Gone``. It cannot be read, is larger than ``READ_SIZE`` or is malformed: ``HistoryError``. One read
+    can give fewer bytes than it was asked for, also when the connection ended early, so the reads go on until one gives none, which raises when bytes lack."""
     body = open_object(client, bucket, name, "manifest.json")
+    text = b""
     try:
-        manifest = json.loads(body.read(READ_SIZE))
+        while len(text) <= READ_SIZE and (piece := body.read(READ_SIZE + 1 - len(text))):
+            text += piece
+        if len(text) > READ_SIZE:
+            raise ValueError(f"it is larger than {READ_SIZE} bytes")
+        manifest = json.loads(text)
     except Exception as problem:
         raise HistoryError(f"{name}: the manifest cannot be read: {type(problem).__name__}") from problem
     files = manifest.get("files") if isinstance(manifest, dict) else None

@@ -30,6 +30,7 @@ from scripts import model_code
 from scripts import model_data_matrix as data_rule_matrix
 from scripts.features import publication_reads, training_extract
 from scripts.infrastructure.installer_gates import GATE_SECONDS, Worker, after_first_member, joined, reached
+from scripts.loopback_trickle import forwarded, shaping_server
 from scripts.orchestration.ecs_fake import client_error
 from scripts.orchestration.ecs_launch_fake import STAND_IN_DATA_KEY, FakeLaunchBucket
 from scripts.process import run_command
@@ -1561,11 +1562,13 @@ def owner_run(
     login: str | None = OWNER_LOGIN,
     timeout: float | None = None,
     lookup: Callable[[str, str], str | None] | None = None,
+    shape: str = "whole",
 ) -> tuple[int, str, str, list[dict[str, Any]], list[str]]:
     """Run ``promote_owner`` as the owner does, in an interpreter without mlflow.
 
     The receipt bucket and the MLflow ECS service are the stand-ins. The registry is the local alias endpoint stand-in. ``login`` is the password the command is
-    given, and the stand-in accepts ``OWNER_LOGIN`` only. Returns the exit code, standard output and standard error, the alias requests and the failed imports.
+    given, and the stand-in accepts ``OWNER_LOGIN`` only. ``shape`` is how its answers arrive (``scripts/loopback_trickle.py``). Returns the exit code, standard
+    output and standard error, the alias requests and the failed imports.
     """
     from scripts.training import mlflow_alias_read, promote_owner
 
@@ -1574,10 +1577,11 @@ def owner_run(
         mlflow_alias_stand_in.AliasServer(
             lookup or alias_lookup(fixture), "admin", OWNER_LOGIN, lambda model: model in fixture.tracking.models, version_tags(fixture)
         ) as server,
+        shaping_server(forwarded(server.server.server_address[1]), shape, mlflow_alias_read.MAX_BYTES) as shaped,
         without_mlflow() as blocker,
     ):
         server.fault = fault
-        environ = {"DATA_BUCKET_NAME": BUCKET, "MLFLOW_TRACKING_URI": server.uri, "MLFLOW_TRACKING_USERNAME": "admin"}
+        environ = {"DATA_BUCKET_NAME": BUCKET, "MLFLOW_TRACKING_URI": server.uri if shape == "whole" else shaped, "MLFLOW_TRACKING_USERNAME": "admin"}
         if login is not None:
             environ["MLFLOW_TRACKING_PASSWORD"] = login
         with (
@@ -2750,6 +2754,29 @@ def promote_cases(cases: Any, folder: Path) -> None:
         code, out, error, _, _ = owner_run(fixture, bucket, service, resolve)
         require(code == 0 and lease_closed(1) in lease_keys(bucket), f"the repeat after the timeouts did not close the lease: {code} {out} {error}")
 
+    def owner_alias_answer_that_is_not_whole_keeps_the_lease_held() -> None:
+        """A part of an answer is never the version, the missing alias or the missing model that it seems to name."""
+        from scripts.training import mlflow_alias_read
+
+        cut, long = "the answer of MLflow cannot be read: IncompleteRead", f"the answer is longer than {mlflow_alias_read.MAX_BYTES} bytes"
+        for number, status in enumerate((200, 400, 404)):
+            fixture, bucket, service = stuck_run(f"rest_part_{status}")
+            if status == 400:
+                del fixture.tracking.models[MODEL]["aliases"]["production"]
+            if status == 404:
+                del fixture.tracking.models[MODEL]
+            for shape, said in (("dropped_late", cut), ("dropped_early", cut), ("over_the_limit", long)):
+                code, out, error, requests, _ = owner_run(fixture, bucket, service, resolve, shape=shape)
+                require(code == 2 and said in error, f"HTTP {status} {shape}: not refused by name: {code} {out} {error}")
+                require("The lease is still held" in error and len(requests) == 1, f"HTTP {status} {shape}: the lease state or request count: {error}")
+                require(
+                    promote_receipt.key_of(RUN, "abandoned.json") not in bucket.objects and lease_closed(1) not in lease_keys(bucket),
+                    f"HTTP {status} {shape}: the run was closed",
+                )
+            shape = ("pieces", "no_length", "at_the_limit")[number]
+            code, out, error, _, _ = owner_run(fixture, bucket, service, resolve, shape=shape)
+            require(code == 0 and lease_closed(1) in lease_keys(bucket), f"HTTP {status} {shape}: a whole answer did not close the lease: {code} {out} {error}")
+
     def attempt_reply_lost_fails_closed() -> None:
         fixture, bucket = registry_fixture(folder / "attempt_lost"), receipt_bucket()
         bucket.write_hook = lambda key: setattr(bucket, "lose_reply_once", key.endswith("attempt.json"))
@@ -2975,6 +3002,7 @@ def promote_cases(cases: Any, folder: Path) -> None:
     cases.check("promote_owner_alias_read_failures_keep_the_lease_held", owner_alias_read_failures_keep_the_lease_held)
     cases.check("promote_owner_alias_read_deadline_covers_every_byte", owner_alias_read_deadline_covers_every_byte)
     cases.check("promote_owner_alias_error_body_timeout_keeps_the_lease_held", owner_alias_error_body_timeout_keeps_the_lease_held)
+    cases.check("promote_owner_alias_answer_that_is_not_whole_keeps_the_lease_held", owner_alias_answer_that_is_not_whole_keeps_the_lease_held)
     cases.check("promote_records_the_intent_before_the_alias_moves", records_the_intent_first)
     interrupted_after_the_move("promote_keeps_the_predecessor_after_a_crash_with_a_champion", True)
     interrupted_after_the_move("promote_keeps_the_predecessor_after_a_crash_without_a_champion", False)
