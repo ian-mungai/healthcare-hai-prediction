@@ -10934,7 +10934,7 @@ def client_fail_fast_gone(env: Env) -> dict[str, bool]:
     }
 
 
-@case("client_fail_fast_alive", timings={"poll_patience": 12.0, "history_retain": 3600.0, "stuck_after": 3.0})
+@case("client_fail_fast_alive", timings={"poll_patience": 12.0, "history_retain": 3600.0, "stuck_after": 5.0})
 def client_fail_fast_alive(env: Env) -> dict[str, bool]:
     """A161 fix 2 (failure modes TO3 to TO5 and TO7): a launcher that is alive but slow on every request (longer than the old one-second
     exchange budget) keeps the client waiting until the attempt result arrives; a launcher that is alive but blocked fails the client after
@@ -11042,10 +11042,10 @@ def client_fail_fast_alive(env: Env) -> dict[str, bool]:
         "slow but progressing: the wait ended well before the patience": took_slow < 12.0,
         "blocked at the submit: the client fails after the progress limit, not the patience": isinstance(stuck_submit, launcher.ClientError)
         and stuck_submit.code == "unresponsive"
-        and 2.5 <= took_submit < 8.0,
+        and 5.0 <= took_submit < 10.0,
         "blocked while waiting: the client fails after the progress limit, not the patience": isinstance(stuck_status, launcher.ClientError)
         and stuck_status.code == "unresponsive"
-        and 2.5 <= took_status < 8.0,
+        and 5.0 <= took_status < 10.0,
         "the blocked-launcher failure says the launcher is alive and made no progress": isinstance(stuck_submit, launcher.ClientError)
         and "no progress" in str(stuck_submit),
         "the blocked requests reached the launcher": hook.seen["submit"] >= 1 and hook.seen["status"] >= 1,

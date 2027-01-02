@@ -762,7 +762,7 @@
         "scripts/lakehouse/pipeline_quality.py": "sha256:5220ba860e00812a9b91d57e311a78ee89640912c4298afd1df27f5930b0be02",
         "scripts/lakehouse/polaris_writer.py": "sha256:4062a27e2b1019d910153d52d80c9244153dc678522a70af4e190c644d2181d9",
         "scripts/lakehouse/publish_case_report.py": "sha256:756a489537f2d9561d19fafdda70a48891e67856907f31704cf2314a20fd4801",
-        "scripts/lakehouse/run_gold_publish_e2e.py": "sha256:a6c9c94a5510e9f9dd356aa04eab7485ca08721f47ac8637f205307aa60e49c2",
+        "scripts/lakehouse/run_gold_publish_e2e.py": "sha256:5dfb3929373e79a014a15758797954c968961d7c58aac1a6c78f9528d4fa4ad2",
         "scripts/orchestration/__init__.py": "sha256:9009e13816a878445fc8baf12104435e368cae1271c79c5b20ef64f92345b336",
         "scripts/orchestration/job_overrides.py": "sha256:b3beaa7637cd082d5b37de574e58b91eb989b8782c7e2860b707686bdff55111",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
@@ -962,7 +962,7 @@
       "code_sha256": "31df13bbd38b806ec10b83328e469066a44abb27722e6e02f3effa919c07c797",
       "problem": "whose program the check cannot prove",
       "occurrences": 1,
-      "file_sha256": "3c8cfc2e022b015cbec2b2c514ab94e0953fb0772a380f9dc8db783ca83a8050",
+      "file_sha256": "2945fae3975eb57ab44e166c9d01086d9d3acf62b2a10d9617f67c2b54e09e6e",
       "dependencies": {
         "orchestration/__init__.py": "sha256:eb6eb84f4672f057e68377daba0738ac257a016451fc20edf4f3b9394c1e22ac",
         "orchestration/code_digest.py": "sha256:439fd440277349841971293c2caf50d05bdcd84e7970a295b675b9c0576b8650",
@@ -1007,7 +1007,7 @@
       "dependencies": {
         "orchestration/__init__.py": "sha256:eb6eb84f4672f057e68377daba0738ac257a016451fc20edf4f3b9394c1e22ac",
         "orchestration/launcher.py": "sha256:41d86b51b3f651ea3537e2726d20e9e66b52881beeba90104bfe3245be7431a1",
-        "scripts/lakehouse/run_launcher_e2e.py": "sha256:dcfddf4a87ea32494a635bae12b18db051e319fc8b3aad612440e9eca0025c80",
+        "scripts/lakehouse/run_launcher_e2e.py": "sha256:61e61d2a2e574c7c6ff9ab2b4dd4b5289fa911b7427837461670543334000386",
         "scripts/lakehouse/run_lock.py": "sha256:41d86b51b3f651ea3537e2726d20e9e66b52881beeba90104bfe3245be7431a1",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
       },
@@ -1025,7 +1025,7 @@
         "orchestration/__init__.py": "sha256:eb6eb84f4672f057e68377daba0738ac257a016451fc20edf4f3b9394c1e22ac",
         "orchestration/launcher.py": "sha256:41d86b51b3f651ea3537e2726d20e9e66b52881beeba90104bfe3245be7431a1",
         "scripts/lakehouse/memory_budget.py": "sha256:f215a1bfc861f7e0cfebfb8ce21ed96ffc7093765b06e1aa5c721db2b6045095",
-        "scripts/lakehouse/run_launcher_e2e.py": "sha256:dcfddf4a87ea32494a635bae12b18db051e319fc8b3aad612440e9eca0025c80",
+        "scripts/lakehouse/run_launcher_e2e.py": "sha256:61e61d2a2e574c7c6ff9ab2b4dd4b5289fa911b7427837461670543334000386",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
       },
       "reason": "runs sys.executable with the list its callers give. Only scenario reaches this start: its list is the literal -m scripts.lakehouse.memory_budget_cli with options. A stand-in for the start is given in place of this call and changes no list"
