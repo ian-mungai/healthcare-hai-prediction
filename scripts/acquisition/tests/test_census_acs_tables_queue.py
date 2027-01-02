@@ -11,13 +11,10 @@ from pathlib import Path
 
 import pytest
 
-from scripts.acquisition import build_bootstrap_queue as build
-from scripts.acquisition import build_capture_specs as specs
 from scripts.acquisition import census_acs_tables_contract as contract
 from scripts.acquisition import check_baseline_run as check_run
 from scripts.acquisition import completion_record, redownload, task_role
 from scripts.acquisition.source_registry import REPO_ROOT
-from scripts.acquisition.tests.test_build_bootstrap_queue import unit as synthetic_unit
 from tests.support import check
 
 ROOT = REPO_ROOT / "config/acquisition/baseline_run"
@@ -25,11 +22,10 @@ SEED = REPO_ROOT / "config/acquisition/bootstrap_seed"
 FLAG = "browser_export_moved_to_census_api"
 # SHA-256 of the 1,867 queue entries the tracked queue held, in order, before the 16 manual ACS units left it (canonical JSON, sorted keys).
 UNCHANGED_UNITS_SHA256 = "c1c87002edaf489203fc847dacf8318f99f29cd5227d97bbc7f1a41a0858f487"
-MINI = {"subject": {"S1701": [2012, 2013]}, "profile": {"DP03": [2012]}}
-# SHA-256 of the JSON list of the eight snapshot IDs that ``move_socrata_export`` moved off Socrata's retired export route, sorted. It is pinned here apart
+# SHA-256 of the JSON list of the eight snapshot IDs that moved off Socrata's retired export route, sorted. It is pinned here apart
 # from the queue's own record of the move, so a rollback of one moved address that also edits that record still fails the guard below.
 SODA3_MOVED_SHA256 = "77d81a6618efe0cfb2315f23f5f050cf4b38ce7276e715ec40f447d353ef4ff6"
-# SHA-256 of the JSON list of the snapshot IDs that ``retire_queue_units`` took out of the queue, sorted: the ACS 2020 prototype README, the SAIPE 2023 file
+# SHA-256 of the JSON list of the snapshot IDs of the units that left the queue, sorted: the ACS 2020 prototype README, the SAIPE 2023 file
 # layout and the two HHS units (project standard rule 26). Pinned apart from the queue's own record for the same reason.
 RETIRED_SHA256 = "ff59d030ad155088a0c25cbe9c9c2ee7ea9d96eee9d99a5d5d40a310eb744ae1"
 
@@ -82,7 +78,7 @@ def test_the_tracked_queue_swaps_the_16_manual_acs_units_for_173_api_units_after
 
 def before_the_move(unit: dict, soda3_moved: frozenset[str] = frozenset()) -> dict:
     """A unit as the queue held it before the later reviewed moves: a hospital archive before the owner saved it in a browser (the annual archive was
-    43,570,839 bytes), and a unit of SODA3_MOVED on the export route Socrata retired, before its move to the SODA3 export (``move_socrata_export``)."""
+    43,570,839 bytes), and a unit of SODA3_MOVED on the export route Socrata retired, before its move to the SODA3 export."""
     if unit["snapshot_id"] in soda3_moved:
         match = re.fullmatch(r"https://([^/]+)/api/v3/views/([a-z0-9]{4}-[a-z0-9]{4})/export\.csv", unit["url"])
         check(match is not None, f"{unit['snapshot_id']} is recorded as moved but is not on the SODA3 export: {unit['url']}")
@@ -94,7 +90,7 @@ def before_the_move(unit: dict, soda3_moved: frozenset[str] = frozenset()) -> di
 
 
 def with_retired_units(queue: dict) -> list[dict]:
-    """The queue's units with each unit that ``retire_queue_units`` took out back at its recorded place (project standard rule 26)."""
+    """The queue's units with each unit that left it back at its recorded place (project standard rule 26)."""
     retired = queue["derived_from"].get("retired_units", {}).get("units", [])
     names = sorted(item["unit"]["snapshot_id"] for item in retired)
     check(
@@ -151,81 +147,8 @@ def test_the_guard_catches_one_moved_unit_put_back_on_the_retired_socrata_route(
         check_other_units(queue)
 
 
-def acs_source(extra_manual: int = 2, file_units: int = 2) -> tuple[bytes, str]:
-    units = [synthetic_unit("a", "api", "api.example.invalid") | {"route": "publisher_api"}]
-    units += [synthetic_unit(f"f{n}", "direct_download") | {"source_id": "ACS"} for n in range(file_units)]
-    units += [synthetic_unit(f"m{n}", "approved_manual") | {"source_id": "ACS", "route": "manual_browser_download", "bytes": 7} for n in range(extra_manual)]
-    units += [synthetic_unit("z", "direct_download")]
-    routes = Counter(u["route"] for u in units)
-    queue = {
-        "budgets": {
-            "acquisition_units": len(units),
-            "recorded_bytes": sum(u["bytes"] for u in units),
-            "pages_recorded": len(units),
-            "max_primary_attempts": 2 * len(units),
-            "units_by_route": dict(routes),
-            "bls_calls": 0,
-        },
-        "dispositions": {},
-        "entries": len(units),
-        "execution_status": "frozen_offline_no_requests_made",
-        "inputs_sha256": {"x": "0" * 64},
-        "kind": "bounded_redownload_queue",
-        "loaded_files_no_unit_covers": [],
-        "model_eligible": False,
-        "queue": units,
-        "run": 3,
-    }
-    body = (json.dumps(queue, indent=1, sort_keys=True) + "\n").encode()
-    return body, hashlib.sha256(body).hexdigest()
-
-
-def mini_plan() -> dict:
-    return {"batches": contract.planned_batches(MINI)}
-
-
-def test_the_swap_drops_the_manual_acs_units_and_places_the_api_units_after_the_last_acs_file_unit() -> None:
-    body, digest = acs_source()
-    plan = mini_plan()
-    trimmed = json.loads(build.trim_queue(body, digest, plan))
-    ids = [u["snapshot_id"] for u in trimmed["queue"]]
-    api = [contract.queue_snapshot_id(b) for b in plan["batches"]]
-    check(ids == ["a", "f0", "f1", *api, "z"], f"order: {ids}")
-    budgets = trimmed["budgets"]
-    units = trimmed["queue"]
-    check(budgets["acquisition_units"] == len(units) == trimmed["entries"], f"unit count: {budgets}")
-    check(budgets["recorded_bytes"] == sum(u["bytes"] for u in units) and budgets["pages_recorded"] == len(units), f"sums: {budgets}")
-    check(budgets["max_primary_attempts"] == 2 * len(units), f"attempts: {budgets}")
-    check(budgets["units_by_route"] == dict(Counter(u["route"] for u in units)) and "manual_browser_download" not in budgets["units_by_route"], "routes")
-    check(trimmed["dispositions"] == {"api": 1 + len(api), "direct_download": 3}, f"dispositions: {trimmed['dispositions']}")
-    swap = trimmed["derived_from"]["acs_api_swap"]
-    check(swap["dropped"] == 2 and swap["added"] == len(api) and swap["plan_sha256"], f"swap record: {swap}")
-    check(swap["kept_units_sha256"] == units_digest([u for u in units if u["mode"] != "census_acs_tables"]), "kept-unit digest")
-
-
-def test_the_swap_leaves_every_other_entry_byte_equal_and_is_deterministic() -> None:
-    body, digest = acs_source()
-    source_units = json.loads(body)["queue"]
-    trimmed = json.loads(build.trim_queue(body, digest, mini_plan()))
-    kept = [u for u in source_units if u["source_id"] != "ACS" or u["disposition"] != "approved_manual"]
-    check([u for u in trimmed["queue"] if u["mode"] != "census_acs_tables"] == kept, "an entry other than the swapped ones changed")
-    check(build.trim_queue(body, digest, mini_plan()) == build.trim_queue(body, digest, mini_plan()), "two builds differ")
-
-
-def test_a_queue_without_a_plan_keeps_its_manual_acs_units() -> None:
-    body, digest = acs_source()
-    trimmed = json.loads(build.trim_queue(body, digest))
-    check(len(trimmed["queue"]) == 6 and "acs_api_swap" not in trimmed["derived_from"], "the swap ran without a plan")
-
-
-def test_a_source_with_no_acs_file_unit_to_follow_is_refused() -> None:
-    body, digest = acs_source(file_units=0)
-    with pytest.raises(ValueError, match="no ACS file unit"):
-        build.trim_queue(body, digest, mini_plan())
-
-
 def test_the_queue_flag_has_no_date_and_does_not_look_like_a_secret_or_a_moved_mmd_unit() -> None:
-    flag = build.ACS_API_FLAG
+    [flag] = {flag for unit in tracked()["queue"] if unit["mode"] == "census_acs_tables" for flag in unit["flags"]}
     check(flag == FLAG and not any(ch.isdigit() for ch in flag), "the flag holds a digit")
     check(not flag.startswith("browser_export_moved_to_api"), "the flag starts like the MMD flag")
 
@@ -239,31 +162,6 @@ def test_the_tracked_specs_for_the_173_units_come_from_the_plan_and_hold_no_buck
         check(document["specs"][snapshot] == expected, f"spec of {snapshot}")
     check(check_run.specs_problems(ROOT) == [], f"spec problems: {check_run.specs_problems(ROOT)}")
     check(not any(marker in json.dumps(document["specs"][s]) for s in batches for marker in check_run.ENVIRONMENT_MARKERS), "an environment marker")
-
-
-def test_a_unit_with_no_receipt_takes_its_spec_from_the_plan_and_a_unit_outside_the_plan_is_refused(tmp_path: Path) -> None:
-    plan = mini_plan()
-    batch = plan["batches"][0]
-    unit = expected_unit(batch)
-    check("receipt" not in unit and "receipt_sha256" not in unit, "the unit holds a receipt")
-    result = json.loads(specs.derive([unit], tmp_path, "f" * 64, tables_plan=plan))["specs"][unit["snapshot_id"]]
-    check(result == {"mode": "census_acs_tables", "plan_item": batch["id"], "stored_data_files": [batch["file_name"]]}, f"spec: {result}")
-    with pytest.raises(ValueError, match="no batch of the Census table plan"):
-        specs.derive([unit | {"snapshot_id": "Census_ACS_Tables__v1__" + "0" * 32}], tmp_path, "f" * 64, tables_plan=plan)
-    with pytest.raises(ValueError, match="no stored receipt"):
-        specs.derive([unit | {"mode": "file", "receipt": "data/none/receipt.json"}], tmp_path, "f" * 64, tables_plan=plan)
-
-
-def test_a_previous_specification_supplies_the_specs_of_units_that_stay(tmp_path: Path) -> None:
-    plan = mini_plan()
-    unit = expected_unit(plan["batches"][0])
-    stay = {"snapshot_id": "S", "mode": "hud_api", "receipt": "data/none/receipt.json"}
-    kept = {"mode": "hud_api", "plan_item": "x", "stored_data_files": ["c.csv"]}
-    rewrites = {"pointers": 3, "phone_examples": 1}
-    previous = {"specs": {"S": kept}, "template_rewrites": rewrites}
-    document = json.loads(specs.derive([stay, unit], tmp_path, "f" * 64, tables_plan=plan, previous=previous))
-    check(document["specs"]["S"] == kept and document["template_rewrites"] == rewrites, "kept spec or header changed")
-    check(document["units"] == 2 and unit["snapshot_id"] in document["specs"], "the new unit is missing")
 
 
 def test_the_secrets_list_counts_the_173_keyed_units_and_the_check_fails_on_a_stale_count_or_another_key_name(

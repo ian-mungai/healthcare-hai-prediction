@@ -42,21 +42,10 @@ host = [
   "yamllint==1.38.0",
 ]
 
-# Schema-review tool dependencies (scripts/review/), installed into the ignored .review_dependencies folder with no dependency resolution: the exact set of the former requirements-review.txt.
+# Two readers that the host environment does not hold, installed into the ignored .review_dependencies folder with no dependency resolution: pypdf for the glossary's page reader (scripts/lakehouse/glossary_reread.py) and openpyxl for the workbook cases of tests/test_bronze_hcai_sheet_person_fields.py.
 review = [
   "openpyxl==3.1.5",
-  "pdfplumber==0.11.9",
   "pypdf==6.21.4",
-  "types-openpyxl==3.1.5.20260827",
-  "types-xlrd==2.0.0.20260518",
-  "xlrd==2.0.2",
-  # Held at the version the former per-image lock fixed (Nov 3 2026). Delete a line to take the newest release at the next lock.
-  "charset-normalizer==3.5.1",
-  "cryptography==50.0.1; sys_platform != 'darwin' or platform_machine != 'x86_64'",
-  # cryptography 49.0.0 and later publishes no wheel for macOS on Intel.
-  "cryptography==48.0.1; sys_platform == 'darwin' and platform_machine == 'x86_64'",
-  "pillow==13.0.0",
-  "pypdfium2==5.13.0",
 ]
 
 # DVC with its S3 remote in its own environment (.tools/dvc and /opt/dvc of the training image). antlr4-python3-runtime is published only as a source archive (hydra-core pins it): setuptools builds it with no build isolation.

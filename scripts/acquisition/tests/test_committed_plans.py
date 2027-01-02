@@ -27,10 +27,12 @@ from pathlib import Path
 
 import pytest
 
-from scripts.acquisition import census_acs_api_contract, census_acs_detailed_contract
-from scripts.acquisition.legacy_versions import predecessor_plan
+from scripts.acquisition import census_acs_api_contract, census_acs_detailed_contract, source_registry
+from scripts.acquisition import reference_download_contract as references
+from scripts.acquisition.legacy_versions import catalog, predecessor_plan
 from scripts.acquisition.redownload import PLANNED
 from scripts.acquisition.source_registry import REPO_ROOT, canonical_hash, read_json
+from tests.support import check
 
 COLLECTED = REPO_ROOT / "data/datasets"
 RECONCILIATION = "s3_collections_reconciliation.json"
@@ -167,3 +169,28 @@ def test_committed_plan_loads(mode: str, monkeypatch: pytest.MonkeyPatch) -> Non
         pytest.skip(
             f"{mode}: {len(used)} capture files deleted locally after S3 verified them, first {used[0]}; every check that needs no deleted bytes passed"
         )
+
+
+# The two earlier versions of the reference download plan: version 1, and version 2 as it was while it pinned registry revision 3.
+ARCHIVE = "data/acquisition_planning/acquisition_legacy_20261009/pre_seed_plan_versions_20261112"
+V1_CANONICAL = "72c2f5b5e38e6b07dfee74216b9cfd4be4b19673513919032d53bf9a1ba4af1c"
+V2_REVISION_3_CANONICAL = "4173be2f8879637869b0289a10b03c6d343189499545009814bfa284fcfc7633"
+
+
+def test_the_committed_reference_plan_is_version_2_with_the_catalogued_version_1_predecessor() -> None:
+    plan = references.load_plan()
+    check(plan["version"] == 2 and plan["files"] == [], "committed plan holds no file")
+    entries = catalog()["plans"][canonical_hash(plan)]
+    check(
+        [e["canonical_sha256"] for e in entries] == [V1_CANONICAL, V2_REVISION_3_CANONICAL],
+        "the predecessors are version 1, then version 2 as registry revision 3 pinned it",
+    )
+    check(entries[0]["archive_path"] == f"{ARCHIVE}/{references.PLAN_PATH.name}", "archived beside the other predecessors of this round")
+
+
+def test_the_committed_reference_plan_loads_on_a_tree_that_holds_no_ignored_archive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A clean Git checkout has no legacy registry archive: the plan's registry is the one the repository ships."""
+    monkeypatch.setattr(source_registry, "REPO_ROOT", tmp_path)
+    plan = references.load_plan()
+    shipped = json.loads(Path("config/acquisition/registry_versions.json").read_text(encoding="utf-8"))["current_registry_sha256"]
+    check(plan["registry_sha256"] == shipped, "the plan binds the shipped registry")

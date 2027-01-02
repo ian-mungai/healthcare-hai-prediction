@@ -23,16 +23,17 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from scripts.acquisition.build_bootstrap_queue import budgets_with, budgets_without, queue_lock, rewrite_hosts
-from scripts.acquisition.build_bootstrap_queue import encode_queue as encode
 from scripts.acquisition.capture_mode import unit_key_of
 from scripts.acquisition.manual_content import RELEASE_FILE
-from scripts.acquisition.retire_queue_units import KEY as RETIRED
-from scripts.acquisition.transport import RELEASE_DOWNLOAD_PREFIX
+from scripts.acquisition.redownload_route import queue_hosts
+from scripts.acquisition.s3_store import encoded_json
+from scripts.acquisition.transport import RELEASE_DOWNLOAD_PREFIX, hosts_digest
 from scripts.ingestion.scope import write_atomically
 
 ROOT = Path("config/acquisition/baseline_run")
 KEY = "release_files"
+# The queue's record of the units that left it, each with its whole entry, its place and the reason.
+RETIRED = "retired_units"
 ROUTE = "project_release"
 RULE = "add one release file unit for each file that the project keeps after its publisher retired the address, after the last unit (owner, Dec 30 2026)"
 
@@ -72,6 +73,65 @@ FILES = (
         period=("Collection weeks that start on 2019-12-29 to 2024-04-21", "2019-12-29", "2024-04-21"),
     ),
 )
+
+
+def encode(queue: dict[str, Any]) -> bytes:
+    """The bytes of a tracked queue or capture specification: sorted keys, one-space indent, trailing newline."""
+    return (json.dumps(queue, indent=1, sort_keys=True) + "\n").encode()
+
+
+def budgets_with(budgets: dict[str, Any], units: list[dict[str, Any]]) -> dict[str, Any]:
+    """The budgets plus UNITS: their count, pages, bytes, route counts and primary attempts (the attempts per unit the budgets already hold)."""
+    result = dict(budgets)
+    attempts = budgets.get("max_primary_attempts")
+    per_unit, rest = divmod(attempts, budgets["acquisition_units"]) if attempts is not None else (0, 0)
+    if rest:
+        raise ValueError("The attempt budget is not a whole multiple of the unit count")
+    routes = dict(result["units_by_route"])
+    for unit in units:
+        result["acquisition_units"] += 1
+        result["pages_recorded"] += unit["pages"]
+        result["recorded_bytes"] += unit["bytes"]
+        routes[unit["route"]] = routes.get(unit["route"], 0) + 1
+    if attempts is not None:
+        result["max_primary_attempts"] += per_unit * len(units)
+    result["units_by_route"] = dict(sorted(routes.items()))
+    return result
+
+
+def budgets_without(budgets: dict[str, Any], units: list[dict[str, Any]]) -> dict[str, Any]:
+    """The budgets less UNITS: their count, pages, bytes, route counts and primary attempts. Other budgets stay as approved."""
+    result = dict(budgets)
+    attempts = budgets.get("max_primary_attempts")
+    per_unit, rest = divmod(attempts, budgets["acquisition_units"]) if attempts is not None else (0, 0)
+    if rest:
+        raise ValueError("The attempt budget is not a whole multiple of the unit count")
+    for unit in units:
+        result["acquisition_units"] -= 1
+        result["pages_recorded"] -= unit["pages"]
+        result["recorded_bytes"] -= unit["bytes"]
+        if attempts is not None:
+            result["max_primary_attempts"] -= per_unit
+        result["units_by_route"] = {route: count - (route == unit["route"]) for route, count in result["units_by_route"].items()}
+    if units:
+        result["units_by_route"] = {route: count for route, count in result["units_by_route"].items() if count}
+    return result
+
+
+def queue_lock(queue: bytes) -> bytes:
+    """Return the lock bytes for a queue: its digest and entry count."""
+    return encoded_json({"queue_sha256": hashlib.sha256(queue).hexdigest(), "entries": len(json.loads(queue)["queue"])})
+
+
+def rewrite_hosts(approved: dict[str, Any], queue: bytes) -> bytes:
+    """Return the hosts file for the queue. The host list stays as approved, so the approval still matches its digest."""
+    hosts = approved["hosts"]
+    if approved["hosts_sha256"] != hosts_digest(hosts):
+        raise ValueError("The approved hosts file differs from its digest")
+    missing = sorted(queue_hosts(json.loads(queue)) - set(hosts))
+    if missing:
+        raise ValueError(f"The approved list lacks hosts the queue needs: {', '.join(missing)}")
+    return encoded_json({"hosts": hosts, "hosts_sha256": approved["hosts_sha256"], "queue_sha256": hashlib.sha256(queue).hexdigest()})
 
 
 def unit_of(file: ReleaseFile) -> dict[str, Any]:

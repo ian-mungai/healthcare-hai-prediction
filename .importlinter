@@ -30,13 +30,12 @@ forbidden_modules =
     scripts.lakehouse
     scripts.orchestration
     scripts.quality
-    scripts.review
     scripts.training
     services
 allow_indirect_imports = True
 
 [importlinter:contract:acquisition_stays_below_pipeline]
-name = Acquisition imports no lakehouse, orchestration, training or review code
+name = Acquisition imports no lakehouse, orchestration or training code
 type = forbidden
 source_modules =
     scripts.acquisition
@@ -44,35 +43,18 @@ forbidden_modules =
     scripts.lakehouse
     scripts.orchestration
     scripts.training
-    scripts.review
     orchestration
     services
 allow_indirect_imports = True
 
 [importlinter:contract:infrastructure_stays_below_pipeline]
-name = Infrastructure scripts import no orchestration scripts, training, review or service code
+name = Infrastructure scripts import no orchestration scripts, training or service code
 type = forbidden
 source_modules =
     scripts.infrastructure
 forbidden_modules =
     scripts.orchestration
     scripts.training
-    scripts.review
-    services
-allow_indirect_imports = True
-
-[importlinter:contract:review_stands_alone]
-name = Review scripts import only the launcher
-type = forbidden
-source_modules =
-    scripts.review
-forbidden_modules =
-    scripts.acquisition
-    scripts.infrastructure
-    scripts.lakehouse
-    scripts.orchestration
-    scripts.quality
-    orchestration
     services
 allow_indirect_imports = True
 
@@ -88,14 +70,13 @@ forbidden_modules =
 allow_indirect_imports = True
 
 [importlinter:contract:orchestration_runtime_not_tooling]
-name = The orchestration runtime package imports no orchestration script, quality or review code
+name = The orchestration runtime package imports no orchestration script or quality code
 type = forbidden
 source_modules =
     orchestration
 forbidden_modules =
     scripts.orchestration
     scripts.quality
-    scripts.review
 allow_indirect_imports = True
 
 [importlinter:contract:orchestration_scripts_are_the_top]
@@ -106,7 +87,6 @@ source_modules =
     scripts.infrastructure
     scripts.lakehouse
     scripts.quality
-    scripts.review
     scripts.process
     orchestration
     services

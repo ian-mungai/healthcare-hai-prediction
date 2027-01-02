@@ -942,8 +942,8 @@ def export_body(size: int) -> bytes:
 
 
 def export_world(folder: Path, snapshot: str, body: bytes) -> World:
-    """A world of one real frozen Socrata queue unit and its reviewed capture specification, whose publisher serves BODY. The HHS unit has left the queue
-    (``retire_queue_units``): its entry comes from the record of its retirement and its specification is that of the PLACES export with the HHS names."""
+    """A world of one real frozen Socrata queue unit and its reviewed capture specification, whose publisher serves BODY. The HHS unit has left the
+    queue: its entry comes from the record of its retirement and its specification is that of the PLACES export with the HHS names."""
     queue, specs = read_json(BASELINE / "queue.json"), read_json(BASELINE / "capture_specs.json")["specs"]
     retired = [item["unit"] for item in queue["derived_from"]["retired_units"]["units"]]
     spec = specs[PLACES_EXPORT]

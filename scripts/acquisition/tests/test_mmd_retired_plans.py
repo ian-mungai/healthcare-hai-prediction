@@ -1,7 +1,8 @@
-"""The MMD contract holds the two current plans only, and the two plans retired with the registry rewrite are refused by name."""
+"""The MMD contract and the tracked bundle hold the two current plans only, and the two plans retired with the registry rewrite are refused by name."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -11,18 +12,38 @@ from scripts.acquisition import collect_mmd_api as collector
 from scripts.acquisition import mmd_api_contract as contract
 from scripts.acquisition.run_mmd_api_collection import verify_completion
 from scripts.acquisition.s3_store import encoded_json
-from scripts.acquisition.source_registry import RegistryError, read_json
+from scripts.acquisition.source_registry import RegistryError, canonical_hash, read_json
 from scripts.acquisition.tests.mmd_world import API_MEASURE, YEAR, World
 from tests.support import check
 
 RETIRED_PLAN = "97f72f7b82b39bfbb8afec75778fe335aceb59f57c0b5fa72c773517377fbfe4"
 RETIRED_ADDITIONS_PLAN = "1525659d4da7ffd41ce12e4513dc2e04b0e4122a93b21439af2653e19f8656a8"
 RETIRED = "MMD plan retired with the registry rewrite"
+BUNDLE = Path("config/acquisition/baseline_run/plan_inputs")
 
 
 def test_the_contract_holds_the_two_current_plans_only() -> None:
     check(set(contract.PLANS) == {contract.PLAN_SHA256, contract.ADDITIONS_PLAN_SHA256}, f"a measure is in exactly one plan: {sorted(contract.PLANS)}")
     check(not {RETIRED_PLAN, RETIRED_ADDITIONS_PLAN} & set(contract.PLANS), "a retired plan is not accepted")
+
+
+def test_the_bundle_holds_the_plans_and_references_the_contract_pins() -> None:
+    for sha, path in contract.PLANS.items():
+        raw = (BUNDLE / path).read_bytes()
+        check(hashlib.sha256(raw).hexdigest() == sha, f"bundle plan digest differs from the contract constant for {path.name}")
+        plan = json.loads(raw)
+        for reference in plan["references"].values():
+            held = not (BUNDLE / reference["path"]).is_file()
+            check(
+                held or hashlib.sha256((BUNDLE / reference["path"]).read_bytes()).hexdigest() == reference["sha256"], f"reference differs: {reference['path']}"
+            )
+        versions = json.loads(Path("config/acquisition/registry_versions.json").read_text())["legacy_versions"]
+        check(any(v["registry_sha256"] == plan["registry_sha256"] for v in versions), "plan registry hash is catalogued")
+        check(
+            canonical_hash(json.loads((BUNDLE / "data/acquisition_planning/registry_legacy_20260929/source_registry.json").read_text()))
+            == plan["registry_sha256"],
+            "bundle registry matches the plan",
+        )
 
 
 @pytest.mark.parametrize("plan_sha256", [RETIRED_PLAN, RETIRED_ADDITIONS_PLAN])

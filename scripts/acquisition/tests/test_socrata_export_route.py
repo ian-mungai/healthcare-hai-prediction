@@ -1,7 +1,7 @@
 """Socrata retired its file export route ``/api/views/<id>/rows.csv?accessType=DOWNLOAD`` (HTTP 410 ``feature_deprecated``, deprecated Oct 7 2026).
 
-The bootstrap queue's Socrata units request the SODA3 export ``/api/v3/views/<id>/export.csv`` instead (``move_socrata_export``). These cases check the
-committed queue and specification, the step that moves them and a redownload of a capture stored before the move. ``tests/test_socrata_export_bronze.py``
+The bootstrap queue's Socrata units request the SODA3 export ``/api/v3/views/<id>/export.csv`` instead. These cases check the committed
+queue and specification and a redownload of a capture stored before the move. ``tests/test_socrata_export_bronze.py``
 runs the moved units through the real capture into bronze's reader.
 """
 
@@ -17,7 +17,6 @@ import pytest
 
 from scripts.acquisition import capture as captures
 from scripts.acquisition import collection_layout, s3_store, transport
-from scripts.acquisition import move_socrata_export as move
 from scripts.acquisition import redownload as harness
 from scripts.acquisition.capture import capture, receipt_validator
 from scripts.acquisition.run_redownload_e2e import Fixture
@@ -41,6 +40,8 @@ MOVED = {
     "anag-cw7u": ("HHS", "healthdata.gov"),
 }
 ENDED = "anag-cw7u"
+# The query of the retired route, as a capture from it records the query.
+RETIRED_QUERY = {"accessType": ["DOWNLOAD"]}
 
 
 def committed() -> tuple[dict, dict]:
@@ -59,7 +60,7 @@ def retired(dataset: str) -> str:
 
 def moved_units(queue: dict) -> dict[str, dict]:
     """The queue unit of each moved dataset that the queue still requests: the one unit of its source and host whose address names the dataset, on either
-    route. HealthData.gov ended the HHS address in Dec 2026, so that unit has left the queue (``retire_queue_units``)."""
+    route. HealthData.gov ended the HHS address in Dec 2026, so that unit has left the queue."""
     found: dict[str, list[dict]] = {dataset: [] for dataset in MOVED if dataset != ENDED}
     for unit in queue["queue"]:
         parts = urllib.parse.urlsplit(unit["url"])
@@ -85,65 +86,6 @@ def test_no_unit_of_the_bootstrap_queue_requests_the_retired_socrata_export_rout
     check(record.get("moved") == sorted(unit["snapshot_id"] for unit in [*units.values(), *ended]), f"the queue records which units moved: {record}")
 
 
-def planted(dataset: str, query: str = "accessType=DOWNLOAD") -> tuple[bytes, bytes]:
-    """The committed queue and specification with one moved unit put back on the retired route, as the bundle was before the move."""
-    queue, specs = committed()
-    unit = moved_units(queue)[dataset]
-    unit["url"] = retired(dataset).replace("accessType=DOWNLOAD", query)
-    selections = specs["specs"][unit["snapshot_id"]]["receipt_template"]["export_selections"]
-    if "query" in selections:
-        selections["query"] = urllib.parse.parse_qs(query)
-    return move.encode(queue), move.encode(specs)
-
-
-def test_the_move_puts_a_retired_unit_on_the_soda3_export_and_a_second_run_gives_the_same_bytes() -> None:
-    queue_bytes, specs_bytes = (BASELINE / "queue.json").read_bytes(), (BASELINE / "capture_specs.json").read_bytes()
-    moved_queue, moved_specs = move.move(*planted("swc5-untb"))
-    check(moved_queue == queue_bytes, "moving the planted unit gives the committed queue")
-    check(moved_specs == specs_bytes, "moving the planted unit gives the committed specification")
-    check(move.move(queue_bytes, specs_bytes) == (queue_bytes, specs_bytes), "a second run changes nothing")
-
-
-def test_the_move_refuses_a_retired_unit_with_a_query_the_soda3_export_has_no_equal_for() -> None:
-    with pytest.raises(ValueError, match="query"):
-        move.move(*planted("swc5-untb", "accessType=DOWNLOAD&%24limit=5"))
-
-
-@pytest.mark.parametrize(
-    "suffix",
-    [
-        "",
-        "?",
-        "?&",
-        "?accessType=DOWNLOAD&&",
-        "?accessType=DOWNLOAD#part",
-        "?accessType=DOWNLOAD&key=REVIEW_SAMPLE",
-        "?accessType=DOWN\tLOAD",
-        "?accessType=DOWNLOAD\n",
-        "?accessType=DOWNLOAD\r",
-        "#example?accessType=DOWNLOAD",
-    ],
-)
-def test_the_move_accepts_only_the_exact_retired_query_and_names_no_address_in_its_refusal(suffix: str) -> None:
-    """Only ``?accessType=DOWNLOAD`` is the retired route's query. Any other query, none, or a fragment is refused, and the refusal echoes no part of it."""
-    address = f"https://data.cdc.gov/api/views/swc5-untb/rows.csv{suffix}"
-    with pytest.raises(ValueError) as refused:
-        move.soda3_url(address)
-    check(
-        all(part not in str(refused.value) for part in ("REVIEW_SAMPLE", "data.cdc.gov", "swc5-untb", "#part")),
-        f"the refusal names no address: {refused.value}",
-    )
-    check(move.soda3_url(retired("swc5-untb")) == soda3("swc5-untb"), "the exact retired address still moves")
-
-
-@pytest.mark.parametrize("path", ["/api/views/swc5-untb/rows.c\tsv", "/api/views/swc5-untb/rows.csv\n", "/api/views/swc5-\runtb/rows.csv"])
-def test_the_move_refuses_a_retired_address_with_a_control_character_that_address_parsing_drops(path: str) -> None:
-    """Address parsing drops a tab or line break anywhere, so an address the move would rewrite must be spelled exactly as the retired route."""
-    with pytest.raises(ValueError) as refused:
-        move.soda3_url(f"https://data.cdc.gov{path}?accessType=DOWNLOAD")
-    check(all(part not in str(refused.value) for part in ("data.cdc.gov", "swc5")), f"the refusal names no address: {refused.value}")
-
-
 @pytest.fixture
 def raw_route(monkeypatch: pytest.MonkeyPatch) -> None:
     """The storage path of a task run: the collection layout, no approved hosts file inherited and the raw capture root."""
@@ -162,7 +104,7 @@ def old_places_capture(monkeypatch: pytest.MonkeyPatch, folder: Path, body: byte
     queue, specs = committed()
     unit = moved_units(queue)["swc5-untb"]
     template = specs["specs"][unit["snapshot_id"]]["receipt_template"]
-    selections = template["export_selections"] | {"query": move.RETIRED_QUERY}
+    selections = template["export_selections"] | {"query": RETIRED_QUERY}
     plan = template | {"route_id": "PLACES:file:001", "file_name": "rows.csv", "expected_format": "csv", "export_selections": selections}
     with monkeypatch.context() as earlier:
         earlier.delenv("HAI_CAPTURE_ROOT", raising=False)
@@ -171,7 +113,7 @@ def old_places_capture(monkeypatch: pytest.MonkeyPatch, folder: Path, body: byte
         limits = Limits(attempts=1, timeout_seconds=5, max_seconds=30)
         receipt = capture(plan, folder / "stored", registry, receipt_validator(), limits, opener(Web({retired("swc5-untb"): body})))
     stored = read_json(receipt)
-    check(stored["acquisition"]["export_selections"]["query"] == move.RETIRED_QUERY, "the old capture records the query it sent")
+    check(stored["acquisition"]["export_selections"]["query"] == RETIRED_QUERY, "the old capture records the query it sent")
     fixture = Fixture(folder)
     entry = {
         "snapshot_id": stored["snapshot_id"],

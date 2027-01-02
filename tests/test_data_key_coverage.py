@@ -262,7 +262,7 @@ def test_every_put_path_to_the_data_bucket_takes_the_data_key() -> None:
         "the readback no longer checks the key from the client's data_key_arn setting",
     )
     paths = data_bucket_put_paths()
-    check(len(paths) >= 20 and "scripts/acquisition/correct_manifest_roles.py" in paths, f"the enumeration lost put paths: {sorted(paths)}")
+    check(len(paths) >= 20 and "scripts/acquisition/store_wonder_export.py" in paths, f"the enumeration lost put paths: {sorted(paths)}")
     missing = sorted(module for module, writes in paths.items() if key_source(module, writes) is None)
     check(not missing, f"put paths to the data bucket whose client never gets the data key: {missing}")
 
@@ -324,50 +324,6 @@ def test_a_planted_put_path_is_found_whatever_its_import_alias(text: str, source
     writes = data_bucket_put_paths().get("scripts/acquisition/planted.py")
     check(writes == {"store_file"}, f"the planted store_file is not in the inventory: {writes}")
     check(key_source("scripts/acquisition/planted.py", writes or set()) == source, f"the planted module's key source is not {source}")
-
-
-def test_the_manifest_correction_cli_stores_with_the_data_key_from_the_storage_output(tmp_path: Path) -> None:
-    from unittest.mock import patch
-
-    from scripts.acquisition import correct_manifest_roles as correction
-    from scripts.acquisition.run_manifest_correction_e2e import original, specification
-    from scripts.acquisition.tests.test_s3_store import DATA_KEY, OUTPUTS, FakeS3
-
-    client = FakeS3()
-    # The configuration that .env alone gives: no data key until the preflight reads the storage output.
-    client.configuration.pop("data_key_arn")
-    manifest, data = original(client)
-    spec = specification(tmp_path / "correction_spec.json", manifest, data)
-    result = tmp_path / "correction_result"
-    argv = [
-        "correct_manifest_roles",
-        "--specification",
-        str(spec),
-        "--output",
-        str(result),
-        "--store",
-        "--specification-sha256",
-        correction.fingerprint(spec)[0],
-    ]
-    with (
-        patch.object(correction, "load_configuration", return_value=(dict(client.configuration), {})),
-        patch.object(correction, "verify_project_identity"),
-        patch.object(correction, "AwsCli", return_value=client),
-        patch.object(correction, "storage_outputs", return_value=OUTPUTS, create=True),
-        patch("sys.argv", argv),
-        patch("sys.stdout"),
-    ):
-        for attempt in ("first", "repeat"):
-            code: object
-            try:
-                code = correction.main()
-            except SystemExit as stop:
-                code = stop.code
-            check(code == 0, f"the {attempt} correction run must store and read back under the data key: exit {code}")
-    puts = [arguments for operation, arguments in client.calls if operation == "put-object"]
-    check(len(puts) == 1, f"one put across both runs: {len(puts)}")
-    check(client.configuration.get("data_key_arn") == DATA_KEY, "the client's key is the storage output's data_key_arn")
-    check(len(list(result.glob("correction_record_*.json"))) == 1, "the run wrote its completion record")
 
 
 # --- every S3 write of the repository names the data key ---

@@ -32,11 +32,6 @@ CONTAINER_OUT = "/workspace/out"
 TIMEOUT = 3600
 # The test registry a test of the kit passes; the real run never sets it.
 TEST_REGISTRY: str | None = None
-# One query per relation; the attach is added for views that read the fixture bronze database.
-FINGERPRINT_SQL = (
-    "SELECT '{name}', '{kind}', count(*), coalesce(sum(md5_number_lower(CAST(t AS VARCHAR))::HUGEINT), 0)::VARCHAR, "
-    'coalesce(bit_xor(md5_number(CAST(t AS VARCHAR))), 0)::VARCHAR FROM main."{name}" AS t;'
-)
 
 
 class FixtureError(RuntimeError):
@@ -113,29 +108,6 @@ def duckdb_query(database: Path, sql: str, session: Session, attach: Path | None
     if not result.ok:
         raise FixtureError(f"duckdb query on {database.name} failed: {result.stderr.strip()[-500:]}")
     return [row for row in csv.reader(io.StringIO(result.stdout)) if row]
-
-
-def fingerprint_with(build_file: Path, fixture_lakehouse: Path | None, session: Session) -> dict[str, Any]:
-    """Fingerprint under an allocation."""
-    columns = duckdb_query(
-        build_file,
-        "SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = 'main' ORDER BY table_name, ordinal_position;",
-        session,
-    )
-    kinds = {
-        name: kind
-        for name, kind in duckdb_query(build_file, "SELECT table_name, table_type FROM information_schema.tables WHERE table_schema = 'main';", session)
-    }
-    relations = sorted(name for name, kind in kinds.items() if kind == "BASE TABLE" or fixture_lakehouse is not None)
-    sql = "\n".join(FINGERPRINT_SQL.format(name=name, kind="view" if kinds[name] == "VIEW" else "table") for name in relations)
-    result: dict[str, Any] = {}
-    for name, kind, rows, lower_sum, xor in duckdb_query(build_file, sql, session, fixture_lakehouse):
-        result[name] = {"kind": kind, "rows": int(rows), "content": f"{lower_sum}:{xor}", "columns": []}
-    for name, column, data_type in columns:
-        if name in result:
-            result[name]["columns"].append([column, data_type])
-    skipped = sorted(set(kinds) - set(result))
-    return {"relations": result, "views_skipped": skipped, "reservation": session.allocation}
 
 
 @dataclass(frozen=True)

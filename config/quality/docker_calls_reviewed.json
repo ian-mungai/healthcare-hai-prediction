@@ -261,25 +261,6 @@
       "reason": "runs the installed Terraform (cli_tools.executable finds the literal name terraform on PATH) with output -json in infra, to read the storage outputs before an upload"
     },
     {
-      "path": "scripts/acquisition/continue_history.py",
-      "line": 108,
-      "code_sha256": "9146d9cdc9f97698a0c70faf53a2037290ef98ed9938f1ea590e2cc9c5bf79a8",
-      "problem": "whose program the check cannot prove",
-      "occurrences": 1,
-      "file_sha256": "c756ba5981318d928830b33cdd6396ac6976ecb0f6dbeb790334f53ffea1e4eb",
-      "dependencies": {
-        "scripts/acquisition/capture.py": "sha256:5574c4dc09f7031873063ed6ead24c2203e6a1bd2fa704ebd0c068dd01c95d34",
-        "scripts/acquisition/cli_tools.py": "sha256:7f93e1cea00ec913e72bb7cca239fd7c57ea4d6e29a1b75f29640c3ed73dd502",
-        "scripts/acquisition/s3_store.py": "sha256:71060ad05bbaf116f967157b0309d9234af8e1f8da538063e45c6066eb648ad7",
-        "scripts/acquisition/source_registry.py": "sha256:8a201611c371ecfc2982f80473d2a94107db8ed2c8be33278503c6e8a60e1e94",
-        "scripts/acquisition/transport.py": "sha256:401c0f6ba78ac962d7094fe1d4eb0932a569c88328a2ddf7b36fee575d7faef0",
-        "scripts/command_flags.py": "sha256:34e477bb03a85ad6abeb4bc28e81150f25da8669f141dfb16a1da13a963cbcbd",
-        "scripts/infrastructure/render_project_config.py": "sha256:7fcb3b7dfe8023a7cf2b41cf470ab858e3d7c18a619ca4d0db3cf5fc35aa242c",
-        "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
-      },
-      "reason": "runs the installed Terraform (cli_tools.executable finds the literal name terraform on PATH) with output -json in infra, to read the storage outputs for the preflight"
-    },
-    {
       "path": "scripts/acquisition/history_routes.py",
       "line": 299,
       "code_sha256": "db8c54b0dbf6ed4a2c8ae1df5253a78379693f54988d0e6a50acf05d3b9d9a3d",
@@ -460,7 +441,7 @@
         "scripts/acquisition/collect_mmd_api.py": "sha256:deff1f5682b4f8484c589d8564d4e63bcada76ad97512a7b9090782813b6ef62",
         "scripts/acquisition/hud_api_transport.py": "sha256:cf1aed539c7701abd83a096481cd2634ca0cb17847cc81da1a52e2b7bb2c23f8",
         "scripts/acquisition/mmd_api_contract.py": "sha256:71060ad05bbaf116f967157b0309d9234af8e1f8da538063e45c6066eb648ad7",
-        "scripts/acquisition/publisher_run.py": "sha256:7684200364ac8d73231c07790fa31093fc25b31309c0724e6975c5ab564030b4",
+        "scripts/acquisition/publisher_run.py": "sha256:8fa27fce15d0f9f0fff7c434cefd9f0a09617581d0bf0e5a459f4c8fd7c82f08",
         "scripts/acquisition/redownload.py": "sha256:8dd262c5f46b623333df2382ec1fe0ecc4d7e3dece13297eafac07647f684581",
         "scripts/acquisition/redownload_controls.py": "sha256:bca72346b77ea0490855e5320b96ebf55fef2eaef3ac444a4477b9f0081c1cca",
         "scripts/acquisition/s3_store.py": "sha256:71060ad05bbaf116f967157b0309d9234af8e1f8da538063e45c6066eb648ad7",
@@ -485,7 +466,7 @@
         "scripts/acquisition/collect_mmd_api.py": "sha256:deff1f5682b4f8484c589d8564d4e63bcada76ad97512a7b9090782813b6ef62",
         "scripts/acquisition/hud_api_transport.py": "sha256:cf1aed539c7701abd83a096481cd2634ca0cb17847cc81da1a52e2b7bb2c23f8",
         "scripts/acquisition/mmd_api_contract.py": "sha256:71060ad05bbaf116f967157b0309d9234af8e1f8da538063e45c6066eb648ad7",
-        "scripts/acquisition/publisher_run.py": "sha256:7684200364ac8d73231c07790fa31093fc25b31309c0724e6975c5ab564030b4",
+        "scripts/acquisition/publisher_run.py": "sha256:8fa27fce15d0f9f0fff7c434cefd9f0a09617581d0bf0e5a459f4c8fd7c82f08",
         "scripts/acquisition/redownload.py": "sha256:8dd262c5f46b623333df2382ec1fe0ecc4d7e3dece13297eafac07647f684581",
         "scripts/acquisition/redownload_controls.py": "sha256:bca72346b77ea0490855e5320b96ebf55fef2eaef3ac444a4477b9f0081c1cca",
         "scripts/acquisition/s3_store.py": "sha256:71060ad05bbaf116f967157b0309d9234af8e1f8da538063e45c6066eb648ad7",
@@ -709,27 +690,29 @@
     },
     {
       "path": "scripts/acquisition/tests/test_committed_plans.py",
-      "line": 165,
+      "line": 167,
       "code_sha256": "77941c9c827bf363e8d23dc7d5821595660e9640a88b976a3fc40bcc5e088222",
       "problem": "imported by a computed name",
       "occurrences": 1,
-      "file_sha256": "38cb4dba060f932ce60c2eb340339da731524cf8e8971f1c38bd636d2e37cdbb",
+      "file_sha256": "ea9a994f89e0dc2b015f64266735415b70b02be93db2ecabb3fe2ddca78be1f3",
       "dependencies": {
         "scripts/acquisition/census_acs_api_contract.py": "sha256:a03de5788a1301c985310b83babb4a0834683332941ceb31265a96b74a6a79a4",
         "scripts/acquisition/census_acs_detailed_contract.py": "sha256:c29335fb5cc7a388968cc6e2ef17438493278a7f59c72f63e8f0de444951f3eb",
         "scripts/acquisition/legacy_versions.py": "sha256:0963a8be771ee7c24d43e7b54a025ec9cc283f72a62288a7a59dcf0392580c31",
         "scripts/acquisition/redownload.py": "sha256:8dd262c5f46b623333df2382ec1fe0ecc4d7e3dece13297eafac07647f684581",
-        "scripts/acquisition/source_registry.py": "sha256:8a201611c371ecfc2982f80473d2a94107db8ed2c8be33278503c6e8a60e1e94"
+        "scripts/acquisition/reference_download_contract.py": "sha256:71060ad05bbaf116f967157b0309d9234af8e1f8da538063e45c6066eb648ad7",
+        "scripts/acquisition/source_registry.py": "sha256:8a201611c371ecfc2982f80473d2a94107db8ed2c8be33278503c6e8a60e1e94",
+        "tests/support.py": "sha256:ff3986c45d979a1809364c48794f30610d2078ef0372b83aa3cf5d12384efa31"
       },
       "reason": "imports a plan module named in the PLANNED table; the plan loaders read and validate plans and start no process"
     },
     {
       "path": "scripts/acquisition/tests/test_offline_e2e.py",
-      "line": 102,
+      "line": 101,
       "code_sha256": "c778c734aa2a198b9557d74507cafc1069d4045bcfc914d4e529fd92e245b12e",
       "problem": "imported by a computed name",
       "occurrences": 1,
-      "file_sha256": "dbae983c0f6463e1cd226bb69aa51960757ebf4b5348b7ba334fcfda4e97fe90",
+      "file_sha256": "10f1fa58e3564e58c96ded5762fd4c14783f76433d23afe7e7a2f437814e717d",
       "dependencies": {
         "scripts/acquisition/collection_layout.py": "sha256:9e0ecaa33f0dd7baa2833970e5c1060631683af18b2c1d8dceea0cbfeb00fd44",
         "scripts/acquisition/run_registry_additions_e2e.py": "sha256:2fb760c62ab12c0ae4a3de9ff1e7d8cb9cb216d8bd85d17504eeab788b5fcde8",
@@ -779,7 +762,7 @@
         "scripts/lakehouse/pipeline_quality.py": "sha256:5220ba860e00812a9b91d57e311a78ee89640912c4298afd1df27f5930b0be02",
         "scripts/lakehouse/polaris_writer.py": "sha256:e83ed37af572f1bf7b8278a936d455f2dfafd1c4a778413e496a5d6ca808eca2",
         "scripts/lakehouse/publish_case_report.py": "sha256:756a489537f2d9561d19fafdda70a48891e67856907f31704cf2314a20fd4801",
-        "scripts/lakehouse/run_gold_publish_e2e.py": "sha256:9fa38fa6ba8310555f74f926469be296c84fd473b5c058322ed5dd5e600462da",
+        "scripts/lakehouse/run_gold_publish_e2e.py": "sha256:cc6cf4a9c6ea8bf4af62e7f09bff57bb0ed7907ef45d8c205c8dce60c23b1306",
         "scripts/orchestration/__init__.py": "sha256:9009e13816a878445fc8baf12104435e368cae1271c79c5b20ef64f92345b336",
         "scripts/orchestration/job_overrides.py": "sha256:bf9a94b0f2f322e849ac82173f6219e0ea6a3c2db9e5f7620e0682864fdfa8ec",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
@@ -1001,9 +984,9 @@
         "scripts/lakehouse/fake_docker.py": "sha256:520a8ed8139603ab5577f49d9f8c2a21fdf0507db3ee4713b74a2783b01d38d2",
         "scripts/lakehouse/launcher_cleanup.py": "sha256:ee973655a921b708dc28f9ec42d3c9c09f72d810ee394cbb280fce10d86e5e16",
         "scripts/lakehouse/manifest_source.py": "sha256:6dac13ae4625429f81e121d92ee55e8a46b82c94be14f3a90590ad24feca7819",
-        "scripts/lakehouse/package_fixture.py": "sha256:c388e1fcb92b759484351b04a343dad9ceac94f913ceb9b57c881921e976a5aa",
+        "scripts/lakehouse/package_fixture.py": "sha256:07ce4b6636223d8e30be9b92543b1d2ab161c11f9f4b25f7db5f5ad759b8eb66",
         "scripts/lakehouse/run_lock.py": "sha256:75f462305c6b2526268954254f1b548b2fea68abab17783f795671361c494901",
-        "scripts/lakehouse/run_silver_e2e.py": "sha256:be741e111a1438f751c6e8273c3dbb1d4e184a03eceb9b00656cecaa10e78a11",
+        "scripts/lakehouse/run_silver_e2e.py": "sha256:30b86584d3e9ab2e012de20cfc74a382df162f7c5fce35c9d01de10309ae5aa7",
         "scripts/lakehouse/run_staging_e2e.py": "sha256:6026c4d342ecc61b1e80ab5733f0348b0f654d742c41f50fbdbce75a3d8c3945",
         "scripts/lakehouse/silver.py": "sha256:35eda1905dfba8d58f59532e6c63d3a7ef606c9ed400898418210a29d175994d",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1",
@@ -1024,7 +1007,7 @@
       "dependencies": {
         "orchestration/__init__.py": "sha256:eb6eb84f4672f057e68377daba0738ac257a016451fc20edf4f3b9394c1e22ac",
         "orchestration/launcher.py": "sha256:75f462305c6b2526268954254f1b548b2fea68abab17783f795671361c494901",
-        "scripts/lakehouse/run_launcher_e2e.py": "sha256:6d6e9fc92217fcc5678c0098327e6f4d7a89d2f35476d29486dcac1b0256a1bb",
+        "scripts/lakehouse/run_launcher_e2e.py": "sha256:eb321cb5fad33ba2d1bdaf8cd44c7938def9afdaa2eb1dd67c685b65702a1b6e",
         "scripts/lakehouse/run_lock.py": "sha256:75f462305c6b2526268954254f1b548b2fea68abab17783f795671361c494901",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
       },
@@ -1042,7 +1025,7 @@
         "orchestration/__init__.py": "sha256:eb6eb84f4672f057e68377daba0738ac257a016451fc20edf4f3b9394c1e22ac",
         "orchestration/launcher.py": "sha256:75f462305c6b2526268954254f1b548b2fea68abab17783f795671361c494901",
         "scripts/lakehouse/memory_budget.py": "sha256:f215a1bfc861f7e0cfebfb8ce21ed96ffc7093765b06e1aa5c721db2b6045095",
-        "scripts/lakehouse/run_launcher_e2e.py": "sha256:6d6e9fc92217fcc5678c0098327e6f4d7a89d2f35476d29486dcac1b0256a1bb",
+        "scripts/lakehouse/run_launcher_e2e.py": "sha256:eb321cb5fad33ba2d1bdaf8cd44c7938def9afdaa2eb1dd67c685b65702a1b6e",
         "scripts/process.py": "sha256:935493547cc3b40af8a8858d44ae067028c93346941eff20e53b60d52914d3f1"
       },
       "reason": "runs sys.executable with the list its callers give. Only scenario reaches this start: its list is the literal -m scripts.lakehouse.memory_budget_cli with options. A stand-in for the start is given in place of this call and changes no list"
@@ -1789,11 +1772,11 @@
     },
     {
       "path": "scripts/quality/run_ci_groups_e2e.py",
-      "line": 4521,
+      "line": 4520,
       "code_sha256": "4af35352ce38ec7fe2519197afb90de5f6b545e9dd9977439f02cb603b24c2d9",
       "problem": "whose program the check cannot prove",
       "occurrences": 1,
-      "file_sha256": "f9bb255a994a3786a4ae328265983f5a758a585c06abe95c3ad037657988a5ae",
+      "file_sha256": "6a011beb37885f887a0f2a6760bfd7f8899bd8079758283b568a781d9b3a00ee",
       "dependencies": {
         "scripts/infrastructure/ecr_recreate_cases.py": "sha256:cc128cc9c470a2c53dda6128d0193cb74488748a7e679c74f91a5578517d2a20",
         "scripts/lakehouse/feature_shards.py": "sha256:403395640fe7363bb5e4802a1bec4c223b8bf0d7c46c98715edb29d5f18387f2",
@@ -1817,11 +1800,11 @@
     },
     {
       "path": "scripts/quality/run_ci_groups_e2e.py",
-      "line": 4634,
+      "line": 4633,
       "code_sha256": "82a2e180c476621e5966c349799ec9918480598e5675358ee13d50eac2c6132e",
       "problem": "whose program the check cannot prove",
       "occurrences": 1,
-      "file_sha256": "f9bb255a994a3786a4ae328265983f5a758a585c06abe95c3ad037657988a5ae",
+      "file_sha256": "6a011beb37885f887a0f2a6760bfd7f8899bd8079758283b568a781d9b3a00ee",
       "dependencies": {
         "scripts/infrastructure/ecr_recreate_cases.py": "sha256:cc128cc9c470a2c53dda6128d0193cb74488748a7e679c74f91a5578517d2a20",
         "scripts/lakehouse/feature_shards.py": "sha256:403395640fe7363bb5e4802a1bec4c223b8bf0d7c46c98715edb29d5f18387f2",
@@ -1845,11 +1828,11 @@
     },
     {
       "path": "scripts/quality/run_ci_groups_e2e.py",
-      "line": 4797,
+      "line": 4796,
       "code_sha256": "7262a5d12d7ddd7c8b9f95d4ab8d9e815af69e92bbb232841afa48127d0a5f36",
       "problem": "whose program the check cannot prove",
       "occurrences": 1,
-      "file_sha256": "f9bb255a994a3786a4ae328265983f5a758a585c06abe95c3ad037657988a5ae",
+      "file_sha256": "6a011beb37885f887a0f2a6760bfd7f8899bd8079758283b568a781d9b3a00ee",
       "dependencies": {
         "scripts/infrastructure/ecr_recreate_cases.py": "sha256:cc128cc9c470a2c53dda6128d0193cb74488748a7e679c74f91a5578517d2a20",
         "scripts/lakehouse/feature_shards.py": "sha256:403395640fe7363bb5e4802a1bec4c223b8bf0d7c46c98715edb29d5f18387f2",
@@ -1873,11 +1856,11 @@
     },
     {
       "path": "scripts/quality/run_ci_groups_e2e.py",
-      "line": 4849,
+      "line": 4848,
       "code_sha256": "ddfb4bd744b919616f97d784e28c5a981ddc3d18ee5b387f2f2b2bce6b160e35",
       "problem": "whose program the check cannot prove",
       "occurrences": 1,
-      "file_sha256": "f9bb255a994a3786a4ae328265983f5a758a585c06abe95c3ad037657988a5ae",
+      "file_sha256": "6a011beb37885f887a0f2a6760bfd7f8899bd8079758283b568a781d9b3a00ee",
       "dependencies": {
         "scripts/infrastructure/ecr_recreate_cases.py": "sha256:cc128cc9c470a2c53dda6128d0193cb74488748a7e679c74f91a5578517d2a20",
         "scripts/lakehouse/feature_shards.py": "sha256:403395640fe7363bb5e4802a1bec4c223b8bf0d7c46c98715edb29d5f18387f2",

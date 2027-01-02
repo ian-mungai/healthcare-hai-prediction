@@ -272,16 +272,6 @@
       "reason": "a case that proves a name with text after the environment is refused or kept apart"
     },
     {
-      "path": "scripts/infrastructure/run_name_order_plan_e2e.py",
-      "text": "so Terraform deletes each service of the old order",
-      "reason": "the docstring names the old order that the rename plan removes"
-    },
-    {
-      "path": "scripts/infrastructure/run_name_order_plan_e2e.py",
-      "text": "lambda text: replace_all(text, 'name = \"${var.project_name}_%s_${var.environment}\"'",
-      "reason": "case 8 plants the old order to prove the rename plan catches it"
-    },
-    {
       "path": "infra/iam/boundary/healthcare_hai_prediction_delivery_boundary_policy.json",
       "text": "_cluster_${ENVIRONMENT}/${PROJECT_NAME}_${ENVIRONMENT}",
       "reason": "row E (lead, Dec 19 2026): the delivery boundary keeps the old service pattern beside the new one until the cleanup commit, as row B does, so the plan role can read the old services"

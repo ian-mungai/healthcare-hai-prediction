@@ -177,7 +177,6 @@ COPIED = (
     "dbt/models/silver/intermediate/_intermediate__models.yml",
     "scripts/acquisition/run_checks.sh",
     "scripts/quality/pre_push.py",
-    "scripts/lakehouse/archive_saved_models.py",
     "scripts/lakehouse/run_bronze_e2e.py",
     "scripts/lakehouse/run_launcher_e2e.py",
     "scripts/lakehouse/run_pins_e2e.py",

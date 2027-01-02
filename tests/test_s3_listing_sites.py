@@ -772,38 +772,10 @@ def legacy_seed(store: LoopbackS3) -> None:
         store.put(f"raw/legacy/file{number}.csv", b"legacy")
 
 
-def legacy_baseline(store: LoopbackS3, tmp: Path) -> Path:
-    path = tmp / "baseline.json"
-    path.write_text(
-        json.dumps(
-            {
-                "objects": [{"Key": key, "Size": len(data)} for key, _version, data, _ in store.current("")],
-                "versions": [
-                    {"Key": key, "VersionId": version, "Size": len(data or b""), "IsLatest": latest} for key, version, data, _, latest in store.entries("")
-                ],
-                "delete_markers": [],
-            }
-        )
-    )
-    return path
-
-
-def retire_plan(store: LoopbackS3, tmp: Path) -> Any:
-    from scripts.acquisition import retire_layout
-
-    baseline = legacy_baseline(store, tmp)
-    store.lists.clear()
-    return retire_layout.retire(cli(store), baseline, tmp / "evidence")
-
-
 def capture_refused(outcome: Any, missing: str) -> bool:
     from scripts.acquisition.transport import CaptureError
 
     return isinstance(outcome, CaptureError) and missing in str(outcome)
-
-
-def retire_passed(outcome: Any, _store: LoopbackS3) -> bool:
-    return isinstance(outcome, dict) and outcome.get("status") == "planned_only" and outcome.get("old_objects") == 5
 
 
 def both_listings(store: LoopbackS3) -> int:
@@ -1127,7 +1099,6 @@ SITES = [
         early=True,
     ),
     Site("pg_restore_fetch_marker_keys", "pg_backups/complete/", False, restore_seed, restore_markers, restore_refused, keys_of("pg_backups/complete/")),
-    Site("retire_layout_retire", "", False, legacy_seed, retire_plan, capture_refused, retire_passed, pages=both_listings),
     Site(
         "verify_dataset_storage_inventory",
         "",
@@ -1311,7 +1282,7 @@ def test_a_promotion_listing_refuses_a_count_without_its_entries(monkeypatch: py
         check(len(store.lists) == 2 and store.gets == [] and store.puts == [], f"each reader stops at its first page: {store.lists} {store.gets}")
 
 
-DUAL_SITES = ("retire_layout_retire", "verify_dataset_storage_inventory", "verify_dataset_storage_main", "run_e2e_inventory")
+DUAL_SITES = ("verify_dataset_storage_inventory", "verify_dataset_storage_main", "run_e2e_inventory")
 
 
 @pytest.mark.parametrize(

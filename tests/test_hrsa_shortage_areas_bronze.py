@@ -19,7 +19,6 @@ import pytest
 
 from scripts.acquisition import capture_mode as mode
 from scripts.acquisition import collection_layout, s3_store, transport
-from scripts.acquisition.correct_manifest_roles import SPECIFICATION, corrected
 from scripts.acquisition.s3_store import encoded_json
 from scripts.acquisition.source_registry import REPO_ROOT, read_json
 from scripts.acquisition.tests.test_capture_mode import ROOT, Bucket, Site, World
@@ -29,6 +28,7 @@ from tests.test_bronze_completion_records import Lake, list_raw
 from tests.test_census_tables_bronze import ManifestStorage
 
 BASELINE = REPO_ROOT / "config/acquisition/baseline_run"
+CORRECTIONS = REPO_ROOT / "config/acquisition/manifest_corrections.json"
 COLLECTION = "hrsa/shortage_areas"
 FILES = {"hrsa_hpsa_detail": "BCD_HPSA_FCT_DET_PC.csv", "hrsa_mua_detail": "MUA_DET.csv"}
 # The unit keys our stored records may already carry. A change of a unit's role or stored files must not rename the unit.
@@ -105,11 +105,22 @@ def test_a_new_capture_of_the_designation_files_is_data_that_bronze_selects_with
     check(not any(b"supersedes" in body for key, (_, body, _) in world.bucket.objects.items() if key.endswith("/manifest.json")), "no manifest was corrected")
 
 
+def corrected(first: bytes, correction: dict, issue: str, decision: str) -> dict:
+    """The corrected manifest as the bucket holds it: the first one with the named roles changed, and the record of what it supersedes and why."""
+    manifest, named = json.loads(first), correction["manifest"]
+    for change in correction["changes"]:
+        [item] = [item for item in manifest["objects"] if (item["object"]["key"], item["object"]["version_id"]) == (change["key"], change["version_id"])]
+        check(item["role"] == change["from_role"], f"the first manifest has the old role: {item}")
+        item["role"] = change["to_role"]
+    record = {"issue": issue, "decision": decision, "reason": correction["reason"], "changes": correction["changes"]}
+    return manifest | {"supersedes": {key: named[key] for key in ("key", "version_id", "sha256")}, "correction": record}
+
+
 def corrected_lake() -> tuple[Lake, dict[str, tuple[str, str]]]:
     """The bucket-root captures of 2026-09-24 at their committed keys: each first manifest lists its file as a dictionary, and the committed correction is
-    applied by the correction command's own function. Returns the lake and the object each table read before this change."""
+    applied to it. Returns the lake and the object each table read before this change."""
     lake, wanted = Lake(), {}
-    document = read_json(SPECIFICATION)
+    document = read_json(CORRECTIONS)
     for source in document["corrections"]:
         item = copy.deepcopy(source)
         change, named = item["changes"][0], item["manifest"]

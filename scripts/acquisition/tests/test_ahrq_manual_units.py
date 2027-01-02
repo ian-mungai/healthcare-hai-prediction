@@ -12,7 +12,6 @@ from pathlib import Path
 
 import pytest
 
-from scripts.acquisition import add_ahrq_units as add_units
 from scripts.acquisition import ahrq_compendium_contract as ahrq_contract
 from scripts.acquisition import ahrq_seed_copy as seed_copy
 from scripts.acquisition import build_seed_manifest as build
@@ -20,7 +19,6 @@ from scripts.acquisition import check_baseline_run as check_run
 from scripts.acquisition import manual_content, redownload_route
 from scripts.acquisition.s3_store import encoded_json
 from scripts.acquisition.source_registry import canonical_hash, load_registry
-from scripts.acquisition.transport import hosts_digest
 from tests.support import check
 
 MODE = "ahrq_compendium"
@@ -242,159 +240,6 @@ def test_a_seed_only_unit_names_its_source_and_a_source_with_its_own_record_is_c
     check(check_run.release_problems({"A1": {k: v for k, v in spec.items() if k != "release_binding"}}) == [], "no binding, nothing to check")
 
 
-def small_bundle() -> tuple[bytes, bytes]:
-    unit = {
-        "bytes": 5,
-        "disposition": "direct_download",
-        "flags": [],
-        "mode": "file",
-        "pages": 1,
-        "route": "publisher_url",
-        "snapshot_id": "D1",
-        "source_id": "ADJ",
-        "url": "https://example.gov/d",
-    }
-    queue = {
-        "budgets": {"acquisition_units": 1, "max_primary_attempts": 2, "pages_recorded": 1, "recorded_bytes": 5, "units_by_route": {"publisher_url": 1}},
-        "derived_from": {"rule": "x"},
-        "dispositions": {"direct_download": 1},
-        "entries": 1,
-        "kind": "bootstrap_capture_queue",
-        "queue": [unit],
-    }
-    specs = {"kind": "capture_specs", "queue_sha256": "0" * 64, "specs": {"D1": {"mode": "file"}}, "template_rewrites": {}, "units": 1}
-    return add_units.encode(queue), add_units.encode(specs)
-
-
-def metadata_for(plan: dict) -> dict:
-    return {
-        "files": [
-            {
-                "file_name": item["file_name"],
-                "size": item["bytes"],
-                "sha256": item["sha256"],
-                "birth_time_utc": f"2026-11-08T20:4{number % 10}:00.123456+00:00",
-                "attributes": {
-                    "com.apple.metadata:kMDItemDownloadedDate": [f"2026-11-08 20:4{number % 10}:00.234567"],
-                    "com.apple.metadata:kMDItemWhereFroms": [item["origin_url"]],
-                },
-            }
-            for number, item in enumerate(plan["files"])
-        ]
-    }
-
-
-def test_the_unit_builder_appends_one_seed_only_unit_and_spec_per_planned_file_and_rebinds_the_bundle() -> None:
-    queue_bytes, specs_bytes = small_bundle()
-    plan = plan_of(BODIES) | {"files": [item | {"id": hashlib.sha256(item["file_name"].encode()).hexdigest()} for item in plan_of(BODIES)["files"]]}
-    new_queue, new_specs = add_units.add(queue_bytes, specs_bytes, plan, metadata_for(plan))
-    queue, specs = json.loads(new_queue), json.loads(new_specs)
-    added = [unit for unit in queue["queue"] if unit["mode"] == MODE]
-    check(len(added) == 3 and queue["queue"][0]["snapshot_id"] == "D1", "three units were appended after the existing one")
-    check(all(unit["route"] == "manual_browser_download" and unit["disposition"] == "approved_manual" and unit["pages"] == 1 for unit in added), "unit shape")
-    check(all("receipt" not in unit for unit in added), "no earlier receipt is claimed")
-    budgets = queue["budgets"]
-    check(budgets["acquisition_units"] == 4 and queue["entries"] == 4 and budgets["units_by_route"]["manual_browser_download"] == 3, f"{budgets}")
-    check(budgets["recorded_bytes"] == 5 + sum(len(body) for body in BODIES.values()) and budgets["max_primary_attempts"] == 8, f"{budgets}")
-    check(queue["dispositions"] == {"approved_manual": 3, "direct_download": 1}, f"{queue['dispositions']}")
-    check(queue["derived_from"]["ahrq_units"]["added"] == 3 and queue["derived_from"]["rule"] == "x", "the addition is recorded beside the earlier record")
-    check(
-        specs["queue_sha256"] == hashlib.sha256(new_queue).hexdigest() and specs["units"] == 4 and list(specs["specs"]) == sorted(specs["specs"]),
-        "specs follow the queue",
-    )
-    unit = added[0]
-    saved = specs["specs"][unit["snapshot_id"]]
-    check(
-        saved["mode"] == MODE and saved["stored_data_files"] == [next(i["file_name"] for i in plan["files"] if i["origin_url"] == unit["url"])],
-        "one stored file",
-    )
-    check(saved["release_binding"] == "access_release" and saved["source_id"] == "AHRQ_SYSTEM", "the held source is released by the tracked record")
-    check(saved["saved"]["saved_by"] == "owner, browser" and saved["saved"]["origin_url"] == unit["url"], "saved by and origin are recorded")
-    check(saved["saved"]["birth_time_utc"].endswith("+00:00") and saved["saved"]["downloaded_at_utc"].startswith("2026-11-08T20:4"), "both times are recorded")
-    check(
-        unit["snapshot_id"].startswith("AHRQ_SYSTEM__20261108T2040") and unit["snapshot_id"].endswith("__" + plan["files"][0]["id"][:32]),
-        f"{unit['snapshot_id']}",
-    )
-
-
-def test_the_unit_builder_builds_its_bundle_when_a_regular_unit_has_no_mode() -> None:
-    """A regular queue unit without a mode is read as a regular unit, as the host list reads it; the builder neither raises nor drops the unit."""
-    queue_bytes, specs_bytes = small_bundle()
-    queue = json.loads(queue_bytes)
-    del queue["queue"][0]["mode"]
-    plan = plan_of(BODIES) | {"files": [item | {"id": hashlib.sha256(item["file_name"].encode()).hexdigest()} for item in plan_of(BODIES)["files"]]}
-    new_queue, new_specs = add_units.add(add_units.encode(queue), specs_bytes, plan, metadata_for(plan))
-    built = json.loads(new_queue)
-    check(built["queue"][0]["snapshot_id"] == "D1" and "mode" not in built["queue"][0], "the regular unit stays first and unchanged")
-    check(len([unit for unit in built["queue"] if unit.get("mode") == MODE]) == 3 and built["entries"] == 4, "the three AHRQ units are appended")
-    check(add_units.add(new_queue, new_specs, plan, metadata_for(plan)) == (new_queue, new_specs), "a second run rebuilds the same bytes")
-
-
-def test_the_unit_builder_gives_the_same_files_on_a_second_run_and_refuses_a_record_that_differs_from_the_plan_or_lacks_a_file() -> None:
-    queue_bytes, specs_bytes = small_bundle()
-    plan = plan_of(BODIES) | {"files": [item | {"id": hashlib.sha256(item["file_name"].encode()).hexdigest()} for item in plan_of(BODIES)["files"]]}
-    metadata = metadata_for(plan)
-    new_queue, new_specs = add_units.add(queue_bytes, specs_bytes, plan, metadata)
-    check(add_units.add(new_queue, new_specs, plan, metadata) == (new_queue, new_specs), "a second run rebuilds the same bytes")
-    other = json.loads(json.dumps(metadata))
-    other["files"][0]["sha256"] = "0" * 64
-    with pytest.raises(ValueError, match="differs from the plan"):
-        add_units.add(queue_bytes, specs_bytes, plan, other)
-    with pytest.raises(ValueError, match="no metadata"):
-        add_units.add(queue_bytes, specs_bytes, plan, {"files": metadata["files"][:-1]})
-    wrong_origin = json.loads(json.dumps(metadata))
-    wrong_origin["files"][0]["attributes"]["com.apple.metadata:kMDItemWhereFroms"] = ["https://example.org/x.xlsx"]
-    with pytest.raises(ValueError, match="origin"):
-        add_units.add(queue_bytes, specs_bytes, plan, wrong_origin)
-
-
-def test_the_unit_builder_binds_a_seeded_copy_by_its_own_digest_and_records_the_original_and_the_change(monkeypatch: pytest.MonkeyPatch) -> None:
-    queue_bytes, specs_bytes = small_bundle()
-    copied = {XLSX_NAME: BODIES[XLSX_NAME] + b"-copy"}
-    plan_files = plan_of({**BODIES, **copied})["files"]
-    plan = {"files": [item | {"id": hashlib.sha256(item["file_name"].encode()).hexdigest()} for item in plan_files]}
-    original_sha, original_bytes = hashlib.sha256(BODIES[XLSX_NAME]).hexdigest(), len(BODIES[XLSX_NAME])
-    monkeypatch.setattr(seed_copy, "COPIES", {XLSX_NAME: {"original_sha256": original_sha, "original_bytes": original_bytes, "change": "path element removed"}})
-    metadata = metadata_for(plan_of(BODIES))
-    metadata["files"] = [item | ({"sha256": original_sha, "size": original_bytes} if item["file_name"] == XLSX_NAME else {}) for item in metadata["files"]]
-    new_queue, new_specs = add_units.add(queue_bytes, specs_bytes, plan, metadata)
-    queue, specs = json.loads(new_queue), json.loads(new_specs)
-    unit = next(u for u in queue["queue"] if u["url"] == BASE + XLSX_NAME)
-    check(unit["bytes"] == len(copied[XLSX_NAME]), "the unit binds the copy's size")
-    check(specs["specs"][unit["snapshot_id"]]["seeded_copy"] == seed_copy.COPIES[XLSX_NAME], "the spec records the original and the change")
-    others = [s for k, s in specs["specs"].items() if k != unit["snapshot_id"] and s.get("mode") == MODE]
-    check(len(others) == 2 and all("seeded_copy" not in s for s in others), "no other spec is a copy")
-    metadata["files"][0]["sha256"] = hashlib.sha256(copied[XLSX_NAME]).hexdigest()
-    with pytest.raises(ValueError, match="original"):
-        add_units.add(queue_bytes, specs_bytes, plan, metadata)
-    original_plan = {"files": [item | {"id": hashlib.sha256(item["file_name"].encode()).hexdigest()} for item in plan_of(BODIES)["files"]]}
-    with pytest.raises(ValueError, match="still binds the original"):
-        add_units.add(queue_bytes, specs_bytes, original_plan, metadata_for(original_plan))
-
-
-def test_the_unit_builder_command_rebinds_the_queue_lock_and_the_hosts_file_and_keeps_the_host_list(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    queue_bytes, specs_bytes = small_bundle()
-    root = tmp_path / "bundle"
-    root.mkdir()
-    (root / "queue.json").write_bytes(queue_bytes)
-    (root / "capture_specs.json").write_bytes(specs_bytes)
-    hosts = ["example.gov"]
-    (root / "publisher_hosts_scope.json").write_bytes(encoded_json({"hosts": hosts, "hosts_sha256": hosts_digest(hosts), "queue_sha256": "0" * 64}))
-    plan = {"files": [item | {"id": hashlib.sha256(item["file_name"].encode()).hexdigest()} for item in plan_of(BODIES)["files"]]}
-    plan_path = tmp_path / "plan.json"
-    plan_path.write_text(json.dumps(plan))
-    metadata_path = tmp_path / "metadata.json"
-    metadata_path.write_text(json.dumps(metadata_for(plan)))
-    monkeypatch.setattr(add_units, "PLAN", plan_path)
-    monkeypatch.setattr("sys.argv", ["add_ahrq_units", "--metadata", str(metadata_path), "--root", str(root)])
-    add_units.main()
-    body = (root / "queue.json").read_bytes()
-    check(json.loads((root / "queue.lock.json").read_text())["queue_sha256"] == hashlib.sha256(body).hexdigest(), "the queue lock follows the queue")
-    document = json.loads((root / "publisher_hosts_scope.json").read_text())
-    check(document["hosts"] == hosts and document["queue_sha256"] == hashlib.sha256(body).hexdigest(), "the host list is unchanged and bound to the new queue")
-    check(json.loads((root / "capture_specs.json").read_text())["queue_sha256"] == hashlib.sha256(body).hexdigest(), "the specification follows the queue")
-
-
 RELEASE = Path("config/acquisition/access_releases_20261108.json")
 PLAN_FIELDS = {"source_id", "role", "title", "publisher", "origin_url", "file_name", "media_type", "vintage", "release_binding", "id", "sha256", "bytes"}
 ROLE_BY_SUFFIX = {".xlsx": "data", ".xls": "data", ".pdf": "methodology"}
@@ -450,12 +295,3 @@ def tampered_plan(tmp_path: Path) -> Path:
 def test_the_handler_plan_loader_refuses_a_plan_that_its_lock_does_not_match(tmp_path: Path) -> None:
     with pytest.raises(manual_content.ManualUnitError, match="lock differs"):
         manual_content.locked_plan(tampered_plan(tmp_path))
-
-
-def test_the_unit_builder_refuses_a_file_with_the_right_hash_and_another_size() -> None:
-    queue_bytes, specs_bytes = small_bundle()
-    plan = plan_of(BODIES) | {"files": [item | {"id": hashlib.sha256(item["file_name"].encode()).hexdigest()} for item in plan_of(BODIES)["files"]]}
-    metadata = metadata_for(plan)
-    metadata["files"][0]["size"] += 1
-    with pytest.raises(ValueError, match="differs from the plan"):
-        add_units.add(queue_bytes, specs_bytes, plan, metadata)

@@ -66,4 +66,3 @@ config dbt/models/silver/intermediate/int_change_of_ownership_holds.sql -- is_la
 config scripts/infrastructure/policy_cases.py -- census_key is the name of a secret in a made-up case, unrelated to the removed state column -- expires 2027-01-31
 config tests/test_project_config.py -- census_key is the name of a secret in a made-up case, unrelated to the removed state column -- expires 2027-01-31
 config scripts/lakehouse/run_bronze_e2e.py -- fac_no is a header of a hospital workbook table that stays, unrelated to the removed state models -- expires 2027-01-31
-config scripts/review/profile_sampled_sources.py -- fac_no is a key column of the sampled source files, unrelated to the removed state models -- expires 2027-01-31

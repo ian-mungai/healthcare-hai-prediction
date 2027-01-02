@@ -16,11 +16,6 @@ STAND_INS = (
     "great_expectations",
     "great_expectations.execution_engine",
     "great_expectations.expectations",
-    "openpyxl",
-    "pypdf",
-    "pypdf.errors",
-    "xlrd",
-    "xlrd.biffh",
 )
 READ = argparse.ArgumentParser.parse_args
 

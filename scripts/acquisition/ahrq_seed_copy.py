@@ -11,8 +11,9 @@ The plan entry and the unit bind the copy by its own SHA-256 and size. The speci
 
     python -m scripts.acquisition.ahrq_seed_copy --original <the original workbook> --output <the copy>
 
-It writes the copy and updates the plan entry and the plan lock. A second run with the same original gives the same bytes and changes nothing. Then run
-``add_ahrq_units`` (it rebuilds the units), ``build_seed_manifest`` and ``check_baseline_run --write-lock``, and move the copy to its seed folder.
+It writes the copy and updates the plan entry and the plan lock. A second run with the same original gives the same bytes and changes nothing. Then set
+the size of the copy in its unit in ``queue.json``, bind the files that hold the queue's digest again, run ``build_seed_manifest`` and
+``check_baseline_run --write-lock`` and move the copy to its seed folder.
 """
 
 from __future__ import annotations

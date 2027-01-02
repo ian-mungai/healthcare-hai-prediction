@@ -8,7 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from scripts.infrastructure import run_openmetadata_e2e
+from scripts import data_key
+from scripts.infrastructure import run_openmetadata_e2e, run_secret_metadata_e2e
 from scripts.lakehouse import run_bronze_run_e2e, run_code_archive_e2e, run_feature_columns_e2e, run_feature_sources_e2e, run_layer_run_e2e
 from tests.support import check
 
@@ -83,33 +84,10 @@ def failed_run(main: Callable[[], int], capsys: pytest.CaptureFixture[str]) -> N
     check("SystemExit" in printed.out + printed.err, printed.out + printed.err)
 
 
-def test_cross_source_keys_refuses_an_unknown_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    # The tool imports workbook and PDF readers that this environment does not install; a refused run opens no file, so empty modules are enough.
-    stand_ins: dict[str, dict[str, object]] = {
-        "openpyxl": {},
-        "xlrd": {},
-        "xlrd.biffh": {"XLRDError": Exception},
-        "pypdf": {"PdfReader": object},
-        "pypdf.errors": {"PdfReadError": Exception},
-    }
-    for name, members in stand_ins.items():
-        module = types.ModuleType(name)
-        vars(module).update(members)
-        monkeypatch.setitem(sys.modules, name, module)
-    before = set(sys.modules)
-    from scripts.review import extract_cross_source_keys
-
-    inventory = tmp_path / "inventory.json"
-    inventory.write_text('{"candidates": []}')
+def test_the_secret_metadata_runner_refuses_an_unknown_name_and_makes_no_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv(data_key.VARIABLE, data_key.MANAGED_KEY)  # the runner sets it for its own process
     output = tmp_path / "output"
-    specs = dict(extract_cross_source_keys.SPECS)
-    arguments = ["--source-root", str(tmp_path), "--inventory", str(inventory), "--output", str(output), "--only", UNKNOWN]
-    try:
-        refused(extract_cross_source_keys.main, arguments, monkeypatch, capsys)
-        check(not output.exists(), "no output folder is made for a refused run")
-    finally:
-        extract_cross_source_keys.SPECS.clear()
-        extract_cross_source_keys.SPECS.update(specs)
-        for name in set(sys.modules) - before:
-            if name.startswith("scripts.review."):
-                del sys.modules[name]
+    refused(run_secret_metadata_e2e.main, ["--out", str(output), "--only", "naive_direct_apply", "--only", UNKNOWN], monkeypatch, capsys)
+    check(not output.exists(), "no output folder is made for a refused run")

@@ -32,13 +32,13 @@
   },
   "runtimes": {
     "review": {
-      "reason": "Schema-review tools run on the host with .review_dependencies on PYTHONPATH (the review group of pyproject.toml).",
+      "reason": "The glossary's page reader runs on the host with .review_dependencies on PYTHONPATH (the review group of pyproject.toml).",
       "groups": [
         "host",
         "review"
       ],
       "code": [
-        "scripts/review/*.py"
+        "scripts/lakehouse/glossary_reread.py"
       ]
     },
     "spark": {

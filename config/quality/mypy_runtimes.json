@@ -152,50 +152,6 @@
       "runtime": "orchestration_image",
       "reason": "Cannot find implementation or library stub for module named \"airflow.dag_processing.dagbag\"; Cannot find implementation or library stub for module named \"airflow.utils\""
     },
-    "scripts/review/catalog_documents.py": {
-      "runtime": "review",
-      "reason": "Library stubs not installed for \"openpyxl\"; Cannot find implementation or library stub for module named \"pypdf\"; Cannot find implementation or library stub for module named \"pypdf.errors\""
-    },
-    "scripts/review/extract_cross_source_keys.py": {
-      "runtime": "review",
-      "reason": "Library stubs not installed for \"openpyxl\"; Library stubs not installed for \"xlrd\"; Library stubs not installed for \"xlrd.biffh\""
-    },
-    "scripts/review/extract_dictionary_passages.py": {
-      "runtime": "review",
-      "reason": "Cannot find implementation or library stub for module named \"pypdf\""
-    },
-    "scripts/review/extract_hai_definitions.py": {
-      "runtime": "review",
-      "reason": "Cannot find implementation or library stub for module named \"pypdf\""
-    },
-    "scripts/review/inspect_documents.py": {
-      "runtime": "review",
-      "reason": "Library stubs not installed for \"openpyxl\"; Cannot find implementation or library stub for module named \"pypdf\"; Cannot find implementation or library stub for module named \"pypdf.errors\""
-    },
-    "scripts/review/inspect_ipps_legacy.py": {
-      "runtime": "review",
-      "reason": "Cannot find implementation or library stub for module named \"pdfplumber\"; Library stubs not installed for \"xlrd\"; Library stubs not installed for \"xlrd.biffh\""
-    },
-    "scripts/review/inspect_legacy_excel.py": {
-      "runtime": "review",
-      "reason": "Library stubs not installed for \"xlrd\"; Library stubs not installed for \"xlrd.biffh\"; Library stubs not installed for \"xlrd.compdoc\"; Library stubs not installed for \"xlrd.sheet\""
-    },
-    "scripts/review/inspect_members.py": {
-      "runtime": "review",
-      "reason": "Library stubs not installed for \"openpyxl\"; Library stubs not installed for \"xlrd\"; Cannot find implementation or library stub for module named \"pypdf\"; Cannot find implementation or library stub for module named \"pypdf.errors\"; Library stubs not installed for \"xlrd.biffh\""
-    },
-    "scripts/review/run_final_pass_e2e.py": {
-      "runtime": "review",
-      "reason": "Library stubs not installed for \"openpyxl\""
-    },
-    "scripts/review/run_ipps_legacy_e2e.py": {
-      "runtime": "review",
-      "reason": "Cannot find implementation or library stub for module named \"pdfplumber\"; Library stubs not installed for \"xlrd\""
-    },
-    "scripts/review/run_member_review_e2e.py": {
-      "runtime": "review",
-      "reason": "Library stubs not installed for \"openpyxl\""
-    },
     "services/lineage/http_transport.py": {
       "runtime": "orchestration_image",
       "reason": "Cannot find implementation or library stub for module named \"openlineage.client.transport.http\""

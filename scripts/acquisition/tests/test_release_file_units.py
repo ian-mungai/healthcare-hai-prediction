@@ -9,14 +9,18 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
+import sys
 import tracemalloc
+from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from scripts.acquisition import add_release_files as step
 from scripts.acquisition import build_release_manifest, capture_mode, host_inputs, manual_content, publisher_run, transport
 from scripts.acquisition import completion_record as record
 from scripts.acquisition.source_registry import REPO_ROOT, read_json
@@ -38,6 +42,27 @@ FIRST_ADDRESS = "https://healthdata.gov/api/v3/views/anag-cw7u/export.csv"
 PUBLISHED_AT = "https://healthdata.gov/api/views/anag-cw7u/rows.csv?accessType=DOWNLOAD"
 SNAPSHOT = "HHS__20260924T183908Z__b3ef37e7e8d9888ff241caab83ec43be"
 MONTHLY = {"RUN_ID": "ingestion_0a1b2c3e", "PUBLISHER_RUN_KIND": "monthly"}
+
+
+HOSTS = ["api.example.invalid", "files.example.invalid", "unused.example.invalid"]
+
+
+def two_host_queue() -> bytes:
+    return step.encode({"queue": [{"disposition": "api", "mode": "file", "snapshot_id": host, "url": f"https://{host}/x"} for host in HOSTS[:2]]})
+
+
+def test_hosts_file_keeps_the_approved_list_and_binds_the_new_queue() -> None:
+    queue = two_host_queue()
+    approved = {"hosts": HOSTS, "hosts_sha256": transport.hosts_digest(HOSTS), "queue_sha256": "0" * 64}
+    document = json.loads(step.rewrite_hosts(approved, queue))
+    check(document["hosts"] == HOSTS and document["hosts_sha256"] == transport.hosts_digest(HOSTS), "host list kept")
+    check(document["queue_sha256"] == hashlib.sha256(queue).hexdigest(), "binds the new queue")
+
+
+def test_hosts_file_that_misses_a_queue_host_is_refused() -> None:
+    short = [HOSTS[0]]
+    with pytest.raises(ValueError, match="hosts the queue needs"):
+        step.rewrite_hosts({"hosts": short, "hosts_sha256": transport.hosts_digest(short), "queue_sha256": "0" * 64}, two_host_queue())
 
 
 def first_unit() -> tuple[dict, dict]:
@@ -420,16 +445,78 @@ def test_the_tracked_release_manifest_gives_the_file_a_release_of_its_own_and_le
     check(own[0] == {"bytes": 481_497_539, "name": NAME, "path": path, "sha256": DIGEST, "tag": FILE_TAG, "url": ADDRESS}, f"{own}")
 
 
-def test_a_second_run_of_the_step_that_adds_release_files_changes_nothing() -> None:
-    from scripts.acquisition import add_release_files as step
+def test_a_step_without_release_files_takes_exactly_the_unit_and_its_route_out_of_the_budgets() -> None:
+    """The expected budgets are counted from the units that stay, not with the code of the step."""
+    before, unit, _ = committed()
+    queue_bytes, specs_bytes = step.add((BASELINE / "queue.json").read_bytes(), (BASELINE / "capture_specs.json").read_bytes(), files=())
+    after = json.loads(queue_bytes)
+    units = [item for item in before["queue"] if item != unit]
+    check(after["queue"] == units and unit["snapshot_id"] not in json.loads(specs_bytes)["specs"], "only the release file unit left")
+    attempts = before["budgets"]["max_primary_attempts"] * len(units) // len(before["queue"])
+    counted = {
+        "acquisition_units": len(units),
+        "pages_recorded": sum(item["pages"] for item in units),
+        "recorded_bytes": sum(item["bytes"] for item in units),
+        "max_primary_attempts": attempts,
+        "units_by_route": dict(sorted(Counter(item["route"] for item in units).items())),
+    }
+    check(unit["route"] not in counted["units_by_route"], "the route had one unit, so it leaves the budgets")
+    check(after["budgets"] == before["budgets"] | counted, f"the budgets follow and the others stay: {after['budgets']}")
 
+
+def test_a_second_run_of_the_step_that_adds_release_files_changes_nothing() -> None:
     files = (BASELINE / "queue.json").read_bytes(), (BASELINE / "capture_specs.json").read_bytes()
     check(step.add(*files) == files, "the tracked queue and specifications are what the step gives")
 
 
-def test_the_step_refuses_a_file_whose_first_unit_the_queue_does_not_record_as_retired() -> None:
-    from scripts.acquisition import add_release_files as step
+@pytest.mark.parametrize("stop_at", ["queue.json", "capture_specs.json", "queue.lock.json", "publisher_hosts_scope.json"])
+def test_a_stop_during_any_write_leaves_whole_files_and_the_rerun_gives_the_tracked_bundle(
+    stop_at: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The step starts on the bundle without the release file and stops while it writes STOP_AT: a direct write leaves half the new bytes on disk, and a write
+    through a temporary file stops before that file replaces STOP_AT. Every file must still parse afterwards, and a rerun must give the tracked bundle."""
+    names = ["queue.json", "capture_specs.json", "queue.lock.json", "publisher_hosts_scope.json"]
+    for name in names:
+        shutil.copyfile(BASELINE / name, tmp_path / name)
+    queue, unit, _ = committed()
+    specs = read_json(BASELINE / "capture_specs.json")
+    queue["queue"] = [item for item in queue["queue"] if item != unit]
+    queue["budgets"] = step.budgets_without(queue["budgets"], [unit])
+    del queue["derived_from"][step.KEY], specs["specs"][unit["snapshot_id"]]
+    (tmp_path / "queue.json").write_bytes(step.encode(queue))
+    (tmp_path / "capture_specs.json").write_bytes(step.encode(specs))
 
+    class Stopped(BaseException):
+        """The process dies here."""
+
+    real_write_bytes, real_replace = Path.write_bytes, os.replace
+
+    def write_bytes(self: Path, data: bytes) -> int:
+        if self.name == stop_at:
+            real_write_bytes(self, data[: len(data) // 2])
+            raise Stopped
+        return real_write_bytes(self, data)
+
+    def replace(source: str | Path, target: str | Path) -> None:
+        if Path(target).name == stop_at:
+            raise Stopped
+        real_replace(source, target)
+
+    monkeypatch.setattr(sys, "argv", ["add_release_files", "--root", str(tmp_path)])
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "write_bytes", write_bytes)
+        patch.setattr(os, "replace", replace)
+        with pytest.raises(Stopped):
+            step.main()
+    for name in names:
+        json.loads((tmp_path / name).read_bytes())
+    check(sorted(path.name for path in tmp_path.iterdir()) == sorted(names), f"no temporary file stays: {sorted(tmp_path.iterdir())}")
+    step.main()
+    for name in names:
+        check((tmp_path / name).read_bytes() == (BASELINE / name).read_bytes(), f"the rerun gives the tracked {name}")
+
+
+def test_the_step_refuses_a_file_whose_first_unit_the_queue_does_not_record_as_retired() -> None:
     queue = read_json(BASELINE / "queue.json")
     retired = queue["derived_from"]["retired_units"]
     retired["units"] = [item for item in retired["units"] if item["unit"]["snapshot_id"] != FIRST_SNAPSHOT]

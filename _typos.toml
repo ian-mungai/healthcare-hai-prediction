@@ -27,7 +27,6 @@ extend-glob = [
   "int_pos_hospital_snapshots.sql",
   "_facts_hospital__models.yml",
   "run_staging_e2e.py",
-  "extract_cross_source_keys.py",
 ]
 extend-words = { wht = "wht", othr = "othr", nd = "nd", pn = "pn" }
 

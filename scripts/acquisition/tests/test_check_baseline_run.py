@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.acquisition import build_bootstrap_queue as build
+from scripts.acquisition import add_release_files as step
 from scripts.acquisition import check_baseline_run as check_run
 from scripts.acquisition import host_inputs, hud_xlsx_contract, legacy_versions, manual_content, s3_store, wonder_export_contract, wonder_seed_copy
 from scripts.acquisition import hud_api_contract as hud_api
@@ -22,37 +22,62 @@ from scripts.acquisition.run_hud_xlsx_e2e import workbook as hud_workbook
 from scripts.acquisition.run_wonder_export_e2e import FLOOR
 from scripts.acquisition.run_wonder_export_e2e import export_text as wonder_export_text
 from scripts.acquisition.run_wonder_export_e2e import rows as wonder_rows
-from scripts.acquisition.tests.test_build_bootstrap_queue import HOSTS, source_bytes
 from scripts.acquisition.transport import hosts_digest
 from scripts.process import run_command
 from scripts.quality import scan_secrets
 from tests.support import check
 
 PLAN_INPUT = "plan_inputs/data/example/input.json"
+HOSTS = ["api.example.invalid", "files.example.invalid", "unused.example.invalid"]
+
+
+def unit(snapshot: str, disposition: str, host: str = "files.example.invalid") -> dict:
+    return {
+        "bytes": 10,
+        "disposition": disposition,
+        "flags": [],
+        "mode": "file",
+        "pages": 1,
+        "route": "publisher_url",
+        "snapshot_id": snapshot,
+        "source_id": "S",
+        "url": f"https://{host}/{snapshot}",
+    }
+
+
+def small_queue() -> dict:
+    """A capture queue of one unit of each disposition that a run captures."""
+    return {
+        "budgets": {"acquisition_units": 3, "recorded_bytes": 30, "pages_recorded": 3, "units_by_route": {"publisher_url": 3}},
+        "derived_from": {},
+        "dispositions": {"api": 1, "approved_manual": 1, "direct_download": 1},
+        "entries": 3,
+        "execution_status": "frozen_offline_no_requests_made",
+        "kind": "bootstrap_capture_queue",
+        "loaded_files_no_unit_covers": ["L1"],
+        "model_eligible": False,
+        "queue": [unit("a", "api", "api.example.invalid"), unit("b", "direct_download"), unit("c", "approved_manual")],
+    }
 
 
 def bundle(root: Path, *, mutate: Callable[[dict], None] | None = None) -> Path:
-    """Write a clean bundle: trimmed queue, lock, hosts file, approval, one plan input and the inputs lock."""
-    body = source_bytes()
-    trimmed = build.trim_queue(body, hashlib.sha256(body).hexdigest())
-    queue = json.loads(trimmed)
-    queue["budgets"] = {"acquisition_units": 3, "recorded_bytes": 30, "pages_recorded": 3, "units_by_route": {"publisher_url": 3}}
-    queue["queue"][0]["route"] = queue["queue"][1]["route"] = queue["queue"][2]["route"] = "publisher_url"
+    """Write a clean bundle: small queue, lock, hosts file, approval, one plan input and the inputs lock."""
+    queue = small_queue()
     if mutate:
         mutate(queue)
-    trimmed = build.encode_queue(queue)
+    body = step.encode(queue)
     approved = {"hosts": HOSTS, "hosts_sha256": hosts_digest(HOSTS), "queue_sha256": "0" * 64}
     root.mkdir(parents=True)
-    (root / "queue.json").write_bytes(trimmed)
-    (root / "queue.lock.json").write_bytes(build.queue_lock(trimmed))
+    (root / "queue.json").write_bytes(body)
+    (root / "queue.lock.json").write_bytes(step.queue_lock(body))
     (root / "publisher_hosts_scope.json").write_bytes(
-        build.rewrite_hosts(approved, trimmed) if not mutate else build.rewrite_hosts(approved, build.encode_queue(source_active_only(queue)))
+        step.rewrite_hosts(approved, body) if not mutate else step.rewrite_hosts(approved, step.encode(source_active_only(queue)))
     )
     (root / "hosts_approval.json").write_text(json.dumps({"hosts_sha256": hosts_digest(HOSTS), "approved_by": "owner"}))
-    (root / "capture_specs.json").write_bytes(specs_for(trimmed))
+    (root / "capture_specs.json").write_bytes(specs_for(body))
     write_homes(root, homes_document())
     write_secrets(root, secrets_document())
-    write_seed(root, seed_document(queue_sha256=hashlib.sha256(trimmed).hexdigest()))
+    write_seed(root, seed_document(queue_sha256=hashlib.sha256(body).hexdigest()))
     (root / PLAN_INPUT).parent.mkdir(parents=True)
     (root / PLAN_INPUT).write_text('{"a": 1}\n')
     (root / "inputs.lock.json").write_bytes(check_run.build_lock(root))
@@ -182,9 +207,9 @@ def test_uncovered_host_is_refused(tmp_path: Path) -> None:
     root = bundle(tmp_path / "b")
     queue = json.loads((root / "queue.json").read_text())
     queue["queue"][0]["url"] = "https://other.example.invalid/x"
-    (root / "queue.json").write_bytes(build.encode_queue(queue))
+    (root / "queue.json").write_bytes(step.encode(queue))
     body = (root / "queue.json").read_bytes()
-    (root / "queue.lock.json").write_bytes(build.queue_lock(body))
+    (root / "queue.lock.json").write_bytes(step.queue_lock(body))
     hosts = {"hosts": HOSTS, "hosts_sha256": hosts_digest(HOSTS), "queue_sha256": hashlib.sha256(body).hexdigest()}
     (root / "publisher_hosts_scope.json").write_text(json.dumps(hosts))
     (root / "inputs.lock.json").write_bytes(check_run.build_lock(root))

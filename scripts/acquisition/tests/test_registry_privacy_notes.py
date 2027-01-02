@@ -3,15 +3,28 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 
 from scripts.acquisition.registry_additions import additions_lock
-from scripts.acquisition.repin_registry import pin_files
 from scripts.acquisition.source_registry import REGISTRY_PATH, VERSION_CATALOG_LOCK_PATH, VERSION_CATALOG_PATH, canonical_hash, read_json
 from tests.support import check
 
 CONFIG = REGISTRY_PATH.parent
 REV3 = "60b89b7ac6d1913e8f8ba0d305d02ba7ab023d0165ef78927631cb3c10303a25"
+
+
+# These list earlier registry versions by design. A tracked bundle file is pinned by its digest.
+LISTS_OF_VERSIONS = ("registry_versions", "legacy_versions", "source_registry", "registry_additions")
+
+
+def pin_files(config: Path) -> list[Path]:
+    """The JSON files that hold pins as text: no lock, no list of versions and no file of the tracked bundle."""
+    return [
+        path
+        for path in sorted(config.rglob("*.json"))
+        if not path.name.endswith(".lock.json") and not path.name.startswith(LISTS_OF_VERSIONS) and "baseline_run" not in path.relative_to(config).parts
+    ]
 
 
 def values_of(value: Any, key: str) -> list[Any]:

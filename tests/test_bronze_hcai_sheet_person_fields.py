@@ -6,8 +6,8 @@ individual owner's address; free text that holds a collected name, an email or a
 
 Most cases call ``person_fields.protect_sheets`` on JSON Lines records shaped as ``file_readers.read_sheet_rows`` writes them. The last group writes real
 ``.xlsx`` workbooks with ``openpyxl`` and reads them through the real reader. ``openpyxl`` is not in the host environment, so that group skips there; run it
-with ``PYTHONPATH=<repository>/.review_dependencies`` (the pinned review wheels) or inside the Spark image. The reviewed layouts come from the acquisition
-plan, an independent source: every header has the real 354 columns and every workbook has the sheets the plan lists.
+with ``PYTHONPATH=<repository>/.review_dependencies`` (the ``review`` dependency group) or inside the Spark image. The reviewed layouts come from the
+acquisition plan, an independent source: every header has the real 354 columns and every workbook has the sheets the plan lists.
 """
 
 from __future__ import annotations
